@@ -1,44 +1,15 @@
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Request, StatusCode};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
-use server::app::{AppState, router};
-use server::config::Config;
+use server::app::router;
 use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
 
-fn test_config() -> Config {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "incus-ui-diag-test-{}-{}.toml",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::write(
-        &path,
-        r#"
-bind = "127.0.0.1:0"
-agent_bind = "127.0.0.1:0"
-public_origin = "https://incus.example.com"
-data_dir = "/tmp/incus-ui-test"
-"#,
-    )
-    .unwrap();
-    let config = Config::load(&path).unwrap();
-    let _ = std::fs::remove_file(&path);
-    config
-}
-
-fn state() -> AppState {
-    AppState {
-        config: Arc::new(test_config()),
-    }
-}
+mod common;
 
 async fn body_string(body: Body) -> String {
     String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap()
@@ -46,7 +17,7 @@ async fn body_string(body: Body) -> String {
 
 #[tokio::test]
 async fn healthz_ok() {
-    let app = router(state());
+    let app = router(common::state().await);
     let res = app
         .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
         .await
@@ -58,7 +29,7 @@ async fn healthz_ok() {
 #[tokio::test]
 async fn diag_headers_shows_x_forwarded_for() {
     let peer: SocketAddr = "198.51.100.9:4242".parse().unwrap();
-    let app = router(state()).layer(MockConnectInfo(peer));
+    let app = router(common::state().await).layer(MockConnectInfo(peer));
     let res = app
         .oneshot(
             Request::get("/api/v1/diag/headers")
@@ -77,7 +48,7 @@ async fn diag_headers_shows_x_forwarded_for() {
 
 #[tokio::test]
 async fn diag_page_is_html() {
-    let app = router(state());
+    let app = router(common::state().await);
     let res = app
         .oneshot(Request::get("/diag").body(Body::empty()).unwrap())
         .await
@@ -94,7 +65,7 @@ async fn spawn_server() -> SocketAddr {
     tokio::spawn(async move {
         axum::serve(
             listener,
-            router(state()).into_make_service_with_connect_info::<SocketAddr>(),
+            router(common::state().await).into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await
         .unwrap();

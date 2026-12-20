@@ -4,14 +4,18 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::get;
+use sqlx::SqlitePool;
 
+use crate::clock::Clock;
 use crate::config::Config;
 use crate::diag;
 
-/// State shared by all handlers. Later tasks add the clock and the database.
+/// State shared by all handlers.
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
+    pub clock: Arc<dyn Clock>,
+    pub db: SqlitePool,
 }
 
 /// Build the router for the web UI and API listener.
