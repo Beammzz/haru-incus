@@ -25,7 +25,8 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 
 ## Enrollment
 1. In the UI: Hosts → Add host → name. The hub makes a one-time token (valid 1 h), shown with an install command.
-   The token is base64 JSON: `{hub_urls, hub_fingerprint, host_id, secret}`.
+   The token is base64url (no padding) JSON: `{hub_urls, hub_fingerprint, host_id, secret}`; no other fields.
+   `enroll` drops all whitespace first, so a token wrapped by a terminal still works. `hub_fingerprint` is the lowercase hex SHA-256 of the hub's DER cert.
 2. On the host: `incus-ui-agent enroll <token>`. The agent makes its key pair and connects to the first reachable `hub_urls` entry,
    checking the hub cert against `hub_fingerprint`.
 3. It sends `{host_id, secret, agent_cert}`. The hub checks the secret (single use), pins the agent cert's
@@ -41,13 +42,15 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   Note: on homelab the NetBird peer is a container, not the host, so it uses the LAN URL.
 - One WebSocket per agent. On drop: retry with backoff 1 s, doubling to 30 s.
 - Ping every 15 s. The hub marks the host `offline` 30 s after the last message.
-- On connect the agent sends `hello {agent_version, protocol_version, hostname, arch, os, kernel, incus_version, system, booted_kernel}`.
+- On connect the agent sends `hello {agent_version, protocol_version, hostname, arch, os, kernel, incus_version, system, booted_kernel}`
+  (`protocol_version` is a number, `system` and `booted_kernel` may be null, the rest are strings).
   The hub accepts its own `protocol_version` or one older. Anything else is refused with a clear error, shown on the host's row.
 
 ## Wire protocol (`protocol` crate)
-- Text frames: JSON `serde` enums with a `type` tag. Binary frames: `[u32 stream_id, big-endian][bytes]`.
-- Request/response: `{type: "req", id, op, args}` → `{type: "res", id, ok, data | error}`. Timeout 30 s by default.
-- Streams: `{type: "stream_open", stream_id, kind, args}`, `stream_resize`, `stream_close {code}`. Data goes in binary frames.
+- Text frames: JSON `serde` enums with a `type` tag (`AgentMsg` agent → hub, `HubMsg` hub → agent). Binary frames: `[u32 stream_id, big-endian][bytes]`;
+  a frame shorter than 4 bytes is an error, exactly 4 bytes is an empty payload.
+- Request/response: `{type: "req", id, op, args}` → `{type: "res", id, ok, data | error}` (`error` is `{code, message}`; absent fields are omitted). Timeout 30 s by default.
+- Streams: `{type: "stream_open", stream_id, kind, args}`, `stream_resize {stream_id, cols, rows}`, `stream_close {stream_id}` from the hub, `stream_close {stream_id, code}` from the agent. Data goes in binary frames.
 - Push from the agent: `{type: "event", data}` (Incus events), `{type: "stats", data}`.
 - Ops in v1:
   - `incus.request {method, path, body}` → status + JSON. A plain forward to the unix socket.
