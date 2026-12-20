@@ -18,18 +18,16 @@ pub fn is_valid_secret(secret: &str) -> bool {
 }
 
 /// Check a 6-digit code against `secret` at time `now`, allowing one 30 s step
-/// either way. Anything that is not exactly six ASCII digits is rejected.
-pub fn verify(secret: &str, code: &str, now: SystemTime) -> bool {
+/// either way. Returns the time step the code belongs to, or `None`. Anything
+/// that is not exactly six ASCII digits is rejected. The caller must refuse a
+/// step it has already accepted (see `auth::check_totp`).
+pub fn verify(secret: &str, code: &str, now: SystemTime) -> Option<u64> {
     if code.len() != DIGITS || !code.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
+        return None;
     }
-    let Ok(since_epoch) = now.duration_since(UNIX_EPOCH) else {
-        return false;
-    };
-    let Some(totp) = builder(secret).and_then(|b| Ok(b.build()?)).ok() else {
-        return false;
-    };
-    totp.check(code, since_epoch.as_secs()).is_some()
+    let since_epoch = now.duration_since(UNIX_EPOCH).ok()?;
+    let totp = builder(secret).and_then(|b| Ok(b.build()?)).ok()?;
+    totp.check(code, since_epoch.as_secs())
 }
 
 /// The `otpauth://` URI authenticator apps scan, with issuer `incus-ui`.
@@ -62,16 +60,18 @@ mod tests {
 
     #[test]
     fn totp_accepts_now_and_plus_minus_30s() {
-        assert!(verify(RFC_SECRET, RFC_CODE, at(RFC_T)));
-        assert!(verify(RFC_SECRET, RFC_CODE, at(RFC_T + 30)));
-        assert!(verify(RFC_SECRET, RFC_CODE, at(RFC_T - 30)));
+        // The step is the matched 30 s counter: the code belongs to RFC_T / 30.
+        let step = Some(RFC_T / 30);
+        assert_eq!(verify(RFC_SECRET, RFC_CODE, at(RFC_T)), step);
+        assert_eq!(verify(RFC_SECRET, RFC_CODE, at(RFC_T + 30)), step);
+        assert_eq!(verify(RFC_SECRET, RFC_CODE, at(RFC_T - 30)), step);
     }
 
     #[test]
     fn totp_rejects_plus_minus_90s() {
-        assert!(!verify(RFC_SECRET, RFC_CODE, at(RFC_T + 90)));
-        assert!(!verify(RFC_SECRET, RFC_CODE, at(RFC_T - 90)));
-        assert!(!verify(RFC_SECRET, "000000", at(RFC_T)));
+        assert_eq!(verify(RFC_SECRET, RFC_CODE, at(RFC_T + 90)), None);
+        assert_eq!(verify(RFC_SECRET, RFC_CODE, at(RFC_T - 90)), None);
+        assert_eq!(verify(RFC_SECRET, "000000", at(RFC_T)), None);
     }
 
     #[test]
@@ -79,14 +79,11 @@ mod tests {
         for bad in [
             "", "08180", "0818040", "08180a", " 081804", "08 804", "+81804",
         ] {
-            assert!(!verify(RFC_SECRET, bad, at(RFC_T)), "{bad:?}");
+            assert_eq!(verify(RFC_SECRET, bad, at(RFC_T)), None, "{bad:?}");
         }
-        assert!(!verify("not base32!", RFC_CODE, at(RFC_T)));
-        assert!(!verify(
-            RFC_SECRET,
-            RFC_CODE,
-            SystemTime::UNIX_EPOCH - Duration::from_secs(1)
-        ));
+        assert_eq!(verify("not base32!", RFC_CODE, at(RFC_T)), None);
+        let before_epoch = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(verify(RFC_SECRET, RFC_CODE, before_epoch), None);
     }
 
     #[test]
@@ -103,7 +100,7 @@ mod tests {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        assert!(verify(&a, &totp.generate(t).to_string(), now));
+        assert!(verify(&a, &totp.generate(t).to_string(), now).is_some());
     }
 
     #[test]

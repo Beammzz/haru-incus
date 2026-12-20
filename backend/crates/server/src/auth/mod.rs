@@ -44,6 +44,35 @@ pub async fn create_user(
     Ok(())
 }
 
+/// Check a TOTP code for a user. A code is accepted once: its time step must be
+/// newer than the last one accepted, and storing the new step is a single
+/// conditional UPDATE, so two simultaneous uses of one code cannot both pass.
+/// Unknown users and wrong codes return `Ok(false)` and change nothing.
+pub async fn check_totp(
+    pool: &SqlitePool,
+    user_id: i64,
+    code: &str,
+    now: SystemTime,
+) -> anyhow::Result<bool> {
+    let secret: Option<String> = sqlx::query_scalar("SELECT totp_secret FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
+    let Some(step) = secret.and_then(|s| totp::verify(&s, code, now)) else {
+        return Ok(false);
+    };
+    let done = sqlx::query(
+        "UPDATE users SET last_totp_step = ? \
+         WHERE id = ? AND (last_totp_step IS NULL OR last_totp_step < ?)",
+    )
+    .bind(step as i64)
+    .bind(user_id)
+    .bind(step as i64)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// Whether the user has been created yet.
 pub async fn user_exists(pool: &SqlitePool) -> anyhow::Result<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")

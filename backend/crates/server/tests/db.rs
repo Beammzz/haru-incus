@@ -117,3 +117,25 @@ async fn foreign_keys_are_enforced() {
     .await;
     assert!(res.is_err());
 }
+
+#[tokio::test]
+async fn open_makes_existing_dir_and_files_private() {
+    let dir = std::env::temp_dir().join(format!("incus-ui-db-perm-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A loose umask, as a service manager might leave it.
+    let pool = db::open(&dir).await.unwrap();
+    create_user(&pool, "alice", PASSWORD, SECRET).await.unwrap();
+
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&dir.join("incus-ui.db")), 0o600);
+    // Whatever SQLite keeps beside the database (-wal, -shm) must be private too.
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        assert_eq!(mode(&path) & 0o077, 0, "{}", path.display());
+    }
+    pool.close().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -1342,6 +1342,7 @@ dependencies = [
  "clap",
  "futures-util",
  "http-body-util",
+ "libc",
  "protocol",
  "qrcode",
  "rpassword",

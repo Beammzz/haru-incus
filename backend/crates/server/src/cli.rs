@@ -86,7 +86,7 @@ fn confirm_code(secret: &str) -> anyhow::Result<()> {
         if std::io::stdin().lock().read_line(&mut line)? == 0 {
             bail!("no input");
         }
-        if totp::verify(secret, line.trim(), SystemTime::now()) {
+        if totp::verify(secret, line.trim(), SystemTime::now()).is_some() {
             return Ok(());
         }
         eprintln!("That code does not match. Check the app and the clock.");

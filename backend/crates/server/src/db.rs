@@ -1,6 +1,7 @@
 //! The hub's SQLite database.
 
-use std::os::unix::fs::DirBuilderExt;
+use std::fs::{OpenOptions, Permissions};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::str::FromStr;
 
@@ -11,15 +12,30 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 const FILE_NAME: &str = "incus-ui.db";
 
 /// Open (creating if needed) the database in `data_dir`, running migrations.
-/// A missing `data_dir` is created with mode 0700.
+/// The directory is made mode 0700 and the database file 0600, whether or not
+/// they existed: the file holds the password hash and the TOTP secret.
+/// SQLite gives `-wal` and `-shm` the mode of the database file.
 pub async fn open(data_dir: &Path) -> anyhow::Result<SqlitePool> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(data_dir)
         .with_context(|| format!("creating {}", data_dir.display()))?;
+    std::fs::set_permissions(data_dir, Permissions::from_mode(0o700))
+        .with_context(|| format!("restricting {}", data_dir.display()))?;
+    let file = data_dir.join(FILE_NAME);
+    // Create the file ourselves so it never exists with the umask's mode.
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&file)
+        .with_context(|| format!("creating {}", file.display()))?;
+    std::fs::set_permissions(&file, Permissions::from_mode(0o600))
+        .with_context(|| format!("restricting {}", file.display()))?;
     let options = SqliteConnectOptions::new()
-        .filename(data_dir.join(FILE_NAME))
+        .filename(&file)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true);

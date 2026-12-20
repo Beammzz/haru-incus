@@ -27,6 +27,7 @@ totp-rs = { version = "6.0.0", features = ["otpauth", "gen_secret"] }
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 rpassword = "7.5.5"
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
+libc = "0.2.192"
 
 [dev-dependencies]
 futures-util = "0.3.34"

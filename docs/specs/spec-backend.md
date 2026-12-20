@@ -26,13 +26,15 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `/etc/incus-ui/config.toml`: `bind` (NetBird IP:`8484`, app API + web), `agent_bind` (`0.0.0.0:8485`, agents; mTLS only),
   `agent_urls` (list put in enrollment tokens, LAN first), `public_origin` (`https://incus.example.com`),
   `trusted_proxies` (IPs allowed to set `X-Forwarded-For`), `data_dir`.
-- `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key` (0600).
+- `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key`. The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
 - DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`.
   Everything else is in memory and rebuilt from the agents.
 
 ## Auth (user → backend)
-- No public sign-up. Make the user on the host: `incus-ui admin init` asks for a password and prints a TOTP URI/QR in the terminal.
+- No public sign-up. Make the user on the host: `incus-ui admin init` asks for a username and a password (twice, not echoed), prints a TOTP URI/QR in the terminal, and saves only after one valid code is typed.
+- Single user: `admin init` and the user-creation code refuse when a user already exists. Username: 1–64 characters of letters, digits, `.`, `_`, `-`, `@`. Password: at least 12 characters.
 - `POST /api/v1/auth/login` `{username, password, totp}`. Password hash: argon2id. TOTP: 6 digits, 30 s, ±1 step.
+- A TOTP code works once: the hub stores the last accepted time step (`users.last_totp_step`) and accepts only a newer one, so a replayed or older code is refused even inside the ±1 step window. Wrong codes do not use up a step.
 - Session: 32 random bytes; the DB stores only its SHA-256. Idle expiry 30 days, absolute expiry 90 days.
 - Web: cookie `__Host-session` (HttpOnly, Secure, SameSite=Strict). Android: `Authorization: Bearer <token>`.
 - CSRF: cookie-authenticated writes must carry `X-Incus-UI: 1`. Cookie WebSockets must have `Origin == public_origin`.

@@ -43,6 +43,9 @@ enum AdminCommand {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Everything the hub creates (database, later key files) is private by default.
+    // SAFETY: umask only sets the process file-creation mask and cannot fail.
+    unsafe { libc::umask(0o077) };
     match Cli::parse().command {
         Command::Serve { config } => serve(&config).await,
         Command::Admin {
