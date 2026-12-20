@@ -24,19 +24,32 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 - Small: target < 20 MB RAM when idle.
 
 ## Enrollment
-1. In the UI: Hosts → Add host → name. The hub makes a one-time token (valid 1 h), shown with an install command.
+1. In the UI: Hosts → Add host → name. The hub makes a one-time token (valid 1 h on the hub's clock), shown with an install command
+   `incus-ui-agent enroll <token>` ([spec-backend](spec-backend.md) has the API).
    The token is base64url (no padding) JSON: `{hub_urls, hub_fingerprint, host_id, secret}`; no other fields.
    `enroll` drops all whitespace first, so a token wrapped by a terminal still works. `hub_fingerprint` is the lowercase hex SHA-256 of the hub's DER cert.
-2. On the host: `incus-ui-agent enroll <token>`. The agent makes its key pair and connects to the first reachable `hub_urls` entry,
+   - `hub_urls`: the hub config's `agent_urls` as written (base URLs such as `https://192.0.2.10:8485/`); the agent adds `/enroll` and `/agent`.
+   - `host_id`: 16 random bytes, `secret`: 32 random bytes, both base64url without padding. The hub stores only the secret's SHA-256 (hex).
+2. On the host: `incus-ui-agent enroll <token>`. The agent makes its key pair and self-signed cert and connects to the first reachable `hub_urls` entry,
    checking the hub cert against `hub_fingerprint`.
-3. It sends `{host_id, secret, agent_cert}`. The hub checks the secret (single use), pins the agent cert's
-   SHA-256 fingerprint on that host, and replies OK.
+3. Over that mTLS connection, with its own cert as the TLS client cert, it sends `POST /enroll {host_id, secret}` (no other fields).
+   The hub compares the secret's hash in constant time, and in one transaction (conditional updates, so two racing enrolls can't both win)
+   marks the token used and pins the client cert's SHA-256 fingerprint on that host. Reply: `200 {host_id}`.
+   - Refused, always the same `403 {"error":{"code":"enroll_refused",...}}` whatever failed: malformed body, unknown host,
+     wrong, used or expired secret, host already has a pinned cert, or that cert is already pinned on another host. A refusal doesn't use up the token.
+   - Rate limit: 10 failed enrolls per peer IP (IPv6: per /64) per 15 min, then `429 rate_limited` before any check. In memory, apart from the login limits.
+   - An old token can never re-pin an enrolled host. Enrolling a host again needs a new token from the hub (not built yet).
 4. After that, every connection is mTLS with both sides pinned. A lost or changed key means enrolling again.
 - Removing a host in the UI deletes its pinned cert, so the agent can't reconnect.
 
 ## Link (agent → hub)
 - The agent dials out, so hosts need no inbound port and can sit behind NAT.
 - `wss://<hub address>:8485/agent`: a separate hub listener, mTLS only, never exposed through the public proxy.
+- Agent listener TLS: TLS 1.3 only, `rustls` with the `aws-lc-rs` provider. The hub cert is self-signed EC P-384, valid 10 years,
+  with SANs for the hosts in `agent_urls` plus `localhost`; it is made once and then only loaded (changing `agent_urls` later doesn't renew it).
+- The listener requires a client cert but trusts no chain: it checks only that the peer signed the handshake with the cert's key.
+  The routes decide by the cert's fingerprint. `GET /agent` is `403` before the upgrade unless the fingerprint is pinned on a host.
+  Fingerprints are stored and compared as 64 lowercase hex chars.
 - The agent tries `hub_urls` in order (for example, the hub's LAN IP first, then its NetBird IP).
   Home hosts reach it over the LAN. Remote hosts need to be NetBird peers.
   Note: on homelab the NetBird peer is a container, not the host, so it uses the LAN URL.

@@ -23,7 +23,7 @@
           # nixpkgs' cargo hook points libsqlite3-sys at the system sqlite. We use
           # the bundled copy instead (one static binary, no host/target sqlite
           # mismatch when cross-compiling).
-          preBuild = "export LIBSQLITE3_SYS_USE_PKG_CONFIG=0";
+          preBuild = "export LIBSQLITE3_SYS_USE_PKG_CONFIG=0 AWS_LC_SYS_USE_SYSTEM=0";
           meta.mainProgram = bin;
         };
 

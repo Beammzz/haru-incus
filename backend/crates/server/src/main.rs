@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use server::agents::{identity, listener};
 use server::app::{AppState, router};
 use server::clock::SystemClock;
 use server::config::Config;
@@ -57,19 +58,28 @@ async fn main() -> anyhow::Result<()> {
 async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
     let config = Config::load(path)?;
     let db = db::open(&config.data_dir).await?;
+    let identity = identity::load_or_create(&config.data_dir, &config.agent_urls)?;
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("binding {}", config.bind))?;
+    let agent_listener = tokio::net::TcpListener::bind(config.agent_bind)
+        .await
+        .with_context(|| format!("binding {}", config.agent_bind))?;
     eprintln!(
-        "incus-ui {} listening on {}",
+        "incus-ui {} listening on {} (agents on {}, hub fingerprint {})",
         env!("CARGO_PKG_VERSION"),
-        config.bind
+        config.bind,
+        config.agent_bind,
+        identity.fingerprint
     );
-    let app = router(AppState::new(config, Arc::new(SystemClock), db));
-    axum::serve(
+    let state = AppState::new(config, Arc::new(SystemClock), db, identity);
+    let web = axum::serve(
         listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
-    .context("serving")
+        router(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
+    );
+    tokio::try_join!(
+        async { web.await.context("serving the web listener") },
+        listener::serve(agent_listener, state),
+    )?;
+    Ok(())
 }

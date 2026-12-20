@@ -26,7 +26,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `/etc/incus-ui/config.toml`: `bind` (NetBird IP:`8484`, app API + web), `agent_bind` (`0.0.0.0:8485`, agents; mTLS only),
   `agent_urls` (list put in enrollment tokens, LAN first), `public_origin` (`https://incus.example.com`),
   `trusted_proxies` (IPs allowed to set `X-Forwarded-For`), `data_dir`.
-- `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key`. The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
+- `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key` (PEM, key 0600). The hub makes the cert pair on first start
+  and only loads it after that; if just one of the two files exists it refuses to start rather than replace it (that would lock out every agent). The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
 - DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`.
   Everything else is in memory and rebuilt from the agents.
 
@@ -65,7 +66,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `reauth_required` (403), `internal` (500).
 
 ## Hosts and agents
-- Adding a host and the agent link: see [spec-agent](spec-agent.md).
+- Adding a host and the agent link: see [spec-agent](spec-agent.md). `serve` runs the web listener on `bind` and the agent listener on `agent_bind`.
+- `POST /api/v1/hosts {name}` (signed in, normal CSRF rules) → `201 {host_id, token, install_command}` with `Cache-Control: no-store`;
+  the host is `pending`. Name: 1–64 characters of letters, digits, `-`, `_`, `.`; a bad name or body is `400 bad_request`, a taken name `409 conflict`.
 - Host status: `online` (agent connected), `offline` (with `last_seen`), `pending` (token made, never connected),
   `error` (for example, protocol version mismatch).
 - Incus project: always `default` in v1.

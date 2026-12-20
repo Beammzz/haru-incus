@@ -1,9 +1,10 @@
 //! Helpers shared by the integration tests.
 #![allow(dead_code)]
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
+use server::agents::identity::Identity;
 use server::app::AppState;
 use server::clock::SystemClock;
 use server::config::Config;
@@ -37,5 +38,16 @@ pub async fn state() -> AppState {
 
 /// An `AppState` with the given config and clock and a private in-memory database.
 pub async fn state_with(config: Config, clock: Arc<dyn server::clock::Clock>) -> AppState {
-    AppState::new(config, clock, server::db::open_in_memory().await.unwrap())
+    AppState::new(
+        config,
+        clock,
+        server::db::open_in_memory().await.unwrap(),
+        identity(),
+    )
+}
+
+/// One hub identity for the whole test binary (making a key takes a moment).
+pub fn identity() -> Identity {
+    static ID: OnceLock<Identity> = OnceLock::new();
+    ID.get_or_init(|| Identity::generate(&[]).unwrap()).clone()
 }

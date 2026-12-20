@@ -47,6 +47,31 @@ impl ApiError {
         "reauth_required",
         "enter a fresh TOTP code first",
     );
+    pub const ENROLL_REFUSED: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "enroll_refused",
+        "enrollment refused; make a new token on the hub",
+    );
+    pub const AGENT_REFUSED: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "forbidden",
+        "this agent certificate is not enrolled",
+    );
+    pub const NOT_WEBSOCKET: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "expected a WebSocket upgrade",
+    );
+    pub const BAD_HOST_NAME: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "host name must be 1 to 64 characters of letters, digits, '-', '_' or '.'",
+    );
+    pub const HOST_EXISTS: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "a host with that name already exists",
+    );
     pub const INTERNAL: Self = Self::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
