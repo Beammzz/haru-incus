@@ -67,11 +67,17 @@ mod tests {
 
     #[test]
     fn token_decode_accepts_padding() {
-        let mut s = token().encode();
+        // JSON length not a multiple of 3, so standard base64 needs '=' padding.
+        let t = EnrollToken {
+            secret: "s3cret!".into(),
+            ..token()
+        };
+        let mut s = t.encode();
         while !s.len().is_multiple_of(4) {
             s.push('=');
         }
-        assert_eq!(EnrollToken::decode(&s).unwrap(), token());
+        assert!(s.ends_with('='), "fixture must actually be padded");
+        assert_eq!(EnrollToken::decode(&s).unwrap(), t);
     }
 
     #[test]

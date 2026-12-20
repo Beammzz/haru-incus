@@ -103,6 +103,23 @@ mod tests {
     }
 
     #[test]
+    fn hello_optional_fields_null_out_and_default_when_absent() {
+        let mut h = hello();
+        h.system = None;
+        let v = serde_json::to_value(AgentMsg::Hello(h.clone())).unwrap();
+        assert_eq!(v["system"], Value::Null);
+        assert_eq!(v["booted_kernel"], Value::Null);
+
+        let text = r#"{"type":"hello","agent_version":"0.1.0","protocol_version":1,
+            "hostname":"host-a","arch":"aarch64","os":"NixOS","kernel":"7.3.8",
+            "incus_version":"7.0"}"#;
+        assert_eq!(
+            serde_json::from_str::<AgentMsg>(text).unwrap(),
+            AgentMsg::Hello(h)
+        );
+    }
+
+    #[test]
     fn req_has_type_tag() {
         let msg = HubMsg::Req {
             id: 7,
