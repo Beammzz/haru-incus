@@ -1,0 +1,85 @@
+//! API errors: a status and a JSON body `{"error": {"code", "message"}}`.
+
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    /// One of a fixed list of codes the app can match on.
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+impl ApiError {
+    const fn new(status: StatusCode, code: &'static str, message: &'static str) -> Self {
+        Self {
+            status,
+            code,
+            message,
+        }
+    }
+
+    pub const UNAUTHORIZED: Self = Self::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        "not signed in or the session has expired",
+    );
+    pub const BAD_CREDENTIALS: Self = Self::new(
+        StatusCode::UNAUTHORIZED,
+        "bad_credentials",
+        "wrong username, password or code",
+    );
+    pub const RATE_LIMITED: Self = Self::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "too many failed attempts; try again later",
+    );
+    pub const CSRF: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "csrf",
+        "cookie-authenticated writes need the X-Incus-UI: 1 header",
+    );
+    pub const REAUTH_REQUIRED: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "reauth_required",
+        "enter a fresh TOTP code first",
+    );
+    pub const BAD_REQUEST: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "the request body is not valid",
+    );
+    pub const INTERNAL: Self = Self::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "internal error",
+    );
+
+    /// Log `err` and return a generic 500; details never reach the client.
+    pub fn internal(err: impl std::fmt::Display) -> Self {
+        eprintln!("internal error: {err:#}");
+        Self::INTERNAL
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(err: anyhow::Error) -> Self {
+        Self::internal(format!("{err:#}"))
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(err: sqlx::Error) -> Self {
+        Self::internal(err)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = json!({ "error": { "code": self.code, "message": self.message } });
+        (self.status, Json(body)).into_response()
+    }
+}

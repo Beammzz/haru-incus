@@ -28,6 +28,9 @@ qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 rpassword = "7.5.5"
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
 libc = "0.2.192"
+sha2 = "0.11.3"
+getrandom = "0.4.4"
+hex = "0.4.3"
 
 [dev-dependencies]
 futures-util = "0.3.34"

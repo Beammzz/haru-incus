@@ -47,6 +47,32 @@ async fn diag_headers_shows_x_forwarded_for() {
 }
 
 #[tokio::test]
+async fn diag_headers_redacts_credentials() {
+    let peer: SocketAddr = "198.51.100.9:4242".parse().unwrap();
+    let app = router(common::state().await).layer(MockConnectInfo(peer));
+    let res = app
+        .oneshot(
+            Request::get("/api/v1/diag/headers")
+                .header("Cookie", "__Host-session=secret-token")
+                .header("Authorization", "Bearer secret-token")
+                .header("Proxy-Authorization", "Basic c2VjcmV0")
+                .header("User-Agent", "test")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let text = body_string(res.into_body()).await;
+    assert!(!text.contains("secret"), "{text}");
+    assert!(!text.contains("c2VjcmV0"), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for name in ["cookie", "authorization", "proxy-authorization"] {
+        assert_eq!(json["headers"][name], "<redacted>", "{name}");
+    }
+    assert_eq!(json["headers"]["user-agent"], "test");
+}
+
+#[tokio::test]
 async fn diag_page_is_html() {
     let app = router(common::state().await);
     let res = app

@@ -1,6 +1,10 @@
-//! Users, passwords and TOTP.
+//! Users, passwords, TOTP, sessions and the auth API.
 
+pub mod api;
+pub mod extract;
+pub mod limiter;
 pub mod password;
+pub mod session;
 pub mod totp;
 
 use std::time::{SystemTime, UNIX_EPOCH};

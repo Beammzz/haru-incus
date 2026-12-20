@@ -37,10 +37,22 @@ async fn page() -> Response {
         .into_response()
 }
 
+/// Headers that carry credentials; their values are never echoed.
+const REDACTED: [header::HeaderName; 3] = [
+    header::COOKIE,
+    header::AUTHORIZATION,
+    header::PROXY_AUTHORIZATION,
+];
+
 /// The TCP peer and every request header. Repeated headers are joined with `, `.
+/// Credential headers show as `<redacted>`.
 async fn headers(ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Json<Value> {
     let mut out = Map::new();
     for name in headers.keys() {
+        if REDACTED.contains(name) {
+            out.insert(name.as_str().to_owned(), Value::String("<redacted>".into()));
+            continue;
+        }
         let joined = headers
             .get_all(name)
             .iter()

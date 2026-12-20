@@ -33,15 +33,31 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Auth (user → backend)
 - No public sign-up. Make the user on the host: `incus-ui admin init` asks for a username and a password (twice, not echoed), prints a TOTP URI/QR in the terminal, and saves only after one valid code is typed.
 - Single user: `admin init` and the user-creation code refuse when a user already exists. Username: 1–64 characters of letters, digits, `.`, `_`, `-`, `@`. Password: at least 12 characters.
-- `POST /api/v1/auth/login` `{username, password, totp}`. Password hash: argon2id. TOTP: 6 digits, 30 s, ±1 step.
+- `POST /api/v1/auth/login` `{username, password, totp}` → `200 {token, user: {id, username}}` + `Set-Cookie`.
+  Order: rate limit (`429` before any work), password, TOTP. Any failure (unknown user, wrong password,
+  wrong or reused code, malformed body) is the same `401 bad_credentials` and counts once.
+- Password hash: argon2id, pinned `m=19456,t=2,p=1` (OWASP baseline). Checked in `spawn_blocking`;
+  an unknown username is checked against a fixed dummy hash so timing does not reveal it.
+- TOTP: 6 digits, 30 s, ±1 step.
 - A TOTP code works once: the hub stores the last accepted time step (`users.last_totp_step`) and accepts only a newer one, so a replayed or older code is refused even inside the ±1 step window. Wrong codes do not use up a step.
-- Session: 32 random bytes; the DB stores only its SHA-256. Idle expiry 30 days, absolute expiry 90 days.
-- Web: cookie `__Host-session` (HttpOnly, Secure, SameSite=Strict). Android: `Authorization: Bearer <token>`.
-- CSRF: cookie-authenticated writes must carry `X-Incus-UI: 1`. Cookie WebSockets must have `Origin == public_origin`.
-- Fresh TOTP: `POST /api/v1/auth/reauth {totp}` marks the session fresh for 10 min. Opening a host shell needs it.
-- Rate limits: 5 failed logins per client IP per 15 min, 20 in total per 15 min, then `429`.
-  Client IP comes from `X-Forwarded-For` only when the TCP peer is in `trusted_proxies`
-  (behind the NetBird Reverse Proxy: the proxy's NetBird IP; see [reference-proxy](../reference/reference-proxy.md)).
+- Session: 32 random bytes (hex); the DB stores only its SHA-256. Idle expiry 30 days (since `last_seen`), absolute
+  90 days (since `created_at`); an expired session is deleted when used, all expired ones at each login.
+  `last_seen` is written at most once a minute. A new session is fresh for 10 min (login used a TOTP code).
+- Web: cookie `__Host-session=<token>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=7776000`.
+  Android: `Authorization: Bearer <token>` (the login body carries the token). With an `Authorization` header the cookie is ignored.
+- `POST /api/v1/auth/logout` → `204`, deletes the session row, clears the cookie (`Max-Age=0`).
+  `GET /api/v1/auth/me` → `{user: {id, username}, fresh}`.
+- CSRF: cookie-authenticated writes (not GET/HEAD/OPTIONS) must carry `X-Incus-UI: 1`, else `403 csrf`. Cookie WebSockets must have `Origin == public_origin`.
+- Fresh TOTP: `POST /api/v1/auth/reauth {totp}` → `204`, marks the session fresh for 10 min. Opening a host shell needs it
+  (`FreshAuthUser` extractor, else `403 reauth_required`). Wrong codes are `401 bad_credentials` and share the login limits.
+- Rate limits: 5 failed logins per client IP per 15 min, 20 in total per 15 min, then `429 rate_limited`.
+  In memory (a restart clears them), sliding window on the hub clock. An attempt counts as a failure while in flight,
+  so parallel guesses cannot overshoot; a success takes back only its own count.
+- Client IP: the TCP peer, unless the peer is in `trusted_proxies`; then the right-most `X-Forwarded-For` address
+  that is not itself a trusted proxy. Missing or unparsable XFF (or only proxies in it) → the peer.
+  (Behind the NetBird Reverse Proxy: the proxy's NetBird IP; see [reference-proxy](../reference/reference-proxy.md).)
+- Auth error codes: `unauthorized` (401), `bad_credentials` (401), `rate_limited` (429), `csrf` (403),
+  `reauth_required` (403), `bad_request` (400), `internal` (500).
 
 ## Hosts and agents
 - Adding a host and the agent link: see [spec-agent](spec-agent.md).
@@ -118,7 +134,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Private images (if ever): needs a registry credential on each host (an agent op could set it). Out of v1 until Harumi needs it.
 
 ## Open
-- The `/api/v1/diag/*` and `/diag` routes exist for the proxy spike (unauthenticated). Remove them or put them behind auth before the hub is public long-term.
+- The `/api/v1/diag/*` and `/diag` routes exist for the proxy spike (unauthenticated; `/diag/headers` shows `cookie`, `authorization` and `proxy-authorization` as `<redacted>`). Remove them or put them behind auth before the hub is public long-term.
 - Whether Incus OCI accepts `repo@sha256:...` as the alias. If it does, update by digest to avoid a race with a tag push.
 
 ## See also

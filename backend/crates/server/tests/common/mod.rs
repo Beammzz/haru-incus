@@ -32,9 +32,10 @@ data_dir = "/tmp/incus-ui-test"
 
 /// An `AppState` with the system clock and a private in-memory database.
 pub async fn state() -> AppState {
-    AppState {
-        config: Arc::new(test_config()),
-        clock: Arc::new(SystemClock),
-        db: server::db::open_in_memory().await.unwrap(),
-    }
+    state_with(test_config(), Arc::new(SystemClock)).await
+}
+
+/// An `AppState` with the given config and clock and a private in-memory database.
+pub async fn state_with(config: Config, clock: Arc<dyn server::clock::Clock>) -> AppState {
+    AppState::new(config, clock, server::db::open_in_memory().await.unwrap())
 }

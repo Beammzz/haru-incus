@@ -65,11 +65,7 @@ async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION"),
         config.bind
     );
-    let app = router(AppState {
-        config: Arc::new(config),
-        clock: Arc::new(SystemClock),
-        db,
-    });
+    let app = router(AppState::new(config, Arc::new(SystemClock), db));
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
