@@ -1,0 +1,63 @@
+{
+  description = "incus-ui: hub, per-host agent and Flutter app for several Incus hosts";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      # Dev machines. Each can build both targets, the foreign one by true
+      # cross-compilation (no emulation needed).
+      systems = [ "x86_64-linux" "aarch64-linux" ];
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+
+      # Build one binary of the cargo workspace in `backend/`.
+      mkPackage = p: { crate, bin, doCheck }:
+        p.rustPlatform.buildRustPackage {
+          pname = bin;
+          version = "0.1.0";
+          src = ./backend;
+          cargoLock.lockFile = ./backend/Cargo.lock;
+          cargoBuildFlags = [ "-p" crate ];
+          cargoTestFlags = [ "-p" crate ];
+          inherit doCheck;
+          meta.mainProgram = bin;
+        };
+
+      hub = { crate = "server"; bin = "incus-ui"; };
+      agent = { crate = "agent"; bin = "incus-ui-agent"; };
+    in
+    {
+      packages = forAllSystems (pkgs:
+        let
+          # On a host of the target arch these are the native packages.
+          arm = pkgs.pkgsCross.aarch64-multiplatform;
+          x86 = pkgs.pkgsCross.gnu64;
+        in
+        {
+          # Native build, tests run.
+          hub = mkPackage pkgs (hub // { doCheck = true; });
+          agent = mkPackage pkgs (agent // { doCheck = true; });
+          # Cross builds: tests are not run, the result may not execute here.
+          hub-aarch64 = mkPackage arm (hub // { doCheck = false; });
+          agent-aarch64 = mkPackage arm (agent // { doCheck = false; });
+          hub-x86_64 = mkPackage x86 (hub // { doCheck = false; });
+          agent-x86_64 = mkPackage x86 (agent // { doCheck = false; });
+        });
+
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          packages = with pkgs; [
+            cargo
+            rustc
+            clippy
+            rustfmt
+            rust-analyzer
+            flutter
+            sqlite
+            pkg-config
+          ];
+          RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+        };
+      });
+    };
+}

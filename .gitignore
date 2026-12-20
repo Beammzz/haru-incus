@@ -22,3 +22,7 @@
 
 # Private host access notes and links (see local/README.md)
 /local/
+
+# Nix
+result
+result-*
