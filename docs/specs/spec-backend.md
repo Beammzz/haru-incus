@@ -116,6 +116,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 
 ## Open
 - What the NetBird Reverse Proxy sends as the client IP (`X-Forwarded-For`?) and its idle timeout. Phase 0 checks this.
+- The `/api/v1/diag/*` and `/diag` routes exist for the proxy spike (unauthenticated). Remove them or put them behind auth before the hub is public long-term.
 - Whether Incus OCI accepts `repo@sha256:...` as the alias. If it does, update by digest to avoid a race with a tag push.
 
 ## See also

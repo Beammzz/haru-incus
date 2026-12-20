@@ -1,0 +1,97 @@
+//! Diagnostics for testing a reverse proxy in front of the hub: request
+//! headers as the hub sees them and a WebSocket echo with optional pings.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use axum::Json;
+use axum::Router;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Query};
+use axum::http::{HeaderMap, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use tokio::time::{Instant, interval_at};
+
+use crate::app::AppState;
+
+const DIAG_PAGE: &str = include_str!("../assets/diag.html");
+
+/// Longest ping interval accepted, in seconds.
+const MAX_PING_SECS: u64 = 3600;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/diag", get(page))
+        .route("/api/v1/diag/headers", get(headers))
+        .route("/api/v1/diag/echo", get(echo))
+}
+
+async fn page() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        Html(DIAG_PAGE),
+    )
+        .into_response()
+}
+
+/// The TCP peer and every request header. Repeated headers are joined with `, `.
+async fn headers(ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Json<Value> {
+    let mut out = Map::new();
+    for name in headers.keys() {
+        let joined = headers
+            .get_all(name)
+            .iter()
+            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.insert(name.as_str().to_owned(), Value::String(joined));
+    }
+    Json(json!({ "peer": peer.to_string(), "headers": out }))
+}
+
+#[derive(Deserialize)]
+struct EchoQuery {
+    /// Seconds between WebSocket pings; 0 or absent means no pings.
+    #[serde(default)]
+    ping: u64,
+}
+
+async fn echo(ws: WebSocketUpgrade, Query(q): Query<EchoQuery>) -> Response {
+    let ping = Duration::from_secs(q.ping.min(MAX_PING_SECS));
+    ws.on_upgrade(move |socket| echo_loop(socket, ping))
+}
+
+/// Echo every text and binary frame; send a ping every `ping` unless it is zero.
+async fn echo_loop(mut socket: WebSocket, ping: Duration) {
+    let mut ticker = (!ping.is_zero()).then(|| interval_at(Instant::now() + ping, ping));
+    loop {
+        let tick = async {
+            match ticker.as_mut() {
+                Some(t) => {
+                    t.tick().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            _ = tick => {
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    return;
+                }
+            }
+            frame = socket.recv() => match frame {
+                Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
+                    if socket.send(msg).await.is_err() {
+                        return;
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                // Pongs are answered by the library; pings need no echo.
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+}

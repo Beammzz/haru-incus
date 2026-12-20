@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>incus-ui diagnostics</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 1.5rem; max-width: 60rem; }
+  button { margin: 0 .5rem .5rem 0; padding: .4rem .8rem; }
+  pre { background: #f2f2f2; padding: .75rem; overflow: auto; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>incus-ui diagnostics</h1>
+<p>Checks what a reverse proxy does to requests and WebSockets.</p>
+
+<h2>Request as the hub sees it</h2>
+<pre id="headers">loading...</pre>
+
+<h2>WebSocket tests</h2>
+<button id="idle">Idle test</button>
+<button id="idle-ping">Idle test with pings</button>
+<button id="throughput">Throughput</button>
+<button id="stop">Stop</button>
+<pre id="log"></pre>
+
+<script>
+"use strict";
+const logEl = document.getElementById("log");
+let current = null;
+let timers = [];
+
+function log(msg) {
+  logEl.textContent += new Date().toISOString() + "  " + msg + "\n";
+}
+
+function wsUrl(ping) {
+  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+  return scheme + "//" + location.host + "/api/v1/diag/echo?ping=" + ping;
+}
+
+function stop() {
+  timers.forEach(clearInterval);
+  timers = [];
+  if (current) { current.onclose = null; current.close(); current = null; }
+}
+
+function open(ping, label) {
+  stop();
+  const started = Date.now();
+  const ws = new WebSocket(wsUrl(ping));
+  ws.binaryType = "arraybuffer";
+  current = ws;
+  ws.onopen = () => log(label + ": open");
+  ws.onerror = () => log(label + ": error");
+  ws.onclose = (e) => {
+    const secs = ((Date.now() - started) / 1000).toFixed(1);
+    log(label + ": closed after " + secs + " s (code " + e.code + ")");
+    timers.forEach(clearInterval);
+    timers = [];
+    current = null;
+  };
+  return ws;
+}
+
+function idle(ping, label) {
+  const ws = open(ping, label);
+  log(label + ": waiting for the socket to close; press Stop to end");
+  return ws;
+}
+
+function throughput() {
+  const label = "throughput";
+  const ws = open(0, label);
+  const chunk = new Uint8Array(10 * 1024); // 10 KB, ten times a second = 100 KB/s
+  const durationMs = 60000;
+  let echoed = 0;
+  let began = 0;
+  ws.onopen = () => {
+    began = Date.now();
+    log(label + ": sending 100 KB/s for 60 s");
+    timers.push(setInterval(() => {
+      if (Date.now() - began >= durationMs) {
+        clearInterval(timers[0]);
+        setTimeout(() => {
+          const s = (Date.now() - began) / 1000;
+          log(label + ": echoed " + (echoed / 1024).toFixed(0) + " KB, " +
+              (echoed / 1024 / s).toFixed(1) + " KB/s");
+          stop();
+        }, 1000);
+        return;
+      }
+      if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
+    }, 100));
+    timers.push(setInterval(() => {
+      const s = (Date.now() - began) / 1000;
+      log(label + ": " + (echoed / 1024).toFixed(0) + " KB echoed, " +
+          (echoed / 1024 / s).toFixed(1) + " KB/s");
+    }, 10000));
+  };
+  ws.onmessage = (e) => { echoed += e.data.byteLength; };
+}
+
+document.getElementById("idle").onclick = () => idle(0, "idle");
+document.getElementById("idle-ping").onclick = () => idle(20, "idle+ping");
+document.getElementById("throughput").onclick = throughput;
+document.getElementById("stop").onclick = () => { stop(); log("stopped"); };
+
+fetch("/api/v1/diag/headers")
+  .then((r) => r.json())
+  .then((j) => { document.getElementById("headers").textContent = JSON.stringify(j, null, 2); })
+  .catch((e) => { document.getElementById("headers").textContent = "failed: " + e; });
+</script>
+</body>
+</html>
