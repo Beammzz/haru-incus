@@ -4,9 +4,39 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[lib]
+name = "agent"
+path = "src/lib.rs"
+
 [[bin]]
 name = "incus-ui-agent"
 path = "src/main.rs"
 
 [dependencies]
 protocol = { path = "../protocol" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+url.workspace = true
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs"] }
+clap = { version = "4.6.10", features = ["derive"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
+time = "0.3.55"
+hyper = { version = "1.13.1", features = ["client", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "client-legacy", "http1"] }
+http-body-util = "0.1.5"
+hyperlocal = { version = "0.9", default-features = false, features = ["client"] }
+tokio-tungstenite = "0.30.0"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+libc = "0.2.192"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+server = { path = "../server" }
+axum = { version = "0.8.9", features = ["ws"] }
+tower = { version = "0.5.3", features = ["util"] }
+tokio = { version = "1.54.2", features = ["test-util"] }

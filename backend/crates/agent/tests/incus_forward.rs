@@ -1,0 +1,204 @@
+//! Requests from the hub over a link session, forwarded to a fake Incus on a
+//! unix socket, and Incus events pushed back.
+
+use std::time::Duration;
+
+use protocol::{AgentMsg, RpcError};
+use serde_json::{Value, json};
+
+mod common;
+use common::{FakeIncus, Seen, ctx, fixture_root, start_session, until};
+
+fn res_of(id: u64) -> impl FnMut(&AgentMsg) -> bool {
+    move |m| matches!(m, AgentMsg::Res { id: got, .. } if *got == id)
+}
+
+fn error_code(m: &AgentMsg) -> Option<&str> {
+    match m {
+        AgentMsg::Res {
+            ok: false,
+            error: Some(RpcError { code, .. }),
+            ..
+        } => Some(code),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn incus_request_forwards_method_path_body() {
+    let incus = FakeIncus::start(vec![]).await;
+    let mut hub = start_session(ctx(&incus.socket, &fixture_root())).await;
+    assert!(matches!(hub.next().await, AgentMsg::Hello(_)));
+
+    hub.send(
+        json!({"type": "req", "id": 1, "op": "incus.request", "args": {
+            "method": "POST",
+            "path": "/1.0/instances?project=default",
+            "body": {"name": "c1", "source": {"type": "none"}},
+        }}),
+    )
+    .await;
+    let res = until(&mut hub, res_of(1)).await;
+    assert_eq!(
+        res,
+        AgentMsg::Res {
+            id: 1,
+            ok: true,
+            data: Some(json!({"status": 201, "body": {"echo": true}})),
+            error: None,
+        }
+    );
+    let seen = incus.seen();
+    assert_eq!(seen.len(), 1);
+    let Seen {
+        method,
+        path,
+        content_type,
+        body,
+    } = &seen[0];
+    assert_eq!(method, "POST");
+    assert_eq!(path, "/1.0/instances?project=default");
+    assert_eq!(content_type.as_deref(), Some("application/json"));
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        json!({"name": "c1", "source": {"type": "none"}})
+    );
+
+    // No body: nothing sent, no content type. A non-JSON reply comes back as a string.
+    hub.send(json!({"type": "req", "id": 2, "op": "incus.request",
+        "args": {"method": "DELETE", "path": "/1.0/instances/c1"}}))
+        .await;
+    let res = until(&mut hub, res_of(2)).await;
+    assert!(matches!(res, AgentMsg::Res { ok: true, .. }), "{res:?}");
+    let seen = incus.seen();
+    assert_eq!(seen[1].method, "DELETE");
+    assert_eq!(seen[1].content_type, None);
+    assert_eq!(seen[1].body, "");
+
+    hub.send(json!({"type": "req", "id": 3, "op": "incus.request",
+        "args": {"method": "GET", "path": "/1.0/plain"}}))
+        .await;
+    let AgentMsg::Res { data, .. } = until(&mut hub, res_of(3)).await else {
+        unreachable!()
+    };
+    assert_eq!(data, Some(json!({"status": 200, "body": "plain text"})));
+
+    // Outside /1.0 or with an unknown method: refused without reaching Incus.
+    for (id, method, path, code) in [
+        (4, "GET", "/2.0/x", "bad_path"),
+        (5, "GET", "/1.0evil", "bad_path"),
+        (6, "GET", "1.0", "bad_path"),
+        (7, "HEAD", "/1.0", "bad_args"),
+    ] {
+        hub.send(json!({"type": "req", "id": id, "op": "incus.request",
+            "args": {"method": method, "path": path}}))
+            .await;
+        let res = until(&mut hub, res_of(id)).await;
+        assert_eq!(error_code(&res), Some(code), "{path}: {res:?}");
+    }
+    assert_eq!(incus.seen().len(), 2);
+}
+
+#[tokio::test]
+async fn host_info_reads_the_host() {
+    let incus = FakeIncus::start(vec![]).await;
+    let mut hub = start_session(ctx(&incus.socket, &fixture_root())).await;
+    hub.send(json!({"type": "req", "id": 9, "op": "host.info", "args": {}}))
+        .await;
+    let AgentMsg::Res {
+        ok: true,
+        data: Some(data),
+        ..
+    } = until(&mut hub, res_of(9)).await
+    else {
+        panic!("host.info failed")
+    };
+    assert_eq!(data["hostname"], "host-a");
+    assert_eq!(data["uptime_s"], 12345);
+    assert_eq!(data["load1"], 0.52);
+    assert_eq!(data["mem_total"], 16384 * 1024);
+    assert_eq!(data["mem_used"], (16384 - 4096) * 1024);
+    let (total, used) = (
+        data["disk_total"].as_u64().unwrap(),
+        data["disk_used"].as_u64().unwrap(),
+    );
+    assert!(total > 0 && used <= total, "{data}");
+}
+
+#[tokio::test]
+async fn unknown_op_returns_error() {
+    let incus = FakeIncus::start(vec![]).await;
+    let mut hub = start_session(ctx(&incus.socket, &fixture_root())).await;
+    hub.send(json!({"type": "req", "id": 42, "op": "host.selfdestruct", "args": {}}))
+        .await;
+    let res = until(&mut hub, res_of(42)).await;
+    assert_eq!(error_code(&res), Some("unknown_op"), "{res:?}");
+    assert!(matches!(res, AgentMsg::Res { data: None, .. }));
+
+    // Stream messages aren't handled yet: no reply, and the link stays up.
+    hub.send(json!({"type": "stream_close", "stream_id": 1}))
+        .await;
+    hub.send(json!({"type": "req", "id": 43, "op": "nope", "args": null}))
+        .await;
+    let res = until(&mut hub, |_| true).await;
+    assert_eq!(error_code(&res), Some("unknown_op"));
+    assert!(matches!(res, AgentMsg::Res { id: 43, .. }));
+}
+
+#[tokio::test]
+async fn requests_are_handled_concurrently() {
+    // Incus never answers id 1; host.info (id 2) must not wait behind it.
+    let incus = FakeIncus::start(vec![]).await;
+    let mut hub = start_session(ctx(&incus.socket, &fixture_root())).await;
+    hub.send(json!({"type": "req", "id": 1, "op": "incus.request",
+        "args": {"method": "GET", "path": "/1.0/slow"}}))
+        .await;
+    hub.send(json!({"type": "req", "id": 2, "op": "host.info", "args": {}}))
+        .await;
+    let first = tokio::time::timeout(
+        Duration::from_secs(5),
+        until(&mut hub, |m| matches!(m, AgentMsg::Res { .. })),
+    )
+    .await
+    .expect("a reply within 5 s");
+    assert!(
+        matches!(
+            first,
+            AgentMsg::Res {
+                id: 2,
+                ok: true,
+                ..
+            }
+        ),
+        "{first:?}"
+    );
+}
+
+#[tokio::test]
+async fn incus_down_is_an_error_reply() {
+    let root = fixture_root();
+    let mut hub = start_session(ctx(&root.join("missing.socket"), &root)).await;
+    hub.send(json!({"type": "req", "id": 1, "op": "incus.request",
+        "args": {"method": "GET", "path": "/1.0"}}))
+        .await;
+    let res = until(&mut hub, res_of(1)).await;
+    assert_eq!(error_code(&res), Some("incus_unavailable"), "{res:?}");
+}
+
+#[tokio::test]
+async fn events_are_forwarded() {
+    let event = json!({
+        "type": "lifecycle",
+        "timestamp": "2026-12-20T10:00:00Z",
+        "metadata": {"action": "instance-started", "source": "/1.0/instances/c1"},
+    });
+    let incus = FakeIncus::start(vec![event.clone()]).await;
+    let mut hub = start_session(ctx(&incus.socket, &fixture_root())).await;
+    let got = tokio::time::timeout(
+        Duration::from_secs(5),
+        until(&mut hub, |m| matches!(m, AgentMsg::Event { .. })),
+    )
+    .await
+    .expect("event within 5 s");
+    assert_eq!(got, AgentMsg::Event { data: event });
+}

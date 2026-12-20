@@ -1,0 +1,272 @@
+//! The outbound link to the hub: `wss://<hub>/agent` over mTLS, `hello`
+//! first, then pings and stats every 15 s, requests from the hub handled
+//! concurrently, and Incus events pushed while the link is up.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use futures_util::{SinkExt, StreamExt};
+use protocol::{AgentMsg, Hello, HubMsg, RpcError};
+use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, MissedTickBehavior};
+use tokio_rustls::client::TlsStream;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::{self, Bytes, Message};
+use url::Url;
+
+use crate::incus::Incus;
+use crate::state::State;
+use crate::{backoff, info, tls};
+
+/// Ping and stats period.
+pub const PING_EVERY: Duration = Duration::from_secs(15);
+/// The link is dropped if the hub sends nothing (not even a pong) for this long.
+pub const SILENCE_LIMIT: Duration = Duration::from_secs(45);
+/// A link that stayed up this long resets the reconnect backoff.
+pub const RESET_AFTER: Duration = Duration::from_secs(60);
+/// Messages waiting to go to the hub. Events are dropped when it is full.
+const OUTBOX: usize = 256;
+
+/// What a link needs from the host.
+pub struct Ctx {
+    pub incus: Incus,
+    /// Root for the host facts (`/` in production).
+    pub root: PathBuf,
+}
+
+pub type HubSocket = WebSocketStream<TlsStream<TcpStream>>;
+
+/// Keep the hub link up forever: connect, run a session, and on any
+/// disconnect wait `backoff::delay(attempt)` and try again.
+pub async fn run(state: State, ctx: Arc<Ctx>) {
+    let mut attempt = 0u32;
+    loop {
+        let hello = hello(&ctx).await;
+        let mut up = None;
+        match connect(&state).await {
+            Ok((url, ws)) => {
+                tracing::info!("connected to the hub at {url}");
+                let since = Instant::now();
+                match session(ws, ctx.clone(), hello).await {
+                    Ok(()) => tracing::info!("hub link closed"),
+                    Err(e) => tracing::warn!("hub link lost: {e:#}"),
+                }
+                up = Some(since.elapsed());
+            }
+            Err(e) => tracing::warn!("cannot reach the hub: {e:#}"),
+        }
+        attempt = after_link(attempt, up);
+        let wait = backoff::delay(attempt);
+        tracing::info!("reconnecting in {} s", wait.as_secs());
+        tokio::time::sleep(wait).await;
+        attempt = attempt.saturating_add(1);
+    }
+}
+
+/// The backoff attempt to use after a link that was up for `up` (`None`:
+/// it never connected): back to 0 after a link that lasted `RESET_AFTER`.
+pub fn after_link(attempt: u32, up: Option<Duration>) -> u32 {
+    match up {
+        Some(d) if d >= RESET_AFTER => 0,
+        _ => attempt,
+    }
+}
+
+/// Open `GET /agent` on the first of the hub URLs that works.
+pub async fn connect(state: &State) -> anyhow::Result<(Url, HubSocket)> {
+    let config = Arc::new(tls::client_config(
+        &state.cert_der,
+        &state.key_der,
+        &state.hub.hub_fingerprint,
+    )?);
+    let mut failures = Vec::new();
+    for raw in &state.hub.hub_urls {
+        match connect_one(raw, config.clone()).await {
+            Ok(found) => return Ok(found),
+            Err(e) => failures.push(format!("{raw}: {e:#}")),
+        }
+    }
+    anyhow::bail!("no hub URL worked: {}", failures.join("; "))
+}
+
+async fn connect_one(
+    raw: &str,
+    config: Arc<rustls::ClientConfig>,
+) -> anyhow::Result<(Url, HubSocket)> {
+    let url = Url::parse(raw).context("invalid URL")?;
+    let mut ws_url = url.join("agent").context("invalid URL")?;
+    ws_url
+        .set_scheme("wss")
+        .map_err(|()| anyhow::anyhow!("invalid URL"))?;
+    let stream = tls::connect(&url, config).await?;
+    let upgrade = tokio_tungstenite::client_async(ws_url.as_str(), stream);
+    match tokio::time::timeout(tls::CONNECT_TIMEOUT, upgrade).await {
+        Err(_) => anyhow::bail!("WebSocket upgrade timed out"),
+        Ok(Ok((ws, _))) => Ok((url, ws)),
+        Ok(Err(tungstenite::Error::Http(res))) if res.status() == 403 => anyhow::bail!(
+            "the hub refused this agent (403): it is not enrolled there, or the host was removed"
+        ),
+        Ok(Err(e)) => Err(e).context("WebSocket upgrade"),
+    }
+}
+
+/// The `hello` for this host. Fields that can't be read are `unknown`.
+pub async fn hello(ctx: &Ctx) -> Hello {
+    let incus_version = ctx.incus.server_version().await.unwrap_or_else(|e| {
+        tracing::warn!("Incus version from {}: {e:#}", ctx.incus.socket().display());
+        "unknown".to_owned()
+    });
+    Hello {
+        agent_version: env!("CARGO_PKG_VERSION").to_owned(),
+        protocol_version: protocol::PROTOCOL_VERSION,
+        hostname: info::hostname(&ctx.root),
+        arch: std::env::consts::ARCH.to_owned(),
+        os: info::os(&ctx.root),
+        kernel: info::kernel(&ctx.root),
+        incus_version,
+        system: info::link_target(&ctx.root, "run/current-system"),
+        booted_kernel: info::link_target(&ctx.root, "run/booted-system/kernel"),
+    }
+}
+
+fn text(msg: &AgentMsg) -> Message {
+    Message::text(serde_json::to_string(msg).expect("agent messages serialize"))
+}
+
+/// One link session on `ws`: send `hello`, then serve until the hub closes
+/// (`Ok`) or the link fails (`Err`). Tasks it started end with it.
+pub async fn session<S>(ws: WebSocketStream<S>, ctx: Arc<Ctx>, hello: Hello) -> anyhow::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut sink, mut stream) = ws.split();
+    sink.send(text(&AgentMsg::Hello(hello))).await?;
+
+    let (tx, mut rx) = mpsc::channel::<AgentMsg>(OUTBOX);
+    let mut tasks = JoinSet::new();
+    {
+        let (ctx, tx) = (ctx.clone(), tx.clone());
+        tasks.spawn(async move { ctx.incus.forward_events(tx).await });
+    }
+
+    let start = Instant::now();
+    let mut tick = tokio::time::interval_at(start + PING_EVERY, PING_EVERY);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut last_heard = start;
+    let mut closing = false;
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                anyhow::ensure!(
+                    last_heard.elapsed() < SILENCE_LIMIT,
+                    "nothing from the hub for {} s", SILENCE_LIMIT.as_secs()
+                );
+                sink.send(Message::Ping(Bytes::new())).await?;
+                match info::host_info(&ctx.root) {
+                    Ok(i) => {
+                        let data = serde_json::to_value(i).expect("host info serializes");
+                        sink.send(text(&AgentMsg::Stats { data })).await?;
+                    }
+                    Err(e) => tracing::warn!("host stats: {e:#}"),
+                }
+            }
+            Some(msg) = rx.recv() => sink.send(text(&msg)).await?,
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+            frame = stream.next() => {
+                let frame = match frame {
+                    None => return Ok(()),
+                    Some(Ok(f)) => f,
+                    // The hub sends Close but no TLS close_notify: EOF after Close is a normal end.
+                    Some(Err(e)) if closing && is_eof(&e) => return Ok(()),
+                    Some(Err(e)) => return Err(e).context("reading from the hub"),
+                };
+                last_heard = Instant::now();
+                match frame {
+                    Message::Text(t) => dispatch(&t, &ctx, &tx, &mut tasks),
+                    Message::Close(_) => closing = true,
+                    Message::Binary(_) => tracing::debug!("ignoring a binary frame from the hub"),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// The connection just ended (after a Close from the hub, that is a normal end).
+fn is_eof(e: &tungstenite::Error) -> bool {
+    use std::io::ErrorKind;
+    match e {
+        tungstenite::Error::Io(io) => matches!(
+            io.kind(),
+            ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
+        ),
+        tungstenite::Error::Protocol(
+            tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+        ) => true,
+        _ => false,
+    }
+}
+
+fn dispatch(text: &str, ctx: &Arc<Ctx>, tx: &mpsc::Sender<AgentMsg>, tasks: &mut JoinSet<()>) {
+    match serde_json::from_str::<HubMsg>(text) {
+        Ok(HubMsg::Req { id, op, args }) => {
+            let (ctx, tx) = (ctx.clone(), tx.clone());
+            tasks.spawn(async move {
+                let res = handle(&ctx, id, &op, args).await;
+                let _ = tx.send(res).await;
+            });
+        }
+        // Streams come in a later task.
+        Ok(other) => tracing::debug!("ignoring {other:?}"),
+        Err(e) => tracing::warn!("unreadable message from the hub: {e}"),
+    }
+}
+
+/// Run one request and build its `res`.
+pub async fn handle(ctx: &Ctx, id: u64, op: &str, args: Value) -> AgentMsg {
+    let result = match op {
+        "incus.request" => ctx.incus.handle_request(args).await,
+        "host.info" => info::host_info(&ctx.root)
+            .map(|i| serde_json::to_value(i).expect("host info serializes"))
+            .map_err(|e| RpcError {
+                code: "host_info_failed".into(),
+                message: format!("{e:#}"),
+            }),
+        _ => Err(RpcError {
+            code: "unknown_op".into(),
+            message: format!("unknown op {op:?}"),
+        }),
+    };
+    match result {
+        Ok(data) => AgentMsg::Res {
+            id,
+            ok: true,
+            data: Some(data),
+            error: None,
+        },
+        Err(error) => AgentMsg::Res {
+            id,
+            ok: false,
+            data: None,
+            error: Some(error),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_resets_only_after_a_long_link() {
+        assert_eq!(after_link(5, None), 5);
+        assert_eq!(after_link(5, Some(Duration::from_secs(59))), 5);
+        assert_eq!(after_link(5, Some(RESET_AFTER)), 0);
+    }
+}

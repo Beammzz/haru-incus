@@ -20,7 +20,11 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 - Rust, same Cargo workspace as the backend (`backend/crates/agent`), sharing `backend/crates/protocol`.
 - systemd service as root: it needs `/var/lib/incus/unix.socket` and must open root shells.
   On NixOS it's a module (`services.incus-ui-agent`). It must build for `x86_64` and `aarch64`.
-- State in `/var/lib/incus-ui-agent/`: `agent.crt`, `agent.key` (0600), `hub.toml` (hub URLs + pinned hub cert fingerprint).
+- State in `/var/lib/incus-ui-agent/` (0700, `--state-dir`): `agent.crt`, `agent.key` (0600), `hub.toml` (`hub_urls`, `hub_fingerprint`, `host_id`).
+- CLI: `incus-ui-agent enroll <token> [--state-dir DIR] [--force]` and
+  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root]`.
+  `run` without a `hub.toml` logs "not enrolled; run `incus-ui-agent enroll <token>`" and exits 0, so systemd doesn't restart-loop on it.
+- Logs go to stderr (journald); `RUST_LOG` sets the level (default `info`). The token secret and keys are never logged.
 - Small: target < 20 MB RAM when idle.
 
 ## Enrollment
@@ -30,8 +34,12 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
    `enroll` drops all whitespace first, so a token wrapped by a terminal still works. `hub_fingerprint` is the lowercase hex SHA-256 of the hub's DER cert.
    - `hub_urls`: the hub config's `agent_urls` as written (base URLs such as `https://192.0.2.10:8485/`); the agent adds `/enroll` and `/agent`.
    - `host_id`: 16 random bytes, `secret`: 32 random bytes, both base64url without padding. The hub stores only the secret's SHA-256 (hex).
-2. On the host: `incus-ui-agent enroll <token>`. The agent makes its key pair and self-signed cert and connects to the first reachable `hub_urls` entry,
-   checking the hub cert against `hub_fingerprint`.
+2. On the host: `incus-ui-agent enroll <token>`. The agent makes its key pair and self-signed cert (EC P-384, CN = hostname, valid 10 years)
+   and connects to the first reachable `hub_urls` entry (5 s per URL for TCP + TLS), checking the hub cert against `hub_fingerprint`.
+   - It refuses if the state dir already holds any enrollment file, unless `--force`.
+   - Nothing is written until the hub answers `200`; then the key, cert and `hub.toml` (last) are each written to a 0600 temp file and renamed into place.
+   - A `403` stops at once with "token invalid, expired or already used" (other URLs reach the same hub); `429` also stops.
+     Exit code 0 on success, 1 on any failure.
 3. Over that mTLS connection, with its own cert as the TLS client cert, it sends `POST /enroll {host_id, secret}` (no other fields).
    The hub compares the secret's hash in constant time, and in one transaction (conditional updates, so two racing enrolls can't both win)
    marks the token used and pins the client cert's SHA-256 fingerprint on that host. Reply: `200 {host_id}`.
@@ -53,10 +61,15 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 - The agent tries `hub_urls` in order (for example, the hub's LAN IP first, then its NetBird IP).
   Home hosts reach it over the LAN. Remote hosts need to be NetBird peers.
   Note: on homelab the NetBird peer is a container, not the host, so it uses the LAN URL.
-- One WebSocket per agent. On drop: retry with backoff 1 s, doubling to 30 s.
-- Ping every 15 s. The hub marks the host `offline` 30 s after the last message.
+- One WebSocket per agent. On drop: retry with backoff 1 s, doubling to 30 s (1, 2, 4, 8, 16, 30, 30… s).
+  A link that stayed up at least 60 s resets the backoff to 1 s.
+- Ping every 15 s, and push `stats` (the `host.info` data) every 15 s. The hub marks the host `offline` 30 s after the last message.
+  The agent drops the link if nothing (not even a pong) came from the hub for 45 s.
+- A Close frame from the hub followed by EOF (the hub sends no TLS close_notify) is a normal close, not an error.
 - On connect the agent sends `hello {agent_version, protocol_version, hostname, arch, os, kernel, incus_version, system, booted_kernel}`
   (`protocol_version` is a number, `system` and `booted_kernel` may be null, the rest are strings).
+  `system` is the target of `/run/current-system`, `booted_kernel` of `/run/booted-system/kernel` (null when absent);
+  `incus_version` comes from `GET /1.0`. A field that can't be read is `unknown`.
   The hub accepts its own `protocol_version` or one older. Anything else is refused with a clear error, shown on the host's row.
 
 ## Wire protocol (`protocol` crate)
@@ -66,15 +79,19 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 - Streams: `{type: "stream_open", stream_id, kind, args}`, `stream_resize {stream_id, cols, rows}`, `stream_close {stream_id}` from the hub, `stream_close {stream_id, code}` from the agent. Data goes in binary frames.
 - Push from the agent: `{type: "event", data}` (Incus events), `{type: "stats", data}`.
 - Ops in v1:
-  - `incus.request {method, path, body}` → status + JSON. A plain forward to the unix socket.
-    The typed logic stays in the backend, so the agent rarely needs updating.
-  - `host.info` → hostname, uptime, load, memory, disk of `/`.
+  - `incus.request {method, path, body}` → `{status, body}`. A plain forward to the unix socket (30 s timeout);
+    `body` is the parsed JSON reply, or a string if it isn't JSON. The typed logic stays in the backend, so the agent rarely needs updating.
+    `method` is one of GET, POST, PUT, PATCH, DELETE; `path` must be `/1.0` or start with `/1.0/` or `/1.0?`.
+    Errors: `bad_path`, `bad_args` (malformed args or method), `timeout`, `incus_unavailable`.
+  - `host.info` → `{hostname, uptime_s, load1, mem_total, mem_used, disk_total, disk_used}` (bytes; `mem_used` = MemTotal − MemAvailable; disk of `/`).
+  - Each request runs concurrently. An unknown op is `ok: false` with `error.code` `unknown_op`.
   - `host.update`, `host.rollback`, `host.reboot`, `host.generations`: see [spec-updates](spec-updates.md).
 - Stream kinds in v1:
   - `incus.exec {instance, command, cols, rows}` and `incus.console {instance, cols, rows}`:
     the agent starts the Incus operation and relays its `0` and `control` websockets.
   - `host.shell {cols, rows}`: a PTY running the login shell of `shell_user` (default `root`, set in agent config).
-- Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation` and forwards them.
+- Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation` and forwards each message as `event`.
+  It resubscribes with the same backoff if Incus restarts. Events only flow while the hub link is up: they are dropped, never buffered.
 
 ## Security
 - The agent is root, so the hub is effectively root on every host. Hub-side safeguards:
