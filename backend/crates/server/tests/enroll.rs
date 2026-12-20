@@ -11,11 +11,9 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 use protocol::EnrollToken;
 use rustls::client::ResolvesClientCert;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::CryptoProvider;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::sign::CertifiedKey;
-use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use rustls::{ClientConfig, SignatureScheme};
 use serde_json::{Value, json};
 use server::agents::enroll::{self, FAIL_LIMIT, FAIL_WINDOW};
 use server::agents::identity::{self, Identity};
@@ -31,27 +29,9 @@ use tower::ServiceExt;
 
 mod common;
 
+use common::tls::{AgentCert, PinnedHub};
+
 const T: u64 = 1_800_000_000;
-
-/// An agent's self-signed client certificate and key.
-struct AgentCert {
-    cert: CertificateDer<'static>,
-    key: PrivatePkcs8KeyDer<'static>,
-}
-
-impl AgentCert {
-    fn new() -> AgentCert {
-        let c = rcgen::generate_simple_self_signed(vec!["agent".into()]).unwrap();
-        AgentCert {
-            cert: c.cert.der().clone(),
-            key: PrivatePkcs8KeyDer::from(c.signing_key.serialize_der()),
-        }
-    }
-
-    fn fingerprint(&self) -> String {
-        protocol::fingerprint(&self.cert)
-    }
-}
 
 /// What the client presents.
 enum ClientAuth<'a> {
@@ -195,56 +175,6 @@ impl Hub {
         tokio_tungstenite::client_async("ws://localhost/agent", stream)
             .await
             .map(|(ws, _)| ws)
-    }
-}
-
-/// Accepts exactly the hub certificate with this fingerprint, as an agent will.
-#[derive(Debug)]
-struct PinnedHub {
-    fingerprint: String,
-    provider: Arc<CryptoProvider>,
-}
-
-impl ServerCertVerifier for PinnedHub {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        if protocol::fingerprint(end_entity) == self.fingerprint {
-            Ok(ServerCertVerified::assertion())
-        } else {
-            Err(rustls::Error::General("hub fingerprint mismatch".into()))
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        let algs = &self.provider.signature_verification_algorithms;
-        rustls::crypto::verify_tls12_signature(message, cert, dss, algs)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        let algs = &self.provider.signature_verification_algorithms;
-        rustls::crypto::verify_tls13_signature(message, cert, dss, algs)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
     }
 }
 

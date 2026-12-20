@@ -72,6 +72,7 @@ impl ApiError {
         "conflict",
         "a host with that name already exists",
     );
+    pub const HOST_NOT_FOUND: Self = Self::new(StatusCode::NOT_FOUND, "not_found", "no such host");
     pub const INTERNAL: Self = Self::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",

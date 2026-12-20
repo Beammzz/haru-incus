@@ -10,12 +10,11 @@ use std::time::Duration;
 use anyhow::Context;
 use axum::Extension;
 use axum::Router;
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use futures_util::SinkExt;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use rustls::client::danger::HandshakeSignatureValid;
@@ -24,11 +23,12 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixT
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, ServerConfig, SignatureScheme};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
-use crate::agents::enroll;
 use crate::agents::identity::Identity;
+use crate::agents::{enroll, rpc};
 use crate::app::AppState;
 use crate::error::ApiError;
 
@@ -67,19 +67,66 @@ pub fn tls_config(identity: &Identity) -> anyhow::Result<ServerConfig> {
     Ok(config)
 }
 
+/// Limits of the agent listener.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Connections served at once (agent links included); more wait in the
+    /// kernel's accept queue.
+    pub max_connections: usize,
+    /// A `POST /enroll` body must arrive within this.
+    pub enroll_body_timeout: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_connections: 256,
+            enroll_body_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+/// How often hosts are checked for silent agents, so a host goes offline
+/// between `OFFLINE_AFTER` and `OFFLINE_AFTER + SWEEP_EVERY` after its last message.
+const SWEEP_EVERY: Duration = Duration::from_secs(5);
+
 /// Routes of the agent listener.
 pub fn router(state: AppState) -> Router {
+    router_with(state, Limits::default())
+}
+
+pub fn router_with(state: AppState, limits: Limits) -> Router {
     Router::new()
         .route("/enroll", post(enroll::handler))
         .route("/agent", get(agent_ws))
+        .layer(Extension(limits))
         .with_state(state)
 }
 
-/// Accept agent connections on `listener` until it fails.
+/// Accept agent connections on `listener` until it fails, with default limits.
 pub async fn serve(listener: TcpListener, state: AppState) -> anyhow::Result<()> {
+    serve_with(listener, state, Limits::default()).await
+}
+
+/// Accept agent connections on `listener`, and mark silent hosts offline.
+pub async fn serve_with(
+    listener: TcpListener,
+    state: AppState,
+    limits: Limits,
+) -> anyhow::Result<()> {
     let acceptor = TlsAcceptor::from(Arc::new(tls_config(&state.identity)?));
-    let app = router(state);
+    let registry = state.registry.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(SWEEP_EVERY);
+        loop {
+            tick.tick().await;
+            registry.sweep();
+        }
+    });
+    let app = router_with(state, limits);
+    let slots = Arc::new(Semaphore::new(limits.max_connections));
     loop {
+        let slot = slots.clone().acquire_owned().await?;
         let (tcp, peer) = match listener.accept().await {
             Ok(conn) => conn,
             Err(e) => {
@@ -95,6 +142,7 @@ pub async fn serve(listener: TcpListener, state: AppState) -> anyhow::Result<()>
             if let Err(e) = connection(acceptor, app, tcp, peer).await {
                 eprintln!("agent connection from {peer}: {e:#}");
             }
+            drop(slot);
         });
     }
 }
@@ -131,8 +179,8 @@ async fn connection(
 }
 
 /// `GET /agent` (WebSocket): only for a certificate pinned on some host;
-/// anything else is `403 forbidden` before the upgrade. For now the socket is
-/// only held open until the agent closes it.
+/// anything else is `403 forbidden` before the upgrade. The link is then
+/// served by `rpc::run_link`.
 async fn agent_ws(
     State(state): State<AppState>,
     Extension(PeerCert(fingerprint)): Extension<PeerCert>,
@@ -143,23 +191,17 @@ async fn agent_ws(
             .bind(&fingerprint)
             .fetch_optional(&state.db)
             .await?;
-    if host.is_none() {
+    let Some(host_id) = host else {
         return Err(ApiError::AGENT_REFUSED);
-    }
+    };
     let Ok(ws) = ws else {
         return Err(ApiError::NOT_WEBSOCKET);
     };
-    Ok(ws.on_upgrade(hold).into_response())
-}
-
-async fn hold(mut socket: WebSocket) {
-    while let Some(Ok(msg)) = socket.recv().await {
-        if matches!(msg, Message::Close(_)) {
-            break;
-        }
-    }
-    // Finish the close handshake and shut the TLS stream down properly.
-    let _ = socket.close().await;
+    Ok(ws
+        .max_message_size(rpc::MAX_MESSAGE)
+        .max_frame_size(rpc::MAX_MESSAGE)
+        .on_upgrade(move |socket| rpc::run_link(state, host_id, fingerprint, socket))
+        .into_response())
 }
 
 /// Requires a client certificate and checks that the peer signed the

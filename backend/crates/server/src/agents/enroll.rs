@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
+use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::{Extension, http::StatusCode};
 use base64::Engine;
@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
 use subtle::ConstantTimeEq;
 
-use crate::agents::listener::{PeerCert, is_fingerprint};
+use crate::agents::listener::{Limits, PeerCert, is_fingerprint};
 use crate::app::AppState;
 use crate::auth::limiter::ip_key;
 use crate::auth::session::unix;
@@ -139,23 +139,31 @@ pub struct EnrollRequest {
     secret: String,
 }
 
+/// Largest `POST /enroll` body read (the real one is about 100 bytes).
+const MAX_BODY: usize = 4096;
+
 /// `POST /enroll {host_id, secret}` → `200 {host_id}`, pinning the peer's
 /// client certificate. Over the limit: `429 rate_limited` before any work.
-/// Anything else (malformed body, unknown host, wrong, used or expired
-/// secret, host already pinned, certificate pinned elsewhere) is the same
-/// `403 enroll_refused` and counts once.
+/// Anything else (malformed, too large or slow body, unknown host, wrong,
+/// used or expired secret, host already pinned, certificate pinned
+/// elsewhere) is the same `403 enroll_refused` and counts once.
 pub async fn handler(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Extension(PeerCert(fingerprint)): Extension<PeerCert>,
-    body: Result<Json<EnrollRequest>, JsonRejection>,
+    Extension(limits): Extension<Limits>,
+    body: Body,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let now = state.clock.now();
     let attempt = state
         .enroll_limiter
         .begin(peer.ip(), now)
         .ok_or(ApiError::RATE_LIMITED)?;
-    let Ok(Json(req)) = body else {
+    let read = tokio::time::timeout(limits.enroll_body_timeout, to_bytes(body, MAX_BODY)).await;
+    let Ok(Ok(bytes)) = read else {
+        return Err(ApiError::ENROLL_REFUSED);
+    };
+    let Ok(req) = serde_json::from_slice::<EnrollRequest>(&bytes) else {
         return Err(ApiError::ENROLL_REFUSED);
     };
     if !redeem(&state.db, &req.host_id, &req.secret, &fingerprint, now).await? {

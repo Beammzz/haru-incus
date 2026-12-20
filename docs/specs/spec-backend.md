@@ -24,7 +24,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 
 ## Config and state
 - `/etc/incus-ui/config.toml`: `bind` (NetBird IP:`8484`, app API + web), `agent_bind` (`0.0.0.0:8485`, agents; mTLS only),
-  `agent_urls` (list put in enrollment tokens, LAN first), `public_origin` (`https://incus.example.com`),
+  `agent_urls` (list put in enrollment tokens, LAN first; at least one, each a plain `https://host[:port]/`: no user, path, query or fragment, else the hub refuses to start), `public_origin` (`https://incus.example.com`),
   `trusted_proxies` (IPs allowed to set `X-Forwarded-For`), `data_dir`.
 - `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key` (PEM, key 0600). The hub makes the cert pair on first start
   and only loads it after that; if just one of the two files exists it refuses to start rather than replace it (that would lock out every agent). The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
@@ -70,7 +70,17 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `POST /api/v1/hosts {name}` (signed in, normal CSRF rules) → `201 {host_id, token, install_command}` with `Cache-Control: no-store`;
   the host is `pending`. Name: 1–64 characters of letters, digits, `-`, `_`, `.`; a bad name or body is `400 bad_request`, a taken name `409 conflict`.
 - Host status: `online` (agent connected), `offline` (with `last_seen`), `pending` (token made, never connected),
-  `error` (for example, protocol version mismatch).
+  `error` (for example, protocol version mismatch). JSON, flat and tagged by `state`: `{"state":"pending"}`, `{"state":"online"}`,
+  `{"state":"offline","last_seen":<unix s>}`, `{"state":"error","message":"…"}`.
+- In memory (`agents::registry`): the live link per host, status, `last_seen`, the last `hello` and the last `stats`.
+  Only `hosts.last_hello` (unix s) is written. After a hub restart a host that ever said hello shows `offline` with `last_seen` = `last_hello`
+  and null agent fields until its agent reconnects; one that never did is `pending`. An `error` status is not kept across restarts.
+- `GET /api/v1/hosts` (signed in) → `200 [{id, name, status, last_seen, arch, os, incus_version, agent_version}]`, by name;
+  `last_seen` is unix seconds or null, the agent fields are null until a hello.
+- `GET /api/v1/hosts/{id}` (signed in) → the same object plus `hostname`, `kernel`, `system`, `booted_kernel` and `host_info`
+  (the latest `stats` push, or null; no live call). Unknown id: `404 not_found`.
+- `DELETE /api/v1/hosts/{id}` (fresh TOTP, normal CSRF rules) → `204`: deletes the host row, its tokens and pinned cert,
+  closes the agent link (waiting calls fail with `host_offline`) and broadcasts `host.removed`. Unknown id: `404 not_found`.
 - Incus project: always `default` in v1.
 
 ## Instance cache
@@ -81,8 +91,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 
 ## Events
 - Agents push Incus events up their link. The hub turns them into its own events and sends them
-  to every app client on `GET /api/v1/events` (WS): `host.status`, `host.stats`, `instance.updated`,
+  to every app client on `GET /api/v1/events` (WS): `host.status`, `host.removed`, `host.stats`, `instance.updated`,
   `instance.removed`, `job.updated`.
+- Inside the hub: `Registry::subscribe()` gives a broadcast (capacity 1024; a lagging receiver misses events) of
+  `HostStatus` (on change only), `HostRemoved`, `IncusEvent` (raw agent `event`) and `HostStats` (raw agent `stats`).
 
 ## Jobs (Incus async operations)
 - Every write endpoint returns `202 {job_id}` straight away.
@@ -96,7 +108,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | POST | `/auth/login`, `/auth/logout` | sign in / out |
 | GET | `/auth/me` | current user |
 | GET, POST | `/hosts` | list hosts with status / add a host `{name}` → enrollment token + install command |
-| GET, DELETE | `/hosts/{host}` | host detail with `host.info` / forget host (drops its pinned agent cert) |
+| GET, DELETE | `/hosts/{host}` | host detail with cached `host.info` / forget host (fresh TOTP; drops its pinned agent cert) |
 | POST | `/auth/reauth` | fresh TOTP for 10 min |
 | GET | `/hosts/{host}/options` | storage pools, profiles, networks (for create forms) |
 | GET | `/instances?host=` | instances across all hosts (or one host) |

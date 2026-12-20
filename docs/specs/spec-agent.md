@@ -64,19 +64,28 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   Note: on homelab the NetBird peer is a container, not the host, so it uses the LAN URL.
 - One WebSocket per agent. On drop: retry with backoff 1 s, doubling to 30 s (1, 2, 4, 8, 16, 30, 30… s).
   A link that stayed up at least 60 s resets the backoff to 1 s.
-- Ping every 15 s, and push `stats` (the `host.info` data) every 15 s. The hub marks the host `offline` 30 s after the last message.
+- Ping every 15 s, and push `stats` (the `host.info` data) every 15 s. The hub marks the host `offline` 30 s after the last message
+  (checked every 5 s; the silent link is then dropped) or at once when the link drops.
   The agent drops the link if nothing (not even a pong) came from the hub for 45 s, or if one send to the hub is stuck for 45 s.
+- The hub pings every 15 s too, so a healthy link never trips the agent's 45 s limit; a send to the agent stuck for 30 s drops the link.
+- One live link per host: a new link for the same host replaces the old one (the hub closes the old socket; the host stays `online`).
+- Hub-side limits: WebSocket messages and frames up to 16 MiB; at most 256 messages queued to one agent (a call when it's full is `busy`);
+  at most 256 connections on the agent listener at once (more wait in the accept queue); a `POST /enroll` body (up to 4 KiB) must arrive within 10 s.
 - A Close frame from the hub followed by EOF (the hub sends no TLS close_notify) is a normal close, not an error.
 - On connect the agent sends `hello {agent_version, protocol_version, hostname, arch, os, kernel, incus_version, system, booted_kernel}`
   (`protocol_version` is a number, `system` and `booted_kernel` may be null, the rest are strings).
   `system` is the target of `/run/current-system`, `booted_kernel` of `/run/booted-system/kernel` (null when absent);
   `incus_version` comes from `GET /1.0`. A field that can't be read is `unknown`.
-  The hub accepts its own `protocol_version` or one older. Anything else is refused with a clear error, shown on the host's row.
+  `hello` must be the first message, within 10 s of the upgrade, else the hub sends a Close and drops the link.
+  The hub accepts its own `protocol_version` or one older. Anything else is refused: the host's status becomes `error` with a message naming
+  both versions, the hub sends a Close (reason `unsupported protocol version`) and keeps the host.
 
 ## Wire protocol (`protocol` crate)
 - Text frames: JSON `serde` enums with a `type` tag (`AgentMsg` agent → hub, `HubMsg` hub → agent). Binary frames: `[u32 stream_id, big-endian][bytes]`;
   a frame shorter than 4 bytes is an error, exactly 4 bytes is an empty payload.
 - Request/response: `{type: "req", id, op, args}` → `{type: "res", id, ok, data | error}` (`error` is `{code, message}`; absent fields are omitted). Timeout 30 s by default.
+  `id` is a `u64` from one hub-wide counter. Hub-side errors besides the agent's own: `host_offline` (no link, at once; or the link dropped
+  while waiting, at once), `timeout` (a late `res` is ignored), `busy` (the link's queue is full).
 - Streams: `{type: "stream_open", stream_id, kind, args}`, `stream_resize {stream_id, cols, rows}`, `stream_close {stream_id}` from the hub, `stream_close {stream_id, code}` from the agent. Data goes in binary frames.
 - Push from the agent: `{type: "event", data}` (Incus events), `{type: "stats", data}`.
 - Ops in v1:

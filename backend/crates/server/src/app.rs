@@ -8,6 +8,8 @@ use sqlx::SqlitePool;
 
 use crate::agents::enroll::EnrollLimiter;
 use crate::agents::identity::Identity;
+use crate::agents::registry::Registry;
+use crate::agents::rpc::LinkTiming;
 use crate::auth;
 use crate::auth::limiter::Limiter;
 use crate::clock::Clock;
@@ -26,12 +28,15 @@ pub struct AppState {
     pub identity: Arc<Identity>,
     /// Failed enrollment counts on the agent listener; in memory.
     pub enroll_limiter: Arc<EnrollLimiter>,
+    /// Live agent links and host status.
+    pub registry: Arc<Registry>,
 }
 
 impl AppState {
     pub fn new(config: Config, clock: Arc<dyn Clock>, db: SqlitePool, identity: Identity) -> Self {
         Self {
             config: Arc::new(config),
+            registry: Arc::new(Registry::new(clock.clone(), LinkTiming::default())),
             clock,
             db,
             limiter: Arc::new(Limiter::default()),
