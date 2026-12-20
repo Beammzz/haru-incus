@@ -1,0 +1,70 @@
+---
+id: spec-frontend
+type: spec
+status: active
+tags: [frontend, flutter, web, android, shell, oci]
+updated: 2026-12-20
+summary: Flutter app design for web and Android: screens, layout, live updates, terminal and OCI forms.
+---
+
+# Frontend (Flutter: web + Android)
+
+## Context
+- One codebase, two targets: web (served by the backend at `/`) and Android (Harumi's phone).
+- Layout follows `incus-ui-canonical`, which Harumi likes: left sidebar, instance table, detail tabs.
+  Copy the structure and calm look, not its logos or branding.
+- Talks only to the backend's typed API ([spec-backend](spec-backend.md)), never to Incus.
+
+## Stack
+- `flutter_riverpod` (state), `go_router` (routes, deep links), `dio` (HTTP), `web_socket_channel`,
+  `xterm` (terminal), `flutter_secure_storage` (Android token), `swagger_parser` (Dart client from `docs/reference/openapi.json`).
+- Flutter isn't installed on the laptop. Add it to a Nix dev shell in the repo.
+- Android package id: `dev.harumi.haruincus`.
+- Builder: check that `xterm` renders and takes keyboard input in a Flutter web build before relying on it.
+
+## Sign in
+- Web: same origin, cookie session. Android: first launch asks for the server URL
+  (default `https://incus.example.com`), then username, password, TOTP. The token goes in secure storage.
+- A `401` anywhere goes back to sign-in.
+
+## Screens
+| Route | Screen |
+|---|---|
+| `/instances` | All instances. Columns: name, host, type (container / VM / OCI), status, IPv4, image. Filters: host, status, type. Search. |
+| `/hosts` | Hosts with status, Incus version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy. |
+| `/hosts/:h` | Host detail: info, stats, its instances, Shell tab, Updates tab (generations, update log, rollback). |
+| `/updates` | Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
+| `/hosts/:h/instances/:n` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). |
+| `/create` | Pick host, then "OCI image" or "Linux image (container / VM)". |
+| `/settings` | Registries, sessions (sign out), app info. |
+- Overview: state, CPU/memory/disk, IPs, image and digest, buttons (start, stop, restart, force stop, delete).
+  For OCI: "Update available" badge and an Update button.
+- Write buttons show a spinner until their job's `job.updated` arrives. Failures show the message.
+- An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
+
+## OCI create form
+- Registry (dropdown) + image + tag (default `latest`), name, host.
+- Env vars (key/value list), ports (host port → container port, TCP/UDP), volumes
+  (new or existing custom volume, or host path → container path), optional entrypoint.
+- A warning: data not on a volume is lost on update.
+
+## Responsive layout
+- Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, instance cards instead of table rows.
+- Detail tabs become a scrollable tab bar on phones.
+
+## Terminal
+- One `xterm` terminal widget for instance shells and host shells (protocol in spec-backend). It sends `resize` on layout change.
+- Host shell: if the server answers `reauth_required`, ask for a 6-digit code, then retry.
+- Phone: an extra-keys row above the keyboard (Esc, Tab, Ctrl, Alt, ←↑↓→, `|`, `~`, `/`, `-`),
+  pinch to change font size, screen stays on while the terminal is open, landscape allowed.
+- A choice between exec shell (default) and text console. On exit it shows the code and a Reconnect button.
+
+## Live updates
+- One `/api/v1/events` socket per app session. Events refresh the matching Riverpod providers.
+- On disconnect: a small "reconnecting" banner, retry with backoff, then refetch lists.
+
+## Theme
+- Light and dark, following the system. Status colours: running green, stopped grey, error red, offline/stale amber.
+
+## See also
+- [spec-v1-overview](spec-v1-overview.md), [spec-backend](spec-backend.md), [spec-agent](spec-agent.md)
