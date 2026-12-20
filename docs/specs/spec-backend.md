@@ -38,7 +38,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - CSRF: cookie-authenticated writes must carry `X-Incus-UI: 1`. Cookie WebSockets must have `Origin == public_origin`.
 - Fresh TOTP: `POST /api/v1/auth/reauth {totp}` marks the session fresh for 10 min. Opening a host shell needs it.
 - Rate limits: 5 failed logins per client IP per 15 min, 20 in total per 15 min, then `429`.
-  Client IP comes from `X-Forwarded-For` only when the TCP peer is in `trusted_proxies`.
+  Client IP comes from `X-Forwarded-For` only when the TCP peer is in `trusted_proxies`
+  (behind the NetBird Reverse Proxy: the proxy's NetBird IP; see [reference-proxy](../reference/reference-proxy.md)).
 
 ## Hosts and agents
 - Adding a host and the agent link: see [spec-agent](spec-agent.md).
@@ -115,7 +116,6 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Private images (if ever): needs a registry credential on each host (an agent op could set it). Out of v1 until Harumi needs it.
 
 ## Open
-- What the NetBird Reverse Proxy sends as the client IP (`X-Forwarded-For`?) and its idle timeout. Phase 0 checks this.
 - The `/api/v1/diag/*` and `/diag` routes exist for the proxy spike (unauthenticated). Remove them or put them behind auth before the hub is public long-term.
 - Whether Incus OCI accepts `repo@sha256:...` as the alias. If it does, update by digest to avoid a race with a tag push.
 
