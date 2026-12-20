@@ -3,6 +3,7 @@
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, header};
+use url::Url;
 
 use crate::app::AppState;
 use crate::auth::session;
@@ -20,7 +21,9 @@ pub const CSRF_HEADER: &str = "x-incus-ui";
 /// `__Host-session` cookie (web). When an `Authorization` header is present
 /// the cookie is ignored. Cookie writes (anything but GET, HEAD, OPTIONS)
 /// without `X-Incus-UI: 1` are refused with `403 csrf`; bearer requests need
-/// no header. No or a bad or expired token gives `401 unauthorized`.
+/// no header. A cookie request of any method (WebSocket upgrades are GETs)
+/// whose `Origin` is present and not `public_origin` is also `403 csrf`. No
+/// or a bad or expired token gives `401 unauthorized`.
 #[derive(Debug, Clone, Copy)]
 pub struct AuthUser {
     pub user_id: i64,
@@ -38,6 +41,9 @@ impl FromRequestParts<AppState> for AuthUser {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let (token, from_cookie) = token(&parts.headers)?;
+        if from_cookie && !origin_ok(&parts.headers, &state.config.public_origin) {
+            return Err(ApiError::CSRF);
+        }
         let safe = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
         if from_cookie && !safe && !has_csrf_header(&parts.headers) {
             return Err(ApiError::CSRF);
@@ -91,4 +97,18 @@ fn has_csrf_header(headers: &HeaderMap) -> bool {
     headers
         .get(CSRF_HEADER)
         .is_some_and(|v| v.as_bytes() == b"1")
+}
+
+/// No `Origin`, or one with the scheme, host and port of `public_origin`.
+fn origin_ok(headers: &HeaderMap, public_origin: &Url) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let Some(origin) = origin.to_str().ok().and_then(|o| Url::parse(o).ok()) else {
+        return false;
+    };
+    origin.scheme() == public_origin.scheme()
+        && origin.host_str().is_some()
+        && origin.host_str() == public_origin.host_str()
+        && origin.port_or_known_default() == public_origin.port_or_known_default()
 }

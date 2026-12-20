@@ -8,7 +8,7 @@ use axum::http::{HeaderMap, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use server::app::{AppState, router};
-use server::auth::extract::FreshAuthUser;
+use server::auth::extract::{AuthUser, FreshAuthUser};
 use server::auth::{check_totp, create_user};
 use server::client_ip;
 use server::clock::TestClock;
@@ -127,7 +127,7 @@ impl Hub {
     }
 
     async fn send_from(&self, peer: &str, req: Request<Body>) -> Response<Body> {
-        let peer: SocketAddr = format!("{peer}:40000").parse().unwrap();
+        let peer = SocketAddr::new(peer.parse().unwrap(), 40000);
         router(self.state.clone())
             .layer(MockConnectInfo(peer))
             .oneshot(req)
@@ -482,23 +482,152 @@ async fn twenty_first_failure_total_is_429() {
     assert_eq!(res.status(), StatusCode::OK);
 }
 
+fn reauth_req(token: &str, code: &str) -> Request<Body> {
+    bearer(
+        json_post("/api/v1/auth/reauth", json!({"totp": code})),
+        token,
+    )
+}
+
+/// 20 failed logins from addresses that never signed in fill the global budget.
+async fn flood(hub: &Hub) {
+    for i in 0..20 {
+        let ip = format!("203.0.113.{}", i / 5 + 10);
+        let res = hub.login_from(&ip, "wrong password!", "000000").await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+}
+
 #[tokio::test]
-async fn reauth_failures_count_toward_the_limit() {
+async fn malformed_body_is_bad_credentials_and_counts() {
     let hub = Hub::new().await;
     let token = hub.login().await;
-    let reauth = |code: &str| {
-        bearer(
-            json_post("/api/v1/auth/reauth", json!({"totp": code})),
-            &token,
-        )
-    };
     for _ in 0..5 {
-        let res = hub.send(reauth("000000")).await;
+        let res = hub
+            .send_from(
+                "198.51.100.8",
+                json_post("/api/v1/auth/login", json!({"username": "alice"})),
+            )
+            .await;
+        assert_error(res, StatusCode::UNAUTHORIZED, "bad_credentials").await;
+    }
+    let res = hub.login_from("198.51.100.8", PASSWORD, &hub.code()).await;
+    assert_error(res, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+
+    for _ in 0..5 {
+        let res = hub
+            .send(bearer(
+                json_post("/api/v1/auth/reauth", json!({"code": 1})),
+                &token,
+            ))
+            .await;
         assert_error(res, StatusCode::UNAUTHORIZED, "bad_credentials").await;
     }
     hub.next_step();
-    let res = hub.send(reauth(&hub.code())).await;
+    let res = hub.send(reauth_req(&token, &hub.code())).await;
     assert_error(res, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+}
+
+#[tokio::test]
+async fn reauth_has_per_session_budget() {
+    let hub = Hub::new().await;
+    let token = hub.login().await;
+    hub.next_step();
+    let other = hub.login().await;
+    for _ in 0..5 {
+        let res = hub.send(reauth_req(&token, "000000")).await;
+        assert_error(res, StatusCode::UNAUTHORIZED, "bad_credentials").await;
+    }
+    hub.next_step();
+    let res = hub.send(reauth_req(&token, &hub.code())).await;
+    assert_error(res, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+    // Another session from the same address has its own budget.
+    let res = hub.send(reauth_req(&other, &hub.code())).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    // Reauth failures do not count against logins from that address.
+    hub.next_step();
+    hub.login().await;
+    // The window slides.
+    hub.clock.advance(Duration::from_secs(15 * 60));
+    let res = hub.send(reauth_req(&token, &hub.code())).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn anonymous_flood_does_not_block_reauth() {
+    let hub = Hub::new().await;
+    let token = hub.login().await;
+    flood(&hub).await;
+    // Also fill the per-address login budget of the owner's address.
+    for _ in 0..5 {
+        hub.login_from(CLIENT, "wrong password!", "000000").await;
+    }
+    assert_eq!(
+        hub.login_from("198.51.100.99", PASSWORD, &hub.code())
+            .await
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    hub.next_step();
+    let res = hub.send(reauth_req(&token, &hub.code())).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn known_good_ip_skips_global_cap() {
+    let hub = Hub::new().await;
+    hub.login().await;
+    flood(&hub).await;
+    let res = hub.login_from("198.51.100.99", PASSWORD, &hub.code()).await;
+    assert_error(res, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+    hub.next_step();
+    hub.login().await;
+}
+
+#[tokio::test]
+async fn known_good_ip_still_per_ip_limited() {
+    let hub = Hub::new().await;
+    hub.login().await;
+    for _ in 0..5 {
+        let res = hub.login_from(CLIENT, "wrong password!", "000000").await;
+        assert_error(res, StatusCode::UNAUTHORIZED, "bad_credentials").await;
+    }
+    hub.next_step();
+    let res = hub.login_from(CLIENT, PASSWORD, &hub.code()).await;
+    assert_error(res, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+}
+
+#[tokio::test]
+async fn known_good_expires_after_30_days() {
+    let hub = Hub::new().await;
+    hub.login().await;
+    hub.clock.advance(30 * DAY - Duration::from_secs(60));
+    flood(&hub).await;
+    hub.next_step();
+    hub.login().await; // still known good; this login renews it
+    hub.clock.advance(30 * DAY);
+    flood(&hub).await;
+    let res = hub.login_from(CLIENT, PASSWORD, &hub.code()).await;
+    assert_error(res, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+}
+
+#[tokio::test]
+async fn ipv6_failures_are_counted_per_64() {
+    let hub = Hub::new().await;
+    for i in 1..=5 {
+        let res = hub
+            .login_from(&format!("2001:db8:0:1::{i}"), "wrong password!", "000000")
+            .await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+    let res = hub
+        .login_from("2001:db8:0:1::99", PASSWORD, &hub.code())
+        .await;
+    assert_error(res, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+    let res = hub
+        .login_from("2001:db8:0:2::1", PASSWORD, &hub.code())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
 }
 
 fn xff(value: &str) -> HeaderMap {
@@ -550,6 +679,22 @@ async fn xff_used_from_trusted_peer() {
             &trusted
         ),
         ip("203.0.113.5")
+    );
+    // Client-sent entries left of the client hop are never parsed.
+    assert_eq!(
+        client_ip::resolve(ip(PROXY), &xff("garbage, 203.0.113.5"), &trusted),
+        ip("203.0.113.5")
+    );
+    let mut h = xff("garbage");
+    h.append("x-forwarded-for", "203.0.113.5, 192.0.2.2".parse().unwrap());
+    assert_eq!(
+        client_ip::resolve(ip(PROXY), &h, &trusted),
+        ip("203.0.113.5")
+    );
+    // A bad trusted hop right of the client still falls back to the peer.
+    assert_eq!(
+        client_ip::resolve(ip(PROXY), &xff("203.0.113.5, bad, 192.0.2.2"), &trusted),
+        ip(PROXY)
     );
     // Several headers are one list, in order.
     let mut h = xff("203.0.113.99");
@@ -687,5 +832,110 @@ async fn fresh_auth_user_needs_reauth() {
         .oneshot(Request::get("/fresh").body(Body::empty()).unwrap())
         .await
         .unwrap();
+    assert_error(res, StatusCode::UNAUTHORIZED, "unauthorized").await;
+}
+
+fn with_origin(mut req: Request<Body>, origin: &str) -> Request<Body> {
+    req.headers_mut()
+        .insert(header::ORIGIN, origin.parse().unwrap());
+    req
+}
+
+#[tokio::test]
+async fn cookie_with_foreign_origin_is_csrf() {
+    let hub = Hub::new().await;
+    let token = hub.login().await;
+    for origin in [
+        "https://evil.example.net",
+        "http://incus.example.com",
+        "https://incus.example.com:8443",
+        "null",
+    ] {
+        let res = hub.send(with_origin(cookie(me(), &token), origin)).await;
+        assert_error(res, StatusCode::FORBIDDEN, "csrf").await;
+        let res = hub
+            .send(with_origin(csrf(cookie(logout(), &token)), origin))
+            .await;
+        assert_error(res, StatusCode::FORBIDDEN, "csrf").await;
+    }
+    // Bearer requests do not care about Origin.
+    let res = hub
+        .send(with_origin(
+            bearer(me(), &token),
+            "https://evil.example.net",
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    // The right origin (the default port may be spelled out) passes.
+    for origin in ["https://incus.example.com", "https://incus.example.com:443"] {
+        let res = hub.send(with_origin(cookie(me(), &token), origin)).await;
+        assert_eq!(res.status(), StatusCode::OK, "{origin}");
+    }
+    let res = hub
+        .send(with_origin(
+            csrf(cookie(logout(), &token)),
+            "https://incus.example.com",
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn cookie_put_delete_patch_without_header_are_csrf() {
+    let hub = Hub::new().await;
+    let token = hub.login().await;
+    let app = axum::Router::new()
+        .route("/w", axum::routing::any(|_: AuthUser| async { "ok" }))
+        .with_state(hub.state.clone());
+    for method in ["PUT", "DELETE", "PATCH"] {
+        let req = Request::builder()
+            .method(method)
+            .uri("/w")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(cookie(req, &token)).await.unwrap();
+        assert_error(res, StatusCode::FORBIDDEN, "csrf").await;
+        let req = Request::builder()
+            .method(method)
+            .uri("/w")
+            .body(Body::empty())
+            .unwrap();
+        let res = app
+            .clone()
+            .oneshot(csrf(cookie(req, &token)))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{method}");
+    }
+}
+
+#[tokio::test]
+async fn cookie_with_invalid_authorization_is_unauthorized() {
+    let hub = Hub::new().await;
+    let token = hub.login().await;
+    for auth in ["Bearer nope", "Basic YWxpY2U6eA==", "Bearer", "garbage"] {
+        let mut req = cookie(logout(), &token);
+        req.headers_mut()
+            .insert(header::AUTHORIZATION, auth.parse().unwrap());
+        let res = hub.send(req).await;
+        assert_error(res, StatusCode::UNAUTHORIZED, "unauthorized").await;
+    }
+    assert_eq!(
+        session_count(&hub).await,
+        1,
+        "the cookie session is untouched"
+    );
+}
+
+#[tokio::test]
+async fn logout_with_dead_session_still_clears_cookie() {
+    let hub = Hub::new().await;
+    let res = hub.send(cookie(csrf(logout()), &"00".repeat(32))).await;
+    let set_cookie = res.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(set_cookie.starts_with("__Host-session=;"), "{set_cookie}");
+    assert!(set_cookie.contains("Max-Age=0"), "{set_cookie}");
     assert_error(res, StatusCode::UNAUTHORIZED, "unauthorized").await;
 }

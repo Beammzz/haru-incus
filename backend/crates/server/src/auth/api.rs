@@ -38,8 +38,8 @@ struct ReauthRequest {
 }
 
 /// Order: rate limit (429 before any work), password, then TOTP. Every
-/// failure, whichever part failed, is the same `401 bad_credentials` and
-/// counts once against the limits; a malformed body counts too.
+/// failure, whichever part failed and including a malformed body, is the same
+/// `401 bad_credentials` and counts once against the limits.
 async fn login(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -49,10 +49,10 @@ async fn login(
     let now = state.clock.now();
     let attempt = state
         .limiter
-        .begin(client(&state, peer, &headers), now)
+        .begin_login(client(&state, peer, &headers), now)
         .ok_or(ApiError::RATE_LIMITED)?;
     let Ok(Json(req)) = body else {
-        return Err(ApiError::BAD_REQUEST);
+        return Err(ApiError::BAD_CREDENTIALS);
     };
 
     let user: Option<(i64, String)> =
@@ -76,7 +76,7 @@ async fn login(
         return Err(ApiError::BAD_CREDENTIALS);
     }
 
-    state.limiter.succeeded(attempt);
+    state.limiter.login_succeeded(attempt, now);
     let token = session::create(&state.db, user_id, now).await?;
     let cookie = format!(
         "{COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}",
@@ -93,14 +93,26 @@ async fn login(
         .into_response())
 }
 
-async fn logout(State(state): State<AppState>, user: AuthUser) -> Result<Response, ApiError> {
-    session::delete(&state.db, user.session_id).await?;
-    let cookie = format!("{COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0");
-    Ok((
-        StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, header_value(cookie)?)],
-    )
-        .into_response())
+/// `204` and the session is gone. The cookie is cleared also when the answer
+/// is `401` (already expired or unknown), so the browser drops it.
+async fn logout(
+    State(state): State<AppState>,
+    user: Result<AuthUser, ApiError>,
+) -> Result<Response, ApiError> {
+    let clear = [(
+        header::SET_COOKIE,
+        header_value(format!(
+            "{COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
+        ))?,
+    )];
+    match user {
+        Ok(user) => {
+            session::delete(&state.db, user.session_id).await?;
+            Ok((StatusCode::NO_CONTENT, clear).into_response())
+        }
+        Err(e) if e.code == ApiError::UNAUTHORIZED.code => Ok((clear, e).into_response()),
+        Err(e) => Err(e),
+    }
 }
 
 async fn me(State(state): State<AppState>, user: AuthUser) -> Result<Json<Value>, ApiError> {
@@ -110,27 +122,27 @@ async fn me(State(state): State<AppState>, user: AuthUser) -> Result<Json<Value>
     })))
 }
 
-/// A new TOTP code makes the session fresh for 10 minutes. Failures share the
-/// login limits, so a stolen session cannot guess codes.
+/// A new TOTP code makes the session fresh for 10 minutes. Failures (bad,
+/// reused or malformed) are `401 bad_credentials` and count against the
+/// session's own budget, so a stolen session cannot guess codes and a login
+/// flood from elsewhere cannot stop the owner going fresh.
 async fn reauth(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     user: AuthUser,
     body: Result<Json<ReauthRequest>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
     let now = state.clock.now();
     let attempt = state
         .limiter
-        .begin(client(&state, peer, &headers), now)
+        .begin_reauth(user.session_id, now)
         .ok_or(ApiError::RATE_LIMITED)?;
     let Ok(Json(req)) = body else {
-        return Err(ApiError::BAD_REQUEST);
+        return Err(ApiError::BAD_CREDENTIALS);
     };
     if !check_totp(&state.db, user.user_id, &req.totp, now).await? {
         return Err(ApiError::BAD_CREDENTIALS);
     }
-    state.limiter.succeeded(attempt);
+    state.limiter.reauth_succeeded(attempt);
     session::mark_fresh(&state.db, user.session_id, now).await?;
     Ok(StatusCode::NO_CONTENT)
 }

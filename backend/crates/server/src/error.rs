@@ -47,11 +47,6 @@ impl ApiError {
         "reauth_required",
         "enter a fresh TOTP code first",
     );
-    pub const BAD_REQUEST: Self = Self::new(
-        StatusCode::BAD_REQUEST,
-        "bad_request",
-        "the request body is not valid",
-    );
     pub const INTERNAL: Self = Self::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",

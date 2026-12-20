@@ -45,19 +45,24 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `last_seen` is written at most once a minute. A new session is fresh for 10 min (login used a TOTP code).
 - Web: cookie `__Host-session=<token>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=7776000`.
   Android: `Authorization: Bearer <token>` (the login body carries the token). With an `Authorization` header the cookie is ignored.
-- `POST /api/v1/auth/logout` → `204`, deletes the session row, clears the cookie (`Max-Age=0`).
+- `POST /api/v1/auth/logout` → `204`, deletes the session row, clears the cookie (`Max-Age=0`; also on `401`).
   `GET /api/v1/auth/me` → `{user: {id, username}, fresh}`.
-- CSRF: cookie-authenticated writes (not GET/HEAD/OPTIONS) must carry `X-Incus-UI: 1`, else `403 csrf`. Cookie WebSockets must have `Origin == public_origin`.
+- CSRF: cookie-authenticated writes (not GET/HEAD/OPTIONS) must carry `X-Incus-UI: 1`, else `403 csrf`.
+  Any cookie request (so also WebSocket upgrades) with an `Origin` whose scheme, host and port differ from `public_origin` is `403 csrf`. Bearer requests skip both checks.
 - Fresh TOTP: `POST /api/v1/auth/reauth {totp}` → `204`, marks the session fresh for 10 min. Opening a host shell needs it
-  (`FreshAuthUser` extractor, else `403 reauth_required`). Wrong codes are `401 bad_credentials` and share the login limits.
-- Rate limits: 5 failed logins per client IP per 15 min, 20 in total per 15 min, then `429 rate_limited`.
-  In memory (a restart clears them), sliding window on the hub clock. An attempt counts as a failure while in flight,
-  so parallel guesses cannot overshoot; a success takes back only its own count.
+  (`FreshAuthUser` extractor, else `403 reauth_required`). Wrong, reused or malformed codes are `401 bad_credentials`.
+- Rate limits (`429 rate_limited`), sliding 15 min windows on the hub clock, in memory (a restart clears them):
+  - Login: 5 failures per client IP, 20 in total. An IP with a successful login in the last 30 days skips the total
+    cap (still 5 per IP), so a flood from elsewhere cannot lock the owner out. Known-good set: at most 1,000, oldest dropped.
+  - Reauth: 5 failures per session, apart from the login counts (a login flood cannot block going fresh).
+  - IPv6 is keyed by its /64. An attempt counts as a failure while in flight, so parallel guesses cannot overshoot;
+    a success takes back only its own count.
 - Client IP: the TCP peer, unless the peer is in `trusted_proxies`; then the right-most `X-Forwarded-For` address
-  that is not itself a trusted proxy. Missing or unparsable XFF (or only proxies in it) → the peer.
+  that is not itself a trusted proxy; entries left of it are not parsed. Missing XFF, only proxies in it, or that hop
+  (or a proxy hop right of it) unparsable → the peer.
   (Behind the NetBird Reverse Proxy: the proxy's NetBird IP; see [reference-proxy](../reference/reference-proxy.md).)
 - Auth error codes: `unauthorized` (401), `bad_credentials` (401), `rate_limited` (429), `csrf` (403),
-  `reauth_required` (403), `bad_request` (400), `internal` (500).
+  `reauth_required` (403), `internal` (500).
 
 ## Hosts and agents
 - Adding a host and the agent link: see [spec-agent](spec-agent.md).
