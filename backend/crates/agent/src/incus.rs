@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Bytes;
 use hyper::{Method, Request, header};
 use hyper_util::client::legacy::Client;
@@ -22,6 +22,10 @@ use crate::backoff;
 pub const DEFAULT_SOCKET: &str = "/var/lib/incus/unix.socket";
 /// A forwarded request must finish within this.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Largest Incus reply body forwarded; bigger transfers need a stream.
+pub const MAX_BODY: usize = 4 * 1024 * 1024;
+/// Connecting to the event stream (socket + WebSocket handshake) must finish within this.
+pub const EVENTS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const EVENTS_PATH: &str = "/1.0/events?type=lifecycle,operation";
 
 /// A client for the Incus socket at `socket`.
@@ -45,13 +49,58 @@ fn err(code: &str, message: impl Into<String>) -> RpcError {
     }
 }
 
-/// Whether `path` is under the Incus `/1.0` API: `/1.0` itself, or followed
-/// by `/` or `?`.
+/// Whether `path` is under the Incus `/1.0` API: the part before `?` is
+/// `/1.0` or starts with `/1.0/`, has no empty, `.` or `..` segment (also
+/// after percent-decoding) and no percent-encoded `/`.
 fn valid_path(path: &str) -> bool {
-    path.strip_prefix("/1.0")
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || rest.starts_with('?'))
-        // hyperlocal builds the URI with a panicking parse: check it first.
-        && format!("unix://localhost:0{path}").parse::<hyper::Uri>().is_ok()
+    let p = path.split_once('?').map_or(path, |(p, _)| p);
+    if p != "/1.0" && !p.starts_with("/1.0/") {
+        return false;
+    }
+    if p.to_ascii_lowercase().contains("%2f") {
+        return false;
+    }
+    let segments_ok = p[1..]
+        .split('/')
+        .all(|seg| percent_decode(seg).is_some_and(|d| !d.is_empty() && d != b"." && d != b".."));
+    // hyperlocal builds the URI with a panicking parse: check it first.
+    segments_ok
+        && format!("unix://localhost:0{path}")
+            .parse::<hyper::Uri>()
+            .is_ok()
+}
+
+/// Percent-decode `s`; `None` on a malformed escape.
+fn percent_decode(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+/// Why a forwarded request failed.
+enum SendError {
+    /// The reply body is over `MAX_BODY`.
+    TooLarge,
+    /// The reply body is neither JSON nor UTF-8 text.
+    BadBody,
+    Unavailable(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for SendError {
+    fn from(e: E) -> Self {
+        SendError::Unavailable(e.into())
+    }
 }
 
 impl Incus {
@@ -86,7 +135,14 @@ impl Incus {
             tokio::time::timeout(REQUEST_TIMEOUT, self.send(method, &args.path, args.body))
                 .await
                 .map_err(|_| err("timeout", "Incus did not answer within 30 s"))?
-                .map_err(|e| err("incus_unavailable", format!("{e:#}")))?;
+                .map_err(|e| match e {
+                    SendError::TooLarge => err(
+                        "too_large",
+                        format!("the Incus reply is over {MAX_BODY} bytes"),
+                    ),
+                    SendError::BadBody => err("bad_body", "the Incus reply is not UTF-8 text"),
+                    SendError::Unavailable(e) => err("incus_unavailable", format!("{e:#}")),
+                })?;
         Ok(json!({ "status": status, "body": body }))
     }
 
@@ -94,7 +150,11 @@ impl Incus {
     pub async fn server_version(&self) -> anyhow::Result<String> {
         let (status, body) =
             tokio::time::timeout(Duration::from_secs(5), self.send(Method::GET, "/1.0", None))
-                .await??;
+                .await?
+                .map_err(|e| match e {
+                    SendError::Unavailable(e) => e,
+                    _ => anyhow::anyhow!("GET /1.0 has an unusable body"),
+                })?;
         anyhow::ensure!(status == 200, "GET /1.0 answered {status}");
         body["metadata"]["environment"]["server_version"]
             .as_str()
@@ -107,7 +167,7 @@ impl Incus {
         method: Method,
         path: &str,
         body: Option<Value>,
-    ) -> anyhow::Result<(u16, Value)> {
+    ) -> Result<(u16, Value), SendError> {
         let uri: hyper::Uri = hyperlocal::Uri::new(&self.socket, path).into();
         let mut req = Request::builder().method(method).uri(uri);
         let bytes = match body {
@@ -119,9 +179,19 @@ impl Incus {
         };
         let res = self.client.request(req.body(Full::new(bytes))?).await?;
         let status = res.status().as_u16();
-        let bytes = res.into_body().collect().await?.to_bytes();
-        let body = serde_json::from_slice(&bytes)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+        let bytes = match Limited::new(res.into_body(), MAX_BODY).collect().await {
+            Ok(b) => b.to_bytes(),
+            Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => {
+                return Err(SendError::TooLarge);
+            }
+            Err(e) => return Err(SendError::Unavailable(anyhow::anyhow!(e))),
+        };
+        let body = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(_) => {
+                Value::String(String::from_utf8(bytes.to_vec()).map_err(|_| SendError::BadBody)?)
+            }
+        };
         Ok((status, body))
     }
 
@@ -148,9 +218,14 @@ impl Incus {
         tx: &mpsc::Sender<AgentMsg>,
         attempt: &mut u32,
     ) -> anyhow::Result<()> {
-        let stream = UnixStream::connect(&self.socket).await?;
-        let (mut ws, _) =
-            tokio_tungstenite::client_async(format!("ws://localhost{EVENTS_PATH}"), stream).await?;
+        let connect = async {
+            let stream = UnixStream::connect(&self.socket).await?;
+            let url = format!("ws://localhost{EVENTS_PATH}");
+            anyhow::Ok(tokio_tungstenite::client_async(url, stream).await?.0)
+        };
+        let mut ws = tokio::time::timeout(EVENTS_CONNECT_TIMEOUT, connect)
+            .await
+            .map_err(|_| anyhow::anyhow!("connecting timed out"))??;
         tracing::info!("subscribed to Incus events");
         *attempt = 0;
         while let Some(msg) = ws.next().await {
@@ -184,7 +259,14 @@ mod tests {
 
     #[test]
     fn paths_must_be_under_1_0() {
-        for ok in ["/1.0", "/1.0/", "/1.0/instances", "/1.0?recursion=1"] {
+        for ok in [
+            "/1.0",
+            "/1.0/instances",
+            "/1.0?recursion=1",
+            "/1.0/instances/c1/files?path=/etc/../x",
+            "/1.0/instances/c%31",
+            "/1.0/a.b/..c",
+        ] {
             assert!(valid_path(ok), "{ok}");
         }
         for bad in [
@@ -195,6 +277,19 @@ mod tests {
             "/2.0/x",
             "/1.0/a b",
             "http://x/1.0",
+            "/1.0/",
+            "/1.0/../internal/sql",
+            "/1.0/./instances",
+            "/1.0/instances/..",
+            "/1.0/%2e%2e/internal",
+            "/1.0/%2E./internal",
+            "/1.0/.%2e",
+            "/1.0//x",
+            "/1.0/instances//c1",
+            "/1.0/instances%2fc1",
+            "/1.0/instances%2Fc1",
+            "/1.0/bad%zz",
+            "/1.0/bad%2",
         ] {
             assert!(!valid_path(bad), "{bad}");
         }

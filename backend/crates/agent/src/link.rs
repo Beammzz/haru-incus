@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use protocol::{AgentMsg, Hello, HubMsg, RpcError};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_rustls::client::TlsStream;
@@ -32,6 +32,8 @@ pub const SILENCE_LIMIT: Duration = Duration::from_secs(45);
 pub const RESET_AFTER: Duration = Duration::from_secs(60);
 /// Messages waiting to go to the hub. Events are dropped when it is full.
 const OUTBOX: usize = 256;
+/// Requests from the hub running at once; more are answered `busy`.
+pub const MAX_INFLIGHT: usize = 64;
 
 /// What a link needs from the host.
 pub struct Ctx {
@@ -146,10 +148,11 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (mut sink, mut stream) = ws.split();
-    sink.send(text(&AgentMsg::Hello(hello))).await?;
+    send(&mut sink, text(&AgentMsg::Hello(hello))).await?;
 
     let (tx, mut rx) = mpsc::channel::<AgentMsg>(OUTBOX);
     let mut tasks = JoinSet::new();
+    let inflight = Arc::new(Semaphore::new(MAX_INFLIGHT));
     {
         let (ctx, tx) = (ctx.clone(), tx.clone());
         tasks.spawn(async move { ctx.incus.forward_events(tx).await });
@@ -167,17 +170,21 @@ where
                     last_heard.elapsed() < SILENCE_LIMIT,
                     "nothing from the hub for {} s", SILENCE_LIMIT.as_secs()
                 );
-                sink.send(Message::Ping(Bytes::new())).await?;
+                send(&mut sink, Message::Ping(Bytes::new())).await?;
                 match info::host_info(&ctx.root) {
                     Ok(i) => {
                         let data = serde_json::to_value(i).expect("host info serializes");
-                        sink.send(text(&AgentMsg::Stats { data })).await?;
+                        send(&mut sink, text(&AgentMsg::Stats { data })).await?;
                     }
                     Err(e) => tracing::warn!("host stats: {e:#}"),
                 }
             }
-            Some(msg) = rx.recv() => sink.send(text(&msg)).await?,
-            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+            Some(msg) = rx.recv() => send(&mut sink, text(&msg)).await?,
+            Some(done) = tasks.join_next(), if !tasks.is_empty() => {
+                if let Err(e) = done {
+                    tracing::error!("link task failed: {e}");
+                }
+            }
             frame = stream.next() => {
                 let frame = match frame {
                     None => return Ok(()),
@@ -188,7 +195,7 @@ where
                 };
                 last_heard = Instant::now();
                 match frame {
-                    Message::Text(t) => dispatch(&t, &ctx, &tx, &mut tasks),
+                    Message::Text(t) => dispatch(&t, &ctx, &tx, &inflight, &mut tasks),
                     Message::Close(_) => closing = true,
                     Message::Binary(_) => tracing::debug!("ignoring a binary frame from the hub"),
                     _ => {}
@@ -196,6 +203,22 @@ where
             }
         }
     }
+}
+
+/// Send one frame to the hub; a send stuck for `SILENCE_LIMIT` drops the link.
+async fn send<K>(sink: &mut K, msg: Message) -> anyhow::Result<()>
+where
+    K: Sink<Message, Error = tungstenite::Error> + Unpin,
+{
+    tokio::time::timeout(SILENCE_LIMIT, sink.send(msg))
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "sending to the hub timed out after {} s",
+                SILENCE_LIMIT.as_secs()
+            )
+        })?
+        .context("sending to the hub")
 }
 
 /// The connection just ended (after a Close from the hub, that is a normal end).
@@ -213,13 +236,36 @@ fn is_eof(e: &tungstenite::Error) -> bool {
     }
 }
 
-fn dispatch(text: &str, ctx: &Arc<Ctx>, tx: &mpsc::Sender<AgentMsg>, tasks: &mut JoinSet<()>) {
+fn dispatch(
+    text: &str,
+    ctx: &Arc<Ctx>,
+    tx: &mpsc::Sender<AgentMsg>,
+    inflight: &Arc<Semaphore>,
+    tasks: &mut JoinSet<()>,
+) {
     match serde_json::from_str::<HubMsg>(text) {
         Ok(HubMsg::Req { id, op, args }) => {
+            let Ok(permit) = inflight.clone().try_acquire_owned() else {
+                let busy = AgentMsg::Res {
+                    id,
+                    ok: false,
+                    data: None,
+                    error: Some(RpcError {
+                        code: "busy".into(),
+                        message: format!("{MAX_INFLIGHT} requests already running"),
+                    }),
+                };
+                // Never block the link loop; if even the outbox is full, the hub times out.
+                if tx.try_send(busy).is_err() {
+                    tracing::warn!("outbox full, dropping a busy reply");
+                }
+                return;
+            };
             let (ctx, tx) = (ctx.clone(), tx.clone());
             tasks.spawn(async move {
                 let res = handle(&ctx, id, &op, args).await;
                 let _ = tx.send(res).await;
+                drop(permit);
             });
         }
         // Streams come in a later task.

@@ -175,6 +175,65 @@ async fn requests_are_handled_concurrently() {
 }
 
 #[tokio::test]
+async fn oversized_or_binary_bodies_are_refused() {
+    let incus = FakeIncus::start(vec![]).await;
+    let mut hub = start_session(ctx(&incus.socket, &fixture_root())).await;
+    for (id, path, code) in [(1, "/1.0/big", "too_large"), (2, "/1.0/binary", "bad_body")] {
+        hub.send(json!({"type": "req", "id": id, "op": "incus.request",
+            "args": {"method": "GET", "path": path}}))
+            .await;
+        let res = tokio::time::timeout(Duration::from_secs(10), until(&mut hub, res_of(id)))
+            .await
+            .expect("a reply within 10 s");
+        assert_eq!(error_code(&res), Some(code), "{path}: {res:?}");
+    }
+}
+
+#[tokio::test]
+async fn too_many_requests_are_busy() {
+    use agent::link::MAX_INFLIGHT;
+    let incus = FakeIncus::start(vec![]).await;
+    let mut hub = start_session(ctx(&incus.socket, &fixture_root())).await;
+    let n = MAX_INFLIGHT as u64;
+    for id in 1..=n {
+        hub.send(json!({"type": "req", "id": id, "op": "incus.request",
+            "args": {"method": "GET", "path": "/1.0/slow"}}))
+            .await;
+    }
+    hub.send(json!({"type": "req", "id": n + 1, "op": "host.info", "args": {}}))
+        .await;
+    let res = tokio::time::timeout(
+        Duration::from_secs(5),
+        until(&mut hub, |m| matches!(m, AgentMsg::Res { .. })),
+    )
+    .await
+    .expect("a reply within 5 s");
+    assert!(
+        matches!(res, AgentMsg::Res { id, .. } if id == n + 1),
+        "{res:?}"
+    );
+    assert_eq!(error_code(&res), Some("busy"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn events_connect_times_out_and_retries() {
+    // A socket that accepts but never answers the WebSocket handshake.
+    let socket = common::temp_dir("hang").join("unix.socket");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let incus = agent::incus::Incus::new(&socket);
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    tokio::spawn(async move { incus.forward_events(tx).await });
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let (conn, _) = tokio::time::timeout(Duration::from_secs(60), listener.accept())
+            .await
+            .expect("the agent (re)connects")
+            .unwrap();
+        held.push(conn);
+    }
+}
+
+#[tokio::test]
 async fn incus_down_is_an_error_reply() {
     let root = fixture_root();
     let mut hub = start_session(ctx(&root.join("missing.socket"), &root)).await;

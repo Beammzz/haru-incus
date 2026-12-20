@@ -1,6 +1,7 @@
 //! `incus-ui-agent enroll <token>`: make the agent's key and certificate,
 //! redeem the token with the hub over mTLS, and only then save the state.
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +25,22 @@ const VALID_FOR: time::Duration = time::Duration::days(3650);
 
 /// Shown when the hub refuses the token (`403`).
 pub const REFUSED: &str = "token invalid, expired or already used";
+
+/// The token from the command line: `-` means read it from `stdin`
+/// (preferred: an argument is visible in `/proc/<pid>/cmdline`).
+pub fn token_from_arg(arg: &str, stdin: impl std::io::Read) -> anyhow::Result<String> {
+    if arg != "-" {
+        return Ok(arg.to_owned());
+    }
+    let mut token = String::new();
+    // A token is well under 1 KiB; don't read an unbounded stream.
+    std::io::Read::take(stdin, 64 * 1024)
+        .read_to_string(&mut token)
+        .context("reading the token from stdin")?;
+    let token = token.trim().to_owned();
+    anyhow::ensure!(!token.is_empty(), "no token on stdin");
+    Ok(token)
+}
 
 /// Enroll with `token` and write the state into `dir`. Refuses if `dir`
 /// already holds an enrollment, unless `force`.

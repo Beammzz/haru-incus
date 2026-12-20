@@ -75,7 +75,8 @@ pub struct Seen {
 }
 
 /// A fake Incus API on a unix socket: `GET /1.0` has a server version,
-/// `GET /1.0/plain` answers plain text, `GET /1.0/slow` never answers, `/1.0/events` is a WebSocket that
+/// `GET /1.0/plain` answers plain text, `GET /1.0/slow` never answers, `GET /1.0/big` is over `MAX_BODY`,
+/// `GET /1.0/binary` is not UTF-8, `/1.0/events` is a WebSocket that
 /// pushes `events` and then stays open, and anything else is recorded and
 /// answered `201 {"echo": true}`.
 pub struct FakeIncus {
@@ -101,6 +102,11 @@ impl FakeIncus {
             .route("/1.0", get(server_info))
             .route("/1.0/plain", get(|| async { "plain text" }))
             .route("/1.0/slow", get(std::future::pending::<&'static str>))
+            .route(
+                "/1.0/big",
+                get(|| async { "a".repeat(agent::incus::MAX_BODY + 1) }),
+            )
+            .route("/1.0/binary", get(|| async { vec![0xffu8, 0xfe, 0x00] }))
             .route("/1.0/events", get(events_ws))
             .fallback(record)
             .with_state(state);
@@ -186,7 +192,12 @@ pub struct HubEnd {
 }
 
 pub async fn start_session(ctx: Arc<Ctx>) -> HubEnd {
-    let (a, b) = tokio::io::duplex(1 << 16);
+    start_session_buffered(ctx, 1 << 16).await
+}
+
+/// Like `start_session`, with `buffer` bytes in flight before writes block.
+pub async fn start_session_buffered(ctx: Arc<Ctx>, buffer: usize) -> HubEnd {
+    let (a, b) = tokio::io::duplex(buffer);
     let agent_ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
     let hub_ws = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
     let done = tokio::spawn(link::session(agent_ws, ctx, test_hello()));

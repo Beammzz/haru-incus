@@ -28,7 +28,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
 
 mod common;
-use common::{FakeIncus, ctx, fixture_root, start_session, temp_dir};
+use common::{FakeIncus, ctx, fixture_root, start_session, start_session_buffered, temp_dir};
 
 /// The real hub: its agent listener over TLS on 127.0.0.1, and its API
 /// router (called in-process) for adding hosts.
@@ -244,10 +244,18 @@ async fn stats_pushed_every_15s() {
     let mut hub = start_session(ctx(&root.join("missing.socket"), &root)).await;
     let start = Instant::now();
     assert!(matches!(hub.next().await, AgentMsg::Hello(_)));
-    let expected = serde_json::to_value(info::host_info(&root).unwrap()).unwrap();
+    let mut expected = serde_json::to_value(info::host_info(&root).unwrap()).unwrap();
+    let fixed = expected.as_object_mut().unwrap();
+    fixed.remove("disk_total");
+    fixed.remove("disk_used");
     let mut at = Vec::new();
     while at.len() < 3 {
-        if let AgentMsg::Stats { data } = hub.next().await {
+        if let AgentMsg::Stats { mut data } = hub.next().await {
+            // Disk usage moves while tests run; the rest is fixed by the fixture.
+            let obj = data.as_object_mut().unwrap();
+            let total = obj.remove("disk_total").unwrap().as_u64().unwrap();
+            let used = obj.remove("disk_used").unwrap().as_u64().unwrap();
+            assert!(total > 0 && used <= total);
             assert_eq!(data, expected);
             at.push(start.elapsed().as_secs());
         }
@@ -265,6 +273,50 @@ async fn silent_hub_drops_the_link() {
     assert!(format!("{e:#}").contains("nothing from the hub"), "{e:#}");
     assert_eq!(start.elapsed().as_secs(), 45);
     drop(hub.ws);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stuck_send_drops_the_link() {
+    let root = fixture_root();
+    // 16 bytes of buffer and a hub that never reads: even hello can't be written.
+    let hub = start_session_buffered(ctx(&root.join("missing.socket"), &root), 16).await;
+    let start = Instant::now();
+    let e = tokio::time::timeout(Duration::from_secs(300), hub.done)
+        .await
+        .expect("the session gives up")
+        .unwrap()
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("timed out"), "{e:#}");
+    assert_eq!(start.elapsed().as_secs(), 45);
+    drop(hub.ws);
+}
+
+#[tokio::test]
+async fn enroll_reads_token_from_stdin() {
+    use std::io::Write;
+    let hub = Hub::start().await;
+    let token = hub.add_host("host-a").await;
+    let dir = temp_dir("state");
+    let out = tokio::task::spawn_blocking(move || {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_incus-ui-agent"))
+            .env_remove("RUST_LOG")
+            .args(["enroll", "-", "--state-dir"])
+            .arg(&dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Wrapped like a terminal would.
+        let (a, b) = token.split_at(20);
+        write!(child.stdin.take().unwrap(), "  {a}\n{b}\n").unwrap();
+        (child.wait_with_output().unwrap(), dir)
+    })
+    .await
+    .unwrap();
+    let (out, dir) = out;
+    assert!(out.status.success(), "{out:?}");
+    assert!(state::load(&dir).unwrap().is_some());
 }
 
 #[test]

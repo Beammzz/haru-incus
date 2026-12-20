@@ -18,6 +18,7 @@ struct Cli {
 enum Command {
     /// Enroll this host with the hub using a one-time token from the UI.
     Enroll {
+        /// The token, or `-` to read it from stdin (keeps it out of the process list).
         token: String,
         #[arg(long, default_value = state::DEFAULT_DIR)]
         state_dir: PathBuf,
@@ -58,7 +59,12 @@ async fn main() -> ExitCode {
             token,
             state_dir,
             force,
-        } => match enroll::enroll(&token, &state_dir, force).await {
+        } => match async {
+            let token = enroll::token_from_arg(&token, std::io::stdin().lock())?;
+            enroll::enroll(&token, &state_dir, force).await
+        }
+        .await
+        {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 tracing::error!("enrollment failed: {e:#}");
