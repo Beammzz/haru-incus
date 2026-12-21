@@ -25,6 +25,8 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Print the OpenAPI description of the app API (JSON) to stdout.
+    Openapi,
     /// Administrative commands, run on the hub host.
     Admin {
         #[command(subcommand)]
@@ -49,6 +51,10 @@ async fn main() -> anyhow::Result<()> {
     unsafe { libc::umask(0o077) };
     match Cli::parse().command {
         Command::Serve { config } => serve(&config).await,
+        Command::Openapi => {
+            print!("{}", server::openapi::spec_json());
+            Ok(())
+        }
         Command::Admin {
             command: AdminCommand::Init { config },
         } => cli::admin_init(&Config::load(&config)?).await,

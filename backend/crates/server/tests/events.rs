@@ -1,0 +1,401 @@
+//! The app event stream (`GET /api/v1/events`) and the committed OpenAPI file.
+//! The app side is a real WebSocket client on a real socket.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use axum::http::{Method, StatusCode, header};
+use futures_util::{SinkExt, StreamExt};
+use protocol::AgentMsg;
+use serde_json::{Value, json};
+use server::app::router;
+use server::hosts::status::HostStatus;
+use server::instances::model::{InstanceSummary, Kind};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{self, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+mod common;
+
+use common::hub::{Hub, T};
+use common::tls::AgentCert;
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// How the app proves who it is.
+enum Auth<'a> {
+    None,
+    Bearer(&'a str),
+    /// A cookie and, optionally, an `Origin`.
+    Cookie(&'a str, Option<&'a str>),
+}
+
+/// Serve the hub's web router on a real socket.
+async fn serve(hub: &Hub) -> SocketAddr {
+    let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = tcp.local_addr().unwrap();
+    let app = router(hub.state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(tcp, app).await });
+    addr
+}
+
+async fn try_connect(addr: SocketAddr, auth: Auth<'_>) -> Result<Ws, tungstenite::Error> {
+    let mut req = format!("ws://{addr}/api/v1/events")
+        .into_client_request()
+        .unwrap();
+    let headers = req.headers_mut();
+    match auth {
+        Auth::None => {}
+        Auth::Bearer(token) => {
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {token}").parse().unwrap(),
+            );
+        }
+        Auth::Cookie(token, origin) => {
+            headers.insert(
+                header::COOKIE,
+                format!("__Host-session={token}").parse().unwrap(),
+            );
+            if let Some(origin) = origin {
+                headers.insert(header::ORIGIN, origin.parse().unwrap());
+            }
+        }
+    }
+    tokio_tungstenite::connect_async(req)
+        .await
+        .map(|(ws, _)| ws)
+}
+
+async fn connect(hub: &Hub, addr: SocketAddr) -> Ws {
+    try_connect(addr, Auth::Bearer(&hub.session)).await.unwrap()
+}
+
+/// The status of a refused handshake.
+fn refused(result: Result<Ws, tungstenite::Error>) -> StatusCode {
+    match result {
+        Err(tungstenite::Error::Http(res)) => res.status(),
+        Err(other) => panic!("expected an HTTP refusal, got {other:?}"),
+        Ok(_) => panic!("the handshake was accepted"),
+    }
+}
+
+/// The next JSON text message (pings are skipped), within 5 s.
+async fn next(ws: &mut Ws) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ws.next().await.expect("the socket ended").unwrap() {
+                Message::Text(t) => return serde_json::from_str(&t).unwrap(),
+                Message::Ping(_) | Message::Pong(_) => {}
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("no message within 5 s")
+}
+
+/// `ws` ends (a Close frame, an error or EOF) within 5 s.
+async fn expect_closed(ws: &mut Ws) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await
+    .expect("the socket stayed open");
+}
+
+fn instance(name: &str, status: &str) -> InstanceSummary {
+    InstanceSummary {
+        host_id: "h1".into(),
+        host_name: "web-1".into(),
+        name: name.into(),
+        kind: Kind::Container,
+        status: status.into(),
+        ipv4: vec!["192.0.2.7".into()],
+        image: None,
+        stale: false,
+    }
+}
+
+#[tokio::test]
+async fn events_require_auth() {
+    let hub = Hub::new().await;
+    let addr = serve(&hub).await;
+    assert_eq!(
+        refused(try_connect(addr, Auth::None).await),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        refused(try_connect(addr, Auth::Bearer("nope")).await),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        refused(
+            try_connect(
+                addr,
+                Auth::Cookie("nope", Some("https://incus.example.com"))
+            )
+            .await
+        ),
+        StatusCode::UNAUTHORIZED
+    );
+    // Signed in but not a WebSocket upgrade: 400 with the error body.
+    let (status, body) = hub.get("/api/v1/events").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "bad_request");
+    // And without a session, 401 first.
+    let (status, _) = hub.api(Method::GET, "/api/v1/events", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn cookie_ws_bad_origin_rejected() {
+    let hub = Hub::new().await;
+    let addr = serve(&hub).await;
+    let s = hub.session.as_str();
+    for origin in [
+        Some("https://evil.example.org"),
+        Some("http://incus.example.com"),
+        Some("null"),
+        // Browsers always send an Origin on a WebSocket; a cookie without one
+        // is not a browser.
+        None,
+    ] {
+        assert_eq!(
+            refused(try_connect(addr, Auth::Cookie(s, origin)).await),
+            StatusCode::FORBIDDEN,
+            "{origin:?}"
+        );
+    }
+    // The right origin connects; a bearer token needs no Origin at all.
+    try_connect(addr, Auth::Cookie(s, Some("https://incus.example.com")))
+        .await
+        .unwrap();
+    try_connect(addr, Auth::Bearer(s)).await.unwrap();
+}
+
+#[tokio::test]
+async fn job_update_is_pushed() {
+    let hub = Hub::new().await;
+    let addr = serve(&hub).await;
+    let mut ws = connect(&hub, addr).await;
+
+    let (gate, wait) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    let id = hub
+        .state
+        .jobs
+        .spawn("instance.action", "h1", async move { wait.await.unwrap() });
+    let running = json!({"type": "job.updated", "job": {
+        "id": id, "kind": "instance.action", "host_id": "h1", "state": "running"}});
+    assert_eq!(next(&mut ws).await, running);
+
+    gate.send(Err("it broke".into())).unwrap();
+    let want = json!({"type": "job.updated", "job": {
+        "id": id, "kind": "instance.action", "host_id": "h1",
+        "state": "failure", "message": "it broke"}});
+    assert_eq!(next(&mut ws).await, want);
+    // The same shape as the polling endpoint.
+    let (_, polled) = hub.get(&format!("/api/v1/jobs/{id}")).await;
+    assert_eq!(polled, want["job"]);
+
+    let id = hub
+        .state
+        .jobs
+        .spawn("instance.action", "h1", async { Ok(()) });
+    assert_eq!(next(&mut ws).await["job"]["state"], "running");
+    let done = next(&mut ws).await;
+    assert_eq!(done["job"]["id"], json!(id));
+    assert_eq!(done["job"]["state"], "success");
+}
+
+#[tokio::test]
+async fn host_status_change_is_pushed() {
+    let hub = Hub::new().await;
+    let addr = serve(&hub).await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    let mut ws = connect(&hub, addr).await;
+
+    let mut agent = hub.agent(&id, &cert).await;
+    assert_eq!(
+        next(&mut ws).await,
+        json!({"type": "host.status", "host_id": id, "status": {"state": "online"}})
+    );
+
+    // Raw Incus events stay inside the hub; stats are forwarded as is.
+    agent
+        .send(&AgentMsg::Event {
+            data: json!({"type": "lifecycle"}),
+        })
+        .await;
+    agent
+        .send(&AgentMsg::Stats {
+            data: json!({"cpu": {"total": 4}}),
+        })
+        .await;
+    assert_eq!(
+        next(&mut ws).await,
+        json!({"type": "host.stats", "host_id": id, "data": {"cpu": {"total": 4}}})
+    );
+
+    drop(agent);
+    assert_eq!(
+        next(&mut ws).await,
+        json!({"type": "host.status", "host_id": id,
+               "status": {"state": "offline", "last_seen": T}})
+    );
+    let status = hub.status(&id).unwrap();
+    assert!(matches!(status, HostStatus::Offline { .. }));
+
+    // Deleting the host (fresh session) says so.
+    let (code, _) = hub
+        .api(
+            Method::DELETE,
+            &format!("/api/v1/hosts/{id}"),
+            Some(&hub.session),
+        )
+        .await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    assert_eq!(
+        next(&mut ws).await,
+        json!({"type": "host.removed", "host_id": id})
+    );
+}
+
+#[tokio::test]
+async fn instance_changes_are_pushed() {
+    let hub = Hub::new().await;
+    let addr = serve(&hub).await;
+    let mut ws = connect(&hub, addr).await;
+    let cache = &hub.state.instances;
+    let marker = || hub.state.jobs.spawn("marker", "h1", async { Ok(()) });
+
+    // First sight: everything is new.
+    cache.set(
+        "h1",
+        vec![instance("a", "Running"), instance("b", "Running")],
+    );
+    let m = next(&mut ws).await;
+    assert_eq!(m["type"], "instance.updated");
+    assert_eq!(
+        m["instance"],
+        serde_json::to_value(instance("a", "Running")).unwrap()
+    );
+    assert_eq!(next(&mut ws).await["instance"]["name"], "b");
+
+    // Only what changed: a changed, b vanished, c is new, d is unchanged.
+    cache.set(
+        "h1",
+        vec![instance("a", "Stopped"), instance("c", "Running")],
+    );
+    let m = next(&mut ws).await;
+    assert_eq!(
+        (
+            m["instance"]["name"].clone(),
+            m["instance"]["status"].clone()
+        ),
+        (json!("a"), json!("Stopped"))
+    );
+    assert_eq!(next(&mut ws).await["instance"]["name"], "c");
+    assert_eq!(
+        next(&mut ws).await,
+        json!({"type": "instance.removed", "host_id": "h1", "name": "b"})
+    );
+
+    // An unchanged refresh says nothing (the marker comes next).
+    cache.set(
+        "h1",
+        vec![instance("a", "Stopped"), instance("c", "Running")],
+    );
+    marker();
+    assert_eq!(next(&mut ws).await["type"], "job.updated");
+    assert_eq!(next(&mut ws).await["type"], "job.updated");
+
+    // Going stale flips every entry once; a second mark says nothing.
+    cache.mark_stale("h1");
+    cache.mark_stale("h1");
+    for name in ["a", "c"] {
+        let m = next(&mut ws).await;
+        assert_eq!(m["instance"]["name"], name);
+        assert_eq!(m["instance"]["stale"], true);
+    }
+    // A good refresh clears the flag.
+    cache.set(
+        "h1",
+        vec![instance("a", "Stopped"), instance("c", "Running")],
+    );
+    for name in ["a", "c"] {
+        let m = next(&mut ws).await;
+        assert_eq!(m["instance"]["name"], name);
+        assert_eq!(m["instance"]["stale"], false);
+    }
+
+    // A deleted host's instances all go.
+    cache.remove("h1");
+    let mut gone = [next(&mut ws).await, next(&mut ws).await];
+    gone.sort_by_key(|m| m["name"].as_str().unwrap().to_owned());
+    assert_eq!(
+        gone[0],
+        json!({"type": "instance.removed", "host_id": "h1", "name": "a"})
+    );
+    assert_eq!(
+        gone[1],
+        json!({"type": "instance.removed", "host_id": "h1", "name": "c"})
+    );
+}
+
+#[tokio::test]
+async fn client_messages_are_ignored_and_big_ones_close_the_socket() {
+    let hub = Hub::new().await;
+    let addr = serve(&hub).await;
+    let mut ws = connect(&hub, addr).await;
+    ws.send(Message::text("{\"type\":\"subscribe\"}"))
+        .await
+        .unwrap();
+    ws.send(Message::binary(vec![0u8; 100])).await.unwrap();
+    hub.state.jobs.spawn("k", "h1", async { Ok(()) });
+    assert_eq!(next(&mut ws).await["type"], "job.updated");
+
+    ws.send(Message::text("x".repeat(5 * 1024))).await.unwrap();
+    expect_closed(&mut ws).await;
+}
+
+#[tokio::test]
+async fn server_pings_every_20_seconds() {
+    let hub = Hub::new().await;
+    let addr = serve(&hub).await;
+    let mut ws = connect(&hub, addr).await;
+    // From here the runtime's clock only moves when everything is idle.
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    loop {
+        match ws.next().await.expect("the socket ended").unwrap() {
+            Message::Ping(_) => break,
+            Message::Pong(_) => {}
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+    let waited = start.elapsed();
+    assert!(
+        waited >= Duration::from_secs(19) && waited <= Duration::from_secs(21),
+        "{waited:?}"
+    );
+}
+
+#[test]
+fn openapi_file_is_current() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../docs/reference/openapi.json");
+    let committed = std::fs::read_to_string(&path).expect("docs/reference/openapi.json exists");
+    assert!(
+        committed == server::openapi::spec_json(),
+        "docs/reference/openapi.json is out of date; run \
+         `cargo run -p server --bin incus-ui -- openapi > ../docs/reference/openapi.json` in backend/"
+    );
+}

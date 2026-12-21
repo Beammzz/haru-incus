@@ -5,12 +5,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use tokio::sync::broadcast::Sender;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::agents::registry::HubEvent;
 use crate::app::AppState;
+use crate::events::{self, AppEvent};
 use crate::hosts::status::HostStatus;
 use crate::incus;
 use crate::instances::model::{InstanceSummary, summaries};
@@ -32,12 +34,39 @@ struct HostEntry {
     stale: bool,
 }
 
-#[derive(Default)]
+/// The entries as `list` shows them: `stale` set from the host's flag.
+fn visible(entry: &HostEntry) -> impl Iterator<Item = InstanceSummary> + '_ {
+    entry.instances.iter().cloned().map(|mut i| {
+        i.stale = entry.stale;
+        i
+    })
+}
+
 pub struct Cache {
     inner: Mutex<Inner>,
+    /// Every change to what `list` shows goes out as `instance.updated` or
+    /// `instance.removed`, sent with the lock held so they keep their order.
+    changes: Sender<AppEvent>,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self::new(events::channel())
+    }
 }
 
 impl Cache {
+    pub fn new(changes: Sender<AppEvent>) -> Self {
+        Self {
+            inner: Mutex::default(),
+            changes,
+        }
+    }
+
+    fn send(&self, event: AppEvent) {
+        let _ = self.changes.send(event);
+    }
+
     /// The cached instances (of `host` if given) by host name, then name, with
     /// `stale` set for a host that is offline or whose refresh failed.
     pub fn list(&self, host: Option<&str>) -> Vec<InstanceSummary> {
@@ -46,12 +75,7 @@ impl Cache {
             .hosts
             .iter()
             .filter(|(id, _)| host.is_none_or(|h| h == id.as_str()))
-            .flat_map(|(_, e)| {
-                e.instances.iter().cloned().map(|mut i| {
-                    i.stale = e.stale;
-                    i
-                })
-            })
+            .flat_map(|(_, e)| visible(e))
             .collect();
         all.sort_by(|a, b| (&a.host_name, &a.name).cmp(&(&b.host_name, &b.name)));
         all
@@ -63,26 +87,61 @@ impl Cache {
         if inner.removed.contains(host_id) {
             return;
         }
-        inner.hosts.insert(
-            host_id.to_owned(),
-            HostEntry {
-                instances,
-                stale: false,
-            },
-        );
+        let new = HostEntry {
+            instances,
+            stale: false,
+        };
+        let before: HashMap<String, InstanceSummary> = inner
+            .hosts
+            .get(host_id)
+            .map(|old| visible(old).map(|i| (i.name.clone(), i)).collect())
+            .unwrap_or_default();
+        let mut now = HashSet::new();
+        for instance in visible(&new) {
+            now.insert(instance.name.clone());
+            if before.get(&instance.name) != Some(&instance) {
+                self.send(AppEvent::InstanceUpdated { instance });
+            }
+        }
+        let gone = inner
+            .hosts
+            .get(host_id)
+            .into_iter()
+            .flat_map(|old| old.instances.iter().map(|i| &i.name))
+            .filter(|name| !now.contains(*name));
+        for name in gone {
+            self.send(AppEvent::InstanceRemoved {
+                host_id: host_id.to_owned(),
+                name: name.clone(),
+            });
+        }
+        inner.hosts.insert(host_id.to_owned(), new);
     }
 
     /// Keep what is known about `host_id`, but flag it as possibly out of date.
     pub fn mark_stale(&self, host_id: &str) {
-        if let Some(e) = self.inner.lock().unwrap().hosts.get_mut(host_id) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(e) = inner.hosts.get_mut(host_id)
+            && !e.stale
+        {
             e.stale = true;
+            for instance in visible(e) {
+                self.send(AppEvent::InstanceUpdated { instance });
+            }
         }
     }
 
     /// The host was deleted.
     pub fn remove(&self, host_id: &str) {
         let mut inner = self.inner.lock().unwrap();
-        inner.hosts.remove(host_id);
+        if let Some(entry) = inner.hosts.remove(host_id) {
+            for instance in entry.instances {
+                self.send(AppEvent::InstanceRemoved {
+                    host_id: host_id.to_owned(),
+                    name: instance.name,
+                });
+            }
+        }
         inner.removed.insert(host_id.to_owned());
     }
 

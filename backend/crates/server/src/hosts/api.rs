@@ -9,15 +9,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use protocol::EnrollToken;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use utoipa::ToSchema;
 
 use crate::agents::enroll;
 use crate::agents::registry::HostView;
 use crate::app::AppState;
 use crate::auth::extract::{AuthUser, FreshAuthUser};
 use crate::auth::session::unix;
-use crate::error::ApiError;
+use crate::error::{ApiError, ErrorResponse};
 use crate::hosts::status::HostStatus;
 
 pub fn routes() -> Router<AppState> {
@@ -26,9 +27,50 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/hosts/{id}", get(detail).delete(remove))
 }
 
-#[derive(Deserialize)]
-struct CreateRequest {
+#[derive(Deserialize, ToSchema)]
+pub struct CreateRequest {
+    /// 1 to 64 characters of letters, digits, `-`, `_` or `.`.
     name: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct CreateResponse {
+    host_id: String,
+    /// The enrollment token (valid for 1 hour). Shown once.
+    token: String,
+    /// What to run on the host: `incus-ui-agent enroll <token>`.
+    install_command: String,
+}
+
+/// A host as listed.
+#[derive(Serialize, ToSchema)]
+pub struct HostSummary {
+    id: String,
+    name: String,
+    status: HostStatus,
+    /// Unix seconds.
+    last_seen: Option<i64>,
+    /// The agent fields are null until the agent says hello after a hub start.
+    arch: Option<String>,
+    os: Option<String>,
+    incus_version: Option<String>,
+    agent_version: Option<String>,
+}
+
+/// A host in detail.
+#[derive(Serialize, ToSchema)]
+pub struct HostDetail {
+    #[serde(flatten)]
+    summary: HostSummary,
+    hostname: Option<String>,
+    kernel: Option<String>,
+    /// The running NixOS system path, if the host is NixOS.
+    system: Option<String>,
+    booted_kernel: Option<String>,
+    /// The latest `host.stats` push (Incus's server info plus resources), or
+    /// null if there was none since the hub started. No live call is made.
+    #[schema(value_type = Option<Object>)]
+    host_info: Option<Value>,
 }
 
 /// 1 to 64 characters of letters, digits, `-`, `_` or `.`.
@@ -42,6 +84,22 @@ pub fn valid_name(name: &str) -> bool {
 /// `POST /api/v1/hosts {name}` → `201 {host_id, token, install_command}`.
 /// The host is `pending` until its agent enrolls with the token (valid 1 h).
 /// A bad name or body is `400 bad_request`, a taken name `409 conflict`.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hosts",
+    operation_id = "createHost",
+    summary = "Add a host and get its enrollment token",
+    tag = "hosts",
+    security(("bearer" = []), ("cookie" = [])),
+    request_body = CreateRequest,
+    responses(
+        (status = 201, description = "The host exists, `pending` until its agent enrolls", body = CreateResponse),
+        (status = 400, description = "Bad name or body", body = ErrorResponse),
+        (status = 401, description = "Not signed in or the session has expired", body = ErrorResponse),
+        (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 409, description = "A host with that name exists", body = ErrorResponse),
+    ),
+)]
 async fn create(
     State(state): State<AppState>,
     _user: AuthUser,
@@ -82,11 +140,11 @@ async fn create(
         secret,
     }
     .encode();
-    let body = json!({
-        "host_id": host_id,
-        "install_command": format!("incus-ui-agent enroll {token}"),
-        "token": token,
-    });
+    let body = CreateResponse {
+        host_id,
+        install_command: format!("incus-ui-agent enroll {token}"),
+        token,
+    };
     Ok((
         StatusCode::CREATED,
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
@@ -115,59 +173,105 @@ fn status(live: Option<&HostView>, last_hello: Option<i64>) -> (HostStatus, Opti
 }
 
 /// The list entry of a host.
-fn summary(state: &AppState, (id, name, last_hello): Row) -> (Value, Option<HostView>) {
+fn summary(state: &AppState, (id, name, last_hello): Row) -> (HostSummary, Option<HostView>) {
     let live = state.registry.host(&id);
     let (status, last_seen) = status(live.as_ref(), last_hello);
     let hello = live.as_ref().and_then(|l| l.hello.as_ref());
-    let body = json!({
-        "id": id,
-        "name": name,
-        "status": status,
-        "last_seen": last_seen.map(unix),
-        "arch": hello.map(|h| &h.arch),
-        "os": hello.map(|h| &h.os),
-        "incus_version": hello.map(|h| &h.incus_version),
-        "agent_version": hello.map(|h| &h.agent_version),
-    });
+    let body = HostSummary {
+        id,
+        name,
+        status,
+        last_seen: last_seen.map(unix),
+        arch: hello.map(|h| h.arch.clone()),
+        os: hello.map(|h| h.os.clone()),
+        incus_version: hello.map(|h| h.incus_version.clone()),
+        agent_version: hello.map(|h| h.agent_version.clone()),
+    };
     (body, live)
 }
 
 /// `GET /api/v1/hosts` → `[{id, name, status, last_seen, arch, os,
 /// incus_version, agent_version}]` by name. The agent fields are null until
 /// the agent says hello after a hub start.
-async fn list(State(state): State<AppState>, _user: AuthUser) -> Result<Json<Value>, ApiError> {
+#[utoipa::path(
+    get,
+    path = "/api/v1/hosts",
+    operation_id = "listHosts",
+    summary = "List hosts",
+    tag = "hosts",
+    security(("bearer" = []), ("cookie" = [])),
+    responses(
+        (status = 200, description = "All hosts by name", body = Vec<HostSummary>),
+        (status = 401, description = "Not signed in or the session has expired", body = ErrorResponse),
+    ),
+)]
+async fn list(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> Result<Json<Vec<HostSummary>>, ApiError> {
     let rows: Vec<Row> = sqlx::query_as("SELECT id, name, last_hello FROM hosts ORDER BY name")
         .fetch_all(&state.db)
         .await?;
     let hosts = rows.into_iter().map(|r| summary(&state, r).0).collect();
-    Ok(Json(Value::Array(hosts)))
+    Ok(Json(hosts))
 }
 
 /// `GET /api/v1/hosts/{id}`: the list entry plus `hostname`, `kernel`,
 /// `system`, `booted_kernel` and `host_info` (the latest `stats` push, or
 /// null; no live call). Unknown id: `404 not_found`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/hosts/{id}",
+    operation_id = "getHost",
+    summary = "Show a host",
+    tag = "hosts",
+    security(("bearer" = []), ("cookie" = [])),
+    params(("id" = String, Path, description = "Host id")),
+    responses(
+        (status = 200, description = "The host", body = HostDetail),
+        (status = 401, description = "Not signed in or the session has expired", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+    ),
+)]
 async fn detail(
     State(state): State<AppState>,
     _user: AuthUser,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<HostDetail>, ApiError> {
     let row: Option<Row> = sqlx::query_as("SELECT id, name, last_hello FROM hosts WHERE id = ?")
         .bind(&id)
         .fetch_optional(&state.db)
         .await?;
-    let (mut body, live) = summary(&state, row.ok_or(ApiError::HOST_NOT_FOUND)?);
+    let (summary, live) = summary(&state, row.ok_or(ApiError::HOST_NOT_FOUND)?);
     let hello = live.as_ref().and_then(|l| l.hello.as_ref());
-    body["hostname"] = json!(hello.map(|h| &h.hostname));
-    body["kernel"] = json!(hello.map(|h| &h.kernel));
-    body["system"] = json!(hello.and_then(|h| h.system.as_ref()));
-    body["booted_kernel"] = json!(hello.and_then(|h| h.booted_kernel.as_ref()));
-    body["host_info"] = live.and_then(|l| l.stats).unwrap_or(Value::Null);
-    Ok(Json(body))
+    Ok(Json(HostDetail {
+        hostname: hello.map(|h| h.hostname.clone()),
+        kernel: hello.map(|h| h.kernel.clone()),
+        system: hello.and_then(|h| h.system.clone()),
+        booted_kernel: hello.and_then(|h| h.booted_kernel.clone()),
+        host_info: live.and_then(|l| l.stats),
+        summary,
+    }))
 }
 
 /// `DELETE /api/v1/hosts/{id}` (fresh TOTP) → `204`: deletes the host with
 /// its pinned agent certificate and tokens, and closes its agent link.
 /// Unknown id: `404 not_found`.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/hosts/{id}",
+    operation_id = "deleteHost",
+    summary = "Delete a host (needs a fresh session)",
+    tag = "hosts",
+    security(("bearer" = []), ("cookie" = [])),
+    params(("id" = String, Path, description = "Host id")),
+    responses(
+        (status = 204, description = "The host is gone"),
+        (status = 401, description = "Not signed in or the session has expired", body = ErrorResponse),
+        (status = 403, description = "A fresh TOTP is needed first (`reauth_required`), or a cookie request without the CSRF header or the right Origin (`csrf`)", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+    ),
+)]
 async fn remove(
     State(state): State<AppState>,
     _user: FreshAuthUser,

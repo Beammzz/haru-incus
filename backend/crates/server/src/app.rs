@@ -5,6 +5,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::routing::get;
 use sqlx::SqlitePool;
+use tokio::sync::broadcast;
 
 use crate::agents::enroll::EnrollLimiter;
 use crate::agents::identity::Identity;
@@ -14,6 +15,7 @@ use crate::auth;
 use crate::auth::limiter::Limiter;
 use crate::clock::Clock;
 use crate::config::Config;
+use crate::events::{self, AppEvent};
 use crate::instances::cache::Cache;
 use crate::jobs::Jobs;
 use crate::{diag, hosts, instances, jobs};
@@ -36,15 +38,20 @@ pub struct AppState {
     pub instances: Arc<Cache>,
     /// Background jobs following Incus operations.
     pub jobs: Arc<Jobs>,
+    /// Changes the hub makes itself (jobs, instance cache), for the event
+    /// stream. Agent and host events come from `registry.subscribe()`.
+    pub changes: broadcast::Sender<AppEvent>,
 }
 
 impl AppState {
     pub fn new(config: Config, clock: Arc<dyn Clock>, db: SqlitePool, identity: Identity) -> Self {
+        let changes = events::channel();
         Self {
             config: Arc::new(config),
             registry: Arc::new(Registry::new(clock.clone(), LinkTiming::default())),
-            jobs: Arc::new(Jobs::new(clock.clone())),
-            instances: Arc::new(Cache::default()),
+            jobs: Arc::new(Jobs::new(clock.clone(), changes.clone())),
+            instances: Arc::new(Cache::new(changes.clone())),
+            changes,
             clock,
             db,
             limiter: Arc::new(Limiter::default()),
@@ -60,12 +67,22 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .merge(auth::api::routes())
         .merge(diag::routes())
+        .merge(events::routes())
         .merge(hosts::api::routes())
         .merge(instances::api::routes())
         .merge(jobs::routes())
         .with_state(state)
 }
 
-async fn healthz() -> &'static str {
+/// Liveness check.
+#[utoipa::path(
+    get,
+    path = "/healthz",
+    operation_id = "healthz",
+    summary = "Liveness check",
+    tag = "diag",
+    responses((status = 200, description = "`ok`", content_type = "text/plain", body = String)),
+)]
+pub async fn healthz() -> &'static str {
     "ok"
 }

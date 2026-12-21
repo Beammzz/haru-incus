@@ -5,13 +5,14 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use utoipa::{IntoParams, ToSchema};
 
 use crate::agents::registry::HostView;
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
-use crate::error::ApiError;
+use crate::error::{ApiError, ErrorResponse};
 use crate::hosts::status::HostStatus;
 use crate::incus;
 use crate::instances::model::InstanceSummary;
@@ -26,8 +27,10 @@ pub fn routes() -> Router<AppState> {
     )
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 struct ListQuery {
+    /// Only this host (its id). An unknown id gives an empty list.
     host: Option<String>,
 }
 
@@ -35,6 +38,19 @@ struct ListQuery {
 /// name then instance name. `host` (an id) limits it to one host; an unknown
 /// one gives an empty list. A host that is offline keeps its entries, marked
 /// `stale`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/instances",
+    operation_id = "listInstances",
+    summary = "List instances across hosts",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(ListQuery),
+    responses(
+        (status = 200, description = "The cached instances, by host name then instance name", body = Vec<InstanceSummary>),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+    ),
+)]
 async fn list(
     State(state): State<AppState>,
     _user: AuthUser,
@@ -43,7 +59,7 @@ async fn list(
     Json(state.instances.list(query.host.as_deref()))
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 enum Action {
     Start,
@@ -61,11 +77,18 @@ impl Action {
     }
 }
 
-#[derive(Deserialize)]
-struct ActionRequest {
+#[derive(Deserialize, ToSchema)]
+pub struct ActionRequest {
     action: Action,
+    /// Only means something for `stop` and `restart`.
     #[serde(default)]
     force: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ActionResponse {
+    /// Follow it with `GET /api/v1/jobs/{id}` or `job.updated` events.
+    job_id: String,
 }
 
 /// Incus instance names: letters, digits and `-`, at most 63 characters.
@@ -81,12 +104,33 @@ fn online(live: Option<HostView>) -> bool {
 /// `202 {job_id}`; follow it with `GET /api/v1/jobs/{id}`. Unknown host:
 /// `404 not_found`; a host that is not online: `409 host_offline` at once; a
 /// bad name or body: `400 bad_request`.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hosts/{host}/instances/{name}/actions",
+    operation_id = "instanceAction",
+    summary = "Start, stop or restart an instance",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Instance name"),
+    ),
+    request_body = ActionRequest,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad instance name or body", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`)", body = ErrorResponse),
+    ),
+)]
 async fn action(
     State(state): State<AppState>,
     _user: AuthUser,
     Path((host, name)): Path<(String, String)>,
     body: Result<Json<ActionRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
+) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     let Ok(Json(req)) = body else {
         return Err(ApiError::BAD_ACTION);
     };
@@ -124,5 +168,5 @@ async fn action(
             _ => Ok(()),
         }
     });
-    Ok((StatusCode::ACCEPTED, Json(json!({ "job_id": job_id }))))
+    Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
 }

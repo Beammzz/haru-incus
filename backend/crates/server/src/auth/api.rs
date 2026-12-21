@@ -8,14 +8,14 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::app::AppState;
 use crate::auth::extract::{AuthUser, COOKIE};
 use crate::auth::{check_totp, password, session};
 use crate::client_ip;
-use crate::error::ApiError;
+use crate::error::{ApiError, ErrorResponse};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -25,21 +25,57 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/auth/reauth", post(reauth))
 }
 
-#[derive(Deserialize)]
-struct LoginRequest {
+#[derive(Deserialize, ToSchema)]
+pub struct LoginRequest {
     username: String,
     password: String,
+    /// The 6-digit code from the authenticator app.
     totp: String,
 }
 
-#[derive(Deserialize)]
-struct ReauthRequest {
+#[derive(Deserialize, ToSchema)]
+pub struct ReauthRequest {
+    /// A new 6-digit code (one that was not used before).
     totp: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct User {
+    pub id: i64,
+    pub username: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct LoginResponse {
+    /// The session token, for `Authorization: Bearer` (Android). The web app
+    /// uses the `__Host-session` cookie that comes with it.
+    pub token: String,
+    pub user: User,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct MeResponse {
+    pub user: User,
+    /// A TOTP code was given in the last 10 minutes.
+    pub fresh: bool,
 }
 
 /// Order: rate limit (429 before any work), password, then TOTP. Every
 /// failure, whichever part failed and including a malformed body, is the same
 /// `401 bad_credentials` and counts once against the limits.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/login",
+    operation_id = "login",
+    summary = "Sign in",
+    tag = "auth",
+    request_body = LoginRequest,
+    responses(
+        (status = 200, description = "Signed in. Also sets the `__Host-session` cookie.", body = LoginResponse),
+        (status = 401, description = "Wrong username, password or code, or a malformed body (`bad_credentials`)", body = ErrorResponse),
+        (status = 429, description = "Too many failed attempts (`rate_limited`)", body = ErrorResponse),
+    ),
+)]
 async fn login(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -82,7 +118,10 @@ async fn login(
         "{COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}",
         session::ABSOLUTE.as_secs()
     );
-    let body = json!({ "token": token, "user": user_json(&state, user_id).await? });
+    let body = LoginResponse {
+        token,
+        user: user_json(&state, user_id).await?,
+    };
     Ok((
         [
             (header::SET_COOKIE, header_value(cookie)?),
@@ -95,6 +134,18 @@ async fn login(
 
 /// `204` and the session is gone. The cookie is cleared also when the answer
 /// is `401` (already expired or unknown), so the browser drops it.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/logout",
+    operation_id = "logout",
+    summary = "Sign out",
+    tag = "auth",
+    security(("bearer" = []), ("cookie" = [])),
+    responses(
+        (status = 204, description = "The session is gone"),
+        (status = 401, description = "Not signed in or the session has expired", body = ErrorResponse),
+    ),
+)]
 async fn logout(
     State(state): State<AppState>,
     user: Result<AuthUser, ApiError>,
@@ -115,17 +166,43 @@ async fn logout(
     }
 }
 
-async fn me(State(state): State<AppState>, user: AuthUser) -> Result<Json<Value>, ApiError> {
-    Ok(Json(json!({
-        "user": user_json(&state, user.user_id).await?,
-        "fresh": user.fresh,
-    })))
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/me",
+    operation_id = "getMe",
+    summary = "The signed-in user",
+    tag = "auth",
+    security(("bearer" = []), ("cookie" = [])),
+    responses(
+        (status = 200, description = "The signed-in user", body = MeResponse),
+        (status = 401, description = "Not signed in or the session has expired", body = ErrorResponse),
+    ),
+)]
+async fn me(State(state): State<AppState>, user: AuthUser) -> Result<Json<MeResponse>, ApiError> {
+    Ok(Json(MeResponse {
+        user: user_json(&state, user.user_id).await?,
+        fresh: user.fresh,
+    }))
 }
 
 /// A new TOTP code makes the session fresh for 10 minutes. Failures (bad,
 /// reused or malformed) are `401 bad_credentials` and count against the
 /// session's own budget, so a stolen session cannot guess codes and a login
 /// flood from elsewhere cannot stop the owner going fresh.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/reauth",
+    operation_id = "reauth",
+    summary = "Make the session fresh with a new TOTP code",
+    tag = "auth",
+    security(("bearer" = []), ("cookie" = [])),
+    request_body = ReauthRequest,
+    responses(
+        (status = 204, description = "The session is fresh for 10 minutes"),
+        (status = 401, description = "Bad, reused or malformed code (`bad_credentials`), or not signed in", body = ErrorResponse),
+        (status = 429, description = "Too many failed attempts (`rate_limited`)", body = ErrorResponse),
+    ),
+)]
 async fn reauth(
     State(state): State<AppState>,
     user: AuthUser,
@@ -151,12 +228,15 @@ fn client(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
     client_ip::resolve(peer.ip(), headers, &state.config.trusted_proxies)
 }
 
-async fn user_json(state: &AppState, user_id: i64) -> Result<Value, ApiError> {
+async fn user_json(state: &AppState, user_id: i64) -> Result<User, ApiError> {
     let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = ?")
         .bind(user_id)
         .fetch_one(&state.db)
         .await?;
-    Ok(json!({ "id": user_id, "username": username }))
+    Ok(User {
+        id: user_id,
+        username,
+    })
 }
 
 fn header_value(s: String) -> Result<HeaderValue, ApiError> {

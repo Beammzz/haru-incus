@@ -11,9 +11,10 @@ use axum::extract::{ConnectInfo, Query};
 use axum::http::{HeaderMap, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, interval_at};
+use utoipa::{IntoParams, ToSchema};
 
 use crate::app::AppState;
 
@@ -29,12 +30,30 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/diag/echo", get(echo))
 }
 
+/// The diagnostics page for testing a reverse proxy (no sign-in needed).
+#[utoipa::path(
+    get,
+    path = "/diag",
+    operation_id = "diagPage",
+    summary = "Diagnostics page",
+    tag = "diag",
+    responses((status = 200, description = "An HTML page", content_type = "text/html", body = String)),
+)]
 async fn page() -> Response {
     (
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         Html(DIAG_PAGE),
     )
         .into_response()
+}
+
+/// What `GET /api/v1/diag/headers` returns.
+#[derive(Serialize, ToSchema)]
+pub struct HeadersResponse {
+    /// The TCP peer, `ip:port`.
+    peer: String,
+    /// Header name (lowercase) to value; credential headers are `<redacted>`.
+    headers: std::collections::BTreeMap<String, String>,
 }
 
 /// Headers that carry credentials; their values are never echoed.
@@ -46,6 +65,14 @@ const REDACTED: [header::HeaderName; 3] = [
 
 /// The TCP peer and every request header. Repeated headers are joined with `, `.
 /// Credential headers show as `<redacted>`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/diag/headers",
+    operation_id = "diagHeaders",
+    summary = "Request headers as the hub sees them",
+    tag = "diag",
+    responses((status = 200, description = "The TCP peer and the request headers", body = HeadersResponse)),
+)]
 async fn headers(ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Json<Value> {
     let mut out = Map::new();
     for name in headers.keys() {
@@ -64,13 +91,23 @@ async fn headers(ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap)
     Json(json!({ "peer": peer.to_string(), "headers": out }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 struct EchoQuery {
     /// Seconds between WebSocket pings; 0 or absent means no pings.
     #[serde(default)]
     ping: u64,
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/diag/echo",
+    operation_id = "diagEcho",
+    summary = "WebSocket echo with optional pings",
+    tag = "diag",
+    params(EchoQuery),
+    responses((status = 101, description = "A WebSocket that echoes every text and binary frame")),
+)]
 async fn echo(ws: WebSocketUpgrade, Query(q): Query<EchoQuery>) -> Response {
     let ping = Duration::from_secs(q.ping.min(MAX_PING_SECS));
     ws.on_upgrade(move |socket| echo_loop(socket, ping))

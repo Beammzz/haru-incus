@@ -1,0 +1,1486 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "incus-ui hub API",
+    "description": "The API the app talks to. Cookie requests that write need the `X-Incus-UI: 1` header. Errors are `{\"error\": {\"code\", \"message\"}}`. Event messages on `/api/v1/events` are the `AppEvent` schema.",
+    "license": {
+      "name": ""
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sign in",
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in. Also sets the `__Host-session` cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong username, password or code, or a malformed body (`bad_credentials`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts (`rate_limited`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sign out",
+        "operationId": "logout",
+        "responses": {
+          "204": {
+            "description": "The session is gone"
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The signed-in user",
+        "operationId": "getMe",
+        "responses": {
+          "200": {
+            "description": "The signed-in user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/reauth": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Make the session fresh with a new TOTP code",
+        "operationId": "reauth",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReauthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The session is fresh for 10 minutes"
+          },
+          "401": {
+            "description": "Bad, reused or malformed code (`bad_credentials`), or not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts (`rate_limited`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diag/echo": {
+      "get": {
+        "tags": [
+          "diag"
+        ],
+        "summary": "WebSocket echo with optional pings",
+        "operationId": "diagEcho",
+        "parameters": [
+          {
+            "name": "ping",
+            "in": "query",
+            "description": "Seconds between WebSocket pings; 0 or absent means no pings.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "A WebSocket that echoes every text and binary frame"
+          }
+        }
+      }
+    },
+    "/api/v1/diag/headers": {
+      "get": {
+        "tags": [
+          "diag"
+        ],
+        "summary": "Request headers as the hub sees them",
+        "operationId": "diagHeaders",
+        "responses": {
+          "200": {
+            "description": "The TCP peer and the request headers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeadersResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Event stream (WebSocket)",
+        "description": "Auth is the usual `AuthUser` (a bearer token, or the session cookie whose\n`Origin` must be `public_origin`). Browsers always send an `Origin` on a\nWebSocket, so a cookie request without one is refused too: `403 csrf`.",
+        "operationId": "connectEvents",
+        "responses": {
+          "101": {
+            "description": "Switching protocols: a WebSocket that sends one JSON text message per `AppEvent`, and pings every 20 s. Messages from the client are ignored (at most 4 KiB; more closes the socket)."
+          },
+          "400": {
+            "description": "Not a WebSocket upgrade",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie without the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts": {
+      "get": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "List hosts",
+        "operationId": "listHosts",
+        "responses": {
+          "200": {
+            "description": "All hosts by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HostSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "Add a host and get its enrollment token",
+        "operationId": "createHost",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The host exists, `pending` until its agent enrolls",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name or body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A host with that name exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/instances/{name}/actions": {
+      "post": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Start, stop or restart an instance",
+        "operationId": "instanceAction",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad instance name or body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{id}": {
+      "get": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "Show a host",
+        "operationId": "getHost",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "Delete a host (needs a fresh session)",
+        "operationId": "deleteHost",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The host is gone"
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A fresh TOTP is needed first (`reauth_required`), or a cookie request without the CSRF header or the right Origin (`csrf`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/instances": {
+      "get": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "List instances across hosts",
+        "operationId": "listInstances",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "query",
+            "description": "Only this host (its id). An unknown id gives an empty list.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The cached instances, by host name then instance name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InstanceSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/jobs/{id}": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Show a job",
+        "operationId": "getJob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The `job_id` of an action",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown, or finished more than an hour ago",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/diag": {
+      "get": {
+        "tags": [
+          "diag"
+        ],
+        "summary": "Diagnostics page",
+        "operationId": "diagPage",
+        "responses": {
+          "200": {
+            "description": "An HTML page",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "tags": [
+          "diag"
+        ],
+        "summary": "Liveness check",
+        "operationId": "healthz",
+        "responses": {
+          "200": {
+            "description": "`ok`",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Action": {
+        "type": "string",
+        "enum": [
+          "start",
+          "stop",
+          "restart"
+        ]
+      },
+      "ActionRequest": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/Action"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "Only means something for `stop` and `restart`."
+          }
+        }
+      },
+      "ActionResponse": {
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "Follow it with `GET /api/v1/jobs/{id}` or `job.updated` events."
+          }
+        }
+      },
+      "AppEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A host's status changed (same shape as `status` in `GET /hosts`).",
+            "required": [
+              "host_id",
+              "status",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/HostStatus"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "host.status"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The host was deleted.",
+            "required": [
+              "host_id",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "host.removed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The agent's latest `host.info` data, as Incus gives it.",
+            "required": [
+              "host_id",
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "object"
+              },
+              "host_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "host.stats"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An instance appeared or changed (including `stale` flipping).",
+            "required": [
+              "instance",
+              "type"
+            ],
+            "properties": {
+              "instance": {
+                "$ref": "#/components/schemas/InstanceSummary"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "instance.updated"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An instance is gone.",
+            "required": [
+              "host_id",
+              "name",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "instance.removed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A job started or ended (same shape as `GET /jobs/{id}`).",
+            "required": [
+              "job",
+              "type"
+            ],
+            "properties": {
+              "job": {
+                "$ref": "#/components/schemas/Job"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "job.updated"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The client was too slow and missed events: read the lists again.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "resync"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "A message to the app."
+      },
+      "CreateRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 64 characters of letters, digits, `-`, `_` or `.`."
+          }
+        }
+      },
+      "CreateResponse": {
+        "type": "object",
+        "required": [
+          "host_id",
+          "token",
+          "install_command"
+        ],
+        "properties": {
+          "host_id": {
+            "type": "string"
+          },
+          "install_command": {
+            "type": "string",
+            "description": "What to run on the host: `incus-ui-agent enroll <token>`."
+          },
+          "token": {
+            "type": "string",
+            "description": "The enrollment token (valid for 1 hour). Shown once."
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,\n`csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,\n`host_offline`, `internal`, ..."
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "description": "The body of every error response.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          }
+        }
+      },
+      "HeadersResponse": {
+        "type": "object",
+        "description": "What `GET /api/v1/diag/headers` returns.",
+        "required": [
+          "peer",
+          "headers"
+        ],
+        "properties": {
+          "headers": {
+            "type": "object",
+            "description": "Header name (lowercase) to value; credential headers are `<redacted>`.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "peer": {
+            "type": "string",
+            "description": "The TCP peer, `ip:port`."
+          }
+        }
+      },
+      "HostDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/HostSummary"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "booted_kernel": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "host_info": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The latest `host.stats` push (Incus's server info plus resources), or\nnull if there was none since the hub started. No live call is made."
+              },
+              "hostname": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kernel": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "system": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The running NixOS system path, if the host is NixOS."
+              }
+            }
+          }
+        ],
+        "description": "A host in detail."
+      },
+      "HostStatus": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Never said hello (token made, maybe enrolled, never connected).",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "pending"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An agent link is up.",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "online"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "No link, or nothing from the agent for `OFFLINE_AFTER`.",
+            "required": [
+              "last_seen",
+              "state"
+            ],
+            "properties": {
+              "last_seen": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Unix seconds."
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "offline"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The agent was refused, for example for its protocol version.",
+            "required": [
+              "message",
+              "state"
+            ],
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "error"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Serialised flat, tagged by `state`: `{\"state\":\"pending\"}`, `{\"state\":\"online\"}`,\n`{\"state\":\"offline\",\"last_seen\":<unix s>}`, `{\"state\":\"error\",\"message\":\"…\"}`."
+      },
+      "HostSummary": {
+        "type": "object",
+        "description": "A host as listed.",
+        "required": [
+          "id",
+          "name",
+          "status"
+        ],
+        "properties": {
+          "agent_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "arch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent fields are null until the agent says hello after a hub start."
+          },
+          "id": {
+            "type": "string"
+          },
+          "incus_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_seen": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "name": {
+            "type": "string"
+          },
+          "os": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/HostStatus"
+          }
+        }
+      },
+      "InstanceSummary": {
+        "type": "object",
+        "required": [
+          "host_id",
+          "host_name",
+          "name",
+          "kind",
+          "status",
+          "ipv4",
+          "stale"
+        ],
+        "properties": {
+          "host_id": {
+            "type": "string"
+          },
+          "host_name": {
+            "type": "string"
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The image's description, if it has one."
+          },
+          "ipv4": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Global IPv4 addresses from the guest's network state (none when stopped)."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "The host is offline or its last refresh failed: this may be out of date."
+          },
+          "status": {
+            "type": "string",
+            "description": "Incus's `status` as is, for example `Running` or `Stopped`."
+          }
+        }
+      },
+      "Job": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "kind",
+              "host_id"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "description": "What it does, for example `instance.action`."
+              }
+            }
+          }
+        ]
+      },
+      "JobStatus": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "running"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "success"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "message",
+              "state"
+            ],
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "failure"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Serialised flat, tagged by `state`: `{\"state\":\"running\"}`,\n`{\"state\":\"success\"}`, `{\"state\":\"failure\",\"message\":\"…\"}`."
+      },
+      "Kind": {
+        "type": "string",
+        "enum": [
+          "container",
+          "vm",
+          "oci"
+        ]
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": [
+          "username",
+          "password",
+          "totp"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "totp": {
+            "type": "string",
+            "description": "The 6-digit code from the authenticator app."
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "LoginResponse": {
+        "type": "object",
+        "required": [
+          "token",
+          "user"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The session token, for `Authorization: Bearer` (Android). The web app\nuses the `__Host-session` cookie that comes with it."
+          },
+          "user": {
+            "$ref": "#/components/schemas/User"
+          }
+        }
+      },
+      "MeResponse": {
+        "type": "object",
+        "required": [
+          "user",
+          "fresh"
+        ],
+        "properties": {
+          "fresh": {
+            "type": "boolean",
+            "description": "A TOTP code was given in the last 10 minutes."
+          },
+          "user": {
+            "$ref": "#/components/schemas/User"
+          }
+        }
+      },
+      "ReauthRequest": {
+        "type": "object",
+        "required": [
+          "totp"
+        ],
+        "properties": {
+          "totp": {
+            "type": "string",
+            "description": "A new 6-digit code (one that was not used before)."
+          }
+        }
+      },
+      "User": {
+        "type": "object",
+        "required": [
+          "id",
+          "username"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "cookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-session"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "auth",
+      "description": "Sign in and out"
+    },
+    {
+      "name": "hosts",
+      "description": "Managed hosts"
+    },
+    {
+      "name": "instances",
+      "description": "Instances across hosts and their actions"
+    },
+    {
+      "name": "jobs",
+      "description": "Background jobs that follow Incus operations"
+    },
+    {
+      "name": "events",
+      "description": "The event stream"
+    },
+    {
+      "name": "diag",
+      "description": "Reverse proxy diagnostics"
+    }
+  ]
+}

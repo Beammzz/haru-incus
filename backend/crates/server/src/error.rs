@@ -3,7 +3,23 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
+use serde::Serialize;
+use utoipa::ToSchema;
+
+/// The body of every error response.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ErrorResponse {
+    pub error: ErrorBody,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ErrorBody {
+    /// One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,
+    /// `csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,
+    /// `host_offline`, `internal`, ...
+    pub code: &'static str,
+    pub message: &'static str,
+}
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -116,7 +132,12 @@ impl From<sqlx::Error> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = json!({ "error": { "code": self.code, "message": self.message } });
+        let body = ErrorResponse {
+            error: ErrorBody {
+                code: self.code,
+                message: self.message,
+            },
+        };
         (self.status, Json(body)).into_response()
     }
 }

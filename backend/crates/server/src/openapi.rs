@@ -1,0 +1,72 @@
+//! The OpenAPI description of the app API. `incus-ui openapi` prints it and
+//! `docs/reference/openapi.json` is a committed copy that the Dart client is
+//! generated from; a test fails when they differ.
+
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme};
+use utoipa::{Modify, OpenApi};
+
+use crate::auth::extract::COOKIE;
+
+struct Security;
+
+impl Modify for Security {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "bearer",
+            SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+        );
+        components.add_security_scheme(
+            "cookie",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(COOKIE))),
+        );
+    }
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "incus-ui hub API",
+        description = "The API the app talks to. Cookie requests that write need the \
+            `X-Incus-UI: 1` header. Errors are `{\"error\": {\"code\", \"message\"}}`. Event \
+            messages on `/api/v1/events` are the `AppEvent` schema.",
+    ),
+    paths(
+        crate::app::healthz,
+        crate::auth::api::login,
+        crate::auth::api::logout,
+        crate::auth::api::me,
+        crate::auth::api::reauth,
+        crate::hosts::api::list,
+        crate::hosts::api::create,
+        crate::hosts::api::detail,
+        crate::hosts::api::remove,
+        crate::instances::api::list,
+        crate::instances::api::action,
+        crate::jobs::show,
+        crate::events::events,
+        crate::diag::page,
+        crate::diag::headers,
+        crate::diag::echo,
+    ),
+    components(schemas(crate::events::AppEvent)),
+    modifiers(&Security),
+    tags(
+        (name = "auth", description = "Sign in and out"),
+        (name = "hosts", description = "Managed hosts"),
+        (name = "instances", description = "Instances across hosts and their actions"),
+        (name = "jobs", description = "Background jobs that follow Incus operations"),
+        (name = "events", description = "The event stream"),
+        (name = "diag", description = "Reverse proxy diagnostics"),
+    ),
+)]
+struct ApiDoc;
+
+/// The spec as pretty-printed JSON with a trailing newline.
+pub fn spec_json() -> String {
+    let mut json = ApiDoc::openapi()
+        .to_pretty_json()
+        .expect("the spec serializes");
+    json.push('\n');
+    json
+}

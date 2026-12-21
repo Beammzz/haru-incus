@@ -105,10 +105,30 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 
 ## Events
 - Agents push Incus events up their link. The hub turns them into its own events and sends them
-  to every app client on `GET /api/v1/events` (WS): `host.status`, `host.removed`, `host.stats`, `instance.updated`,
-  `instance.removed`, `job.updated`.
+  to every app client on `GET /api/v1/events` (WS). Raw Incus events are not forwarded.
+- Auth: the usual `AuthUser` (bearer token, or the session cookie). A cookie request needs an `Origin` equal to `public_origin`
+  (rule R10); a cookie request with no `Origin` is refused too, because browsers always send one on a WebSocket: `403 csrf`.
+  Not signed in: `401`. Signed in but not a WebSocket upgrade: `400 bad_request`.
+- Messages (server to app, one JSON text message each, `type` first; the `AppEvent` schema in `openapi.json` describes them):
+  | `type` | Other fields | When |
+  |---|---|---|
+  | `host.status` | `host_id`, `status` (as in `GET /hosts`: `{state: pending|online|offline|error, ...}`) | a host's status changed |
+  | `host.removed` | `host_id` | the host was deleted |
+  | `host.stats` | `host_id`, `data` (the agent's `host.info` data) | the agent pushed stats |
+  | `instance.updated` | `instance` (an `InstanceSummary`) | an instance is new or changed, including `stale` flipping |
+  | `instance.removed` | `host_id`, `name` | an instance vanished, or its host was deleted |
+  | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`) or ended (`success`, `failure`) |
+  | `resync` | none | this client was too slow and missed events: read the lists again |
+- Nothing is replayed. The app connects first, then fetches `/hosts` and `/instances`, then applies events on top.
+- Slow client: each connection reads from broadcast channels (capacity 1024). If it lags, the hub sends one `{"type":"resync"}`
+  and carries on with the newest events; the app refetches its lists.
+- Messages from the app are ignored; at most 4 KiB each, a bigger one closes the socket. The hub pings every 20 s.
+- Follow-up: the socket is not closed when its session is revoked or expires; it lives until the client leaves.
 - Inside the hub: `Registry::subscribe()` gives a broadcast (capacity 1024; a lagging receiver misses events) of
   `HostStatus` (on change only), `HostRemoved`, `IncusEvent` (raw agent `event`) and `HostStats` (raw agent `stats`).
+  `AppState::changes` is a second broadcast (capacity 1024) of `AppEvent`s the hub makes itself: `Jobs` sends `job.updated` on every
+  status change and the instance cache sends `instance.updated` / `instance.removed` for every change to what `GET /instances` shows.
+  The event stream merges both.
 
 ## Jobs (Incus async operations)
 - Every write endpoint returns `202 {job_id}` straight away.
@@ -147,7 +167,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | WS | `/events` | event stream |
 | WS | `.../{name}/shell?kind=exec|console` | instance terminal |
 | WS | `/hosts/{host}/shell` | host terminal (needs a fresh TOTP) |
-- `utoipa` serves `/api/v1/openapi.json`. A committed copy goes in `docs/reference/openapi.json`, and the Dart client is generated from it.
+- OpenAPI (`utoipa`, annotations next to the handlers, list in `server/src/openapi.rs`): `incus-ui openapi` prints it. The committed copy is
+  `docs/reference/openapi.json` and the Dart client is generated from it. After changing a route or a type run
+  `cargo run -p server --bin incus-ui -- openapi > ../docs/reference/openapi.json` in `backend/`; the test `openapi_file_is_current` fails otherwise.
+  The hub does not serve it.
 - Errors: `{error: {code, message}}`, `code` from a fixed list (`host_offline`, `not_found`, `conflict`, `reauth_required`, ...).
 
 ## Shells
