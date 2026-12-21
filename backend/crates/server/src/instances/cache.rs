@@ -228,10 +228,17 @@ fn on_event(state: &AppState, event: HubEvent) {
 
 /// Refresh the online hosts, flag the others.
 async fn refresh_all(state: &AppState) {
-    let ids: Result<Vec<(String,)>, _> = sqlx::query_as("SELECT id FROM hosts")
+    let ids: Vec<(String,)> = match sqlx::query_as("SELECT id FROM hosts")
         .fetch_all(&state.db)
-        .await;
-    for (id,) in ids.unwrap_or_default() {
+        .await
+    {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!("instance refresh: listing hosts failed: {e}");
+            return;
+        }
+    };
+    for (id,) in ids {
         match state.registry.host(&id).map(|h| h.status) {
             Some(HostStatus::Online) => trigger(state, &id),
             _ => state.instances.mark_stale(&id),
@@ -271,7 +278,19 @@ async fn refresh(state: &AppState, host_id: &str) {
         }
         // Deleted meanwhile: nothing to keep.
         (_, Ok(None)) => {}
-        _ => state.instances.mark_stale(host_id),
+        (list, name) => {
+            if let Err(e) = list {
+                tracing::warn!(
+                    "instance refresh of host {host_id} failed ({}): {}",
+                    e.code,
+                    e.message
+                );
+            }
+            if let Err(e) = name {
+                tracing::warn!("instance refresh of host {host_id}: reading its name failed: {e}");
+            }
+            state.instances.mark_stale(host_id);
+        }
     }
 }
 

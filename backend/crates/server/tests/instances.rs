@@ -329,6 +329,7 @@ async fn reconnecting_host_is_fresh_again() {
 
 #[tokio::test]
 async fn failed_refresh_flags_the_entries_stale() {
+    let logs = common::capture_logs();
     let broken = Arc::new(Mutex::new(false));
     let flag = broken.clone();
     let env = env(move |call| {
@@ -348,6 +349,13 @@ async fn failed_refresh_flags_the_entries_stale() {
     env.fake.lifecycle("instance-started");
     wait_until_async(|| async { env.instances("").await.iter().all(|i| i["stale"] == true) }).await;
     assert_eq!(env.instances("").await.len(), 4);
+    // The reason is in the log, not lost.
+    let log = logs.text();
+    assert!(
+        log.contains("WARN") && log.contains("incus_error") && log.contains("boom"),
+        "{log}"
+    );
+    assert!(log.contains(&env.host), "{log}");
 }
 
 #[tokio::test]
