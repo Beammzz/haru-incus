@@ -1,4 +1,21 @@
-# frontend (Flutter)
+# frontend (Flutter: web + Android)
 
-Not created yet. It will be made with `flutter create` once the design is
-agreed. Flutter isn't installed on the laptop yet.
+The incus-ui app. It talks only to the hub's typed API. Design: `docs/specs/spec-frontend.md`.
+
+Run everything inside the repo's dev shell: `nix develop`, then `cd frontend`.
+
+- Tests: `flutter test`. Lint: `flutter analyze`.
+- Web build: `flutter build web` (the hub serves `build/web` at `/`).
+- Android: `flutter build apk` on a machine with the Android SDK (package `dev.harumi.haruincus`).
+
+## Layout
+- `lib/api/`: generated client. Don't edit. Regenerate after `docs/reference/openapi.json` changes:
+  `flutter pub run swagger_parser` (config in `swagger_parser.yaml`; `--check` tells whether it's current).
+- `lib/core/`: hub connection (`api.dart`), session and auth mode (`session.dart`), event socket (`events.dart`), theme.
+- `lib/features/<area>/{data,providers,widgets}`: `auth` (sign-in, settings), `hosts`, `instances`, `shell_layout`.
+- `test/support/`: a fake hub (Dio interceptor) and a fake event socket.
+
+## Web vs Android
+- Web: cookie session, writes send `X-Incus-UI: 1`, the event socket uses the cookie.
+- Android: the sign-in form asks for the server URL; the bearer token goes in `flutter_secure_storage`
+  and on every request and the event socket's upgrade.

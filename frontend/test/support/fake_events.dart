@@ -1,0 +1,30 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:incusui/core/events.dart';
+
+/// Stands in for the hub's `/api/v1/events` socket. Every connect opens a
+/// new fake socket; the test pushes messages into the newest one.
+class FakeEvents {
+  final _sockets = <StreamController<String>>[];
+  final uris = <Uri>[];
+  final bearers = <String?>[];
+
+  int get connects => _sockets.length;
+
+  Future<EventSocket> connect(Uri uri, {String? bearer}) async {
+    uris.add(uri);
+    bearers.add(bearer);
+    final controller = StreamController<String>();
+    _sockets.add(controller);
+    return EventSocket(controller.stream, close: controller.close);
+  }
+
+  /// Send one hub message on the open socket.
+  void emit(Map<String, Object?> message) {
+    _sockets.last.add(jsonEncode(message));
+  }
+
+  /// The hub (or the network) closes the socket.
+  Future<void> drop() => _sockets.last.close();
+}

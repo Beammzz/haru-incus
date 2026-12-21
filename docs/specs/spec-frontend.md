@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-20
+updated: 2026-12-21
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and OCI forms.
 ---
 
@@ -26,6 +26,9 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Web: same origin, cookie session. Android: first launch asks for the server URL
   (default `https://incus.example.com`), then username, password, TOTP. The token goes in secure storage.
 - A `401` anywhere goes back to sign-in.
+- Built: the server URL is a field on the Android sign-in form; it and the token are stored after the first good sign-in.
+  While the stored session is checked (`GET /auth/me`) the app shows `/splash`; signed out, any route goes to `/login?from=<route>`.
+- Web routes are hash URLs (`/#/instances`), so the hub only has to serve `index.html` at `/`.
 
 ## Screens
 | Route | Screen |
@@ -61,7 +64,9 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Live updates
 - One `/api/v1/events` socket per app session. Events refresh the matching Riverpod providers.
-- On disconnect: a small "reconnecting" banner, retry with backoff, then refetch lists.
+- On disconnect: a small "reconnecting" banner, retry with backoff (1 s doubling to 30 s), then refetch lists.
+  The app turns a reconnect into a local `resync`; on `resync` it also asks `GET /jobs/{id}` about jobs it still waits for.
+- Code: `lib/core/events.dart` (socket, bus), list providers in `lib/features/{hosts,instances}/providers/`.
 
 ## Theme
 - Light and dark, following the system. Status colours: running green, stopped grey, error red, offline/stale amber.

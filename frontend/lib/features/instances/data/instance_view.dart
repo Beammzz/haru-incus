@@ -1,0 +1,45 @@
+import '../../../api/incus_ui_api.dart';
+import '../../../core/status_label.dart';
+
+extension InstanceView on InstanceSummary {
+  /// Unique across hosts: `<host id>/<name>`.
+  String get key => '$hostId/$name';
+
+  bool get isRunning => status == 'Running';
+
+  StatusTone get statusTone => switch (status) {
+    'Running' => StatusTone.running,
+    'Error' => StatusTone.error,
+    _ => StatusTone.stopped,
+  };
+}
+
+String kindLabel(Kind kind) => switch (kind) {
+  Kind.container => 'Container',
+  Kind.vm => 'VM',
+  Kind.oci => 'OCI',
+};
+
+/// Host, status and type filters plus free-text search.
+class InstanceFilter {
+  const InstanceFilter({this.hostId, this.status, this.kind, this.query = ''});
+
+  final String? hostId;
+  final String? status;
+  final Kind? kind;
+  final String query;
+
+  bool matches(InstanceSummary i) {
+    if (hostId != null && i.hostId != hostId) return false;
+    if (status != null && i.status != status) return false;
+    if (kind != null && i.kind != kind) return false;
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    return [
+      i.name,
+      i.hostName,
+      i.image ?? '',
+      ...i.ipv4,
+    ].any((field) => field.toLowerCase().contains(q));
+  }
+}

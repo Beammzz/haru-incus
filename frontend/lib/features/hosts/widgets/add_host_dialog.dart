@@ -1,0 +1,152 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../api/incus_ui_api.dart';
+import '../../../core/api.dart';
+import '../providers/hosts_provider.dart';
+
+final _validName = RegExp(r'^[A-Za-z0-9._-]{1,64}$');
+
+/// Asks for a name, then shows the install command to run on the new host.
+class AddHostDialog extends ConsumerStatefulWidget {
+  const AddHostDialog({super.key});
+
+  @override
+  ConsumerState<AddHostDialog> createState() => _AddHostDialogState();
+}
+
+class _AddHostDialogState extends ConsumerState<AddHostDialog> {
+  final _name = TextEditingController();
+  bool _busy = false;
+  String? _error;
+  CreateResponse? _created;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _create() async {
+    final name = _name.text.trim();
+    if (!_validName.hasMatch(name)) {
+      setState(() => _error = 'Use 1 to 64 letters, digits, "-", "_" or ".".');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final created = await ref.read(hostsProvider.notifier).create(name);
+      if (mounted) setState(() => _created = created);
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(
+        () => _error = errorCode(error) == 'conflict'
+            ? 'A host with that name already exists.'
+            : errorMessage(error),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final created = _created;
+    return created == null ? _askName(context) : _showCommand(context, created);
+  }
+
+  Widget _askName(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Add host'),
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _name,
+              autofocus: true,
+              decoration: InputDecoration(labelText: 'Name', errorText: _error),
+              onSubmitted: (_) => _busy ? null : _create(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _create,
+          child: const Text('Create'),
+        ),
+      ],
+    );
+  }
+
+  Widget _showCommand(BuildContext context, CreateResponse created) {
+    final theme = Theme.of(context);
+    final command = created.installCommand;
+    return AlertDialog(
+      title: const Text('Install the agent'),
+      content: SizedBox(
+        width: 520,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Run this on the new host:'),
+            const SizedBox(height: 12),
+            Container(
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SelectableText(
+                      command,
+                      style: const TextStyle(fontFamily: 'monospace'),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Copy',
+                    icon: const Icon(Icons.copy),
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      await Clipboard.setData(ClipboardData(text: command));
+                      messenger.showSnackBar(
+                        const SnackBar(content: Text('Copied')),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'The token in it works for one hour and is shown only once.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Done'),
+        ),
+      ],
+    );
+  }
+}

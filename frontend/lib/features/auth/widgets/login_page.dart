@@ -1,0 +1,166 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/api.dart';
+import '../../../core/session.dart';
+import '../providers/auth_controller.dart';
+
+/// Username, password and TOTP code; on Android also the server URL.
+class LoginPage extends ConsumerStatefulWidget {
+  const LoginPage({super.key});
+
+  @override
+  ConsumerState<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends ConsumerState<LoginPage> {
+  final _server = TextEditingController();
+  final _username = TextEditingController();
+  final _password = TextEditingController();
+  final _totp = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  bool get _asksServer => ref.read(authModeProvider) == AuthMode.bearer;
+
+  @override
+  void initState() {
+    super.initState();
+    _server.text = ref.read(sessionProvider).serverUrl ?? defaultServerUrl;
+  }
+
+  @override
+  void dispose() {
+    _server.dispose();
+    _username.dispose();
+    _password.dispose();
+    _totp.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    String? server;
+    if (_asksServer) {
+      server = normaliseServerUrl(_server.text);
+      if (server == null) {
+        setState(() => _error = 'Enter a URL like $defaultServerUrl.');
+        return;
+      }
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await ref
+          .read(authProvider.notifier)
+          .login(
+            serverUrl: server,
+            username: _username.text.trim(),
+            password: _password.text,
+            totp: _totp.text.trim(),
+          );
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _error = _describe(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  static String _describe(Object error) => switch (errorCode(error)) {
+    'bad_credentials' => 'Wrong username, password or code.',
+    'rate_limited' => 'Too many attempts. Wait a few minutes and try again.',
+    _ => errorMessage(error),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: AutofillGroup(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('incus-ui', style: theme.textTheme.headlineSmall),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Sign in to manage your hosts.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  if (_asksServer) ...[
+                    TextField(
+                      controller: _server,
+                      decoration: const InputDecoration(
+                        labelText: 'Server URL',
+                      ),
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      textInputAction: TextInputAction.next,
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+                  TextField(
+                    controller: _username,
+                    decoration: const InputDecoration(labelText: 'Username'),
+                    autocorrect: false,
+                    autofillHints: const [AutofillHints.username],
+                    textInputAction: TextInputAction.next,
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: _password,
+                    decoration: const InputDecoration(labelText: 'Password'),
+                    obscureText: true,
+                    autofillHints: const [AutofillHints.password],
+                    textInputAction: TextInputAction.next,
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: _totp,
+                    decoration: const InputDecoration(
+                      labelText: '6-digit code',
+                    ),
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(6),
+                    ],
+                    autofillHints: const [AutofillHints.oneTimeCode],
+                    onSubmitted: (_) => _busy ? null : _submit(),
+                  ),
+                  if (_error != null) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      _error!,
+                      style: TextStyle(color: theme.colorScheme.error),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    onPressed: _busy ? null : _submit,
+                    child: _busy
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('Sign in'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,146 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../api/incus_ui_api.dart';
+import 'event_socket.dart';
+import 'session.dart';
+
+export 'event_socket.dart';
+
+/// Every hub event, decoded. A local `resync` is added after a reconnect.
+final eventBusProvider = Provider<StreamController<AppEvent>>((ref) {
+  final bus = StreamController<AppEvent>.broadcast();
+  ref.onDispose(bus.close);
+  return bus;
+});
+
+/// What list providers listen to.
+final appEventsProvider = Provider<Stream<AppEvent>>(
+  (ref) => ref.watch(eventBusProvider).stream,
+);
+
+enum EventsStatus { connecting, connected, reconnecting }
+
+/// The one `/api/v1/events` socket of this app session. Watched by the signed-in
+/// layout, so it opens on sign-in and closes when that layout goes away.
+class EventsController extends Notifier<EventsStatus> {
+  @override
+  EventsStatus build() {
+    final session = ref.watch(sessionProvider);
+    final connection = _Connection(
+      connector: ref.watch(eventSocketConnectorProvider),
+      uri: eventsUri(session.serverUrl ?? ''),
+      bearer: ref.watch(authModeProvider) == AuthMode.bearer
+          ? session.token
+          : null,
+      bus: ref.watch(eventBusProvider),
+      onStatus: (status) => state = status,
+    );
+    ref.onDispose(connection.close);
+    connection.start();
+    return EventsStatus.connecting;
+  }
+}
+
+final eventsProvider =
+    NotifierProvider.autoDispose<EventsController, EventsStatus>(
+      EventsController.new,
+    );
+
+/// `wss://host/api/v1/events` for `https://host` (`ws` for `http`).
+Uri eventsUri(String serverUrl) {
+  final base = Uri.parse(serverUrl);
+  return base.replace(
+    scheme: base.scheme == 'http' ? 'ws' : 'wss',
+    path: '/api/v1/events',
+  );
+}
+
+/// Backoff before reconnect attempt [attempt] (0-based): 1 s, 2 s, 4 s … 30 s.
+Duration backoff(int attempt) =>
+    Duration(seconds: min(30, 1 << min(attempt, 5)));
+
+class _Connection {
+  _Connection({
+    required this.connector,
+    required this.uri,
+    required this.bearer,
+    required this.bus,
+    required this.onStatus,
+  });
+
+  final EventSocketConnector connector;
+  final Uri uri;
+  final String? bearer;
+  final StreamController<AppEvent> bus;
+  final void Function(EventsStatus) onStatus;
+
+  bool _closed = false;
+  bool _wasConnected = false;
+  int _attempt = 0;
+  Timer? _retry;
+  EventSocket? _socket;
+  StreamSubscription<Object?>? _messages;
+
+  void start() => scheduleMicrotask(_connect);
+
+  Future<void> _connect() async {
+    if (_closed) return;
+    final EventSocket socket;
+    try {
+      socket = await connector(uri, bearer: bearer);
+    } on Object {
+      _lost();
+      return;
+    }
+    if (_closed) {
+      await socket.close();
+      return;
+    }
+    _socket = socket;
+    _attempt = 0;
+    onStatus(EventsStatus.connected);
+    // Events were missed while away: lists read themselves again.
+    if (_wasConnected) _add(AppEvent.fromJson(const {'type': 'resync'}));
+    _wasConnected = true;
+    _messages = socket.messages.listen(
+      _onMessage,
+      onDone: _lost,
+      onError: (Object _) => _lost(),
+      cancelOnError: true,
+    );
+  }
+
+  void _onMessage(Object? message) {
+    if (message is! String) return;
+    try {
+      _add(AppEvent.fromJson(jsonDecode(message)));
+    } on Object {
+      // A message this app version does not know: skip it.
+    }
+  }
+
+  void _add(AppEvent event) {
+    if (!_closed && !bus.isClosed) bus.add(event);
+  }
+
+  void _lost() {
+    if (_closed) return;
+    _messages?.cancel();
+    _messages = null;
+    _socket = null;
+    onStatus(EventsStatus.reconnecting);
+    _retry?.cancel();
+    _retry = Timer(backoff(_attempt++), _connect);
+  }
+
+  void close() {
+    _closed = true;
+    _retry?.cancel();
+    _messages?.cancel();
+    _socket?.close();
+  }
+}

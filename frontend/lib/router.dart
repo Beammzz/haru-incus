@@ -1,0 +1,81 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'features/auth/providers/auth_controller.dart';
+import 'features/auth/widgets/login_page.dart';
+import 'features/auth/widgets/settings_page.dart';
+import 'features/hosts/widgets/hosts_page.dart';
+import 'features/instances/widgets/instances_page.dart';
+import 'features/shell_layout/widgets/shell_layout.dart';
+
+const _home = '/instances';
+
+/// `/login`, `/instances`, `/hosts`, `/settings`. Signed out, everything goes
+/// to `/login` (remembering where it was going); `/splash` while auth loads.
+final routerProvider = Provider<GoRouter>((ref) {
+  final authChanged = ValueNotifier<int>(0);
+  ref.listen(authProvider, (_, _) => authChanged.value++);
+  ref.onDispose(authChanged.dispose);
+
+  final router = GoRouter(
+    initialLocation: _home,
+    refreshListenable: authChanged,
+    redirect: (context, state) => _redirect(ref.read(authProvider), state),
+    routes: [
+      GoRoute(path: '/', redirect: (_, _) => _home),
+      GoRoute(path: '/splash', builder: (_, _) => const _Splash()),
+      GoRoute(path: '/login', builder: (_, _) => const LoginPage()),
+      ShellRoute(
+        builder: (context, state, child) =>
+            ShellLayout(location: state.matchedLocation, child: child),
+        routes: [
+          GoRoute(
+            path: '/instances',
+            pageBuilder: (_, _) =>
+                const NoTransitionPage(child: InstancesPage()),
+          ),
+          GoRoute(
+            path: '/hosts',
+            pageBuilder: (_, _) => const NoTransitionPage(child: HostsPage()),
+          ),
+          GoRoute(
+            path: '/settings',
+            pageBuilder: (_, _) =>
+                const NoTransitionPage(child: SettingsPage()),
+          ),
+        ],
+      ),
+    ],
+  );
+  ref.onDispose(router.dispose);
+  return router;
+});
+
+String? _redirect(AsyncValue<AuthState> auth, GoRouterState state) {
+  final at = state.matchedLocation;
+  final from = state.uri.queryParameters['from'];
+  // Where to go after signing in: the page asked for, if it's one of ours.
+  final target = at == '/splash' || at == '/login'
+      ? (from != null && from.startsWith('/') && !from.startsWith('//')
+            ? from
+            : _home)
+      : state.uri.toString();
+  final carry = target == _home ? '' : '?from=${Uri.encodeComponent(target)}';
+
+  if (auth.isLoading && !auth.hasValue) {
+    return at == '/splash' ? null : '/splash$carry';
+  }
+  if (auth.value is! SignedIn) {
+    return at == '/login' ? null : '/login$carry';
+  }
+  return at == '/splash' || at == '/login' ? target : null;
+}
+
+class _Splash extends StatelessWidget {
+  const _Splash();
+
+  @override
+  Widget build(BuildContext context) =>
+      const Scaffold(body: Center(child: CircularProgressIndicator()));
+}

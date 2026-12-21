@@ -1,0 +1,157 @@
+import 'dart:ui' show Size;
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:incusui/app.dart';
+import 'package:incusui/core/api.dart';
+import 'package:incusui/core/events.dart';
+import 'package:incusui/core/session.dart';
+
+import 'fake_events.dart';
+import 'fake_hub.dart';
+
+// The test font is wider than real ones; at this size the whole table fits.
+const wide = Size(1600, 900);
+const narrow = Size(400, 800);
+
+/// The web build's origin in tests.
+const webOrigin = 'https://hub.test';
+
+/// Unix seconds, five minutes ago.
+int fiveMinutesAgo() => DateTime.now().millisecondsSinceEpoch ~/ 1000 - 5 * 60;
+
+Map<String, Object?> host(
+  String id,
+  String name, {
+  Map<String, Object?> status = const {'state': 'online'},
+  int? lastSeen,
+}) => {
+  'id': id,
+  'name': name,
+  'status': status,
+  'last_seen': lastSeen,
+  'arch': 'aarch64',
+  'os': 'NixOS',
+  'incus_version': '6.20',
+  'agent_version': '0.1.0',
+};
+
+Map<String, Object?> instance(
+  String hostId,
+  String hostName,
+  String name, {
+  String status = 'Running',
+  String kind = 'container',
+  List<String> ipv4 = const [],
+  String? image,
+  bool stale = false,
+}) => {
+  'host_id': hostId,
+  'host_name': hostName,
+  'name': name,
+  'kind': kind,
+  'status': status,
+  'ipv4': ipv4,
+  'image': image,
+  'stale': stale,
+};
+
+/// Two hosts (`alpha` online, `beta` offline) and three instances.
+FakeHub signedInHub() {
+  final seen = fiveMinutesAgo();
+  final hub = FakeHub()
+    ..reply(
+      'GET',
+      '/api/v1/auth/me',
+      const FakeReply(200, {
+        'user': {'id': 1, 'username': 'owner'},
+        'fresh': false,
+      }),
+    )
+    ..reply(
+      'GET',
+      '/api/v1/hosts',
+      FakeReply(200, [
+        host('h-a', 'alpha'),
+        host(
+          'h-b',
+          'beta',
+          status: {'state': 'offline', 'last_seen': seen},
+          lastSeen: seen,
+        ),
+      ]),
+    )
+    ..reply(
+      'GET',
+      '/api/v1/instances',
+      FakeReply(200, [
+        instance(
+          'h-a',
+          'alpha',
+          'web1',
+          ipv4: ['192.0.2.10'],
+          image: 'Debian bookworm amd64',
+        ),
+        instance(
+          'h-a',
+          'alpha',
+          'db1',
+          status: 'Stopped',
+          kind: 'vm',
+          image: 'Ubuntu noble',
+        ),
+        instance(
+          'h-b',
+          'beta',
+          'cache1',
+          kind: 'oci',
+          image: 'docker.io/library/redis (OCI)',
+          stale: true,
+        ),
+      ]),
+    );
+  return hub;
+}
+
+/// Not signed in yet: `GET /auth/me` is `401`.
+FakeHub signedOutHub() => signedInHub()
+  ..reply(
+    'GET',
+    '/api/v1/auth/me',
+    FakeReply.error(401, 'unauthorized', 'not signed in'),
+  );
+
+/// Start the app against [hub] and [events] at [size].
+Future<void> pumpApp(
+  WidgetTester tester, {
+  required FakeHub hub,
+  FakeEvents? events,
+  Size size = wide,
+  AuthMode mode = AuthMode.cookie,
+  SessionStore? store,
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+  final socket = events ?? FakeEvents();
+  await tester.pumpWidget(
+    ProviderScope(
+      retry: (_, _) => null,
+      overrides: [
+        authModeProvider.overrideWithValue(mode),
+        webOriginProvider.overrideWithValue(webOrigin),
+        sessionStoreProvider.overrideWithValue(store ?? MemorySessionStore()),
+        dioProvider.overrideWith(
+          (ref) => createDio(ref)..interceptors.add(hub),
+        ),
+        eventSocketConnectorProvider.overrideWithValue(socket.connect),
+      ],
+      child: const IncusUiApp(),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+/// Let a fake hub event travel through the socket, the bus and a rebuild.
+Future<void> deliver(WidgetTester tester) =>
+    tester.pump(const Duration(milliseconds: 10));

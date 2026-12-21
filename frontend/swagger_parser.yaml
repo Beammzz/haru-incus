@@ -1,0 +1,16 @@
+# Generates the Dart API client in lib/api/ from the hub's OpenAPI file.
+# Regenerate: dart run swagger_parser (see README.md). Never edit lib/api/ by hand.
+swagger_parser:
+  schema_path: ../docs/reference/openapi.json
+  output_directory: lib/api
+  generation:
+    root_api_class_name: IncusUiApi
+    http_client: dio
+    serializer: plain
+    operation_filters:
+      exclude_tags: [diag]
+    prune_unused_models: true
+    # AppEvent: the /api/v1/events messages; ErrorResponse: every error body.
+    keep_models:
+      - '#/components/schemas/AppEvent'
+      - '#/components/schemas/ErrorResponse'

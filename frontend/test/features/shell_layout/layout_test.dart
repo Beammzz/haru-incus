@@ -1,0 +1,34 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:incusui/features/instances/widgets/instance_card.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../support/harness.dart';
+
+void main() {
+  testWidgets('narrow_width_uses_bottom_nav', (tester) async {
+    await pumpApp(tester, hub: signedInHub(), size: narrow);
+
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byType(NavigationRail), findsNothing);
+    // Cards instead of table rows.
+    expect(find.byType(DataTable), findsNothing);
+    expect(find.byType(InstanceCard), findsNWidgets(3));
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Hosts'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Add host'), findsOneWidget);
+  });
+
+  testWidgets('wide width uses the sidebar', (tester) async {
+    await pumpApp(tester, hub: signedInHub(), size: wide);
+
+    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.byType(InstanceCard), findsNothing);
+  });
+}

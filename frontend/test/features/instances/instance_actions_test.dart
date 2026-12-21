@@ -1,0 +1,85 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../support/fake_events.dart';
+import '../../support/fake_hub.dart';
+import '../../support/harness.dart';
+
+Map<String, Object?> jobUpdated(String id, String state, [String? message]) => {
+  'type': 'job.updated',
+  'job': {
+    'id': id,
+    'kind': 'instance.action',
+    'host_id': 'h-a',
+    'state': state,
+    'message': ?message,
+  },
+};
+
+void main() {
+  const actions = '/api/v1/hosts/h-a/instances/db1/actions';
+  const busy = ValueKey('busy:h-a/db1');
+
+  testWidgets('start_button_spins_until_job_done', (tester) async {
+    final hub = signedInHub()
+      ..reply('POST', actions, const FakeReply(202, {'job_id': 'j1'}));
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    expect(find.byKey(busy), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('start:h-a/db1')));
+    await deliver(tester);
+
+    final sent = hub.sent('POST', actions).single;
+    expect(sent.json, {'action': 'start', 'force': false});
+    expect(sent.header('X-Incus-UI'), '1');
+    expect(find.byKey(busy), findsOneWidget);
+    expect(find.byKey(const ValueKey('start:h-a/db1')), findsNothing);
+
+    // Time alone does not end it, nor does a running update or another job.
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.byKey(busy), findsOneWidget);
+    events.emit(jobUpdated('j1', 'running'));
+    await deliver(tester);
+    expect(find.byKey(busy), findsOneWidget);
+    events.emit(jobUpdated('other', 'success'));
+    await deliver(tester);
+    expect(find.byKey(busy), findsOneWidget);
+
+    events.emit(jobUpdated('j1', 'success'));
+    await deliver(tester);
+    expect(find.byKey(busy), findsNothing);
+    expect(find.byKey(const ValueKey('start:h-a/db1')), findsOneWidget);
+  });
+
+  testWidgets('a failed job shows its message', (tester) async {
+    final hub = signedInHub()
+      ..reply('POST', actions, const FakeReply(202, {'job_id': 'j2'}));
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+
+    await tester.tap(find.byKey(const ValueKey('start:h-a/db1')));
+    await deliver(tester);
+    events.emit(jobUpdated('j2', 'failure', 'Instance is busy'));
+    await deliver(tester);
+
+    expect(find.byKey(busy), findsNothing);
+    expect(find.textContaining('Instance is busy'), findsOneWidget);
+  });
+
+  testWidgets('a refused action shows the hub error', (tester) async {
+    final hub = signedInHub()
+      ..reply(
+        'POST',
+        actions,
+        FakeReply.error(409, 'host_offline', 'host alpha is offline'),
+      );
+    await pumpApp(tester, hub: hub);
+
+    await tester.tap(find.byKey(const ValueKey('start:h-a/db1')));
+    await deliver(tester);
+
+    expect(find.byKey(busy), findsNothing);
+    expect(find.textContaining('host alpha is offline'), findsOneWidget);
+  });
+}
