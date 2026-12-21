@@ -138,7 +138,7 @@ pub async fn serve_with(
             Ok(conn) => conn,
             Err(e) => {
                 // For example out of file descriptors: wait, don't spin.
-                eprintln!("agent listener: accept failed: {e}");
+                tracing::warn!("agent listener: accept failed: {e}");
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
@@ -147,7 +147,7 @@ pub async fn serve_with(
         let app = app.clone();
         tokio::spawn(async move {
             if let Err(e) = connection(acceptor, app, tcp, peer, Slot(Arc::new(slot))).await {
-                eprintln!("agent connection from {peer}: {e:#}");
+                tracing::warn!("agent connection from {peer}: {e:#}");
             }
         });
     }

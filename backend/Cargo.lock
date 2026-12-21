@@ -1764,6 +1764,8 @@ dependencies = [
  "totp-rs",
  "tower",
  "tower-http",
+ "tracing",
+ "tracing-subscriber",
  "url",
  "utoipa",
 ]

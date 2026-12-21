@@ -156,7 +156,7 @@ fn hash_files(dir: &Path) -> HashMap<String, HeaderValue> {
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
-                eprintln!("web_dir: can't list {}: {e}", dir.display());
+                tracing::warn!("web_dir: can't list {}: {e}", dir.display());
                 return;
             }
         };
@@ -182,7 +182,7 @@ fn hash_files(dir: &Path) -> HashMap<String, HeaderValue> {
                         HeaderValue::try_from(tag).expect("hex is a valid header"),
                     );
                 }
-                Err(e) => eprintln!("web_dir: can't read {}: {e}", path.display()),
+                Err(e) => tracing::warn!("web_dir: can't read {}: {e}", path.display()),
             }
         }
     }

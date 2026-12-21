@@ -44,6 +44,8 @@ time = "0.3.55"
 subtle = "2.6.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 utoipa = "6.0.0"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"

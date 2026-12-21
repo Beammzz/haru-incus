@@ -33,6 +33,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `/etc/incus-ui/config.toml`: `bind` (NetBird IP:`8484`, app API + web), `agent_bind` (`0.0.0.0:8485`, agents; mTLS only),
   `agent_urls` (list put in enrollment tokens, LAN first; at least one, each a plain `https://host[:port]/`: no user, path, query or fragment, else the hub refuses to start), `public_origin` (`https://incus.example.com`),
   `trusted_proxies` (IPs allowed to set `X-Forwarded-For`), `data_dir`, `web_dir` (optional), `diag` (bool, default `false`, see Diagnostics).
+- Logs: the hub (like the agent) logs with `tracing` to stderr (the journal under systemd). `RUST_LOG` sets the filter (default `info`; an empty or invalid value falls back to it).
+  `admin init` prompts are plain stdout/stderr text, not log lines.
 - `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key` (PEM, key 0600). The hub makes the cert pair on first start
   and only loads it after that; if just one of the two files exists it refuses to start rather than replace it (that would lock out every agent). The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
 - DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`.

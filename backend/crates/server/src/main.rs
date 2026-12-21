@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,8 +45,23 @@ enum AdminCommand {
     },
 }
 
+/// `RUST_LOG` if set and valid, else `info`.
+fn log_filter() -> tracing_subscriber::EnvFilter {
+    std::env::var("RUST_LOG")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| tracing_subscriber::EnvFilter::try_new(s).ok())
+        .unwrap_or_else(|| "info".into())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Logs go to stderr (the journal); stdout is for command output such as `openapi`.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_env_filter(log_filter())
+        .init();
     // Everything the hub creates (database, later key files) is private by default.
     // SAFETY: umask only sets the process file-creation mask and cannot fail.
     unsafe { libc::umask(0o077) };
@@ -71,7 +87,7 @@ async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
     let agent_listener = tokio::net::TcpListener::bind(config.agent_bind)
         .await
         .with_context(|| format!("binding {}", config.agent_bind))?;
-    eprintln!(
+    tracing::info!(
         "incus-ui {} listening on {} (agents on {}, hub fingerprint {})",
         env!("CARGO_PKG_VERSION"),
         config.bind,

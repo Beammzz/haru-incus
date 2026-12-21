@@ -139,7 +139,7 @@ pub async fn run_link(state: AppState, host_id: String, fingerprint: String, soc
             "agent protocol version {} is not supported; this hub speaks {} and accepts {} or one older",
             hello.protocol_version, PROTOCOL_VERSION, PROTOCOL_VERSION
         );
-        eprintln!("agent for host {host_id}: {message}");
+        tracing::warn!("agent for host {host_id}: {message}");
         registry.set_error(&host_id, message);
         return close(
             &mut sink,
@@ -235,7 +235,7 @@ fn handle(state: &AppState, host_id: &str, conn: u64, pending: &Pending, text: &
         Ok(AgentMsg::Stats { data }) => registry.host_stats(host_id, conn, data),
         // Streams come in a later task; a second hello changes nothing.
         Ok(AgentMsg::StreamClose { .. } | AgentMsg::Hello(_)) => {}
-        Err(e) => eprintln!("agent for host {host_id}: unreadable message: {e}"),
+        Err(e) => tracing::warn!("agent for host {host_id}: unreadable message: {e}"),
     }
 }
 

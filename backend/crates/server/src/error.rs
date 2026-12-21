@@ -116,7 +116,7 @@ impl ApiError {
 
     /// Log `err` and return a generic 500; details never reach the client.
     pub fn internal(err: impl std::fmt::Display) -> Self {
-        eprintln!("internal error: {err:#}");
+        tracing::error!("internal error: {err:#}");
         Self::INTERNAL
     }
 }
@@ -142,5 +142,47 @@ impl IntoResponse for ApiError {
             },
         };
         (self.status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    /// Collects what a `tracing` subscriber writes.
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn internal_errors_are_logged_through_tracing_not_sent_to_the_client() {
+        let sink = Sink::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer({
+                let sink = sink.clone();
+                move || sink.clone()
+            })
+            .with_ansi(false)
+            .finish();
+        let err =
+            tracing::subscriber::with_default(subscriber, || ApiError::internal("disk on fire"));
+        assert_eq!(err.code, "internal");
+        assert_eq!(err.message, "internal error");
+        let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            log.contains("ERROR") && log.contains("disk on fire"),
+            "{log}"
+        );
     }
 }
