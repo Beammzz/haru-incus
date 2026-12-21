@@ -50,9 +50,13 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
       public_origin = "https://incus.example.com";
       trusted_proxies = [ "198.51.100.1" ];
     };
-    openFirewallOn = [ "wt0" ];              # opens the bind and agent_bind ports on these interfaces only; default none
+    openFirewallOn = [ "wt0" ];                    # the bind port (web UI, API), on these interfaces only; default none
+    openAgentFirewallOn = [ "enp1s0" "wt0" ];      # the agent_bind port, on these interfaces only; default none
   };
   ```
+  The agent port needs its own list because the agents may come in through other interfaces than the browsers do: an agent uses the first
+  `agent_urls` entry it can reach, so open the agent port on the LAN interface (`enp1s0` here, use your own) as well as `wt0` when a LAN URL is listed.
+  Both options add per-interface firewall rules only, never a global port. `settings.diag = true` turns on the reverse proxy diagnostics (`/diag`, behind sign-in).
   `settings` is written to `/etc/incus-ui/config.toml` (see `Config` for the keys). `data_dir` is fixed to `/var/lib/incus-ui` and `web_dir`
   defaults to the `web` package (`null` serves no web app). The service `incus-ui` runs as the system user `incus-ui`, hardened
   (`ProtectSystem=strict`, no capabilities, IPv4/IPv6/unix sockets only), and restarts every 5 s if, say, the NetBird IP isn't up yet.

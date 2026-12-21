@@ -79,7 +79,13 @@ in
           agent_urls = [ "https://localhost:8485" ];
           public_origin = "http://localhost:8484";
         };
+        # The web port on one interface, the agent port on two (as when agent_urls
+        # lists a LAN and a NetBird URL). The interfaces need not exist here.
         openFirewallOn = [ "eth1" ];
+        openAgentFirewallOn = [
+          "eth1"
+          "eth2"
+        ];
       };
       services.incus-ui-agent.enable = true;
 
@@ -105,9 +111,24 @@ in
         assert "flutter_bootstrap.js" in page, page
         machine.succeed("grep -i '^etag: \"' /tmp/headers")
 
-    with subtest("the ports are open only on the given interface"):
+    with subtest("the ports are open only on the given interfaces"):
+        import re
+
         rules = machine.succeed("nft list ruleset")
-        assert 'iifname "eth1"' in rules and "8484" in rules and "8485" in rules, rules
+        opened = {}  # (interface, port)
+        for line in rules.splitlines():
+            if "dport" not in line:
+                continue
+            ports = {int(p) for p in re.findall(r"\d+", line.split("dport", 1)[1])}
+            hub_ports = ports & {8484, 8485}
+            if not hub_ports:
+                continue
+            # A rule without `iifname` would open the port on every interface.
+            iface = re.search(r'iifname "([^"]+)"', line)
+            assert iface, f"hub port opened without iifname: {line!r}\n{rules}"
+            for port in hub_ports:
+                opened[(iface.group(1), port)] = line
+        assert set(opened) == {("eth1", 8484), ("eth1", 8485), ("eth2", 8485)}, (opened, rules)
 
     with subtest("the agent waits for enrollment"):
         machine.wait_for_unit("multi-user.target")

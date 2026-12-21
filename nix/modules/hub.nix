@@ -32,7 +32,8 @@ in
       description = ''
         The hub's config (`Config` in backend/crates/server/src/config.rs),
         written as TOML to ${configPath}. `bind`, `agent_urls` and
-        `public_origin` have no default.
+        `public_origin` have no default. `diag = true` serves the reverse proxy
+        diagnostics (behind sign-in); off by default.
       '';
       example = lib.literalExpression ''
         {
@@ -75,8 +76,23 @@ in
       default = [ ];
       example = [ "wt0" ];
       description = ''
-        Interfaces on which the ports of `bind` and `agent_bind` are opened in
+        Interfaces on which the port of `bind` (web UI and API) is opened in
         the firewall. None by default.
+      '';
+    };
+
+    openAgentFirewallOn = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [
+        "wt0"
+        "enp1s0"
+      ];
+      description = ''
+        Interfaces on which the port of `agent_bind` (the agents' mTLS
+        listener) is opened in the firewall. None by default. Open it on every
+        interface an `agent_urls` entry is reached through: an agent uses the
+        first of those URLs it can reach.
       '';
     };
   };
@@ -93,12 +109,15 @@ in
     };
     users.groups.incus-ui = { };
 
-    networking.firewall.interfaces = lib.genAttrs cfg.openFirewallOn (_: {
-      allowedTCPPorts = [
-        (port cfg.settings.bind)
-        (port cfg.settings.agent_bind)
-      ];
-    });
+    # Per-interface rules only (`iifname`); never a global port.
+    networking.firewall.interfaces = lib.mkMerge [
+      (lib.genAttrs cfg.openFirewallOn (_: {
+        allowedTCPPorts = [ (port cfg.settings.bind) ];
+      }))
+      (lib.genAttrs cfg.openAgentFirewallOn (_: {
+        allowedTCPPorts = [ (port cfg.settings.agent_bind) ];
+      }))
+    ];
 
     systemd.services.incus-ui = {
       description = "incus-ui hub";
