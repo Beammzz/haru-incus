@@ -17,12 +17,19 @@ use tokio::time::{Instant, interval_at};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::app::AppState;
+use crate::auth::extract::AuthUser;
+use crate::error::ErrorResponse;
 
 const DIAG_PAGE: &str = include_str!("../assets/diag.html");
 
 /// Longest ping interval accepted, in seconds.
 const MAX_PING_SECS: u64 = 3600;
 
+/// Largest message or frame the echo accepts; a longer one closes the socket.
+const MAX_ECHO_BYTES: usize = 1024 * 1024;
+
+/// The routes are only added when `Config::diag` is on, and all of them need
+/// a signed-in session.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/diag", get(page))
@@ -30,16 +37,20 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/diag/echo", get(echo))
 }
 
-/// The diagnostics page for testing a reverse proxy (no sign-in needed).
+/// The diagnostics page for testing a reverse proxy.
 #[utoipa::path(
     get,
     path = "/diag",
     operation_id = "diagPage",
     summary = "Diagnostics page",
     tag = "diag",
-    responses((status = 200, description = "An HTML page", content_type = "text/html", body = String)),
+    security(("bearer" = []), ("cookie" = [])),
+    responses(
+        (status = 200, description = "An HTML page", content_type = "text/html", body = String),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+    ),
 )]
-async fn page() -> Response {
+async fn page(_user: AuthUser) -> Response {
     (
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         Html(DIAG_PAGE),
@@ -71,9 +82,14 @@ const REDACTED: [header::HeaderName; 3] = [
     operation_id = "diagHeaders",
     summary = "Request headers as the hub sees them",
     tag = "diag",
-    responses((status = 200, description = "The TCP peer and the request headers", body = HeadersResponse)),
+    security(("bearer" = []), ("cookie" = [])),
+    responses(
+        (status = 200, description = "The TCP peer and the request headers", body = HeadersResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+    ),
 )]
 async fn headers(
+    _user: AuthUser,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Json<HeadersResponse> {
@@ -112,11 +128,17 @@ struct EchoQuery {
     summary = "WebSocket echo with optional pings",
     tag = "diag",
     params(EchoQuery),
-    responses((status = 101, description = "A WebSocket that echoes every text and binary frame")),
+    security(("bearer" = []), ("cookie" = [])),
+    responses(
+        (status = 101, description = "A WebSocket that echoes every text and binary frame (up to 1 MiB)"),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+    ),
 )]
-async fn echo(ws: WebSocketUpgrade, Query(q): Query<EchoQuery>) -> Response {
+async fn echo(_user: AuthUser, ws: WebSocketUpgrade, Query(q): Query<EchoQuery>) -> Response {
     let ping = Duration::from_secs(q.ping.min(MAX_PING_SECS));
-    ws.on_upgrade(move |socket| echo_loop(socket, ping))
+    ws.max_message_size(MAX_ECHO_BYTES)
+        .max_frame_size(MAX_ECHO_BYTES)
+        .on_upgrade(move |socket| echo_loop(socket, ping))
 }
 
 /// Echo every text and binary frame; send a ping every `ping` unless it is zero.

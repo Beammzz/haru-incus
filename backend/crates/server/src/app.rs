@@ -95,11 +95,13 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
 /// the same JSON 404.
 pub fn router(state: AppState) -> Router {
     let web = state.config.web_dir.as_deref().map(static_files);
-    Router::new()
+    let mut api = Router::new()
         .route("/healthz", get(healthz))
-        .merge(auth::api::routes())
-        .merge(diag::routes())
-        .merge(events::routes())
+        .merge(auth::api::routes());
+    if state.config.diag {
+        api = api.merge(diag::routes());
+    }
+    api.merge(events::routes())
         .merge(hosts::api::routes())
         .merge(instances::api::routes())
         .merge(jobs::routes())

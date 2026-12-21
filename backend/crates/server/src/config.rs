@@ -29,6 +29,10 @@ pub struct Config {
     /// serve at `/`, if any. Without it the hub serves no web app.
     #[serde(default)]
     pub web_dir: Option<PathBuf>,
+    /// Serve the reverse-proxy diagnostics (`/diag`, `/api/v1/diag/*`, behind
+    /// sign-in). Off by default: without it those routes do not exist.
+    #[serde(default)]
+    pub diag: bool,
 }
 
 impl Config {
@@ -92,6 +96,7 @@ public_origin = "https://incus.example.net"
 trusted_proxies = ["127.0.0.1", "::1"]
 data_dir = "/var/lib/incus-ui"
 web_dir = "/usr/share/incus-ui/web"
+diag = true
 "#;
 
     #[test]
@@ -111,6 +116,13 @@ web_dir = "/usr/share/incus-ui/web"
         );
         assert_eq!(c.data_dir, std::path::PathBuf::from("/var/lib/incus-ui"));
         assert_eq!(c.web_dir, Some("/usr/share/incus-ui/web".into()));
+        assert!(c.diag);
+    }
+
+    #[test]
+    fn diag_is_off_unless_asked_for() {
+        let without = FULL.replace("diag = true\n", "");
+        assert!(!Config::parse(&without).unwrap().diag);
     }
 
     #[test]

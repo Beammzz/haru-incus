@@ -31,7 +31,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   The user is made with `sudo -u incus-ui incus-ui admin init --config /etc/incus-ui/config.toml`.
 - `/etc/incus-ui/config.toml`: `bind` (NetBird IP:`8484`, app API + web), `agent_bind` (`0.0.0.0:8485`, agents; mTLS only),
   `agent_urls` (list put in enrollment tokens, LAN first; at least one, each a plain `https://host[:port]/`: no user, path, query or fragment, else the hub refuses to start), `public_origin` (`https://incus.example.com`),
-  `trusted_proxies` (IPs allowed to set `X-Forwarded-For`), `data_dir`.
+  `trusted_proxies` (IPs allowed to set `X-Forwarded-For`), `data_dir`, `web_dir` (optional), `diag` (bool, default `false`, see Diagnostics).
 - `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key` (PEM, key 0600). The hub makes the cert pair on first start
   and only loads it after that; if just one of the two files exists it refuses to start rather than replace it (that would lock out every agent). The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
 - DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`.
@@ -186,7 +186,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Web app (static files)
 - `web_dir` (optional) is the Flutter web build (`flutter build web --no-web-resources-cdn`, so CanvasKit and the fonts come from the hub, not a CDN).
   Without it the hub serves no web app: `/` and every other unmatched path answer a JSON `404 not_found`.
-- Routes win over files: `/healthz`, `/diag` and `/api/...` are matched first. Of what is left, a path that is a file in `web_dir` serves
+- Routes win over files: `/healthz`, `/diag` (only with `diag = true`) and `/api/...` are matched first. Of what is left, a path that is a file in `web_dir` serves
   that file. A missing path whose last segment has no `.` (an app route such as `/instances/web-1`) serves `index.html` (200, so deep links load the app).
   A missing path whose last segment has a `.` (`/favicon.ico`, `/main.dart.js.map`) is a plain 404, not HTML. An unmatched `/api` or `/api/...` path is always
   the JSON `404 not_found`, never `index.html`. Paths that climb out of `web_dir` (`..`, also percent-encoded) never serve a file outside it
@@ -206,6 +206,15 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - The app calls the API from the same origin (`connect-src 'self'`, which covers the event WebSocket). Android builds are not subject to this CSP.
 - Known gap: Flutter's engine would fetch Noto fallback fonts (for glyphs Roboto lacks, such as CJK or emoji) from `fonts.gstatic.com`;
   the CSP blocks that, so such glyphs show as empty boxes.
+
+## Diagnostics
+- For testing a reverse proxy, not for normal use. Config `diag = true` adds `GET /diag` (an HTML page), `GET /api/v1/diag/headers` (the TCP peer and
+  the request headers as the hub sees them, `cookie`, `authorization` and `proxy-authorization` as `<redacted>`) and the WebSocket `GET /api/v1/diag/echo?ping=N`.
+  With `diag = false` (the default) none of the three routes exist: `/api/v1/diag/*` answers the JSON `404 not_found` like any unknown `/api` path
+  and `/diag` follows the static-file rules (`404`, or the app's `index.html` when `web_dir` is set).
+- When on, all three need a signed-in session (`AuthUser`, so `401` without one; the page works in a browser that has the cookie).
+  The echo accepts messages and frames up to 1 MiB and closes the socket on a larger one; pings are 1 to 3600 s apart.
+- Tests: `diag_routes_do_not_exist_by_default`, `diag_routes_need_a_session_when_on`, `echo_closes_on_a_message_over_1_mib`.
 
 ## Shells
 - App side: WS. Binary frames are terminal bytes both ways. Text frames are JSON control:
@@ -231,7 +240,6 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Private images (if ever): needs a registry credential on each host (an agent op could set it). Out of v1 until Harumi needs it.
 
 ## Open
-- The `/api/v1/diag/*` and `/diag` routes exist for the proxy spike (unauthenticated; `/diag/headers` shows `cookie`, `authorization` and `proxy-authorization` as `<redacted>`). Remove them or put them behind auth before the hub is public long-term.
 - Whether Incus OCI accepts `repo@sha256:...` as the alias. If it does, update by digest to avoid a race with a tag push.
 
 ## See also

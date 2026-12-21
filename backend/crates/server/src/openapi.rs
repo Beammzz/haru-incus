@@ -57,7 +57,7 @@ impl Modify for Security {
         (name = "instances", description = "Instances across hosts and their actions"),
         (name = "jobs", description = "Background jobs that follow Incus operations"),
         (name = "events", description = "The event stream"),
-        (name = "diag", description = "Reverse proxy diagnostics"),
+        (name = "diag", description = "Liveness and, when the hub config sets `diag = true`, reverse proxy diagnostics"),
     ),
 )]
 struct ApiDoc;

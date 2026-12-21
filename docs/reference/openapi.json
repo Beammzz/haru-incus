@@ -205,9 +205,27 @@
         ],
         "responses": {
           "101": {
-            "description": "A WebSocket that echoes every text and binary frame"
+            "description": "A WebSocket that echoes every text and binary frame (up to 1 MiB)"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/api/v1/diag/headers": {
@@ -227,8 +245,26 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/api/v1/events": {
@@ -763,8 +799,26 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/healthz": {
@@ -1464,7 +1518,7 @@
     },
     {
       "name": "diag",
-      "description": "Reverse proxy diagnostics"
+      "description": "Liveness and, when the hub config sets `diag = true`, reverse proxy diagnostics"
     }
   ]
 }
