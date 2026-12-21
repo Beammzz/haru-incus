@@ -8,7 +8,7 @@ use server::agents::{identity, listener};
 use server::app::{AppState, router};
 use server::clock::SystemClock;
 use server::config::Config;
-use server::{cli, db};
+use server::{cli, db, instances};
 
 #[derive(Parser)]
 #[command(name = "incus-ui", version)]
@@ -73,6 +73,7 @@ async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
         identity.fingerprint
     );
     let state = AppState::new(config, Arc::new(SystemClock), db, identity);
+    instances::cache::spawn(state.clone());
     let web = axum::serve(
         listener,
         router(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),

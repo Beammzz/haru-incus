@@ -1,0 +1,247 @@
+//! The instance list per host, in memory. A worker keeps it fresh: it
+//! refreshes a host when its agent connects, on lifecycle events and every 30 s.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use tokio::sync::broadcast::error::RecvError;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::agents::registry::HubEvent;
+use crate::app::AppState;
+use crate::hosts::status::HostStatus;
+use crate::incus;
+use crate::instances::model::{InstanceSummary, summaries};
+
+/// How often every online host is refreshed.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct Inner {
+    hosts: HashMap<String, HostEntry>,
+    /// Deleted hosts: a refresh that was in flight cannot bring them back.
+    removed: HashSet<String>,
+    /// Hosts with a refresh running; `true` when another was asked for meanwhile.
+    refreshing: HashMap<String, bool>,
+}
+
+struct HostEntry {
+    instances: Vec<InstanceSummary>,
+    stale: bool,
+}
+
+#[derive(Default)]
+pub struct Cache {
+    inner: Mutex<Inner>,
+}
+
+impl Cache {
+    /// The cached instances (of `host` if given) by host name, then name, with
+    /// `stale` set for a host that is offline or whose refresh failed.
+    pub fn list(&self, host: Option<&str>) -> Vec<InstanceSummary> {
+        let inner = self.inner.lock().unwrap();
+        let mut all: Vec<InstanceSummary> = inner
+            .hosts
+            .iter()
+            .filter(|(id, _)| host.is_none_or(|h| h == id.as_str()))
+            .flat_map(|(_, e)| {
+                e.instances.iter().cloned().map(|mut i| {
+                    i.stale = e.stale;
+                    i
+                })
+            })
+            .collect();
+        all.sort_by(|a, b| (&a.host_name, &a.name).cmp(&(&b.host_name, &b.name)));
+        all
+    }
+
+    /// A refresh succeeded.
+    pub fn set(&self, host_id: &str, instances: Vec<InstanceSummary>) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.removed.contains(host_id) {
+            return;
+        }
+        inner.hosts.insert(
+            host_id.to_owned(),
+            HostEntry {
+                instances,
+                stale: false,
+            },
+        );
+    }
+
+    /// Keep what is known about `host_id`, but flag it as possibly out of date.
+    pub fn mark_stale(&self, host_id: &str) {
+        if let Some(e) = self.inner.lock().unwrap().hosts.get_mut(host_id) {
+            e.stale = true;
+        }
+    }
+
+    /// The host was deleted.
+    pub fn remove(&self, host_id: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.hosts.remove(host_id);
+        inner.removed.insert(host_id.to_owned());
+    }
+
+    /// Ask for a refresh of `host_id`. `true`: none is running, the caller
+    /// must run one, then call [`Cache::finish`] until it says stop. `false`:
+    /// one is running and will go again once it ends.
+    fn begin(&self, host_id: &str) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.refreshing.get_mut(host_id) {
+            Some(again) => {
+                *again = true;
+                false
+            }
+            None => {
+                inner.refreshing.insert(host_id.to_owned(), false);
+                true
+            }
+        }
+    }
+
+    /// A refresh ended. `true`: another was asked for meanwhile, run it.
+    fn finish(&self, host_id: &str) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.refreshing.get_mut(host_id) {
+            Some(again) if *again => {
+                *again = false;
+                true
+            }
+            _ => {
+                inner.refreshing.remove(host_id);
+                false
+            }
+        }
+    }
+}
+
+/// Start the worker that keeps `state.instances` fresh.
+pub fn spawn(state: AppState) -> JoinHandle<()> {
+    spawn_every(state, REFRESH_EVERY)
+}
+
+/// [`spawn`] with its own refresh period (tests).
+pub fn spawn_every(state: AppState, period: Duration) -> JoinHandle<()> {
+    // Subscribe before the task runs, so no event between the call and the
+    // first poll is missed.
+    let events = state.registry.subscribe();
+    tokio::spawn(run(state, events, period))
+}
+
+async fn run(
+    state: AppState,
+    mut events: tokio::sync::broadcast::Receiver<HubEvent>,
+    period: Duration,
+) {
+    let mut tick = tokio::time::interval_at(Instant::now() + period, period);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Ok(event) => on_event(&state, event),
+                // Missed some: look at everything again.
+                Err(RecvError::Lagged(_)) => refresh_all(&state).await,
+                Err(RecvError::Closed) => return,
+            },
+            _ = tick.tick() => refresh_all(&state).await,
+        }
+    }
+}
+
+fn on_event(state: &AppState, event: HubEvent) {
+    match event {
+        HubEvent::HostStatus {
+            host_id,
+            status: HostStatus::Online,
+        } => trigger(state, &host_id),
+        HubEvent::HostStatus { host_id, .. } => state.instances.mark_stale(&host_id),
+        HubEvent::HostRemoved { host_id } => state.instances.remove(&host_id),
+        HubEvent::IncusEvent { host_id, data } if data["type"] == "lifecycle" => {
+            trigger(state, &host_id)
+        }
+        HubEvent::IncusEvent { .. } | HubEvent::HostStats { .. } => {}
+    }
+}
+
+/// Refresh the online hosts, flag the others.
+async fn refresh_all(state: &AppState) {
+    let ids: Result<Vec<(String,)>, _> = sqlx::query_as("SELECT id FROM hosts")
+        .fetch_all(&state.db)
+        .await;
+    for (id,) in ids.unwrap_or_default() {
+        match state.registry.host(&id).map(|h| h.status) {
+            Some(HostStatus::Online) => trigger(state, &id),
+            _ => state.instances.mark_stale(&id),
+        }
+    }
+}
+
+/// Refresh `host_id` in the background, at most one at a time per host; a
+/// request that comes in meanwhile makes one more run after it.
+fn trigger(state: &AppState, host_id: &str) {
+    if !state.instances.begin(host_id) {
+        return;
+    }
+    let state = state.clone();
+    let host_id = host_id.to_owned();
+    tokio::spawn(async move {
+        loop {
+            refresh(&state, &host_id).await;
+            if !state.instances.finish(&host_id) {
+                break;
+            }
+        }
+    });
+}
+
+async fn refresh(state: &AppState, host_id: &str) {
+    let list = incus::get(&state.registry, host_id, "/1.0/instances?recursion=2").await;
+    let name: Result<Option<(String,)>, _> = sqlx::query_as("SELECT name FROM hosts WHERE id = ?")
+        .bind(host_id)
+        .fetch_optional(&state.db)
+        .await;
+    match (list, name) {
+        (Ok(metadata), Ok(Some((name,)))) => {
+            state
+                .instances
+                .set(host_id, summaries(host_id, &name, &metadata));
+        }
+        // Deleted meanwhile: nothing to keep.
+        (_, Ok(None)) => {}
+        _ => state.instances.mark_stale(host_id),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_during_a_refresh_collapse_into_one_more() {
+        let cache = Cache::default();
+        assert!(cache.begin("h"));
+        // Three asks while it runs: one more run, not three.
+        assert!(!cache.begin("h"));
+        assert!(!cache.begin("h"));
+        assert!(!cache.begin("h"));
+        assert!(cache.finish("h"));
+        assert!(!cache.finish("h"));
+        // Idle again, and other hosts are independent.
+        assert!(cache.begin("h"));
+        assert!(cache.begin("other"));
+    }
+
+    #[test]
+    fn removed_host_stays_gone() {
+        let cache = Cache::default();
+        cache.remove("h");
+        cache.set("h", Vec::new());
+        cache.mark_stale("h");
+        assert!(cache.list(Some("h")).is_empty());
+        assert!(cache.inner.lock().unwrap().hosts.is_empty());
+    }
+}

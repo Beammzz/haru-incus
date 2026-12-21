@@ -20,7 +20,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `sqlx` (SQLite) with migrations. `argon2`, `totp-rs`, `rcgen` (hub cert), `utoipa` (OpenAPI), `tracing`.
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `agents` (link, enroll, rpc), `incus` (typed calls over `incus.request`),
-  `hosts`, `oci`, `jobs`, `api/*`.
+  `hosts`, `instances` (cache, model, API), `oci`, `jobs`, `api/*`.
 
 ## Config and state
 - `/etc/incus-ui/config.toml`: `bind` (NetBird IP:`8484`, app API + web), `agent_bind` (`0.0.0.0:8485`, agents; mTLS only),
@@ -84,10 +84,24 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Incus project: always `default` in v1.
 
 ## Instance cache
-- Per host, from `incus.request GET /1.0/instances?recursion=2`. Refreshed when the agent connects,
-  on lifecycle events and every 30 s.
-- An offline host's instances are still returned, marked `stale: true`. No request ever waits on an offline host:
-  writes to one fail at once with `host_offline`.
+- Per host, from `incus.request GET /1.0/instances?recursion=2`. Refreshed when the agent connects (host status `online`),
+  on lifecycle events (any `lifecycle` `IncusEvent` of the host) and every 30 s (all online hosts). One refresh per host runs at a time;
+  requests that arrive meanwhile collapse into a single further run, so an event burst is a few requests, not one per event.
+- `GET /api/v1/instances?host=` → `[InstanceSummary]` by host name, then instance name; `host` is optional (a host id); an unknown host gives `[]`.
+  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], image, stale}`.
+  - `status`: Incus's `status` string as is (`Running`, `Stopped`, ...).
+  - `ipv4`: global-scope `inet` addresses in `state.network` of every NIC but `lo`; empty when the instance has no state (stopped).
+  - `image`: `config["image.description"]` or null.
+  - `kind`: `oci` when `config["image.type"] == "oci"` (whatever `type` says), else `vm` for `type: virtual-machine`, else `container`.
+    Checked on Incus on 2026-12-21 with a throwaway `incus launch docker:hello-world` (aarch64 host): the record has
+    `type: "container"`, `config["image.type"] = "oci"`, `config["image.description"] = "docker.io/library/hello-world (OCI)"` and
+    `config["image.id"] = "hello-world"`.
+- An offline host's instances are still returned, marked `stale: true`; so are a host's entries when a refresh of it fails.
+  A host that goes `pending`, `offline` or `error` is flagged at once; the next good refresh clears it. Deleting a host drops its entries.
+  No request ever waits on an offline host: writes to one fail at once with `409 host_offline`.
+- Incus replies: a `type: error` reply or an HTTP status of 400 or more is an `incus_error` with Incus's `error` text; the agent's and
+  registry's errors (`host_offline`, `timeout`, `incus_unavailable`, ...) keep their codes. `incus::send` gives the `metadata` of a sync reply
+  and the operation path of an async one.
 
 ## Events
 - Agents push Incus events up their link. The hub turns them into its own events and sends them
@@ -98,9 +112,15 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 
 ## Jobs (Incus async operations)
 - Every write endpoint returns `202 {job_id}` straight away.
-- The backend follows the Incus operation (`incus.request GET /1.0/operations/{id}/wait?timeout=30`, repeated) and sends `job.updated`
-  (`running`, `success`, `failure` + message). `GET /api/v1/jobs/{id}` is there for polling.
-- Jobs live in memory for 1 h.
+- The backend follows the Incus operation (`incus.request GET /1.0/operations/{id}/wait?timeout=30`, repeated; a `timeout` from the agent
+  just means poll again; about an hour of polls at most) and sends `job.updated`
+  (`running`, `success`, `failure` + message). `GET /api/v1/jobs/{id}` is there for polling:
+  `{id, kind, host_id, state: running|success|failure, message?}`; unknown or expired is `404 not_found`.
+- A failed or cancelled operation, an Incus error reply, a lost link or a panic is a `failure` whose `message` is Incus's text (or the error's).
+- Jobs live in memory; a finished job is kept for 1 h on the hub clock (running ones until they end).
+- `POST /api/v1/hosts/{host}/instances/{name}/actions {action: start|stop|restart, force}` (signed in, normal CSRF rules) → `202 {job_id}`.
+  It sends `PUT /1.0/instances/{name}/state {action, force, timeout: 60}`; `force` only applies to stop and restart.
+  Unknown host `404 not_found`, host not `online` `409 host_offline` at once, bad name (letters, digits, `-`, up to 63) or body `400 bad_request`.
 
 ## REST API (`/api/v1`, JSON)
 | Method | Path | Does |

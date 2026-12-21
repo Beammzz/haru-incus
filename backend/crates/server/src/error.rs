@@ -73,6 +73,22 @@ impl ApiError {
         "a host with that name already exists",
     );
     pub const HOST_NOT_FOUND: Self = Self::new(StatusCode::NOT_FOUND, "not_found", "no such host");
+    pub const BAD_INSTANCE_NAME: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "instance name must be 1 to 63 characters of letters, digits or '-'",
+    );
+    pub const BAD_ACTION: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "expected {\"action\": \"start\"|\"stop\"|\"restart\", \"force\": bool}",
+    );
+    pub const HOST_OFFLINE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "host_offline",
+        "the host's agent is not connected",
+    );
+    pub const JOB_NOT_FOUND: Self = Self::new(StatusCode::NOT_FOUND, "not_found", "no such job");
     pub const INTERNAL: Self = Self::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",

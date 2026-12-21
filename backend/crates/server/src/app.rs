@@ -14,7 +14,9 @@ use crate::auth;
 use crate::auth::limiter::Limiter;
 use crate::clock::Clock;
 use crate::config::Config;
-use crate::{diag, hosts};
+use crate::instances::cache::Cache;
+use crate::jobs::Jobs;
+use crate::{diag, hosts, instances, jobs};
 
 /// State shared by all handlers.
 #[derive(Clone)]
@@ -30,6 +32,10 @@ pub struct AppState {
     pub enroll_limiter: Arc<EnrollLimiter>,
     /// Live agent links and host status.
     pub registry: Arc<Registry>,
+    /// The instance list per host (kept fresh by `instances::cache::spawn`).
+    pub instances: Arc<Cache>,
+    /// Background jobs following Incus operations.
+    pub jobs: Arc<Jobs>,
 }
 
 impl AppState {
@@ -37,6 +43,8 @@ impl AppState {
         Self {
             config: Arc::new(config),
             registry: Arc::new(Registry::new(clock.clone(), LinkTiming::default())),
+            jobs: Arc::new(Jobs::new(clock.clone())),
+            instances: Arc::new(Cache::default()),
             clock,
             db,
             limiter: Arc::new(Limiter::default()),
@@ -53,6 +61,8 @@ pub fn router(state: AppState) -> Router {
         .merge(auth::api::routes())
         .merge(diag::routes())
         .merge(hosts::api::routes())
+        .merge(instances::api::routes())
+        .merge(jobs::routes())
         .with_state(state)
 }
 

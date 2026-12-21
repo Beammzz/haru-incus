@@ -1,0 +1,657 @@
+[
+  {
+    "architecture": "x86_64",
+    "backups": null,
+    "config": {
+      "boot.autostart": "true",
+      "image.architecture": "amd64",
+      "image.description": "Debian trixie amd64 (20261218_05:24)",
+      "image.os": "Debian",
+      "image.release": "trixie",
+      "image.serial": "20261218_05:24",
+      "image.type": "squashfs",
+      "image.variant": "default",
+      "limits.cpu": "1",
+      "limits.memory": "384MB",
+      "volatile.base_image": "7b10b4f2124a45e9e7095af5a0b7e39b04ac47bac30d337e1f413237005bb2dc",
+      "volatile.cloud-init.instance-id": "00000000-0000-0000-0000-000000000001",
+      "volatile.eth0.host_name": "veth3c7db913",
+      "volatile.eth0.hwaddr": "00:16:3e:00:00:01",
+      "volatile.idmap.base": "0",
+      "volatile.idmap.current": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+      "volatile.idmap.next": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+      "volatile.last_state.idmap": "[]",
+      "volatile.last_state.power": "RUNNING",
+      "volatile.uuid": "00000000-0000-0000-0000-000000000002",
+      "volatile.uuid.generation": "00000000-0000-0000-0000-000000000002"
+    },
+    "created_at": "2026-12-20T05:54:32.620646024Z",
+    "description": "",
+    "devices": {
+      "root": {
+        "path": "/",
+        "pool": "nvme",
+        "size": "3GiB",
+        "type": "disk"
+      }
+    },
+    "ephemeral": false,
+    "expanded_config": {
+      "boot.autostart": "true",
+      "image.architecture": "amd64",
+      "image.description": "Debian trixie amd64 (20261218_05:24)",
+      "image.os": "Debian",
+      "image.release": "trixie",
+      "image.serial": "20261218_05:24",
+      "image.type": "squashfs",
+      "image.variant": "default",
+      "limits.cpu": "1",
+      "limits.memory": "384MB",
+      "volatile.base_image": "7b10b4f2124a45e9e7095af5a0b7e39b04ac47bac30d337e1f413237005bb2dc",
+      "volatile.cloud-init.instance-id": "00000000-0000-0000-0000-000000000001",
+      "volatile.eth0.host_name": "veth3c7db913",
+      "volatile.eth0.hwaddr": "00:16:3e:00:00:01",
+      "volatile.idmap.base": "0",
+      "volatile.idmap.current": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+      "volatile.idmap.next": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+      "volatile.last_state.idmap": "[]",
+      "volatile.last_state.power": "RUNNING",
+      "volatile.uuid": "00000000-0000-0000-0000-000000000002",
+      "volatile.uuid.generation": "00000000-0000-0000-0000-000000000002"
+    },
+    "expanded_devices": {
+      "eth0": {
+        "name": "eth0",
+        "network": "incusbr0",
+        "type": "nic"
+      },
+      "root": {
+        "path": "/",
+        "pool": "nvme",
+        "size": "3GiB",
+        "type": "disk"
+      }
+    },
+    "last_used_at": "2026-12-20T05:54:37.55022757Z",
+    "location": "none",
+    "name": "App-CT",
+    "profiles": [
+      "default"
+    ],
+    "project": "default",
+    "snapshots": [
+      {
+        "architecture": "x86_64",
+        "config": {
+          "boot.autostart": "true",
+          "image.architecture": "amd64",
+          "image.description": "Debian trixie amd64 (20261218_05:24)",
+          "image.os": "Debian",
+          "image.release": "trixie",
+          "image.serial": "20261218_05:24",
+          "image.type": "squashfs",
+          "image.variant": "default",
+          "limits.cpu": "1",
+          "limits.memory": "384MB",
+          "volatile.base_image": "7b10b4f2124a45e9e7095af5a0b7e39b04ac47bac30d337e1f413237005bb2dc",
+          "volatile.cloud-init.instance-id": "00000000-0000-0000-0000-000000000001",
+          "volatile.eth0.host_name": "veth3c7db913",
+          "volatile.eth0.hwaddr": "00:16:3e:00:00:01",
+          "volatile.idmap.base": "0",
+          "volatile.idmap.current": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+          "volatile.idmap.next": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+          "volatile.last_state.idmap": "[]",
+          "volatile.last_state.power": "RUNNING",
+          "volatile.uuid": "00000000-0000-0000-0000-000000000002",
+          "volatile.uuid.generation": "00000000-0000-0000-0000-000000000002"
+        },
+        "created_at": "2026-12-20T05:55:52.214415552Z",
+        "description": "",
+        "devices": {
+          "root": {
+            "path": "/",
+            "pool": "nvme",
+            "size": "3GiB",
+            "type": "disk"
+          }
+        },
+        "ephemeral": false,
+        "expanded_config": {
+          "boot.autostart": "true",
+          "image.architecture": "amd64",
+          "image.description": "Debian trixie amd64 (20261218_05:24)",
+          "image.os": "Debian",
+          "image.release": "trixie",
+          "image.serial": "20261218_05:24",
+          "image.type": "squashfs",
+          "image.variant": "default",
+          "limits.cpu": "1",
+          "limits.memory": "384MB",
+          "volatile.base_image": "7b10b4f2124a45e9e7095af5a0b7e39b04ac47bac30d337e1f413237005bb2dc",
+          "volatile.cloud-init.instance-id": "00000000-0000-0000-0000-000000000001",
+          "volatile.eth0.host_name": "veth3c7db913",
+          "volatile.eth0.hwaddr": "00:16:3e:00:00:01",
+          "volatile.idmap.base": "0",
+          "volatile.idmap.current": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+          "volatile.idmap.next": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+          "volatile.last_state.idmap": "[]",
+          "volatile.last_state.power": "RUNNING",
+          "volatile.uuid": "00000000-0000-0000-0000-000000000002",
+          "volatile.uuid.generation": "00000000-0000-0000-0000-000000000002"
+        },
+        "expanded_devices": {
+          "eth0": {
+            "name": "eth0",
+            "network": "incusbr0",
+            "type": "nic"
+          },
+          "root": {
+            "path": "/",
+            "pool": "nvme",
+            "size": "3GiB",
+            "type": "disk"
+          }
+        },
+        "expires_at": "0001-01-01T00:00:00Z",
+        "last_used_at": "0001-01-01T00:00:00Z",
+        "name": "before-App-CT",
+        "profiles": [
+          "default"
+        ],
+        "size": -1,
+        "stateful": false
+      }
+    ],
+    "state": {
+      "cpu": {
+        "allocated_time": 1000000000,
+        "usage": 59109650000
+      },
+      "disk": {
+        "root": {
+          "total": 3221225472,
+          "usage": 183377920
+        }
+      },
+      "memory": {
+        "swap_usage": 0,
+        "swap_usage_peak": 0,
+        "total": 384000000,
+        "usage": 259923968,
+        "usage_peak": 0
+      },
+      "network": {
+        "eth0": {
+          "addresses": [
+            {
+              "address": "192.0.2.10",
+              "family": "inet",
+              "netmask": "24",
+              "scope": "global"
+            },
+            {
+              "address": "fe80::216:3eff:fe00:1",
+              "family": "inet6",
+              "netmask": "64",
+              "scope": "link"
+            }
+          ],
+          "counters": {
+            "bytes_received": 19616860813,
+            "bytes_sent": 18236242949,
+            "errors_received": 0,
+            "errors_sent": 0,
+            "packets_dropped_inbound": 0,
+            "packets_dropped_outbound": 0,
+            "packets_received": 15966280,
+            "packets_sent": 4672220
+          },
+          "host_name": "veth3c7db913",
+          "hwaddr": "00:16:3e:00:00:01",
+          "mtu": 1500,
+          "state": "up",
+          "type": "broadcast"
+        },
+        "lo": {
+          "addresses": [
+            {
+              "address": "127.0.0.1",
+              "family": "inet",
+              "netmask": "8",
+              "scope": "local"
+            },
+            {
+              "address": "::1",
+              "family": "inet6",
+              "netmask": "128",
+              "scope": "local"
+            }
+          ],
+          "counters": {
+            "bytes_received": 216677299,
+            "bytes_sent": 216677299,
+            "errors_received": 0,
+            "errors_sent": 0,
+            "packets_dropped_inbound": 0,
+            "packets_dropped_outbound": 0,
+            "packets_received": 288487,
+            "packets_sent": 288487
+          },
+          "host_name": "",
+          "hwaddr": "",
+          "mtu": 65536,
+          "state": "up",
+          "type": "loopback"
+        },
+        "wt0": {
+          "addresses": [
+            {
+              "address": "192.0.2.11",
+              "family": "inet",
+              "netmask": "24",
+              "scope": "global"
+            },
+            {
+              "address": "2001:db8::2",
+              "family": "inet6",
+              "netmask": "64",
+              "scope": "global"
+            }
+          ],
+          "counters": {
+            "bytes_received": 18285575124,
+            "bytes_sent": 747697224,
+            "errors_received": 483,
+            "errors_sent": 0,
+            "packets_dropped_inbound": 0,
+            "packets_dropped_outbound": 1,
+            "packets_received": 14476965,
+            "packets_sent": 1812835
+          },
+          "host_name": "",
+          "hwaddr": "",
+          "mtu": 1280,
+          "state": "up",
+          "type": "point-to-point"
+        }
+      },
+      "os_info": null,
+      "pid": 2803,
+      "processes": 20,
+      "started_at": "2026-12-20T12:54:36.629999999+07:00",
+      "status": "Running",
+      "status_code": 103,
+      "tpm": null
+    },
+    "stateful": false,
+    "status": "Running",
+    "status_code": 103,
+    "type": "container"
+  },
+  {
+    "architecture": "x86_64",
+    "backups": null,
+    "config": {
+      "image.architecture": "amd64",
+      "image.description": "Debian trixie amd64 (cloud) (20261218_05:24)",
+      "image.os": "Debian",
+      "image.release": "trixie",
+      "image.serial": "20261218_05:24",
+      "image.type": "disk-kvm.img",
+      "image.variant": "cloud",
+      "security.secureboot": "false",
+      "volatile.base_image": "86f6f18a76dc34abfc8f314f18c748a4b7bf0b41e0d3e72f2022e37b07b20c5d",
+      "volatile.cloud-init.instance-id": "00000000-0000-0000-0000-000000000003",
+      "volatile.eth0.host_name": "tapc00c475e",
+      "volatile.eth0.hwaddr": "00:16:3e:00:00:02",
+      "volatile.last_state.agent": "STARTED",
+      "volatile.last_state.agent.once": "true",
+      "volatile.last_state.power": "RUNNING",
+      "volatile.last_state.ready": "false",
+      "volatile.uuid": "00000000-0000-0000-0000-000000000004",
+      "volatile.uuid.generation": "00000000-0000-0000-0000-000000000004",
+      "volatile.vm.rtc_adjustment": "0",
+      "volatile.vm.rtc_offset": "0",
+      "volatile.vsock_id": "2570865641"
+    },
+    "created_at": "2026-12-20T06:30:10.575442735Z",
+    "description": "",
+    "devices": {},
+    "ephemeral": false,
+    "expanded_config": {
+      "image.architecture": "amd64",
+      "image.description": "Debian trixie amd64 (cloud) (20261218_05:24)",
+      "image.os": "Debian",
+      "image.release": "trixie",
+      "image.serial": "20261218_05:24",
+      "image.type": "disk-kvm.img",
+      "image.variant": "cloud",
+      "security.secureboot": "false",
+      "volatile.base_image": "86f6f18a76dc34abfc8f314f18c748a4b7bf0b41e0d3e72f2022e37b07b20c5d",
+      "volatile.cloud-init.instance-id": "00000000-0000-0000-0000-000000000003",
+      "volatile.eth0.host_name": "tapc00c475e",
+      "volatile.eth0.hwaddr": "00:16:3e:00:00:02",
+      "volatile.last_state.agent": "STARTED",
+      "volatile.last_state.agent.once": "true",
+      "volatile.last_state.power": "RUNNING",
+      "volatile.last_state.ready": "false",
+      "volatile.uuid": "00000000-0000-0000-0000-000000000004",
+      "volatile.uuid.generation": "00000000-0000-0000-0000-000000000004",
+      "volatile.vm.rtc_adjustment": "0",
+      "volatile.vm.rtc_offset": "0",
+      "volatile.vsock_id": "2570865641"
+    },
+    "expanded_devices": {
+      "eth0": {
+        "name": "eth0",
+        "network": "incusbr0",
+        "type": "nic"
+      },
+      "root": {
+        "path": "/",
+        "pool": "nvme",
+        "type": "disk"
+      }
+    },
+    "last_used_at": "2026-12-20T06:30:25.238185323Z",
+    "location": "none",
+    "name": "Linux-VM",
+    "profiles": [
+      "default"
+    ],
+    "project": "default",
+    "snapshots": null,
+    "state": {
+      "cpu": {
+        "allocated_time": 1000000000,
+        "usage": 14530706000
+      },
+      "disk": {
+        "root": {
+          "counters": {
+            "bytes_read": 254366720,
+            "bytes_written": 311481344,
+            "reads_completed": 6020,
+            "writes_completed": 1212
+          },
+          "total": 10737418240,
+          "usage": 310874112
+        }
+      },
+      "memory": {
+        "swap_usage": 0,
+        "swap_usage_peak": 0,
+        "total": 875106304,
+        "usage": 466268160,
+        "usage_peak": 0
+      },
+      "network": {
+        "enp5s0": {
+          "addresses": [
+            {
+              "address": "192.0.2.12",
+              "family": "inet",
+              "netmask": "24",
+              "scope": "global"
+            },
+            {
+              "address": "fe80::216:3eff:fe00:3",
+              "family": "inet6",
+              "netmask": "64",
+              "scope": "link"
+            }
+          ],
+          "counters": {
+            "bytes_received": 28556,
+            "bytes_sent": 23849,
+            "errors_received": 0,
+            "errors_sent": 0,
+            "packets_dropped_inbound": 0,
+            "packets_dropped_outbound": 0,
+            "packets_received": 233,
+            "packets_sent": 193
+          },
+          "host_name": "tapc00c475e",
+          "hwaddr": "00:16:3e:00:00:02",
+          "mtu": 1500,
+          "state": "up",
+          "type": "broadcast"
+        },
+        "lo": {
+          "addresses": [
+            {
+              "address": "127.0.0.1",
+              "family": "inet",
+              "netmask": "8",
+              "scope": "local"
+            },
+            {
+              "address": "::1",
+              "family": "inet6",
+              "netmask": "128",
+              "scope": "local"
+            }
+          ],
+          "counters": {
+            "bytes_received": 0,
+            "bytes_sent": 0,
+            "errors_received": 0,
+            "errors_sent": 0,
+            "packets_dropped_inbound": 0,
+            "packets_dropped_outbound": 0,
+            "packets_received": 0,
+            "packets_sent": 0
+          },
+          "host_name": "",
+          "hwaddr": "",
+          "mtu": 65536,
+          "state": "up",
+          "type": "loopback"
+        }
+      },
+      "os_info": {
+        "fqdn": "localhost",
+        "hostname": "Linux-VM",
+        "kernel_version": "6.12.122+deb13-amd64",
+        "os": "Debian GNU/Linux",
+        "os_version": "13"
+      },
+      "pid": 4120,
+      "processes": 96,
+      "started_at": "2026-12-20T13:30:24.199999999+07:00",
+      "status": "Running",
+      "status_code": 103,
+      "tpm": null
+    },
+    "stateful": false,
+    "status": "Running",
+    "status_code": 103,
+    "type": "virtual-machine"
+  },
+  {
+    "architecture": "x86_64",
+    "backups": null,
+    "config": {
+      "image.os": "Windows",
+      "limits.cpu": "2",
+      "limits.memory": "4GiB",
+      "volatile.cloud-init.instance-id": "00000000-0000-0000-0000-000000000005",
+      "volatile.eth0.hwaddr": "00:16:3e:00:00:03",
+      "volatile.last_state.agent": "STOPPED",
+      "volatile.last_state.agent.once": "true",
+      "volatile.last_state.power": "STOPPED",
+      "volatile.last_state.ready": "false",
+      "volatile.uuid": "00000000-0000-0000-0000-000000000006",
+      "volatile.uuid.generation": "00000000-0000-0000-0000-000000000006",
+      "volatile.vm.needs_reset": "true",
+      "volatile.vm.rtc_adjustment": "-28800",
+      "volatile.vm.rtc_offset": "0",
+      "volatile.vsock_id": "2794589916"
+    },
+    "created_at": "2026-12-20T08:41:55.336053436Z",
+    "description": "",
+    "devices": {
+      "agent": {
+        "source": "agent:config",
+        "type": "disk"
+      },
+      "root": {
+        "path": "/",
+        "pool": "nvme",
+        "size": "32GiB",
+        "type": "disk"
+      }
+    },
+    "ephemeral": false,
+    "expanded_config": {
+      "image.os": "Windows",
+      "limits.cpu": "2",
+      "limits.memory": "4GiB",
+      "volatile.cloud-init.instance-id": "00000000-0000-0000-0000-000000000005",
+      "volatile.eth0.hwaddr": "00:16:3e:00:00:03",
+      "volatile.last_state.agent": "STOPPED",
+      "volatile.last_state.agent.once": "true",
+      "volatile.last_state.power": "STOPPED",
+      "volatile.last_state.ready": "false",
+      "volatile.uuid": "00000000-0000-0000-0000-000000000006",
+      "volatile.uuid.generation": "00000000-0000-0000-0000-000000000006",
+      "volatile.vm.needs_reset": "true",
+      "volatile.vm.rtc_adjustment": "-28800",
+      "volatile.vm.rtc_offset": "0",
+      "volatile.vsock_id": "2794589916"
+    },
+    "expanded_devices": {
+      "agent": {
+        "source": "agent:config",
+        "type": "disk"
+      },
+      "eth0": {
+        "name": "eth0",
+        "network": "incusbr0",
+        "type": "nic"
+      },
+      "root": {
+        "path": "/",
+        "pool": "nvme",
+        "size": "32GiB",
+        "type": "disk"
+      }
+    },
+    "last_used_at": "2026-12-21T03:08:31.830913631Z",
+    "location": "none",
+    "name": "Win-VM",
+    "profiles": [
+      "default"
+    ],
+    "project": "default",
+    "snapshots": null,
+    "state": {
+      "cpu": {
+        "allocated_time": 0,
+        "usage": 0
+      },
+      "disk": {
+        "root": {
+          "total": 34359738368,
+          "usage": 26401972224
+        }
+      },
+      "memory": {
+        "swap_usage": 0,
+        "swap_usage_peak": 0,
+        "total": 0,
+        "usage": 0,
+        "usage_peak": 0
+      },
+      "network": null,
+      "os_info": null,
+      "pid": 0,
+      "processes": -1,
+      "started_at": "0001-01-01T00:00:00Z",
+      "status": "Stopped",
+      "status_code": 102,
+      "tpm": null
+    },
+    "stateful": false,
+    "status": "Stopped",
+    "status_code": 102,
+    "type": "virtual-machine"
+  },
+  {
+    "architecture": "aarch64",
+    "backups": null,
+    "config": {
+      "image.architecture": "aarch64",
+      "image.description": "docker.io/library/hello-world (OCI)",
+      "image.id": "hello-world",
+      "image.type": "oci",
+      "oci.cwd": "/",
+      "oci.entrypoint": "/hello",
+      "oci.gid": "0",
+      "oci.uid": "0",
+      "volatile.base_image": "bd498c3a7378ddd9ee1354a2893e68138ca7f2df3602086d6e5ae5098c4f3dbc",
+      "volatile.cloud-init.instance-id": "00000000-0000-0000-0000-000000000007",
+      "volatile.container.oci": "true",
+      "volatile.eth0.hwaddr": "00:16:3e:00:00:04",
+      "volatile.idmap.base": "0",
+      "volatile.idmap.current": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+      "volatile.idmap.next": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+      "volatile.last_state.idmap": "[]",
+      "volatile.last_state.power": "STOPPED",
+      "volatile.last_state.ready": "false",
+      "volatile.uuid": "00000000-0000-0000-0000-000000000008",
+      "volatile.uuid.generation": "00000000-0000-0000-0000-000000000008"
+    },
+    "created_at": "2026-12-21T04:55:08.119598328Z",
+    "description": "",
+    "devices": {},
+    "ephemeral": false,
+    "expanded_config": {
+      "image.architecture": "aarch64",
+      "image.description": "docker.io/library/hello-world (OCI)",
+      "image.id": "hello-world",
+      "image.type": "oci",
+      "oci.cwd": "/",
+      "oci.entrypoint": "/hello",
+      "oci.gid": "0",
+      "oci.uid": "0",
+      "volatile.base_image": "bd498c3a7378ddd9ee1354a2893e68138ca7f2df3602086d6e5ae5098c4f3dbc",
+      "volatile.cloud-init.instance-id": "00000000-0000-0000-0000-000000000007",
+      "volatile.container.oci": "true",
+      "volatile.eth0.hwaddr": "00:16:3e:00:00:04",
+      "volatile.idmap.base": "0",
+      "volatile.idmap.current": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+      "volatile.idmap.next": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+      "volatile.last_state.idmap": "[]",
+      "volatile.last_state.power": "STOPPED",
+      "volatile.last_state.ready": "false",
+      "volatile.uuid": "00000000-0000-0000-0000-000000000008",
+      "volatile.uuid.generation": "00000000-0000-0000-0000-000000000008"
+    },
+    "expanded_devices": {
+      "eth0": {
+        "name": "eth0",
+        "network": "incusbr0",
+        "type": "nic"
+      },
+      "root": {
+        "path": "/",
+        "pool": "default",
+        "type": "disk"
+      }
+    },
+    "last_used_at": "2026-12-21T04:55:10.271272717Z",
+    "location": "none",
+    "name": "oci-probe",
+    "profiles": [
+      "default"
+    ],
+    "project": "default",
+    "snapshots": null,
+    "state": null,
+    "stateful": false,
+    "status": "Stopped",
+    "status_code": 102,
+    "type": "container"
+  }
+]

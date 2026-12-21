@@ -1,0 +1,165 @@
+//! Typed access to a host's Incus over the agent's `incus.request` op. The
+//! project is always `default`, which Incus uses when none is given.
+
+use std::fmt;
+use std::time::Duration;
+
+use protocol::RpcError;
+use serde_json::{Value, json};
+
+use crate::agents::registry::Registry;
+
+/// Hub-side wait for one `incus.request`; a little over the agent's own 30 s,
+/// so the agent's `timeout` error wins the race.
+const CALL_TIMEOUT: Duration = Duration::from_secs(35);
+/// `wait?timeout=` for one poll of an operation, in seconds.
+const WAIT_SECS: u32 = 30;
+/// Polls before a job gives up on an operation (about an hour).
+const MAX_POLLS: u32 = 120;
+
+/// The `code` of an error that is Incus's own reply, not the link's or agent's.
+pub const INCUS_ERROR: &str = "incus_error";
+
+/// What went wrong: the registry's or agent's error as is (`host_offline`,
+/// `timeout`, `incus_unavailable`, ...), or `incus_error` carrying Incus's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncusError {
+    pub code: String,
+    pub message: String,
+}
+
+impl IncusError {
+    fn incus(message: impl Into<String>) -> Self {
+        Self {
+            code: INCUS_ERROR.to_owned(),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<RpcError> for IncusError {
+    fn from(e: RpcError) -> Self {
+        Self {
+            code: e.code,
+            message: e.message,
+        }
+    }
+}
+
+impl fmt::Display for IncusError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for IncusError {}
+
+/// `GET path`: the reply's `metadata`.
+pub async fn get(reg: &Registry, host: &str, path: &str) -> Result<Value, IncusError> {
+    send(reg, host, "GET", path, None).await
+}
+
+/// Send a request and unwrap Incus's `{type, metadata}`: a sync reply gives its
+/// `metadata`; an async one gives the operation's path as a JSON string
+/// (`"/1.0/operations/<id>"`, see [`wait`]). A `type: error` reply or an HTTP
+/// status of 400 or more is an `incus_error` with Incus's `error` text.
+pub async fn send(
+    reg: &Registry,
+    host: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, IncusError> {
+    let args = json!({"method": method, "path": path, "body": body});
+    let reply = reg.call(host, "incus.request", args, CALL_TIMEOUT).await?;
+    unwrap_reply(&reply)
+}
+
+fn unwrap_reply(reply: &Value) -> Result<Value, IncusError> {
+    let status = reply["status"].as_u64().unwrap_or(0);
+    let body = &reply["body"];
+    if body["type"] == "error" || status >= 400 {
+        let message = body["error"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned)
+            .or_else(|| body.as_str().map(|s| s.trim().to_owned()))
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| format!("Incus answered HTTP {status}"));
+        return Err(IncusError::incus(message));
+    }
+    match body["type"].as_str() {
+        Some("async") => match body["operation"].as_str() {
+            Some(op) => Ok(Value::String(op.to_owned())),
+            None => Err(IncusError::incus("async reply without an operation")),
+        },
+        Some("sync") => Ok(body["metadata"].clone()),
+        _ => Err(IncusError::incus("unexpected reply from Incus")),
+    }
+}
+
+/// Wait for the operation at `operation` (as returned by [`send`]) to end, with
+/// repeated `wait?timeout=30` polls. A failed or cancelled operation is an
+/// `incus_error` with its message.
+pub async fn wait(reg: &Registry, host: &str, operation: &str) -> Result<(), IncusError> {
+    let path = format!("{operation}/wait?timeout={WAIT_SECS}");
+    for _ in 0..MAX_POLLS {
+        match get(reg, host, &path).await {
+            Ok(op) => match op["status_code"].as_u64().unwrap_or(0) {
+                200 => return Ok(()),
+                // 100 created, 103 running, 104 pending; 109 cancelling.
+                100 | 103 | 104 | 109 | 0 => {}
+                code => {
+                    let err = op["err"].as_str().filter(|e| !e.is_empty());
+                    return Err(IncusError::incus(match (err, code) {
+                        (Some(e), _) => e.to_owned(),
+                        (None, 401) => "the operation was cancelled".to_owned(),
+                        (None, _) => format!("the operation ended with status {code}"),
+                    }));
+                }
+            },
+            // The agent gave up at its own 30 s: poll again.
+            Err(e) if e.code == "timeout" => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(IncusError::incus("gave up waiting for the operation"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(status: u64, body: Value) -> Value {
+        json!({"status": status, "body": body})
+    }
+
+    #[test]
+    fn sync_gives_metadata_and_async_the_operation_path() {
+        let sync = reply(200, json!({"type": "sync", "metadata": [1, 2]}));
+        assert_eq!(unwrap_reply(&sync).unwrap(), json!([1, 2]));
+        let op = reply(
+            202,
+            json!({"type": "async", "operation": "/1.0/operations/abc", "metadata": {}}),
+        );
+        assert_eq!(unwrap_reply(&op).unwrap(), json!("/1.0/operations/abc"));
+    }
+
+    #[test]
+    fn errors_carry_incuss_text() {
+        let e = unwrap_reply(&reply(
+            404,
+            json!({"type": "error", "error": "Instance not found", "error_code": 404}),
+        ))
+        .unwrap_err();
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            ("incus_error", "Instance not found")
+        );
+        // A status of 400 or more counts even without the envelope.
+        let e = unwrap_reply(&reply(502, json!("bad gateway\n"))).unwrap_err();
+        assert_eq!(e.message, "bad gateway");
+        let e = unwrap_reply(&reply(500, json!(null))).unwrap_err();
+        assert_eq!(e.message, "Incus answered HTTP 500");
+    }
+}

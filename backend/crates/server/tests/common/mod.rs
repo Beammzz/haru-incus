@@ -9,6 +9,7 @@ use server::app::AppState;
 use server::clock::SystemClock;
 use server::config::Config;
 
+pub mod hub;
 pub mod tls;
 
 pub fn test_config() -> Config {

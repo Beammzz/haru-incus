@@ -11,3 +11,6 @@ pub mod db;
 pub mod diag;
 pub mod error;
 pub mod hosts;
+pub mod incus;
+pub mod instances;
+pub mod jobs;
