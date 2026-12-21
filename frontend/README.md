@@ -5,7 +5,8 @@ The incus-ui app. It talks only to the hub's typed API. Design: `docs/specs/spec
 Run everything inside the repo's dev shell: `nix develop`, then `cd frontend`.
 
 - Tests: `flutter test`. Lint: `flutter analyze`.
-- Web build: `flutter build web` (the hub serves `build/web` at `/`).
+- Web build: `flutter build web --no-web-resources-cdn` (the hub serves `build/web` at `/`). The flag bundles CanvasKit and the
+  fonts, so the page loads nothing from a CDN; the hub's CSP (`docs/specs/spec-backend.md`) would block a CDN anyway.
 - Android: `flutter build apk` on a machine with the Android SDK (package `dev.harumi.haruincus`).
 
 ## Layout

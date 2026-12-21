@@ -1,0 +1,193 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, Response, StatusCode, header};
+use http_body_util::BodyExt;
+use server::app::router;
+use tower::ServiceExt;
+
+mod common;
+
+const INDEX: &str = "<!doctype html><title>fake app</title>";
+const SECRET: &str = "top secret outside the web dir";
+
+/// `<tmp>/<unique>/secret.txt` (outside the web dir) and
+/// `<tmp>/<unique>/web/{index.html,main.dart.js,assets/a.txt}`.
+fn site() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "incus-ui-web-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let web = root.join("web");
+    std::fs::create_dir_all(web.join("assets")).unwrap();
+    std::fs::write(root.join("secret.txt"), SECRET).unwrap();
+    std::fs::write(web.join("index.html"), INDEX).unwrap();
+    std::fs::write(web.join("main.dart.js"), "console.log(1);").unwrap();
+    std::fs::write(web.join("assets/a.txt"), "asset").unwrap();
+    web
+}
+
+async fn app_with(web_dir: Option<PathBuf>) -> Router {
+    let mut config = common::test_config();
+    config.web_dir = web_dir;
+    router(common::state_with(config, std::sync::Arc::new(server::clock::SystemClock)).await)
+}
+
+async fn app() -> Router {
+    app_with(Some(site())).await
+}
+
+async fn get(app: &Router, uri: &str) -> Response<Body> {
+    app.clone()
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn text(res: Response<Body>) -> String {
+    String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+}
+
+fn header_of<'a>(res: &'a Response<Body>, name: &str) -> &'a str {
+    res.headers().get(name).unwrap().to_str().unwrap()
+}
+
+#[tokio::test]
+async fn root_serves_index() {
+    let res = get(&app().await, "/").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(header_of(&res, "content-type").starts_with("text/html"));
+    assert_eq!(text(res).await, INDEX);
+}
+
+#[tokio::test]
+async fn files_are_served_as_they_are() {
+    let app = app().await;
+    let res = get(&app, "/main.dart.js").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(text(res).await, "console.log(1);");
+    let res = get(&app, "/assets/a.txt").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(text(res).await, "asset");
+}
+
+#[tokio::test]
+async fn deep_link_falls_back_to_index() {
+    let res = get(&app().await, "/instances/web-1/console").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(header_of(&res, "content-type").starts_with("text/html"));
+    assert_eq!(text(res).await, INDEX);
+}
+
+#[tokio::test]
+async fn unknown_api_path_is_json_404() {
+    let app = app().await;
+    for uri in ["/api/v1/nope", "/api/nope", "/api"] {
+        let res = get(&app, uri).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert!(
+            header_of(&res, "content-type").starts_with("application/json"),
+            "{uri}"
+        );
+        let json: serde_json::Value = serde_json::from_str(&text(res).await).unwrap();
+        assert_eq!(json["error"]["code"], "not_found", "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn api_routes_win_over_static() {
+    let web = site();
+    // Files that would shadow real routes if static serving came first.
+    std::fs::write(web.join("healthz"), "static healthz").unwrap();
+    std::fs::create_dir_all(web.join("api/v1/diag")).unwrap();
+    std::fs::write(web.join("api/v1/diag/headers"), "static diag").unwrap();
+    let app = app_with(Some(web)).await;
+
+    let res = get(&app, "/healthz").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(text(res).await, "ok");
+
+    // A real API route (needs a session) answers with its own JSON error,
+    // not index.html and not a static file.
+    let res = get(&app, "/api/v1/hosts").await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert!(header_of(&res, "content-type").starts_with("application/json"));
+
+    let res = get(&app, "/api/v1/diag/headers").await;
+    assert_ne!(text(res).await, "static diag");
+}
+
+#[tokio::test]
+async fn traversal_stays_in_web_dir() {
+    let app = app().await;
+    for uri in [
+        "/../secret.txt",
+        "/%2e%2e/secret.txt",
+        "/%2E%2E/secret.txt",
+        "/..%2fsecret.txt",
+        "/assets/../../secret.txt",
+        "/assets/%2e%2e/%2e%2e/secret.txt",
+        "/%252e%252e/secret.txt",
+    ] {
+        let res = get(&app, uri).await;
+        let status = res.status();
+        let body = text(res).await;
+        assert!(!body.contains(SECRET), "{uri} leaked a file: {body}");
+        // Either refused or answered with the SPA index; never the secret.
+        assert!(
+            status == StatusCode::NOT_FOUND
+                || status == StatusCode::BAD_REQUEST
+                || (status == StatusCode::OK && body == INDEX),
+            "{uri}: {status} {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn index_has_security_headers() {
+    let app = app().await;
+    // The index three ways: directly, as `/`, and as the SPA fallback.
+    for uri in ["/", "/index.html", "/some/deep/link"] {
+        let res = get(&app, uri).await;
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        assert_eq!(
+            header_of(&res, "content-security-policy"),
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
+             style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+             font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; \
+             object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+            "{uri}"
+        );
+        assert_eq!(
+            header_of(&res, "x-content-type-options"),
+            "nosniff",
+            "{uri}"
+        );
+        assert_eq!(header_of(&res, "referrer-policy"), "no-referrer", "{uri}");
+        assert_eq!(header_of(&res, "cache-control"), "no-cache", "{uri}");
+    }
+    // Other static files carry the security headers but are not `no-cache`.
+    let res = get(&app, "/main.dart.js").await;
+    assert!(res.headers().contains_key("content-security-policy"));
+    assert_eq!(header_of(&res, "x-content-type-options"), "nosniff");
+    assert_eq!(header_of(&res, "referrer-policy"), "no-referrer");
+    assert!(res.headers().get(header::CACHE_CONTROL).is_none());
+}
+
+#[tokio::test]
+async fn without_web_dir_nothing_is_served() {
+    let app = app_with(None).await;
+    for uri in ["/", "/index.html", "/api/v1/nope"] {
+        let res = get(&app, uri).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert!(
+            header_of(&res, "content-type").starts_with("application/json"),
+            "{uri}"
+        );
+    }
+    assert_eq!(get(&app, "/healthz").await.status(), StatusCode::OK);
+}

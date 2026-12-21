@@ -104,6 +104,9 @@ impl ApiError {
         "host_offline",
         "the host's agent is not connected",
     );
+    /// An `/api/` path no route answers.
+    pub const NO_SUCH_ENDPOINT: Self =
+        Self::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint");
     pub const JOB_NOT_FOUND: Self = Self::new(StatusCode::NOT_FOUND, "not_found", "no such job");
     pub const INTERNAL: Self = Self::new(
         StatusCode::INTERNAL_SERVER_ERROR,

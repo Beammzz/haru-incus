@@ -25,7 +25,8 @@ pub struct Config {
     pub trusted_proxies: Vec<IpAddr>,
     /// Directory for the database and the agent identity.
     pub data_dir: PathBuf,
-    /// Built Flutter web app to serve, if any.
+    /// Built Flutter web app (`flutter build web --no-web-resources-cdn`) to
+    /// serve at `/`, if any. Without it the hub serves no web app.
     #[serde(default)]
     pub web_dir: Option<PathBuf>,
 }
