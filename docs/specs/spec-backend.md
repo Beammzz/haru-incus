@@ -188,8 +188,13 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Every static response (files, the index fallback, 304s and static 404s; not API or `/diag` responses) carries
   `Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `Cache-Control: no-cache`.
-  `no-cache` means "revalidate": the browser keeps its copy and asks with `If-Modified-Since` (`Last-Modified` is kept), which costs a 304.
+  `no-cache` means "revalidate": the browser keeps its copy and asks with `If-None-Match`, which costs a 304.
   It is on every file, not just `index.html`: a build in the Nix store has a 1970 mtime, so without it browsers would treat `main.dart.js` as fresh for years.
+- Each file (and the index fallback) carries a strong `ETag`, `"<SHA-256 hex of the content>"`, hashed once at hub startup for every file under `web_dir`
+  (so a changed `web_dir` needs a hub restart; on NixOS a new build is a new store path and restarts the service anyway).
+  A matching `If-None-Match` (a listed tag, `W/` ignored, or `*`) turns a `200` into a `304` with the `ETag` and the headers above.
+  There is no `Last-Modified`, and `If-Modified-Since` is ignored: Nix-store mtimes are all 1970, so a date (or a size + mtime tag) would miss a
+  same-size change such as `flutter_bootstrap.js` or `version.json` after an upgrade (tests `if_none_match_is_304_with_the_headers`, `same_size_change_with_same_mtime_gets_a_new_etag`).
   `'wasm-unsafe-eval'` is for CanvasKit's WebAssembly; `'unsafe-inline'` styles are for Flutter's injected `<style>` elements. The app's own `index.html` has no inline script.
 - The hub does not compress responses. The reverse proxy should (`main.dart.js` and CanvasKit are several MB).
 - The app calls the API from the same origin (`connect-src 'self'`, which covers the event WebSocket). Android builds are not subject to this CSP.

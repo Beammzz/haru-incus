@@ -206,26 +206,109 @@ async fn head_has_the_headers() {
     assert_eq!(text(res).await, "");
 }
 
+async fn get_with(
+    app: &Router,
+    uri: &str,
+    name: header::HeaderName,
+    value: &str,
+) -> Response<Body> {
+    app.clone()
+        .oneshot(
+            Request::get(uri)
+                .header(name, value)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+fn sha256_etag(content: &str) -> String {
+    use sha2::Digest;
+    format!(
+        "\"{}\"",
+        hex::encode(sha2::Sha256::digest(content.as_bytes()))
+    )
+}
+
 #[tokio::test]
-async fn conditional_get_is_304_with_the_headers() {
+async fn static_files_have_content_hash_etags_and_no_last_modified() {
     let app = app().await;
-    let first = get(&app, "/main.dart.js").await;
-    let modified = header_of(&first, "last-modified").to_string();
-    for uri in ["/main.dart.js", "/", "/deep/link"] {
-        let res = app
-            .clone()
-            .oneshot(
-                Request::get(uri)
-                    .header(header::IF_MODIFIED_SINCE, &modified)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{uri}");
-        assert_security_headers(&res, uri);
-        assert_eq!(text(res).await, "", "{uri}");
+    let res = get(&app, "/main.dart.js").await;
+    assert_eq!(header_of(&res, "etag"), sha256_etag("console.log(1);"));
+    assert!(!res.headers().contains_key("last-modified"));
+    // The index, however it is reached, carries the index's tag.
+    for uri in ["/", "/index.html", "/deep/link"] {
+        let res = get(&app, uri).await;
+        assert_eq!(header_of(&res, "etag"), sha256_etag(INDEX), "{uri}");
+        assert!(!res.headers().contains_key("last-modified"), "{uri}");
     }
+}
+
+#[tokio::test]
+async fn if_none_match_is_304_with_the_headers() {
+    let app = app().await;
+    let js = header_of(&get(&app, "/main.dart.js").await, "etag").to_string();
+    let index = header_of(&get(&app, "/").await, "etag").to_string();
+    for (uri, tag) in [
+        ("/main.dart.js", js.as_str()),
+        ("/", index.as_str()),
+        ("/deep/link", index.as_str()),
+    ] {
+        for value in [tag.to_string(), format!("\"other\", W/{tag}"), "*".into()] {
+            let res = get_with(&app, uri, header::IF_NONE_MATCH, &value).await;
+            assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{uri} {value}");
+            assert_security_headers(&res, uri);
+            assert_eq!(header_of(&res, "etag"), tag, "{uri}");
+            assert_eq!(text(res).await, "", "{uri}");
+        }
+    }
+    // Another file's tag does not match.
+    let res = get_with(&app, "/main.dart.js", header::IF_NONE_MATCH, &index).await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn if_modified_since_is_ignored() {
+    let app = app().await;
+    for uri in ["/main.dart.js", "/"] {
+        let res = get_with(
+            &app,
+            uri,
+            header::IF_MODIFIED_SINCE,
+            "Fri, 01 Jan 2100 00:00:00 GMT",
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        assert!(!text(res).await.is_empty(), "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn same_size_change_with_same_mtime_gets_a_new_etag() {
+    let web = site();
+    let file = web.join("main.dart.js");
+    let old = header_of(
+        &get(&app_with(Some(web.clone())).await, "/main.dart.js").await,
+        "etag",
+    )
+    .to_string();
+
+    // A Nix-store build: same size, same (1970) mtime, different bytes.
+    let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+    std::fs::write(&file, "console.log(2);").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+
+    let app = app_with(Some(web)).await;
+    let res = get_with(&app, "/main.dart.js", header::IF_NONE_MATCH, &old).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_ne!(header_of(&res, "etag"), old);
+    assert_eq!(text(res).await, "console.log(2);");
 }
 
 #[tokio::test]

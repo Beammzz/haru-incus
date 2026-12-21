@@ -1,5 +1,6 @@
 //! The hub's HTTP router and shared state.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
@@ -8,9 +9,10 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::middleware::map_response;
+use axum::middleware::{Next, from_fn, map_response};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 use tower::{ServiceExt, service_fn};
@@ -112,7 +114,11 @@ pub fn router(state: AppState) -> Router {
 /// if it could be an app route (no `.` in its last segment), else a plain 404
 /// (a missing `/favicon.ico` or `/main.dart.js.map` must not answer HTML).
 /// `ServeDir` rejects `..` components (also percent-encoded).
+///
+/// Every file gets a strong `ETag` from a SHA-256 of its content, hashed once
+/// here (at startup); see [`etags`].
 fn static_files(dir: &Path) -> Router {
+    let tags = Arc::new(hash_files(dir));
     let index = ServeFile::new(dir.join("index.html"));
     let spa = service_fn(move |req: Request| {
         let index = index.clone();
@@ -121,16 +127,119 @@ fn static_files(dir: &Path) -> Router {
             if last.contains('.') {
                 return Ok::<_, Infallible>(StatusCode::NOT_FOUND.into_response());
             }
-            Ok(index
+            let mut res = index
                 .oneshot(req)
                 .await
                 .unwrap_or_else(|never| match never {})
-                .map(Body::new))
+                .map(Body::new);
+            res.extensions_mut().insert(SpaIndex);
+            Ok(res)
         }
     });
     Router::new()
         .fallback_service(ServeDir::new(dir).fallback(spa))
+        .layer(from_fn(move |req, next| etags(tags.clone(), req, next)))
         .layer(map_response(static_headers))
+}
+
+/// Marks a response as the `index.html` served for an app route.
+#[derive(Clone, Copy)]
+struct SpaIndex;
+
+/// Strong `ETag`s (`"<sha256 hex>"`) of the files under `dir`, keyed by their
+/// path relative to it with `/` separators. A file that can't be read gets no
+/// tag (it is still served, just revalidated in full).
+fn hash_files(dir: &Path) -> HashMap<String, HeaderValue> {
+    fn walk(root: &Path, dir: &Path, out: &mut HashMap<String, HeaderValue>) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                eprintln!("web_dir: can't list {}: {e}", dir.display());
+                return;
+            }
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+                continue;
+            }
+            let Some(key) = path
+                .strip_prefix(root)
+                .ok()
+                .and_then(|rel| rel.to_str())
+                .map(|rel| rel.replace(std::path::MAIN_SEPARATOR, "/"))
+            else {
+                continue;
+            };
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let tag = format!("\"{}\"", hex::encode(Sha256::digest(&bytes)));
+                    out.insert(
+                        key,
+                        HeaderValue::try_from(tag).expect("hex is a valid header"),
+                    );
+                }
+                Err(e) => eprintln!("web_dir: can't read {}: {e}", path.display()),
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// The file `ServeDir` serves for a request path: percent-decoded, without the
+/// leading `/`, and `index.html` for a directory.
+fn file_key(path: &str) -> String {
+    let path = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
+    let mut key = path.trim_start_matches('/').to_owned();
+    if key.is_empty() || key.ends_with('/') {
+        key.push_str("index.html");
+    }
+    key
+}
+
+/// Content-hash `ETag`s instead of `Last-Modified`: a Nix-store build has a
+/// 1970 mtime on every file, so a date (or size + mtime) misses a same-size
+/// change such as `flutter_bootstrap.js` or `version.json` after an upgrade.
+/// `If-Modified-Since` is ignored and `Last-Modified` dropped; a matching
+/// `If-None-Match` turns a `200` into a `304`.
+async fn etags(tags: Arc<HashMap<String, HeaderValue>>, mut req: Request, next: Next) -> Response {
+    let key = file_key(req.uri().path());
+    let if_none_match = req.headers_mut().remove(header::IF_NONE_MATCH);
+    req.headers_mut().remove(header::IF_MODIFIED_SINCE);
+    let mut res = next.run(req).await;
+    res.headers_mut().remove(header::LAST_MODIFIED);
+    let key = if res.extensions().get::<SpaIndex>().is_some() {
+        "index.html"
+    } else {
+        key.as_str()
+    };
+    let Some(tag) = tags.get(key) else {
+        return res;
+    };
+    if !matches!(res.status(), StatusCode::OK | StatusCode::PARTIAL_CONTENT) {
+        return res;
+    }
+    res.headers_mut().insert(header::ETAG, tag.clone());
+    if res.status() == StatusCode::OK && matches_any(if_none_match.as_ref(), tag) {
+        // `static_headers` adds the rest on the way out.
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, tag.clone())]).into_response();
+    }
+    res
+}
+
+/// `If-None-Match` matches: `*`, or a listed tag equal to `tag` (weak
+/// comparison, so a `W/` prefix is ignored).
+fn matches_any(if_none_match: Option<&HeaderValue>, tag: &HeaderValue) -> bool {
+    let Some(list) = if_none_match.and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let tag = tag.to_str().unwrap_or_default();
+    list.split(',')
+        .map(str::trim)
+        .any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == tag)
 }
 
 async fn fallback(web: Option<Router>, req: Request) -> Response {
@@ -147,9 +256,9 @@ async fn fallback(web: Option<Router>, req: Request) -> Response {
 
 /// Headers on every static response (files, the index fallback, 304s, 404s).
 /// `no-cache` means "revalidate", not "don't store": the browser keeps a copy and
-/// asks with `If-Modified-Since`, which is a cheap 304. Without it the browser
-/// would guess freshness from `Last-Modified`, and a build in the Nix store has
-/// a 1970 mtime, so it would keep an old `main.dart.js` after an upgrade.
+/// asks with `If-None-Match` (the content-hash `ETag` from [`etags`]), which is
+/// a cheap 304. Without it the browser could treat an old `main.dart.js` as
+/// fresh after an upgrade.
 async fn static_headers(mut res: Response) -> Response {
     let headers = res.headers_mut();
     headers.insert(
