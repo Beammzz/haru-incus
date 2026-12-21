@@ -1,0 +1,150 @@
+# NixOS VM test: the hub and agent modules on one node with Incus. Make the
+# user with `admin init` (driven through a pty), sign in with password + TOTP,
+# add a host, enroll the agent with its token, start it, and wait until the
+# hub lists the host as online.
+self:
+{ ... }:
+let
+  username = "admin";
+  password = "correct horse battery staple";
+in
+{
+  name = "incus-ui-modules";
+
+  nodes.machine =
+    { pkgs, ... }:
+    let
+      python = pkgs.python3.withPackages (ps: [ ps.pexpect ]);
+      # RFC 6238 code (SHA-1, 6 digits, 30 s) for a base32 secret, made in the
+      # VM so the driver's clock doesn't matter.
+      totp = ''
+        import base64, hashlib, hmac, struct, time
+
+        def totp(secret):
+            key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+            msg = struct.pack(">Q", int(time.time()) // 30)
+            mac = hmac.new(key, msg, hashlib.sha1).digest()
+            off = mac[-1] & 15
+            code = struct.unpack(">I", mac[off:off + 4])[0] & 0x7FFFFFFF
+            return "%06d" % (code % 1000000)
+      '';
+      totpCode = pkgs.writeScriptBin "totp-code" ''
+        #!${python}/bin/python3
+        import sys
+        ${totp}
+        print(totp(open(sys.argv[1]).read().strip()))
+      '';
+      # `admin init` as the docs say, answering its prompts; saves the TOTP
+      # secret to the file given.
+      adminInit = pkgs.writeScriptBin "admin-init" ''
+        #!${python}/bin/python3
+        import sys, pexpect
+        ${totp}
+        user, password, out = sys.argv[1:4]
+        p = pexpect.spawn(
+            "sudo -u incus-ui incus-ui admin init --config /etc/incus-ui/config.toml",
+            encoding="utf-8", timeout=60,
+        )
+        p.logfile_read = sys.stderr
+        p.expect("Username: ")
+        p.sendline(user)
+        p.expect("Password .*: ")
+        p.sendline(password)
+        p.expect("Password again: ")
+        p.sendline(password)
+        p.expect(r"secret=([A-Z2-7]+)")
+        secret = p.match.group(1)
+        p.expect("Code from the app: ")
+        p.sendline(totp(secret))
+        p.expect("created")
+        p.expect(pexpect.EOF)
+        open(out, "w").write(secret)
+      '';
+    in
+    {
+      imports = [
+        self.nixosModules.hub
+        self.nixosModules.agent
+      ];
+
+      virtualisation.memorySize = 2048;
+      virtualisation.incus.enable = true;
+      networking.nftables.enable = true;
+
+      services.incus-ui-hub = {
+        enable = true;
+        settings = {
+          bind = "127.0.0.1:8484";
+          agent_bind = "127.0.0.1:8485";
+          agent_urls = [ "https://localhost:8485" ];
+          public_origin = "http://localhost:8484";
+        };
+        openFirewallOn = [ "eth1" ];
+      };
+      services.incus-ui-agent.enable = true;
+
+      environment.systemPackages = [
+        adminInit
+        totpCode
+        pkgs.curl
+        pkgs.jq
+      ];
+    };
+
+  testScript = ''
+    import json
+
+    api = "http://127.0.0.1:8484/api/v1"
+
+    machine.wait_for_unit("incus-ui.service")
+    machine.wait_for_open_port(8484)
+    machine.wait_for_open_port(8485)
+
+    with subtest("the web app is served from the default web_dir"):
+        page = machine.succeed("curl -sf -D /tmp/headers http://127.0.0.1:8484/")
+        assert "flutter_bootstrap.js" in page, page
+        machine.succeed("grep -i '^etag: \"' /tmp/headers")
+
+    with subtest("the ports are open only on the given interface"):
+        rules = machine.succeed("nft list ruleset")
+        assert 'iifname "eth1"' in rules and "8484" in rules and "8485" in rules, rules
+
+    with subtest("the agent waits for enrollment"):
+        machine.wait_for_unit("multi-user.target")
+        machine.succeed("systemctl show -p ConditionResult --value incus-ui-agent | grep -x no")
+
+    with subtest("admin init makes the user"):
+        machine.succeed("admin-init ${username} '${password}' /root/totp-secret")
+
+    with subtest("sign in and add a host"):
+        login = json.dumps({
+            "username": "${username}",
+            "password": "${password}",
+            "totp": machine.succeed("totp-code /root/totp-secret").strip(),
+        })
+        token = json.loads(machine.succeed(
+            f"curl -sf {api}/auth/login -H 'content-type: application/json' -d '{login}'"
+        ))["token"]
+        auth = f"-H 'authorization: Bearer {token}'"
+        host = json.loads(machine.succeed(
+            f"curl -sf {api}/hosts {auth} -H 'content-type: application/json' -d '{{\"name\":\"node1\"}}'"
+        ))
+
+    with subtest("enroll and start the agent"):
+        machine.succeed(
+            f"printf %s '{host['token']}' | incus-ui-agent enroll - --state-dir /var/lib/incus-ui-agent"
+        )
+        machine.succeed("systemctl start incus-ui-agent")
+        machine.wait_for_unit("incus-ui-agent.service")
+
+    with subtest("the host is online"):
+        def online(_):
+            hosts = json.loads(machine.succeed(f"curl -sf {api}/hosts {auth}"))
+            return [h["status"]["state"] for h in hosts] == ["online"]
+
+        retry(online, timeout_seconds=120)
+        hosts = json.loads(machine.succeed(f"curl -sf {api}/hosts {auth}"))
+        assert hosts[0]["id"] == host["host_id"], hosts
+        assert hosts[0]["incus_version"] not in (None, "unknown"), hosts
+  '';
+}

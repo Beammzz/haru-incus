@@ -18,8 +18,12 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 
 ## Runtime
 - Rust, same Cargo workspace as the backend (`backend/crates/agent`), sharing `backend/crates/protocol`.
-- systemd service as root: it needs `/var/lib/incus/unix.socket` and must open root shells.
-  On NixOS it's a module (`services.incus-ui-agent`). It must build for `x86_64` and `aarch64`.
+- systemd service as root: it needs `/var/lib/incus/unix.socket` and must open root shells. It must build for `x86_64` and `aarch64`.
+- On NixOS it's a module (`services.incus-ui-agent = { enable; shellUser ? "root"; }`, `nixosModules.agent` in the flake): unit `incus-ui-agent`,
+  `run --state-dir /var/lib/incus-ui-agent`, `StateDirectory` 0700, `Requires=`/`After=incus.service`, `Restart=always`, `RestartSec=5`,
+  and `ConditionPathExists=/var/lib/incus-ui-agent/hub.toml`, so it is skipped until enrolled. Enrolling is manual:
+  `incus-ui-agent enroll - --state-dir /var/lib/incus-ui-agent` (token on stdin), then `systemctl start incus-ui-agent`
+  ([guide-dev-setup](../guides/guide-dev-setup.md)). Tested by the flake's `checks.<system>.modules` VM test.
 - State in `/var/lib/incus-ui-agent/` (0700, `--state-dir`): `agent.crt`, `agent.key` (0600), `hub.toml` (`hub_urls`, `hub_fingerprint`, `host_id`).
 - CLI: `incus-ui-agent enroll <token|-> [--state-dir DIR] [--force]` and
   `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root]`.

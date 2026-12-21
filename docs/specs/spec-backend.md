@@ -23,6 +23,12 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `hosts`, `instances` (cache, model, API), `oci`, `jobs`, `api/*`.
 
 ## Config and state
+- On NixOS: `services.incus-ui-hub` (`nixosModules.hub` in the flake). Its `settings` (TOML) become `/etc/incus-ui/config.toml`;
+  `data_dir` is `/var/lib/incus-ui` and `web_dir` defaults to the flake's `web` package. Unit `incus-ui` runs as the static system user/group
+  `incus-ui`, `StateDirectory=incus-ui` (0700), `Restart=always` (5 s), hardened (`ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`,
+  `NoNewPrivileges`, no capabilities, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `MemoryDenyWriteExecute`, `@system-service` syscalls).
+  `openFirewallOn` (default none) opens the `bind` and `agent_bind` ports on the listed interfaces only (for example `[ "wt0" ]`).
+  The user is made with `sudo -u incus-ui incus-ui admin init --config /etc/incus-ui/config.toml`.
 - `/etc/incus-ui/config.toml`: `bind` (NetBird IP:`8484`, app API + web), `agent_bind` (`0.0.0.0:8485`, agents; mTLS only),
   `agent_urls` (list put in enrollment tokens, LAN first; at least one, each a plain `https://host[:port]/`: no user, path, query or fragment, else the hub refuses to start), `public_origin` (`https://incus.example.com`),
   `trusted_proxies` (IPs allowed to set `X-Forwarded-For`), `data_dir`.

@@ -42,6 +42,28 @@
 
       hub = { crate = "server"; bin = "incus-ui"; };
       agent = { crate = "agent"; bin = "incus-ui-agent"; };
+
+      # The Flutter web app, as the hub serves it from `web_dir`. CanvasKit and
+      # the fonts stay local (`--no-web-resources-cdn`), which the hub's CSP needs.
+      # `pubspec.lock.json` is `yq . pubspec.lock`; regenerate it when the lock changes.
+      mkWeb = p:
+        p.flutter.buildFlutterApplication {
+          pname = "incus-ui-web";
+          version = "0.1.0";
+          src = nixpkgs.lib.fileset.toSource {
+            root = ./frontend;
+            fileset = nixpkgs.lib.fileset.unions [
+              ./frontend/lib
+              ./frontend/web
+              ./frontend/pubspec.yaml
+              ./frontend/pubspec.lock
+              ./frontend/analysis_options.yaml
+            ];
+          };
+          pubspecLock = nixpkgs.lib.importJSON ./frontend/pubspec.lock.json;
+          targetFlutterPlatform = "web";
+          flutterBuildFlags = [ "--no-web-resources-cdn" ];
+        };
     in
     {
       packages = forAllSystems (pkgs:
@@ -54,12 +76,27 @@
           # Native build, tests run.
           hub = mkPackage pkgs (hub // { doCheck = true; });
           agent = mkPackage pkgs (agent // { doCheck = true; });
+          # The same files for every arch.
+          web = mkWeb pkgs;
           # Cross builds: tests are not run, the result may not execute here.
           hub-aarch64 = mkPackage arm (hub // { doCheck = false; });
           agent-aarch64 = mkPackage arm (agent // { doCheck = false; });
           hub-x86_64 = mkPackage x86 (hub // { doCheck = false; });
           agent-x86_64 = mkPackage x86 (agent // { doCheck = false; });
         });
+
+      # NixOS modules: `services.incus-ui-hub` and `services.incus-ui-agent`.
+      # Their packages default to this flake's builds for the host's system.
+      nixosModules = {
+        hub = import ./nix/modules/hub.nix self;
+        agent = import ./nix/modules/agent.nix self;
+      };
+
+      # VM test: hub + agent + Incus on one node, enroll, the host goes online.
+      # Only build it for the machine's own arch (it needs KVM).
+      checks = forAllSystems (pkgs: {
+        modules = pkgs.testers.runNixOSTest (import ./nix/tests/modules.nix self);
+      });
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
