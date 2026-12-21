@@ -46,12 +46,15 @@ const CAPACITY: usize = 1024;
 #[serde(tag = "type")]
 pub enum AppEvent {
     /// A host's status changed (same shape as `status` in `GET /hosts`).
+    #[schema(title = "HostStatus")]
     #[serde(rename = "host.status")]
     HostStatus { host_id: String, status: HostStatus },
     /// The host was deleted.
+    #[schema(title = "HostRemoved")]
     #[serde(rename = "host.removed")]
     HostRemoved { host_id: String },
     /// The agent's latest `host.info` data, as Incus gives it.
+    #[schema(title = "HostStats")]
     #[serde(rename = "host.stats")]
     HostStats {
         host_id: String,
@@ -59,15 +62,19 @@ pub enum AppEvent {
         data: Value,
     },
     /// An instance appeared or changed (including `stale` flipping).
+    #[schema(title = "InstanceUpdated")]
     #[serde(rename = "instance.updated")]
     InstanceUpdated { instance: InstanceSummary },
     /// An instance is gone.
+    #[schema(title = "InstanceRemoved")]
     #[serde(rename = "instance.removed")]
     InstanceRemoved { host_id: String, name: String },
     /// A job started or ended (same shape as `GET /jobs/{id}`).
+    #[schema(title = "JobUpdated")]
     #[serde(rename = "job.updated")]
     JobUpdated { job: Job },
     /// The client was too slow and missed events: read the lists again.
+    #[schema(title = "Resync")]
     #[serde(rename = "resync")]
     Resync,
 }

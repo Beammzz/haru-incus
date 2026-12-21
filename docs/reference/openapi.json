@@ -830,6 +830,7 @@
         "oneOf": [
           {
             "type": "object",
+            "title": "HostStatus",
             "description": "A host's status changed (same shape as `status` in `GET /hosts`).",
             "required": [
               "host_id",
@@ -853,6 +854,7 @@
           },
           {
             "type": "object",
+            "title": "HostRemoved",
             "description": "The host was deleted.",
             "required": [
               "host_id",
@@ -872,6 +874,7 @@
           },
           {
             "type": "object",
+            "title": "HostStats",
             "description": "The agent's latest `host.info` data, as Incus gives it.",
             "required": [
               "host_id",
@@ -895,6 +898,7 @@
           },
           {
             "type": "object",
+            "title": "InstanceUpdated",
             "description": "An instance appeared or changed (including `stale` flipping).",
             "required": [
               "instance",
@@ -914,6 +918,7 @@
           },
           {
             "type": "object",
+            "title": "InstanceRemoved",
             "description": "An instance is gone.",
             "required": [
               "host_id",
@@ -937,6 +942,7 @@
           },
           {
             "type": "object",
+            "title": "JobUpdated",
             "description": "A job started or ended (same shape as `GET /jobs/{id}`).",
             "required": [
               "job",
@@ -956,6 +962,7 @@
           },
           {
             "type": "object",
+            "title": "Resync",
             "description": "The client was too slow and missed events: read the lists again.",
             "required": [
               "type"
@@ -1113,6 +1120,7 @@
         "oneOf": [
           {
             "type": "object",
+            "title": "Pending",
             "description": "Never said hello (token made, maybe enrolled, never connected).",
             "required": [
               "state"
@@ -1128,6 +1136,7 @@
           },
           {
             "type": "object",
+            "title": "Online",
             "description": "An agent link is up.",
             "required": [
               "state"
@@ -1143,6 +1152,7 @@
           },
           {
             "type": "object",
+            "title": "Offline",
             "description": "No link, or nothing from the agent for `OFFLINE_AFTER`.",
             "required": [
               "last_seen",
@@ -1164,6 +1174,7 @@
           },
           {
             "type": "object",
+            "title": "Error",
             "description": "The agent was refused, for example for its protocol version.",
             "required": [
               "message",
@@ -1292,82 +1303,42 @@
         }
       },
       "Job": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/JobStatus"
-          },
-          {
-            "type": "object",
-            "required": [
-              "id",
-              "kind",
-              "host_id"
-            ],
-            "properties": {
-              "host_id": {
-                "type": "string"
-              },
-              "id": {
-                "type": "string"
-              },
-              "kind": {
-                "type": "string",
-                "description": "What it does, for example `instance.action`."
-              }
-            }
-          }
-        ]
-      },
-      "JobStatus": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "state"
-            ],
-            "properties": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "running"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "state"
-            ],
-            "properties": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "success"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "message",
-              "state"
-            ],
-            "properties": {
-              "message": {
-                "type": "string"
-              },
-              "state": {
-                "type": "string",
-                "enum": [
-                  "failure"
-                ]
-              }
-            }
-          }
+        "type": "object",
+        "description": "A job, flat: `{id, kind, host_id, state}`, plus `message` when it failed.",
+        "required": [
+          "id",
+          "kind",
+          "host_id",
+          "state"
         ],
-        "description": "Serialised flat, tagged by `state`: `{\"state\":\"running\"}`,\n`{\"state\":\"success\"}`, `{\"state\":\"failure\",\"message\":\"…\"}`."
+        "properties": {
+          "host_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "What it does, for example `instance.action`."
+          },
+          "message": {
+            "type": "string",
+            "description": "Why it failed; only with `state: failure`."
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          }
+        }
+      },
+      "JobState": {
+        "type": "string",
+        "description": "Where a job is.",
+        "enum": [
+          "running",
+          "success",
+          "failure"
+        ]
       },
       "Kind": {
         "type": "string",

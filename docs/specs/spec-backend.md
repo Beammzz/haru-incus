@@ -172,6 +172,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - OpenAPI (`utoipa`, annotations next to the handlers, list in `server/src/openapi.rs`): `incus-ui openapi` prints it. The committed copy is
   `docs/reference/openapi.json` and the Dart client is generated from it. After changing a route or a type run
   `cargo run -p server --bin incus-ui -- openapi > ../docs/reference/openapi.json` in `backend/`; the test `openapi_file_is_current` fails otherwise.
+  Keep schemas generator-friendly: `Job` has a hand-written flat schema (`JobSchema` in `jobs.rs`; a flattened tagged enum came out as
+  `allOf` over `oneOf`), and tagged-enum variants carry a `title`, which names the Dart classes (`HostStatusOffline`, `AppEventJobUpdated`).
   The hub does not serve it.
 - Errors: `{error: {code, message}}`, `code` from a fixed list (`host_offline`, `not_found`, `conflict`, `reauth_required`, ...).
 

@@ -13,10 +13,13 @@ use crate::auth::session::unix;
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum HostStatus {
     /// Never said hello (token made, maybe enrolled, never connected).
+    #[schema(title = "Pending")]
     Pending,
     /// An agent link is up.
+    #[schema(title = "Online")]
     Online,
     /// No link, or nothing from the agent for `OFFLINE_AFTER`.
+    #[schema(title = "Offline")]
     Offline {
         /// Unix seconds.
         #[serde(serialize_with = "unix_secs")]
@@ -24,6 +27,7 @@ pub enum HostStatus {
         last_seen: SystemTime,
     },
     /// The agent was refused, for example for its protocol version.
+    #[schema(title = "Error")]
     Error { message: String },
 }
 

@@ -27,7 +27,7 @@ pub type JobId = String;
 
 /// Serialised flat, tagged by `state`: `{"state":"running"}`,
 /// `{"state":"success"}`, `{"state":"failure","message":"…"}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum JobStatus {
     Running,
@@ -35,9 +35,10 @@ pub enum JobStatus {
     Failure { message: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+/// Its OpenAPI schema is [`JobSchema`]: the flattened tagged enum would come out
+/// as `allOf` over a `oneOf`, which client generators cannot turn into a class.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Job {
-    #[schema(value_type = String)]
     pub id: JobId,
     /// What it does, for example `instance.action`.
     pub kind: String,
@@ -46,6 +47,52 @@ pub struct Job {
     pub status: JobStatus,
     #[serde(skip)]
     finished: Option<SystemTime>,
+}
+
+/// Where a job is.
+#[derive(ToSchema)]
+#[schema(rename_all = "snake_case")]
+#[allow(dead_code)] // describes `JobStatus`'s tag for the OpenAPI file only
+enum JobState {
+    Running,
+    Success,
+    Failure,
+}
+
+/// A job, flat: `{id, kind, host_id, state}`, plus `message` when it failed.
+#[derive(ToSchema)]
+#[schema(as = Job)]
+#[allow(dead_code)] // the OpenAPI shape of `Job`, which is serialised by hand
+struct JobSchema {
+    id: String,
+    /// What it does, for example `instance.action`.
+    kind: String,
+    host_id: String,
+    state: JobState,
+    /// Why it failed; only with `state: failure`.
+    #[schema(required = false, nullable = false)]
+    message: Option<String>,
+}
+
+impl utoipa::PartialSchema for Job {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        JobSchema::schema()
+    }
+}
+
+impl ToSchema for Job {
+    fn name() -> std::borrow::Cow<'static, str> {
+        JobSchema::name()
+    }
+
+    fn schemas(
+        schemas: &mut Vec<(
+            String,
+            utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+        )>,
+    ) {
+        JobSchema::schemas(schemas);
+    }
 }
 
 pub struct Jobs {
