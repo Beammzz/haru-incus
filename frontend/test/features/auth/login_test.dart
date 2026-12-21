@@ -31,8 +31,8 @@ void main() {
           'fresh': true,
         }),
       );
+      // The web app never gets the token in the body, only the cookie.
       return const FakeReply(200, {
-        'token': 'abc',
         'user': {'id': 1, 'username': 'owner'},
       });
     });
@@ -49,6 +49,7 @@ void main() {
       'username': 'owner',
       'password': 'correct horse battery',
       'totp': '123456',
+      // No `bearer`: the web app does not ask for the token.
     });
     // Web: cookie session, so writes carry the CSRF header and no bearer.
     expect(login.header('X-Incus-UI'), '1');

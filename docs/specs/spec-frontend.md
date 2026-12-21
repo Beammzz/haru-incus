@@ -25,6 +25,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 ## Sign in
 - Web: same origin, cookie session. Android: first launch asks for the server URL
   (default `https://incus.example.com`), then username, password, TOTP. The token goes in secure storage.
+- Android's login request has `"bearer": true`, which makes the hub put the token in the response (and an Android sign-in with no token in the reply fails with an error). The web app leaves it out: it never sees the token, only the HttpOnly cookie.
 - A `401` anywhere goes back to sign-in.
 - Built: the server URL is a field on the Android sign-in form (https only: Android blocks cleartext); it and the token are stored after the first good sign-in.
   Every sign-in and sign-out starts a new session epoch: lists, filters and pending actions are read afresh, never carried over.

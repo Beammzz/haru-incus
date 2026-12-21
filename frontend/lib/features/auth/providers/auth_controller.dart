@@ -18,6 +18,14 @@ class SignedIn extends AuthState {
   final User user;
 }
 
+/// The hub signed Android in but sent no token to use as a bearer.
+class MissingTokenError implements Exception {
+  const MissingTokenError();
+
+  @override
+  String toString() => 'The server sent no session token.';
+}
+
 /// Who is signed in. Starts by loading the stored session and asking `me`;
 /// any later `401` signs out.
 class AuthController extends AsyncNotifier<AuthState> {
@@ -49,6 +57,9 @@ class AuthController extends AsyncNotifier<AuthState> {
   }) async {
     final session = ref.read(sessionProvider.notifier);
     if (serverUrl != null) session.useServer(serverUrl);
+    // Android keeps the token and sends it as a bearer; the web app is
+    // signed in by the cookie alone and never asks for it.
+    final bearer = ref.read(authModeProvider) == AuthMode.bearer;
     final reply = await ref
         .read(apiProvider)
         .auth
@@ -57,9 +68,14 @@ class AuthController extends AsyncNotifier<AuthState> {
             username: username,
             password: password,
             totp: totp,
+            bearer: bearer ? true : null,
           ),
         );
-    await session.signedIn(reply.token);
+    if (bearer) {
+      final token = reply.token;
+      if (token == null) throw const MissingTokenError();
+      await session.signedIn(token);
+    }
     ref.read(sessionEpochProvider.notifier).next();
     state = AsyncData(SignedIn(reply.user));
   }

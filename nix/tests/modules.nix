@@ -142,6 +142,7 @@ in
             "username": "${username}",
             "password": "${password}",
             "totp": machine.succeed("totp-code /root/totp-secret").strip(),
+            "bearer": True,
         })
         token = json.loads(machine.succeed(
             f"curl -sf {api}/auth/login -H 'content-type: application/json' -d '{login}'"

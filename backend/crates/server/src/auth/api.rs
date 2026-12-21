@@ -31,6 +31,10 @@ pub struct LoginRequest {
     password: String,
     /// The 6-digit code from the authenticator app.
     totp: String,
+    /// Ask for the session token in the response, for `Authorization: Bearer`
+    /// (the Android app). Web clients leave it out and use the cookie only.
+    #[serde(default)]
+    bearer: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -47,9 +51,11 @@ pub struct User {
 
 #[derive(Serialize, ToSchema)]
 pub struct LoginResponse {
-    /// The session token, for `Authorization: Bearer` (Android). The web app
-    /// uses the `__Host-session` cookie that comes with it.
-    pub token: String,
+    /// The session token, for `Authorization: Bearer`. Only present when the
+    /// request had `"bearer": true`; the web app uses the `__Host-session`
+    /// cookie that comes with every login and never sees the token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
     pub user: User,
 }
 
@@ -71,7 +77,7 @@ pub struct MeResponse {
     tag = "auth",
     request_body = LoginRequest,
     responses(
-        (status = 200, description = "Signed in. Also sets the `__Host-session` cookie.", body = LoginResponse),
+        (status = 200, description = "Signed in. Also sets the `__Host-session` cookie. The body has `token` only when the request asked for `bearer`.", body = LoginResponse),
         (status = 401, description = "Wrong username, password or code, or a malformed body (`bad_credentials`)", body = ErrorResponse),
         (status = 429, description = "Too many failed attempts (`rate_limited`)", body = ErrorResponse),
     ),
@@ -119,7 +125,7 @@ async fn login(
         session::ABSOLUTE.as_secs()
     );
     let body = LoginResponse {
-        token,
+        token: req.bearer.then_some(token),
         user: user_json(&state, user_id).await?,
     };
     Ok((

@@ -143,9 +143,11 @@ impl Hub {
         self.send_from(peer, login_req(password, code)).await
     }
 
-    /// Log in with good credentials and return the raw token.
+    /// Log in with good credentials as a bearer client and return the raw token.
     async fn login(&self) -> String {
-        let res = self.login_from(CLIENT, PASSWORD, &self.code()).await;
+        let res = self
+            .send_from(CLIENT, bearer_login_req(PASSWORD, &self.code()))
+            .await;
         assert_eq!(res.status(), StatusCode::OK);
         body_json(res).await["token"].as_str().unwrap().to_owned()
     }
@@ -173,6 +175,14 @@ fn login_req_for(username: &str, password: &str, code: &str) -> Request<Body> {
     json_post(
         "/api/v1/auth/login",
         json!({"username": username, "password": password, "totp": code}),
+    )
+}
+
+/// A login that asks for the session token in the body (`"bearer": true`).
+fn bearer_login_req(password: &str, code: &str) -> Request<Body> {
+    json_post(
+        "/api/v1/auth/login",
+        json!({"username": "alice", "password": password, "totp": code, "bearer": true}),
     )
 }
 
@@ -245,9 +255,14 @@ async fn login_ok_sets_host_cookie() {
         .unwrap()
         .to_owned();
     let body = body_json(res).await;
-    let token = body["token"].as_str().unwrap();
-    assert_eq!(token.len(), 64, "32 random bytes, hex");
+    // A web client gets the cookie only; the token is not in the body.
+    assert!(body.get("token").is_none(), "{body}");
     assert_eq!(body["user"]["username"], "alice");
+    let token = set_cookie
+        .strip_prefix("__Host-session=")
+        .and_then(|rest| rest.split(';').next())
+        .unwrap();
+    assert_eq!(token.len(), 64, "32 random bytes, hex");
     assert_eq!(
         set_cookie,
         format!(
@@ -293,6 +308,41 @@ async fn login_reused_code_is_bad_credentials() {
     );
     let res = hub.login_from(CLIENT, PASSWORD, &code).await;
     assert_error(res, StatusCode::UNAUTHORIZED, "bad_credentials").await;
+}
+
+#[tokio::test]
+async fn bearer_login_returns_the_token_that_the_cookie_carries() {
+    let hub = Hub::new().await;
+    let res = hub
+        .send_from(CLIENT, bearer_login_req(PASSWORD, &hub.code()))
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let set_cookie = res.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let body = body_json(res).await;
+    let token = body["token"].as_str().unwrap();
+    assert_eq!(token.len(), 64, "32 random bytes, hex");
+    assert!(set_cookie.starts_with(&format!("__Host-session={token};")));
+    // Only the SHA-256 of the token is stored.
+    let stored: String = sqlx::query_scalar("SELECT token_hash FROM sessions")
+        .fetch_one(&hub.state.db)
+        .await
+        .unwrap();
+    assert_ne!(stored, token);
+}
+
+#[tokio::test]
+async fn login_with_bearer_false_has_no_token() {
+    let hub = Hub::new().await;
+    let req = json_post(
+        "/api/v1/auth/login",
+        json!({"username": "alice", "password": PASSWORD, "totp": hub.code(), "bearer": false}),
+    );
+    let res = hub.send(req).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(body_json(res).await.get("token").is_none());
 }
 
 #[tokio::test]
@@ -783,7 +833,9 @@ async fn reauth_makes_session_fresh_for_10_min() {
 async fn reauth_rejects_wrong_or_reused_code() {
     let hub = Hub::new().await;
     let login_code = hub.code();
-    let res = hub.login_from(CLIENT, PASSWORD, &login_code).await;
+    let res = hub
+        .send_from(CLIENT, bearer_login_req(PASSWORD, &login_code))
+        .await;
     let token = body_json(res).await["token"].as_str().unwrap().to_owned();
     for code in ["000000", login_code.as_str()] {
         let res = hub

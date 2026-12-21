@@ -43,7 +43,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Auth (user → backend)
 - No public sign-up. Make the user on the host: `incus-ui admin init` asks for a username and a password (twice, not echoed), prints a TOTP URI/QR in the terminal, and saves only after one valid code is typed.
 - Single user: `admin init` and the user-creation code refuse when a user already exists. Username: 1–64 characters of letters, digits, `.`, `_`, `-`, `@`. Password: at least 12 characters.
-- `POST /api/v1/auth/login` `{username, password, totp}` → `200 {token, user: {id, username}}` + `Set-Cookie`.
+- `POST /api/v1/auth/login` `{username, password, totp, bearer?}` → `200 {user: {id, username}}` + `Set-Cookie`. The body also has `token` only when the request
+  has `"bearer": true` (default `false`): the web app never gets the token in JSON, only the HttpOnly cookie.
   Order: rate limit (`429` before any work), password, TOTP. Any failure (unknown user, wrong password,
   wrong or reused code, malformed body) is the same `401 bad_credentials` and counts once.
 - Password hash: argon2id, pinned `m=19456,t=2,p=1` (OWASP baseline). Checked in `spawn_blocking`;
@@ -54,7 +55,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   90 days (since `created_at`); an expired session is deleted when used, all expired ones at each login.
   `last_seen` is written at most once a minute. A new session is fresh for 10 min (login used a TOTP code).
 - Web: cookie `__Host-session=<token>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=7776000`.
-  Android: `Authorization: Bearer <token>` (the login body carries the token). With an `Authorization` header the cookie is ignored.
+  Android: `Authorization: Bearer <token>` (it logs in with `"bearer": true`, so the body carries the token). With an `Authorization` header the cookie is ignored.
 - `POST /api/v1/auth/logout` → `204`, deletes the session row, clears the cookie (`Max-Age=0`; also on `401`).
   `GET /api/v1/auth/me` → `{user: {id, username}, fresh}`.
 - CSRF: cookie-authenticated writes (not GET/HEAD/OPTIONS) must carry `X-Incus-UI: 1`, else `403 csrf`.

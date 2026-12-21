@@ -4,15 +4,16 @@ import 'user.dart';
 
 class LoginResponse {
   const LoginResponse({
-    /// The session token, for `Authorization: Bearer` (Android). The web app
-    /// uses the `__Host-session` cookie that comes with it.
-    required this.token,
+    /// The session token, for `Authorization: Bearer`. Only present when the
+    /// request had `"bearer": true`; the web app uses the `__Host-session`
+    /// cookie that comes with every login and never sees the token.
+    this.token,
     required this.user,
     this.additionalProperties = const {},
   });
 
   factory LoginResponse.fromJson(Map<String, Object?> json) => LoginResponse(
-    token: json["token"] as String,
+    token: json.containsKey("token") ? json["token"] as String? : null,
     user: User.fromJson(json["user"] as Map<String, Object?>),
     additionalProperties: {
       for (final entry in json.entries)
@@ -20,9 +21,10 @@ class LoginResponse {
     },
   );
 
-  /// The session token, for `Authorization: Bearer` (Android). The web app
-  /// uses the `__Host-session` cookie that comes with it.
-  final String token;
+  /// The session token, for `Authorization: Bearer`. Only present when the
+  /// request had `"bearer": true`; the web app uses the `__Host-session`
+  /// cookie that comes with every login and never sees the token.
+  final String? token;
 
   final User user;
 
@@ -33,7 +35,7 @@ class LoginResponse {
   Map<String, Object?> toJson() => {
     for (final entry in additionalProperties.entries)
       if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
-    "token": this.token,
+    if (this.token != null) "token": this.token,
     "user": this.user.toJson(),
   };
 }

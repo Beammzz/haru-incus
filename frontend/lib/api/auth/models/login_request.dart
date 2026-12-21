@@ -2,6 +2,9 @@
 
 class LoginRequest {
   const LoginRequest({
+    /// Ask for the session token in the response, for `Authorization: Bearer`
+    /// (the Android app). Web clients leave it out and use the cookie only.
+    this.bearer,
     required this.password,
 
     /// The 6-digit code from the authenticator app.
@@ -11,6 +14,7 @@ class LoginRequest {
   });
 
   factory LoginRequest.fromJson(Map<String, Object?> json) => LoginRequest(
+    bearer: json.containsKey("bearer") ? json["bearer"] as bool : null,
     password: json["password"] as String,
     totp: json["totp"] as String,
     username: json["username"] as String,
@@ -20,6 +24,10 @@ class LoginRequest {
     },
   );
 
+  /// Ask for the session token in the response, for `Authorization: Bearer`
+  /// (the Android app). Web clients leave it out and use the cookie only.
+  final bool? bearer;
+
   final String password;
 
   /// The 6-digit code from the authenticator app.
@@ -27,13 +35,14 @@ class LoginRequest {
 
   final String username;
 
-  static const _knownKeys = <String>{"password", "totp", "username"};
+  static const _knownKeys = <String>{"bearer", "password", "totp", "username"};
 
   final Map<String, Object?> additionalProperties;
 
   Map<String, Object?> toJson() => {
     for (final entry in additionalProperties.entries)
       if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+    if (this.bearer != null) "bearer": this.bearer,
     "password": this.password,
     "totp": this.totp,
     "username": this.username,

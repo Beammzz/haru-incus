@@ -53,6 +53,8 @@ void main() {
       login.options.uri.toString(),
       'https://other.example.com/api/v1/auth/login',
     );
+    // Android asks for the token in the body.
+    expect(login.json, containsPair('bearer', true));
     expect(await store.readServerUrl(), 'https://other.example.com');
     expect(await store.readToken(), 'tok-1');
 
@@ -64,6 +66,41 @@ void main() {
       'wss://other.example.com/api/v1/events',
     );
     expect(events.bearers.last, 'tok-1');
+  });
+
+  testWidgets('android does not sign in when the reply has no token', (
+    tester,
+  ) async {
+    final hub = signedOutHub()
+      ..reply(
+        'POST',
+        '/api/v1/auth/login',
+        const FakeReply(200, {
+          'user': {'id': 1, 'username': 'owner'},
+        }),
+      );
+    final store = MemorySessionStore();
+    await pumpApp(tester, hub: hub, mode: AuthMode.bearer, store: store);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server URL'),
+      'https://other.example.com',
+    );
+    await tester.enterText(find.widgetWithText(TextField, 'Username'), 'owner');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Password'),
+      'correct horse battery',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, '6-digit code'),
+      '123456',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('The server sent no session token.'), findsOneWidget);
+    expect(await store.readToken(), isNull);
+    expect(find.widgetWithText(FilledButton, 'Sign in'), findsOneWidget);
   });
 
   testWidgets('android refuses an http server', (tester) async {

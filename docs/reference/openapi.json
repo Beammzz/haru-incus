@@ -28,7 +28,7 @@
         },
         "responses": {
           "200": {
-            "description": "Signed in. Also sets the `__Host-session` cookie.",
+            "description": "Signed in. Also sets the `__Host-session` cookie. The body has `token` only when the request asked for `bearer`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1410,6 +1410,10 @@
           "totp"
         ],
         "properties": {
+          "bearer": {
+            "type": "boolean",
+            "description": "Ask for the session token in the response, for `Authorization: Bearer`\n(the Android app). Web clients leave it out and use the cookie only."
+          },
           "password": {
             "type": "string"
           },
@@ -1425,13 +1429,15 @@
       "LoginResponse": {
         "type": "object",
         "required": [
-          "token",
           "user"
         ],
         "properties": {
           "token": {
-            "type": "string",
-            "description": "The session token, for `Authorization: Bearer` (Android). The web app\nuses the `__Host-session` cookie that comes with it."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The session token, for `Authorization: Bearer`. Only present when the\nrequest had `\"bearer\": true`; the web app uses the `__Host-session`\ncookie that comes with every login and never sees the token."
           },
           "user": {
             "$ref": "#/components/schemas/User"
