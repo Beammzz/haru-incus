@@ -1,18 +1,19 @@
 //! The hub's HTTP router and shared state.
 
+use std::convert::Infallible;
+use std::path::Path;
 use std::sync::Arc;
 
-use std::path::Path;
-
 use axum::Router;
+use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{HeaderValue, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
-use tower::ServiceExt;
+use tower::{ServiceExt, service_fn};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::agents::enroll::EnrollLimiter;
@@ -107,12 +108,28 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// The static file service: files from `dir`, `index.html` for anything
-/// else. `ServeDir` rejects `..` components (also percent-encoded).
+/// The static file service: files from `dir`; for a missing path, `index.html`
+/// if it could be an app route (no `.` in its last segment), else a plain 404
+/// (a missing `/favicon.ico` or `/main.dart.js.map` must not answer HTML).
+/// `ServeDir` rejects `..` components (also percent-encoded).
 fn static_files(dir: &Path) -> Router {
-    let files = ServeDir::new(dir).fallback(ServeFile::new(dir.join("index.html")));
+    let index = ServeFile::new(dir.join("index.html"));
+    let spa = service_fn(move |req: Request| {
+        let index = index.clone();
+        async move {
+            let last = req.uri().path().rsplit('/').next().unwrap_or("");
+            if last.contains('.') {
+                return Ok::<_, Infallible>(StatusCode::NOT_FOUND.into_response());
+            }
+            Ok(index
+                .oneshot(req)
+                .await
+                .unwrap_or_else(|never| match never {})
+                .map(Body::new))
+        }
+    });
     Router::new()
-        .fallback_service(files)
+        .fallback_service(ServeDir::new(dir).fallback(spa))
         .layer(map_response(static_headers))
 }
 
@@ -128,13 +145,13 @@ async fn fallback(web: Option<Router>, req: Request) -> Response {
     }
 }
 
-/// Security headers on every static response; the page itself (`index.html`,
-/// direct or as the fallback) is never cached, so a new build shows at once.
+/// Headers on every static response (files, the index fallback, 304s, 404s).
+/// `no-cache` means "revalidate", not "don't store": the browser keeps a copy and
+/// asks with `If-Modified-Since`, which is a cheap 304. Without it the browser
+/// would guess freshness from `Last-Modified`, and a build in the Nix store has
+/// a 1970 mtime, so it would keep an old `main.dart.js` after an upgrade.
 async fn static_headers(mut res: Response) -> Response {
     let headers = res.headers_mut();
-    let is_page = headers
-        .get(header::CONTENT_TYPE)
-        .is_some_and(|t| t.as_bytes().starts_with(b"text/html"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(CONTENT_SECURITY_POLICY),
@@ -147,9 +164,7 @@ async fn static_headers(mut res: Response) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    if is_page {
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     res
 }
 

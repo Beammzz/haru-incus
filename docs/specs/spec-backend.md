@@ -181,13 +181,17 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `web_dir` (optional) is the Flutter web build (`flutter build web --no-web-resources-cdn`, so CanvasKit and the fonts come from the hub, not a CDN).
   Without it the hub serves no web app: `/` and every other unmatched path answer a JSON `404 not_found`.
 - Routes win over files: `/healthz`, `/diag` and `/api/...` are matched first. Of what is left, a path that is a file in `web_dir` serves
-  that file; any other path serves `index.html` (200, so deep links load the app). An unmatched `/api` or `/api/...` path is always
+  that file. A missing path whose last segment has no `.` (an app route such as `/instances/web-1`) serves `index.html` (200, so deep links load the app).
+  A missing path whose last segment has a `.` (`/favicon.ico`, `/main.dart.js.map`) is a plain 404, not HTML. An unmatched `/api` or `/api/...` path is always
   the JSON `404 not_found`, never `index.html`. Paths that climb out of `web_dir` (`..`, also percent-encoded) never serve a file outside it
   (`tower-http` `ServeDir`; test `traversal_stays_in_web_dir`).
-- Every static response (files and the index fallback; not API or `/diag` responses) carries
+- Every static response (files, the index fallback, 304s and static 404s; not API or `/diag` responses) carries
   `Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
-  `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. `index.html` (direct or as the fallback) also gets `Cache-Control: no-cache`.
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `Cache-Control: no-cache`.
+  `no-cache` means "revalidate": the browser keeps its copy and asks with `If-Modified-Since` (`Last-Modified` is kept), which costs a 304.
+  It is on every file, not just `index.html`: a build in the Nix store has a 1970 mtime, so without it browsers would treat `main.dart.js` as fresh for years.
   `'wasm-unsafe-eval'` is for CanvasKit's WebAssembly; `'unsafe-inline'` styles are for Flutter's injected `<style>` elements. The app's own `index.html` has no inline script.
+- The hub does not compress responses. The reverse proxy should (`main.dart.js` and CanvasKit are several MB).
 - The app calls the API from the same origin (`connect-src 'self'`, which covers the event WebSocket). Android builds are not subject to this CSP.
 - Known gap: Flutter's engine would fetch Noto fallback fonts (for glyphs Roboto lacks, such as CJK or emoji) from `fonts.gstatic.com`;
   the CSP blocks that, so such glyphs show as empty boxes.

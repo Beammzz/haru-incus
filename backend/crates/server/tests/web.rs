@@ -170,12 +170,83 @@ async fn index_has_security_headers() {
         assert_eq!(header_of(&res, "referrer-policy"), "no-referrer", "{uri}");
         assert_eq!(header_of(&res, "cache-control"), "no-cache", "{uri}");
     }
-    // Other static files carry the security headers but are not `no-cache`.
-    let res = get(&app, "/main.dart.js").await;
-    assert!(res.headers().contains_key("content-security-policy"));
-    assert_eq!(header_of(&res, "x-content-type-options"), "nosniff");
-    assert_eq!(header_of(&res, "referrer-policy"), "no-referrer");
-    assert!(res.headers().get(header::CACHE_CONTROL).is_none());
+    // Every other static response too (a Nix-store build has a 1970 mtime, so
+    // without `no-cache` the browser would keep an old main.dart.js).
+    for uri in ["/main.dart.js", "/assets/a.txt"] {
+        let res = get(&app, uri).await;
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        assert_security_headers(&res, uri);
+        assert_eq!(header_of(&res, "cache-control"), "no-cache", "{uri}");
+    }
+}
+
+fn assert_security_headers(res: &Response<Body>, what: &str) {
+    assert!(
+        res.headers().contains_key("content-security-policy"),
+        "{what}"
+    );
+    assert_eq!(
+        header_of(res, "x-content-type-options"),
+        "nosniff",
+        "{what}"
+    );
+    assert_eq!(header_of(res, "referrer-policy"), "no-referrer", "{what}");
+    assert_eq!(header_of(res, "cache-control"), "no-cache", "{what}");
+}
+
+#[tokio::test]
+async fn head_has_the_headers() {
+    let res = app()
+        .await
+        .oneshot(Request::head("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_security_headers(&res, "HEAD /");
+    assert_eq!(text(res).await, "");
+}
+
+#[tokio::test]
+async fn conditional_get_is_304_with_the_headers() {
+    let app = app().await;
+    let first = get(&app, "/main.dart.js").await;
+    let modified = header_of(&first, "last-modified").to_string();
+    for uri in ["/main.dart.js", "/", "/deep/link"] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get(uri)
+                    .header(header::IF_MODIFIED_SINCE, &modified)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{uri}");
+        assert_security_headers(&res, uri);
+        assert_eq!(text(res).await, "", "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn missing_file_is_404_but_app_routes_fall_back() {
+    let app = app().await;
+    for uri in [
+        "/main.dart.js.map",
+        "/favicon.ico",
+        "/version.json",
+        "/assets/missing.png",
+    ] {
+        let res = get(&app, uri).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert_security_headers(&res, uri);
+        assert!(!text(res).await.contains("fake app"), "{uri}");
+    }
+    for uri in ["/instances/web-1", "/instances/", "/login"] {
+        let res = get(&app, uri).await;
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        assert_eq!(text(res).await, INDEX, "{uri}");
+    }
 }
 
 #[tokio::test]
