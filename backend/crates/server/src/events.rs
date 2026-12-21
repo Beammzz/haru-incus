@@ -7,10 +7,11 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::State;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -28,6 +29,10 @@ use crate::jobs::Job;
 
 /// How often the hub pings an app socket, so idle proxies keep it open.
 pub const PING_EVERY: Duration = Duration::from_secs(20);
+
+/// How long one send may take. A client that does not read (a zero TCP window)
+/// would otherwise hold its task for as long as the connection lives.
+pub const SEND_TIMEOUT: Duration = Duration::from_secs(2 * PING_EVERY.as_secs());
 
 /// The largest message an app may send (all of them are ignored).
 pub const MAX_CLIENT_MESSAGE: usize = 4096;
@@ -164,8 +169,12 @@ async fn events(
         .into_response())
 }
 
-/// Push events and pings until the client goes or sends something too big.
-async fn run(mut socket: WebSocket, mut feed: Feed) {
+/// Push events and pings until the client goes, sends something too big or
+/// does not take a message within [`SEND_TIMEOUT`].
+async fn run<S>(mut socket: S, mut feed: Feed)
+where
+    S: Stream<Item = Result<Message, axum::Error>> + Sink<Message> + Unpin,
+{
     let mut ping = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -173,16 +182,16 @@ async fn run(mut socket: WebSocket, mut feed: Feed) {
             event = feed.next() => {
                 let Some(event) = event else { return };
                 let text = serde_json::to_string(&event).expect("events serialize");
-                if socket.send(Message::text(text)).await.is_err() {
+                if !send(&mut socket, Message::text(text)).await {
                     return;
                 }
             }
             _ = ping.tick() => {
-                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                if !send(&mut socket, Message::Ping(Vec::new().into())).await {
                     return;
                 }
             }
-            frame = socket.recv() => match frame {
+            frame = socket.next() => match frame {
                 // Whatever the app says is ignored; a message over the limit
                 // is an error here and ends the socket.
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
@@ -192,10 +201,59 @@ async fn run(mut socket: WebSocket, mut feed: Feed) {
     }
 }
 
+/// `true` if the client took the message in time.
+async fn send<S: Sink<Message> + Unpin>(socket: &mut S, message: Message) -> bool {
+    matches!(
+        tokio::time::timeout(SEND_TIMEOUT, socket.send(message)).await,
+        Ok(Ok(()))
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    /// A client that never reads: nothing arrives and nothing can be sent.
+    struct Stuck;
+
+    impl Stream for Stuck {
+        type Item = Result<Message, axum::Error>;
+        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Pending
+        }
+    }
+
+    impl Sink<Message> for Stuck {
+        type Error = axum::Error;
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+        fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), Self::Error> {
+            unreachable!("never ready")
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn client_that_does_not_read_is_dropped() {
+        let (_hub_tx, hub) = broadcast::channel(8);
+        let (changes_tx, changes) = broadcast::channel(8);
+        changes_tx.send(AppEvent::Resync).unwrap();
+        let started = Instant::now();
+        // The socket is stuck on the first send; `run` must give up by itself.
+        tokio::time::timeout(SEND_TIMEOUT * 2, run(Stuck, Feed { hub, changes }))
+            .await
+            .expect("run gave up on a client that does not read");
+        assert!(started.elapsed() >= SEND_TIMEOUT);
+    }
 
     fn host_removed(id: &str) -> HubEvent {
         HubEvent::HostRemoved {

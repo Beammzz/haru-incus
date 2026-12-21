@@ -67,6 +67,13 @@ impl Fake {
                             body: args["body"].clone(),
                         };
                         let (status, body) = handler(&call);
+                        // A real `wait` takes a while. Without this, a fake that
+                        // says "still running" is polled 120 times in a few ms
+                        // and the job gives up before a slow machine (or the
+                        // Nix sandbox) lets a test react.
+                        if call.path.contains("/wait") {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
                         log.lock().unwrap().push(call);
                         let res = AgentMsg::Res {
                             id,

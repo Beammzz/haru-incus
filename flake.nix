@@ -10,12 +10,25 @@
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
+      # What the build sees: the cargo workspace and the file its tests read.
+      src = nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.unions [
+          ./backend
+          ./docs/reference/openapi.json
+        ];
+      };
+
       # Build one binary of the cargo workspace in `backend/`.
       mkPackage = p: { crate, bin, doCheck }:
         p.rustPlatform.buildRustPackage {
           pname = bin;
           version = "0.1.0";
-          src = ./backend;
+          inherit src;
+          # The workspace is in `backend/`; the source also holds the committed
+          # OpenAPI file, which a test compares with the generated one.
+          buildAndTestSubdir = "backend";
+          cargoRoot = "backend";
           cargoLock.lockFile = ./backend/Cargo.lock;
           cargoBuildFlags = [ "-p" crate ];
           cargoTestFlags = [ "-p" crate ];

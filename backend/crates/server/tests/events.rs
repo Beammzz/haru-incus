@@ -279,7 +279,11 @@ async fn instance_changes_are_pushed() {
     // First sight: everything is new.
     cache.set(
         "h1",
-        vec![instance("a", "Running"), instance("b", "Running")],
+        vec![
+            instance("a", "Running"),
+            instance("b", "Running"),
+            instance("d", "Running"),
+        ],
     );
     let m = next(&mut ws).await;
     assert_eq!(m["type"], "instance.updated");
@@ -288,11 +292,16 @@ async fn instance_changes_are_pushed() {
         serde_json::to_value(instance("a", "Running")).unwrap()
     );
     assert_eq!(next(&mut ws).await["instance"]["name"], "b");
+    assert_eq!(next(&mut ws).await["instance"]["name"], "d");
 
     // Only what changed: a changed, b vanished, c is new, d is unchanged.
     cache.set(
         "h1",
-        vec![instance("a", "Stopped"), instance("c", "Running")],
+        vec![
+            instance("a", "Stopped"),
+            instance("c", "Running"),
+            instance("d", "Running"),
+        ],
     );
     let m = next(&mut ws).await;
     assert_eq!(
@@ -311,7 +320,11 @@ async fn instance_changes_are_pushed() {
     // An unchanged refresh says nothing (the marker comes next).
     cache.set(
         "h1",
-        vec![instance("a", "Stopped"), instance("c", "Running")],
+        vec![
+            instance("a", "Stopped"),
+            instance("c", "Running"),
+            instance("d", "Running"),
+        ],
     );
     marker();
     assert_eq!(next(&mut ws).await["type"], "job.updated");
@@ -320,7 +333,7 @@ async fn instance_changes_are_pushed() {
     // Going stale flips every entry once; a second mark says nothing.
     cache.mark_stale("h1");
     cache.mark_stale("h1");
-    for name in ["a", "c"] {
+    for name in ["a", "c", "d"] {
         let m = next(&mut ws).await;
         assert_eq!(m["instance"]["name"], name);
         assert_eq!(m["instance"]["stale"], true);
@@ -328,9 +341,13 @@ async fn instance_changes_are_pushed() {
     // A good refresh clears the flag.
     cache.set(
         "h1",
-        vec![instance("a", "Stopped"), instance("c", "Running")],
+        vec![
+            instance("a", "Stopped"),
+            instance("c", "Running"),
+            instance("d", "Running"),
+        ],
     );
-    for name in ["a", "c"] {
+    for name in ["a", "c", "d"] {
         let m = next(&mut ws).await;
         assert_eq!(m["instance"]["name"], name);
         assert_eq!(m["instance"]["stale"], false);
@@ -338,7 +355,11 @@ async fn instance_changes_are_pushed() {
 
     // A deleted host's instances all go.
     cache.remove("h1");
-    let mut gone = [next(&mut ws).await, next(&mut ws).await];
+    let mut gone = [
+        next(&mut ws).await,
+        next(&mut ws).await,
+        next(&mut ws).await,
+    ];
     gone.sort_by_key(|m| m["name"].as_str().unwrap().to_owned());
     assert_eq!(
         gone[0],
@@ -347,6 +368,10 @@ async fn instance_changes_are_pushed() {
     assert_eq!(
         gone[1],
         json!({"type": "instance.removed", "host_id": "h1", "name": "c"})
+    );
+    assert_eq!(
+        gone[2],
+        json!({"type": "instance.removed", "host_id": "h1", "name": "d"})
     );
 }
 

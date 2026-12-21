@@ -49,11 +49,16 @@ pub struct HostSummary {
     name: String,
     status: HostStatus,
     /// Unix seconds.
+    #[schema(required = true)]
     last_seen: Option<i64>,
     /// The agent fields are null until the agent says hello after a hub start.
+    #[schema(required = true)]
     arch: Option<String>,
+    #[schema(required = true)]
     os: Option<String>,
+    #[schema(required = true)]
     incus_version: Option<String>,
+    #[schema(required = true)]
     agent_version: Option<String>,
 }
 
@@ -62,14 +67,18 @@ pub struct HostSummary {
 pub struct HostDetail {
     #[serde(flatten)]
     summary: HostSummary,
+    #[schema(required = true)]
     hostname: Option<String>,
+    #[schema(required = true)]
     kernel: Option<String>,
     /// The running NixOS system path, if the host is NixOS.
+    #[schema(required = true)]
     system: Option<String>,
+    #[schema(required = true)]
     booted_kernel: Option<String>,
     /// The latest `host.stats` push (Incus's server info plus resources), or
     /// null if there was none since the hub started. No live call is made.
-    #[schema(value_type = Option<Object>)]
+    #[schema(value_type = Option<Object>, required = true)]
     host_info: Option<Value>,
 }
 

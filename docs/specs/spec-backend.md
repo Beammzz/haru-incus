@@ -119,10 +119,12 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   | `instance.removed` | `host_id`, `name` | an instance vanished, or its host was deleted |
   | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`) or ended (`success`, `failure`) |
   | `resync` | none | this client was too slow and missed events: read the lists again |
+- `host.removed` and the `instance.removed` of that host's instances may arrive in either order (they come from two channels).
 - Nothing is replayed. The app connects first, then fetches `/hosts` and `/instances`, then applies events on top.
 - Slow client: each connection reads from broadcast channels (capacity 1024). If it lags, the hub sends one `{"type":"resync"}`
   and carries on with the newest events; the app refetches its lists.
-- Messages from the app are ignored; at most 4 KiB each, a bigger one closes the socket. The hub pings every 20 s.
+- Messages from the app are ignored; at most 4 KiB each, a bigger one closes the socket. The hub pings every 20 s, and closes
+  a socket that does not take a message within 40 s (a client that stopped reading).
 - Follow-up: the socket is not closed when its session is revoked or expires; it lives until the client leaves.
 - Inside the hub: `Registry::subscribe()` gives a broadcast (capacity 1024; a lagging receiver misses events) of
   `HostStatus` (on change only), `HostRemoved`, `IncusEvent` (raw agent `event`) and `HostStats` (raw agent `stats`).

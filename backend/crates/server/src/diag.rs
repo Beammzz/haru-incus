@@ -1,6 +1,7 @@
 //! Diagnostics for testing a reverse proxy in front of the hub: request
 //! headers as the hub sees them and a WebSocket echo with optional pings.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -12,7 +13,6 @@ use axum::http::{HeaderMap, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
 use tokio::time::{Instant, interval_at};
 use utoipa::{IntoParams, ToSchema};
 
@@ -53,7 +53,7 @@ pub struct HeadersResponse {
     /// The TCP peer, `ip:port`.
     peer: String,
     /// Header name (lowercase) to value; credential headers are `<redacted>`.
-    headers: std::collections::BTreeMap<String, String>,
+    headers: BTreeMap<String, String>,
 }
 
 /// Headers that carry credentials; their values are never echoed.
@@ -73,11 +73,14 @@ const REDACTED: [header::HeaderName; 3] = [
     tag = "diag",
     responses((status = 200, description = "The TCP peer and the request headers", body = HeadersResponse)),
 )]
-async fn headers(ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Json<Value> {
-    let mut out = Map::new();
+async fn headers(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Json<HeadersResponse> {
+    let mut out = BTreeMap::new();
     for name in headers.keys() {
         if REDACTED.contains(name) {
-            out.insert(name.as_str().to_owned(), Value::String("<redacted>".into()));
+            out.insert(name.as_str().to_owned(), "<redacted>".to_owned());
             continue;
         }
         let joined = headers
@@ -86,9 +89,12 @@ async fn headers(ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap)
             .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
             .collect::<Vec<_>>()
             .join(", ");
-        out.insert(name.as_str().to_owned(), Value::String(joined));
+        out.insert(name.as_str().to_owned(), joined);
     }
-    Json(json!({ "peer": peer.to_string(), "headers": out }))
+    Json(HeadersResponse {
+        peer: peer.to_string(),
+        headers: out,
+    })
 }
 
 #[derive(Deserialize, IntoParams)]

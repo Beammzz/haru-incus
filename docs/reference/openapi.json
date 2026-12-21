@@ -1064,6 +1064,13 @@
           },
           {
             "type": "object",
+            "required": [
+              "hostname",
+              "kernel",
+              "system",
+              "booted_kernel",
+              "host_info"
+            ],
             "properties": {
               "booted_kernel": {
                 "type": [
@@ -1183,7 +1190,12 @@
         "required": [
           "id",
           "name",
-          "status"
+          "status",
+          "last_seen",
+          "arch",
+          "os",
+          "incus_version",
+          "agent_version"
         ],
         "properties": {
           "agent_version": {
@@ -1239,6 +1251,7 @@
           "kind",
           "status",
           "ipv4",
+          "image",
           "stale"
         ],
         "properties": {

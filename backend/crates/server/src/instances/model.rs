@@ -24,6 +24,7 @@ pub struct InstanceSummary {
     /// Global IPv4 addresses from the guest's network state (none when stopped).
     pub ipv4: Vec<String>,
     /// The image's description, if it has one.
+    #[schema(required = true)]
     pub image: Option<String>,
     /// The host is offline or its last refresh failed: this may be out of date.
     pub stale: bool,
