@@ -42,6 +42,8 @@ struct Hub {
     addr: SocketAddr,
     /// A fresh session (TOTP given just now).
     session: String,
+    /// The `listener::serve_with` task.
+    server: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
 
 impl Hub {
@@ -64,12 +66,13 @@ impl Hub {
         let session = session::create(&state.db, 1, clock.now()).await.unwrap();
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = tcp.local_addr().unwrap();
-        tokio::spawn(listener::serve_with(tcp, state.clone(), limits));
+        let server = tokio::spawn(listener::serve_with(tcp, state.clone(), limits));
         Hub {
             state,
             clock,
             addr,
             session,
+            server,
         }
     }
 
@@ -832,4 +835,89 @@ async fn delete_host_needs_the_csrf_header_with_a_cookie_session() {
     assert_eq!(still, 1);
     let res = delete(true).await.unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn upgraded_agent_link_keeps_its_connection_slot() {
+    let limits = Limits {
+        max_connections: 1,
+        ..Limits::default()
+    };
+    let hub = Hub::with(LinkTiming::default(), limits).await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    // The one slot is now an upgraded link, no longer a hyper connection.
+    let agent = hub.agent(&id, &cert).await;
+
+    let addr = hub.addr;
+    let fp = hub.state.identity.fingerprint.clone();
+    let second = tokio::spawn(async move {
+        let cert = AgentCert::new();
+        tls::connect(addr, &fp, &cert).await.map(|_| ())
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !second.is_finished(),
+        "a second connection got in beside the upgraded link"
+    );
+    // The slot frees when the link ends.
+    drop(agent);
+    tokio::time::timeout(Duration::from_secs(5), second)
+        .await
+        .expect("the slot should free when the link ends")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn silent_host_goes_offline_without_a_manual_sweep() {
+    let hub = Hub::new().await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    let _agent = hub.agent(&id, &cert).await;
+    hub.clock.advance(Duration::from_secs(30));
+    // The listener's own sweep notices within about a second.
+    tokio::time::timeout(Duration::from_millis(2500), async {
+        while !matches!(hub.status(&id), Some(HostStatus::Offline { .. })) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("not offline within 2.5 s of the deadline");
+}
+
+#[tokio::test]
+async fn sweeping_stops_with_the_listener() {
+    let hub = Hub::new().await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    let _agent = hub.agent(&id, &cert).await;
+    hub.server.abort();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    hub.clock.advance(Duration::from_secs(60));
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(hub.status(&id), Some(HostStatus::Online));
+}
+
+#[tokio::test]
+async fn incompatible_agent_does_not_spoil_a_good_link() {
+    let hub = Hub::new().await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    let mut good = hub.agent(&id, &cert).await;
+
+    let mut bad = hub.agent_v(&cert, 3).await;
+    bad.expect_closed().await;
+    assert_eq!(hub.status(&id), Some(HostStatus::Online));
+    // Calls still go through the compatible link.
+    let registry = hub.state.registry.clone();
+    let host = id.clone();
+    let call = tokio::spawn(async move {
+        registry
+            .call(&host, "host.info", json!({}), Duration::from_secs(5))
+            .await
+    });
+    let (req_id, _, _) = good.req().await;
+    good.send(&res_ok(req_id, json!("still here"))).await;
+    assert_eq!(call.await.unwrap().unwrap(), json!("still here"));
 }

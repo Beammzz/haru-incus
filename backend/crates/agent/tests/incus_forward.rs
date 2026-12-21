@@ -190,6 +190,25 @@ async fn oversized_or_binary_bodies_are_refused() {
 }
 
 #[tokio::test]
+async fn reply_over_16_mib_as_json_is_too_large_not_a_dropped_link() {
+    let incus = FakeIncus::start(vec![]).await;
+    let mut hub = start_session(ctx(&incus.socket, &fixture_root())).await;
+    // Within the 4 MiB body cap, but 6 bytes per character once JSON-escaped.
+    hub.send(json!({"type": "req", "id": 1, "op": "incus.request",
+        "args": {"method": "GET", "path": "/1.0/ctrl"}}))
+        .await;
+    let res = tokio::time::timeout(Duration::from_secs(20), until(&mut hub, res_of(1)))
+        .await
+        .expect("a reply within 20 s");
+    assert_eq!(error_code(&res), Some("too_large"), "{res:?}");
+    // The link is still up.
+    hub.send(json!({"type": "req", "id": 2, "op": "host.info", "args": {}}))
+        .await;
+    let res = until(&mut hub, res_of(2)).await;
+    assert!(matches!(res, AgentMsg::Res { ok: true, .. }), "{res:?}");
+}
+
+#[tokio::test]
 async fn too_many_requests_are_busy() {
     use agent::link::MAX_INFLIGHT;
     let incus = FakeIncus::start(vec![]).await;

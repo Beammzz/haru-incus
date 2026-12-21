@@ -371,3 +371,36 @@ async fn hub_close_then_eof_is_a_normal_end() {
         panic!("{e:?}")
     }
 }
+
+#[tokio::test]
+async fn hub_message_over_16_mib_ends_the_link() {
+    use futures_util::{SinkExt, StreamExt};
+    let hub = Hub::start().await;
+    let dir = temp_dir("state");
+    enroll::enroll(&hub.add_host("host-a").await, &dir, false)
+        .await
+        .unwrap();
+    let (url, rx) = capture_hub(&hub.state.identity).await;
+    let mut state = loaded(&dir);
+    state.hub.hub_urls = vec![url];
+    let (_, ws) = link::connect(&state).await.unwrap();
+    let root = fixture_root();
+    let session = tokio::spawn(link::session(
+        ws,
+        ctx(&root.join("missing.socket"), &root),
+        common::test_hello(),
+    ));
+    let (_, mut hub_ws) = rx.await.unwrap();
+    assert!(matches!(hub_ws.next().await, Some(Ok(Message::Text(_)))));
+    // One byte over the limit ends the link with an error.
+    let _ = hub_ws.send(Message::text("x".repeat((16 << 20) + 1))).await;
+    let err = tokio::time::timeout(Duration::from_secs(10), session)
+        .await
+        .expect("the link should end")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("reading from the hub"),
+        "{err:#}"
+    );
+}

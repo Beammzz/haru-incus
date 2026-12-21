@@ -76,6 +76,7 @@ pub struct Seen {
 
 /// A fake Incus API on a unix socket: `GET /1.0` has a server version,
 /// `GET /1.0/plain` answers plain text, `GET /1.0/slow` never answers, `GET /1.0/big` is over `MAX_BODY`,
+/// `GET /1.0/ctrl` is `MAX_BODY` control characters (6 bytes each as JSON),
 /// `GET /1.0/binary` is not UTF-8, `/1.0/events` is a WebSocket that
 /// pushes `events` and then stays open, and anything else is recorded and
 /// answered `201 {"echo": true}`.
@@ -105,6 +106,10 @@ impl FakeIncus {
             .route(
                 "/1.0/big",
                 get(|| async { "a".repeat(agent::incus::MAX_BODY + 1) }),
+            )
+            .route(
+                "/1.0/ctrl",
+                get(|| async { "\u{1}".repeat(agent::incus::MAX_BODY) }),
             )
             .route("/1.0/binary", get(|| async { vec![0xffu8, 0xfe, 0x00] }))
             .route("/1.0/events", get(events_ws))

@@ -65,12 +65,13 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 - One WebSocket per agent. On drop: retry with backoff 1 s, doubling to 30 s (1, 2, 4, 8, 16, 30, 30… s).
   A link that stayed up at least 60 s resets the backoff to 1 s.
 - Ping every 15 s, and push `stats` (the `host.info` data) every 15 s. The hub marks the host `offline` 30 s after the last message
-  (checked every 5 s; the silent link is then dropped) or at once when the link drops.
+  (checked every second; the silent link is then dropped) or at once when the link drops.
   The agent drops the link if nothing (not even a pong) came from the hub for 45 s, or if one send to the hub is stuck for 45 s.
 - The hub pings every 15 s too, so a healthy link never trips the agent's 45 s limit; a send to the agent stuck for 30 s drops the link.
 - One live link per host: a new link for the same host replaces the old one (the hub closes the old socket; the host stays `online`).
 - Link limits: WebSocket messages and frames up to 16 MiB, in both directions (the agent sets the same limit; a request over it is `too_large` at the hub); at most 256 messages queued to one agent (a call when it's full is `busy`);
-  at most 256 connections on the agent listener at once (more wait in the accept queue); a `POST /enroll` body (up to 4 KiB) must arrive within 10 s.
+  at most 256 connections on the agent listener at once, upgraded `/agent` links included for as long as they live (more wait in the accept queue); a `POST /enroll` body (up to 4 KiB) must arrive within 10 s.
+- An agent with an incompatible protocol version is closed. It sets the host's status to `error` only if no link is attached; a host with a compatible link keeps it.
 - A Close frame from the hub followed by EOF (the hub sends no TLS close_notify) is a normal close, not an error.
 - On connect the agent sends `hello {agent_version, protocol_version, hostname, arch, os, kernel, incus_version, system, booted_kernel}`
   (`protocol_version` is a number, `system` and `booted_kernel` may be null, the rest are strings).
@@ -95,7 +96,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
     with no empty, `.` or `..` segment (also after percent-decoding) and no `%2f`; the query is passed as is.
     The reply body is capped at 4 MiB (`MAX_BODY`); bigger or binary transfers will go through streams.
     Errors: `bad_path`, `bad_args` (malformed args or method), `too_large` (body over 4 MiB), `bad_body` (neither JSON nor UTF-8),
-    `timeout`, `incus_unavailable`.
+    `timeout`, `incus_unavailable`. Any reply that is over 16 MiB once serialised (JSON escaping can grow a 4 MiB body about 6 times) is answered `too_large` instead.
   - `host.info` → `{hostname, uptime_s, load1, mem_total, mem_used, disk_total, disk_used}` (bytes; `mem_used` = MemTotal − MemAvailable; disk of `/`).
   - Each request runs concurrently, at most 64 at once (`MAX_INFLIGHT`); one more is answered at once with `ok: false`, `error.code` `busy`.
     An unknown op is `ok: false` with `error.code` `unknown_op`.

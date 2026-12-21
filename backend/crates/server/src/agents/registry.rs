@@ -267,7 +267,9 @@ impl Registry {
         });
     }
 
-    /// The agent was refused (for example its protocol version).
+    /// An agent was refused (for example its protocol version). A host whose
+    /// compatible link is still attached keeps its status: the refused one is
+    /// just closed.
     pub fn set_error(&self, host_id: &str, message: String) {
         let mut inner = self.inner.lock().unwrap();
         if inner.removed.contains(host_id) {
@@ -277,6 +279,9 @@ impl Registry {
             .hosts
             .entry(host_id.to_owned())
             .or_insert_with(Entry::new);
+        if entry.link.is_some() {
+            return;
+        }
         self.set_status(host_id, entry, HostStatus::Error { message });
     }
 

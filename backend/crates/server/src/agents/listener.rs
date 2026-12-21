@@ -23,7 +23,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixT
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, ServerConfig, SignatureScheme};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
@@ -67,11 +67,17 @@ pub fn tls_config(identity: &Identity) -> anyhow::Result<ServerConfig> {
     Ok(config)
 }
 
+/// A connection's slot under `Limits::max_connections`. The request carries
+/// it (clones share the one permit) so an upgraded `/agent` link keeps the
+/// slot until `rpc::run_link` ends, long after hyper has handed the socket over.
+#[derive(Debug, Clone)]
+struct Slot(#[allow(dead_code)] Arc<OwnedSemaphorePermit>);
+
 /// Limits of the agent listener.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Connections served at once (agent links included); more wait in the
-    /// kernel's accept queue.
+    /// Connections served at once, agent links included for as long as they
+    /// last; more wait in the kernel's accept queue.
     pub max_connections: usize,
     /// A `POST /enroll` body must arrive within this.
     pub enroll_body_timeout: Duration,
@@ -88,7 +94,7 @@ impl Default for Limits {
 
 /// How often hosts are checked for silent agents, so a host goes offline
 /// between `OFFLINE_AFTER` and `OFFLINE_AFTER + SWEEP_EVERY` after its last message.
-const SWEEP_EVERY: Duration = Duration::from_secs(5);
+const SWEEP_EVERY: Duration = Duration::from_secs(1);
 
 /// Routes of the agent listener.
 pub fn router(state: AppState) -> Router {
@@ -116,13 +122,14 @@ pub async fn serve_with(
 ) -> anyhow::Result<()> {
     let acceptor = TlsAcceptor::from(Arc::new(tls_config(&state.identity)?));
     let registry = state.registry.clone();
-    tokio::spawn(async move {
+    // Stops with this function (also when its future is dropped).
+    let _sweeper = AbortOnDrop(tokio::spawn(async move {
         let mut tick = tokio::time::interval(SWEEP_EVERY);
         loop {
             tick.tick().await;
             registry.sweep();
         }
-    });
+    }));
     let app = router_with(state, limits);
     let slots = Arc::new(Semaphore::new(limits.max_connections));
     loop {
@@ -139,10 +146,9 @@ pub async fn serve_with(
         let acceptor = acceptor.clone();
         let app = app.clone();
         tokio::spawn(async move {
-            if let Err(e) = connection(acceptor, app, tcp, peer).await {
+            if let Err(e) = connection(acceptor, app, tcp, peer, Slot(Arc::new(slot))).await {
                 eprintln!("agent connection from {peer}: {e:#}");
             }
-            drop(slot);
         });
     }
 }
@@ -152,6 +158,7 @@ async fn connection(
     app: Router,
     tcp: tokio::net::TcpStream,
     peer: SocketAddr,
+    slot: Slot,
 ) -> anyhow::Result<()> {
     let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp))
         .await
@@ -167,6 +174,7 @@ async fn connection(
     let service = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
         req.extensions_mut().insert(fingerprint.clone());
         req.extensions_mut().insert(ConnectInfo(peer));
+        req.extensions_mut().insert(slot.clone());
         app.clone().oneshot(req)
     });
     hyper::server::conn::http1::Builder::new()
@@ -184,6 +192,7 @@ async fn connection(
 async fn agent_ws(
     State(state): State<AppState>,
     Extension(PeerCert(fingerprint)): Extension<PeerCert>,
+    slot: Option<Extension<Slot>>,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
     let host: Option<String> =
@@ -200,8 +209,20 @@ async fn agent_ws(
     Ok(ws
         .max_message_size(rpc::MAX_MESSAGE)
         .max_frame_size(rpc::MAX_MESSAGE)
-        .on_upgrade(move |socket| rpc::run_link(state, host_id, fingerprint, socket))
+        .on_upgrade(move |socket| async move {
+            rpc::run_link(state, host_id, fingerprint, socket).await;
+            drop(slot);
+        })
         .into_response())
+}
+
+/// Aborts the task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Requires a client certificate and checks that the peer signed the

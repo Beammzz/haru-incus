@@ -187,7 +187,11 @@ where
                     Err(e) => tracing::warn!("host stats: {e:#}"),
                 }
             }
-            Some(msg) = rx.recv() => send(&mut sink, text(&msg)).await?,
+            Some(msg) = rx.recv() => {
+                if let Some(frame) = encode(msg) {
+                    send(&mut sink, frame).await?;
+                }
+            }
             Some(done) = tasks.join_next(), if !tasks.is_empty() => {
                 if let Err(e) = done {
                     tracing::error!("link task failed: {e}");
@@ -209,6 +213,31 @@ where
                     _ => {}
                 }
             }
+        }
+    }
+}
+
+/// The frame for a queued message. One over `MAX_MESSAGE` (JSON escaping can
+/// make a 4 MiB body much larger) would make the hub drop the whole link: a
+/// `res` is answered `too_large` instead, anything else is dropped.
+fn encode(msg: AgentMsg) -> Option<Message> {
+    let frame = serde_json::to_string(&msg).expect("agent messages serialize");
+    if frame.len() <= MAX_MESSAGE {
+        return Some(Message::text(frame));
+    }
+    match msg {
+        AgentMsg::Res { id, .. } => Some(text(&AgentMsg::Res {
+            id,
+            ok: false,
+            data: None,
+            error: Some(RpcError {
+                code: "too_large".into(),
+                message: format!("the reply is over {} MiB as JSON", MAX_MESSAGE >> 20),
+            }),
+        })),
+        _ => {
+            tracing::warn!("dropping a {} byte message to the hub", frame.len());
+            None
         }
     }
 }

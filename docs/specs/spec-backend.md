@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-20
+updated: 2026-12-21
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, OCI update.
 ---
 
