@@ -124,4 +124,87 @@ void main() {
     expect(logout.header('X-Incus-UI'), '1');
     expect(find.widgetWithText(FilledButton, 'Sign in'), findsOneWidget);
   });
+
+  testWidgets('after a 401 and signing in again, offline rows are disabled', (
+    tester,
+  ) async {
+    // The session expired: the first host list read is a 401.
+    final hub = signedInHub()
+      ..reply(
+        'GET',
+        '/api/v1/hosts',
+        FakeReply.error(401, 'unauthorized', 'session expired'),
+      );
+    await pumpApp(tester, hub: hub);
+    expect(find.widgetWithText(FilledButton, 'Sign in'), findsOneWidget);
+
+    hub
+      ..reply('GET', '/api/v1/hosts', FakeReply(200, defaultHosts()))
+      ..reply(
+        'POST',
+        '/api/v1/auth/login',
+        const FakeReply(200, {
+          'token': 'abc',
+          'user': {'id': 1, 'username': 'owner'},
+        }),
+      );
+    await signIn(tester);
+
+    expect(find.text('cache1'), findsOneWidget);
+    expect(find.textContaining('last seen'), findsOneWidget);
+    final stop = tester.widget<IconButton>(
+      find.byKey(const ValueKey('stop:h-b/cache1')),
+    );
+    expect(stop.onPressed, isNull);
+    final dimmed = tester.widget<Opacity>(
+      find.ancestor(of: find.text('cache1'), matching: find.byType(Opacity)),
+    );
+    expect(dimmed.opacity, lessThan(1));
+  });
+
+  testWidgets('signing out and in again reads the lists afresh', (
+    tester,
+  ) async {
+    final hub = signedInHub()
+      ..reply('POST', '/api/v1/auth/logout', const FakeReply(204))
+      ..reply(
+        'POST',
+        '/api/v1/auth/login',
+        const FakeReply(200, {
+          'token': 'abc',
+          'user': {'id': 1, 'username': 'owner'},
+        }),
+      );
+    await pumpApp(tester, hub: hub);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text('Hosts'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('beta'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text('Settings'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+
+    // Another server, or the same one changed: the old list must not show.
+    hub.reply('GET', '/api/v1/hosts', FakeReply(200, [host('h-z', 'zeta')]));
+    await signIn(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text('Hosts'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('zeta'), findsOneWidget);
+    expect(find.text('beta'), findsNothing);
+  });
 }

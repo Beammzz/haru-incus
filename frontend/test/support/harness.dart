@@ -56,9 +56,22 @@ Map<String, Object?> instance(
   'stale': stale,
 };
 
+/// `alpha` online, `beta` offline since five minutes ago.
+List<Map<String, Object?>> defaultHosts() {
+  final seen = fiveMinutesAgo();
+  return [
+    host('h-a', 'alpha'),
+    host(
+      'h-b',
+      'beta',
+      status: {'state': 'offline', 'last_seen': seen},
+      lastSeen: seen,
+    ),
+  ];
+}
+
 /// Two hosts (`alpha` online, `beta` offline) and three instances.
 FakeHub signedInHub() {
-  final seen = fiveMinutesAgo();
   final hub = FakeHub()
     ..reply(
       'GET',
@@ -68,19 +81,7 @@ FakeHub signedInHub() {
         'fresh': false,
       }),
     )
-    ..reply(
-      'GET',
-      '/api/v1/hosts',
-      FakeReply(200, [
-        host('h-a', 'alpha'),
-        host(
-          'h-b',
-          'beta',
-          status: {'state': 'offline', 'last_seen': seen},
-          lastSeen: seen,
-        ),
-      ]),
-    )
+    ..reply('GET', '/api/v1/hosts', FakeReply(200, defaultHosts()))
     ..reply(
       'GET',
       '/api/v1/instances',

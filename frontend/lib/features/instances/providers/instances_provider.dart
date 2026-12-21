@@ -3,13 +3,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/events.dart';
+import '../../../core/session.dart';
 import '../data/instance_view.dart';
 
 /// Every instance on every host, kept current by `instance.*` events.
-/// Auto-disposed like `hostsProvider`.
+/// Per session and auto-disposed, like `hostsProvider`.
 class InstancesController extends AsyncNotifier<List<InstanceSummary>> {
   @override
   Future<List<InstanceSummary>> build() async {
+    ref.watch(sessionEpochProvider);
     final events = ref.watch(appEventsProvider).listen(_onEvent);
     ref.onDispose(events.cancel);
     return ref.read(apiProvider).instances.listInstances();
@@ -60,7 +62,10 @@ final instancesProvider =
 
 class InstanceFilterController extends Notifier<InstanceFilter> {
   @override
-  InstanceFilter build() => const InstanceFilter();
+  InstanceFilter build() {
+    ref.watch(sessionEpochProvider); // host ids belong to one session
+    return const InstanceFilter();
+  }
 
   void set(InstanceFilter filter) => state = filter;
 }

@@ -18,7 +18,10 @@ class InstanceStatus extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => StatusLabel(
-    tone: availability.online ? instance.statusTone : StatusTone.offline,
+    // Offline host or stale data: amber, whatever the last known status.
+    tone: availability.online && !instance.stale
+        ? instance.statusTone
+        : StatusTone.offline,
     text: instance.status,
     detail: availability.note,
   );

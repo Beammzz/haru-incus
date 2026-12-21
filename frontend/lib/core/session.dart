@@ -129,12 +129,25 @@ final sessionProvider = NotifierProvider<SessionController, Session>(
   SessionController.new,
 );
 
+/// Bumped on every sign-in and sign-out. Providers holding server data watch
+/// it, so a new session (maybe on another server) never sees the old one's.
+class SessionEpoch extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void next() => state++;
+}
+
+final sessionEpochProvider = NotifierProvider<SessionEpoch, int>(
+  SessionEpoch.new,
+);
+
 /// `https://host[:port]` from what was typed, or null if it isn't one.
-String? normaliseServerUrl(String input) {
+/// Android only allows https (no cleartext traffic), so [allowHttp] is false there.
+String? normaliseServerUrl(String input, {bool allowHttp = true}) {
   final uri = Uri.tryParse(input.trim());
-  if (uri == null ||
-      !(uri.scheme == 'https' || uri.scheme == 'http') ||
-      uri.host.isEmpty) {
+  final schemes = allowHttp ? const {'https', 'http'} : const {'https'};
+  if (uri == null || !schemes.contains(uri.scheme) || uri.host.isEmpty) {
     return null;
   }
   return uri.origin;

@@ -42,9 +42,14 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   Future<void> _submit() async {
     String? server;
     if (_asksServer) {
-      server = normaliseServerUrl(_server.text);
+      server = normaliseServerUrl(_server.text, allowHttp: false);
       if (server == null) {
-        setState(() => _error = 'Enter a URL like $defaultServerUrl.');
+        final http = _server.text.trim().toLowerCase().startsWith('http:');
+        setState(
+          () => _error = http
+              ? 'Use an https:// address.'
+              : 'Enter a URL like $defaultServerUrl.',
+        );
         return;
       }
     }

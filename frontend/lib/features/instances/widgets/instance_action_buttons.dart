@@ -62,7 +62,11 @@ class InstanceActionButtons extends ConsumerWidget {
     try {
       await ref.read(instanceActionsProvider.notifier).run(instance, action);
     } on Object catch (error) {
-      final why = error is ActionFailed ? error.message : errorMessage(error);
+      final why = switch (error) {
+        ActionFailed(:final message) => message,
+        ActionOutcomeUnknown() => error.toString(),
+        _ => errorMessage(error),
+      };
       messenger.showSnackBar(
         SnackBar(content: Text('${_label(action)} ${instance.name}: $why')),
       );

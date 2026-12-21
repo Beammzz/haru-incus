@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../support/fake_events.dart';
+import '../support/fake_hub.dart';
 import '../support/harness.dart';
 
 void main() {
@@ -73,5 +74,38 @@ void main() {
     events.emit({'type': 'resync'});
     await tester.pumpAndSettle();
     expect(hub.sent('GET', '/api/v1/hosts').length, reads + 1);
+  });
+
+  testWidgets('failing upgrades probe me, so an expired session signs out', (
+    tester,
+  ) async {
+    final events = FakeEvents();
+    final hub = signedInHub();
+    await pumpApp(tester, hub: hub, events: events);
+    final probes = hub.sent('GET', '/api/v1/auth/me').length;
+
+    // The cookie expires while the socket is down: upgrades now fail.
+    hub.reply(
+      'GET',
+      '/api/v1/auth/me',
+      FakeReply.error(401, 'unauthorized', 'session expired'),
+    );
+    events.refuse = true;
+    await events.drop();
+    await deliver(tester);
+    // Retries after 1 s and 2 s fail without asking `me`…
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 2));
+    expect(events.refused, 2);
+    expect(hub.sent('GET', '/api/v1/auth/me').length, probes);
+    expect(find.text('Reconnecting…'), findsOneWidget);
+
+    // …the third (after 4 s) does, and its 401 goes to sign-in.
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(events.refused, 3);
+    expect(hub.sent('GET', '/api/v1/auth/me').length, probes + 1);
+    expect(find.widgetWithText(FilledButton, 'Sign in'), findsOneWidget);
+    expect(find.text('Reconnecting…'), findsNothing);
   });
 }

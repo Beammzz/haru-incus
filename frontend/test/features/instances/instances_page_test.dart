@@ -1,6 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:incusui/core/status_label.dart';
+import 'package:incusui/features/instances/widgets/instance_status.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../support/fake_hub.dart';
 import '../../support/harness.dart';
 
 IconButton button(WidgetTester tester, String key) =>
@@ -101,5 +104,34 @@ void main() {
     // Instances on the online host still work.
     expect(button(tester, 'stop:h-a/web1').onPressed, isNotNull);
     expect(button(tester, 'start:h-a/db1').onPressed, isNotNull);
+  });
+
+  testWidgets('stale data on an online host is amber', (tester) async {
+    final hub = signedInHub()
+      ..reply(
+        'GET',
+        '/api/v1/instances',
+        FakeReply(200, [
+          instance('h-a', 'alpha', 'web1'),
+          instance('h-a', 'alpha', 'old1', stale: true),
+        ]),
+      );
+    await pumpApp(tester, hub: hub);
+
+    StatusTone toneOf(String name) => tester
+        .widget<StatusLabel>(
+          find.descendant(
+            of: find.byWidgetPredicate(
+              (w) => w is InstanceStatus && w.instance.name == name,
+            ),
+            matching: find.byType(StatusLabel),
+          ),
+        )
+        .tone;
+    expect(toneOf('web1'), StatusTone.running);
+    expect(toneOf('old1'), StatusTone.offline);
+    expect(find.text('out of date'), findsOneWidget);
+    // The host is online, so its actions still work.
+    expect(button(tester, 'stop:h-a/old1').onPressed, isNotNull);
   });
 }

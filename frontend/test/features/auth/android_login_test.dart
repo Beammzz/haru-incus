@@ -65,4 +65,24 @@ void main() {
     );
     expect(events.bearers.last, 'tok-1');
   });
+
+  testWidgets('android refuses an http server', (tester) async {
+    final hub = signedInHub();
+    await pumpApp(
+      tester,
+      hub: hub,
+      mode: AuthMode.bearer,
+      store: MemorySessionStore(),
+    );
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server URL'),
+      'http://incus.example.com',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Use an https:// address.'), findsOneWidget);
+    expect(hub.requests, isEmpty);
+  });
 }

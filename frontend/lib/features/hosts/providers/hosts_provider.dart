@@ -3,13 +3,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/events.dart';
+import '../../../core/session.dart';
 import '../data/host_view.dart';
 
-/// All hosts, kept current by `host.*` events. Auto-disposed, so signing in
-/// again (after a sign-out or a `401`) reads them afresh.
+/// All hosts, kept current by `host.*` events. Read afresh for every session
+/// ([sessionEpochProvider]) and dropped when nothing shows them.
 class HostsController extends AsyncNotifier<List<HostSummary>> {
   @override
   Future<List<HostSummary>> build() async {
+    ref.watch(sessionEpochProvider);
     final events = ref.watch(appEventsProvider).listen(_onEvent);
     ref.onDispose(events.cancel);
     return ref.read(apiProvider).hosts.listHosts();
@@ -35,6 +37,7 @@ class HostsController extends AsyncNotifier<List<HostSummary>> {
         ]);
       case AppEventResync():
         ref.invalidateSelf();
+      // `host.stats` is for the host detail page (a later task).
       default:
         break;
     }
@@ -51,9 +54,10 @@ class HostsController extends AsyncNotifier<List<HostSummary>> {
   }
 }
 
-final hostsProvider = AsyncNotifierProvider<HostsController, List<HostSummary>>(
-  HostsController.new,
-);
+final hostsProvider =
+    AsyncNotifierProvider.autoDispose<HostsController, List<HostSummary>>(
+      HostsController.new,
+    );
 
 /// Hosts by id, for the instance list (empty until loaded).
 final hostsByIdProvider = Provider.autoDispose<Map<String, HostSummary>>((ref) {

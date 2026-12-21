@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/incus_ui_api.dart';
+import 'api.dart';
 import 'event_socket.dart';
 import 'session.dart';
 
@@ -38,6 +39,9 @@ class EventsController extends Notifier<EventsStatus> {
           : null,
       bus: ref.watch(eventBusProvider),
       onStatus: (status) => state = status,
+      // A failing upgrade hides its status (browsers never show it). Ask
+      // `me`: if the session expired, its 401 signs the app out.
+      probe: () => ref.read(apiProvider).auth.getMe(),
     );
     ref.onDispose(connection.close);
     connection.start();
@@ -70,17 +74,23 @@ class _Connection {
     required this.bearer,
     required this.bus,
     required this.onStatus,
+    required this.probe,
   });
+
+  /// Failed connects in a row before [probe] is called (and every so many after).
+  static const probeAfter = 3;
 
   final EventSocketConnector connector;
   final Uri uri;
   final String? bearer;
   final StreamController<AppEvent> bus;
   final void Function(EventsStatus) onStatus;
+  final Future<Object?> Function() probe;
 
   bool _closed = false;
   bool _wasConnected = false;
   int _attempt = 0;
+  int _failedConnects = 0;
   Timer? _retry;
   EventSocket? _socket;
   StreamSubscription<Object?>? _messages;
@@ -93,6 +103,9 @@ class _Connection {
     try {
       socket = await connector(uri, bearer: bearer);
     } on Object {
+      if (++_failedConnects % probeAfter == 0) {
+        probe().ignore(); // a 401 is handled by the API layer
+      }
       _lost();
       return;
     }
@@ -102,6 +115,7 @@ class _Connection {
     }
     _socket = socket;
     _attempt = 0;
+    _failedConnects = 0;
     onStatus(EventsStatus.connected);
     // Events were missed while away: lists read themselves again.
     if (_wasConnected) _add(AppEvent.fromJson(const {'type': 'resync'}));

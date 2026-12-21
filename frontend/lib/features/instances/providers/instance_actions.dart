@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../api/incus_ui_api.dart' as api;
 import '../../../core/api.dart';
 import '../../../core/events.dart';
+import '../../../core/session.dart';
 import '../data/instance_view.dart';
 
 /// A job that ended in `failure`, with the hub's message.
@@ -15,6 +16,14 @@ class ActionFailed implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// The job ended but its result is unknown (the hub no longer has it).
+class ActionOutcomeUnknown implements Exception {
+  const ActionOutcomeUnknown();
+
+  @override
+  String toString() => 'finished, result unknown';
 }
 
 /// Start/stop/restart, each followed until its job's `job.updated` says it
@@ -29,8 +38,17 @@ class InstanceActionsController extends Notifier<Map<String, api.Action>> {
 
   @override
   Map<String, api.Action> build() {
+    ref.watch(sessionEpochProvider);
     final events = ref.watch(appEventsProvider).listen(_onEvent);
-    ref.onDispose(events.cancel);
+    ref.onDispose(() {
+      events.cancel();
+      // A new session: nobody can tell us how these ended.
+      for (final done in _waiting.values) {
+        done.completeError(const ActionOutcomeUnknown());
+      }
+      _waiting.clear();
+      _ended.clear();
+    });
     return const {};
   }
 
@@ -58,7 +76,7 @@ class InstanceActionsController extends Notifier<Map<String, api.Action>> {
       }
       await done.future;
     } finally {
-      state = {...state}..remove(key);
+      if (ref.mounted) state = {...state}..remove(key);
     }
   }
 
@@ -90,11 +108,11 @@ class InstanceActionsController extends Notifier<Map<String, api.Action>> {
       try {
         _jobEnded(await ref.read(apiProvider).jobs.getJob(id: id));
       } on Object catch (error) {
-        // Gone (expired) or unreachable: stop waiting only if it's gone.
+        // Gone (expired): it ended, but how is unknown. Unreachable: keep waiting.
         final done = errorCode(error) == 'not_found'
             ? _waiting.remove(id)
             : null;
-        done?.complete();
+        done?.completeError(const ActionOutcomeUnknown());
       }
     }
   }

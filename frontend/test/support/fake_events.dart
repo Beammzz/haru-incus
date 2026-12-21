@@ -10,9 +10,17 @@ class FakeEvents {
   final uris = <Uri>[];
   final bearers = <String?>[];
 
+  /// While true, upgrades fail (as when the cookie has expired).
+  bool refuse = false;
+  int refused = 0;
+
   int get connects => _sockets.length;
 
   Future<EventSocket> connect(Uri uri, {String? bearer}) async {
+    if (refuse) {
+      refused++;
+      throw StateError('upgrade refused');
+    }
     uris.add(uri);
     bearers.add(bearer);
     final controller = StreamController<String>();

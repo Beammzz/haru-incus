@@ -74,6 +74,11 @@
             pkg-config
           ];
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+          # Lets plain `dart run` (e.g. `dart run swagger_parser`) resolve the
+          # Flutter SDK packages of a Flutter project.
+          shellHook = ''
+            export FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          '';
         };
       });
     };

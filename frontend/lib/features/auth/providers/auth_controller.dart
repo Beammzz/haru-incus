@@ -60,6 +60,7 @@ class AuthController extends AsyncNotifier<AuthState> {
           ),
         );
     await session.signedIn(reply.token);
+    ref.read(sessionEpochProvider.notifier).next();
     state = AsyncData(SignedIn(reply.user));
   }
 
@@ -70,12 +71,14 @@ class AuthController extends AsyncNotifier<AuthState> {
       // Signed out either way: the token is forgotten below.
     }
     await ref.read(sessionProvider.notifier).clearToken();
+    ref.read(sessionEpochProvider.notifier).next();
     state = const AsyncData(SignedOut());
   }
 
   Future<void> _expired() async {
     if (state.value is! SignedIn) return;
     await ref.read(sessionProvider.notifier).clearToken();
+    ref.read(sessionEpochProvider.notifier).next();
     state = const AsyncData(SignedOut());
   }
 }

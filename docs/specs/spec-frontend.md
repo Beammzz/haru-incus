@@ -26,7 +26,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Web: same origin, cookie session. Android: first launch asks for the server URL
   (default `https://incus.example.com`), then username, password, TOTP. The token goes in secure storage.
 - A `401` anywhere goes back to sign-in.
-- Built: the server URL is a field on the Android sign-in form; it and the token are stored after the first good sign-in.
+- Built: the server URL is a field on the Android sign-in form (https only: Android blocks cleartext); it and the token are stored after the first good sign-in.
+  Every sign-in and sign-out starts a new session epoch: lists, filters and pending actions are read afresh, never carried over.
   While the stored session is checked (`GET /auth/me`) the app shows `/splash`; signed out, any route goes to `/login?from=<route>`.
 - Web routes are hash URLs (`/#/instances`), so the hub only has to serve `index.html` at `/`.
 
@@ -65,7 +66,9 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 ## Live updates
 - One `/api/v1/events` socket per app session. Events refresh the matching Riverpod providers.
 - On disconnect: a small "reconnecting" banner, retry with backoff (1 s doubling to 30 s), then refetch lists.
-  The app turns a reconnect into a local `resync`; on `resync` it also asks `GET /jobs/{id}` about jobs it still waits for.
+  The app turns a reconnect into a local `resync`; on `resync` it also asks `GET /jobs/{id}` about jobs it still waits for
+  (a `404` there shows "finished, result unknown"). After every 3 failed upgrades in a row it asks `GET /auth/me`, so an
+  expired cookie (the browser hides the upgrade's `401`) still reaches sign-in.
 - Code: `lib/core/events.dart` (socket, bus), list providers in `lib/features/{hosts,instances}/providers/`.
 
 ## Theme

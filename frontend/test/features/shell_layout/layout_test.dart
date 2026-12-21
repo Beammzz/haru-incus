@@ -31,4 +31,15 @@ void main() {
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.byType(InstanceCard), findsNothing);
   });
+
+  testWidgets('the breakpoint is 840 px', (tester) async {
+    await pumpApp(tester, hub: signedInHub(), size: const Size(839, 900));
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byType(NavigationRail), findsNothing);
+
+    tester.view.physicalSize = const Size(840, 900);
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
+  });
 }
