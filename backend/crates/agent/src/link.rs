@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Bytes, Message};
 use url::Url;
 
@@ -32,6 +33,8 @@ pub const SILENCE_LIMIT: Duration = Duration::from_secs(45);
 pub const RESET_AFTER: Duration = Duration::from_secs(60);
 /// Messages waiting to go to the hub. Events are dropped when it is full.
 const OUTBOX: usize = 256;
+/// Largest WebSocket message and frame either side accepts (the hub's limit too).
+const MAX_MESSAGE: usize = 16 << 20;
 /// Requests from the hub running at once; more are answered `busy`.
 pub const MAX_INFLIGHT: usize = 64;
 
@@ -107,7 +110,12 @@ async fn connect_one(
         .set_scheme("wss")
         .map_err(|()| anyhow::anyhow!("invalid URL"))?;
     let stream = tls::connect(&url, config).await?;
-    let upgrade = tokio_tungstenite::client_async(ws_url.as_str(), stream);
+    // The same 16 MiB the hub accepts (4 MiB Incus bodies arrive JSON-wrapped).
+    let limits = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    let upgrade =
+        tokio_tungstenite::client_async_with_config(ws_url.as_str(), stream, Some(limits));
     match tokio::time::timeout(tls::CONNECT_TIMEOUT, upgrade).await {
         Err(_) => anyhow::bail!("WebSocket upgrade timed out"),
         Ok(Ok((ws, _))) => Ok((url, ws)),

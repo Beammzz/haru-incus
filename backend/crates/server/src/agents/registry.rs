@@ -14,7 +14,8 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::agents::rpc::{
-    self, BUSY, LinkTiming, OFFLINE_AFTER, OUTBOX, Pending, TIMEOUT, host_offline,
+    self, BUSY, LinkTiming, MAX_MESSAGE, OFFLINE_AFTER, OUTBOX, Pending, TIMEOUT, TOO_LARGE,
+    host_offline,
 };
 use crate::clock::Clock;
 use crate::hosts::status::HostStatus;
@@ -142,8 +143,8 @@ impl Registry {
 
     /// Send `op` to the host's agent and wait up to `timeout` for the reply.
     /// Errors: `host_offline` at once when there is no link (or it drops while
-    /// waiting), `timeout`, `busy` when the link's queue is full, or the
-    /// agent's own error.
+    /// waiting), `timeout`, `busy` when the link's queue is full, `too_large`
+    /// for a request over the 16 MiB message limit, or the agent's own error.
     pub async fn call(
         &self,
         host_id: &str,
@@ -173,6 +174,10 @@ impl Registry {
             args,
         };
         let text = serde_json::to_string(&req).expect("requests serialize");
+        if text.len() > MAX_MESSAGE {
+            // The agent would drop the link over it.
+            return Err(rpc::error(TOO_LARGE, "the request is over 16 MiB"));
+        }
         match tx.try_send(Message::text(text)) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {

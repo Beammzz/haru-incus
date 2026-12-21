@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-20
+updated: 2026-12-21
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -69,7 +69,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   The agent drops the link if nothing (not even a pong) came from the hub for 45 s, or if one send to the hub is stuck for 45 s.
 - The hub pings every 15 s too, so a healthy link never trips the agent's 45 s limit; a send to the agent stuck for 30 s drops the link.
 - One live link per host: a new link for the same host replaces the old one (the hub closes the old socket; the host stays `online`).
-- Hub-side limits: WebSocket messages and frames up to 16 MiB; at most 256 messages queued to one agent (a call when it's full is `busy`);
+- Link limits: WebSocket messages and frames up to 16 MiB, in both directions (the agent sets the same limit; a request over it is `too_large` at the hub); at most 256 messages queued to one agent (a call when it's full is `busy`);
   at most 256 connections on the agent listener at once (more wait in the accept queue); a `POST /enroll` body (up to 4 KiB) must arrive within 10 s.
 - A Close frame from the hub followed by EOF (the hub sends no TLS close_notify) is a normal close, not an error.
 - On connect the agent sends `hello {agent_version, protocol_version, hostname, arch, os, kernel, incus_version, system, booted_kernel}`
@@ -85,7 +85,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   a frame shorter than 4 bytes is an error, exactly 4 bytes is an empty payload.
 - Request/response: `{type: "req", id, op, args}` → `{type: "res", id, ok, data | error}` (`error` is `{code, message}`; absent fields are omitted). Timeout 30 s by default.
   `id` is a `u64` from one hub-wide counter. Hub-side errors besides the agent's own: `host_offline` (no link, at once; or the link dropped
-  while waiting, at once), `timeout` (a late `res` is ignored), `busy` (the link's queue is full).
+  while waiting, at once), `timeout` (a late `res` is ignored), `busy` (the link's queue is full), `too_large` (the request is over 16 MiB).
 - Streams: `{type: "stream_open", stream_id, kind, args}`, `stream_resize {stream_id, cols, rows}`, `stream_close {stream_id}` from the hub, `stream_close {stream_id, code}` from the agent. Data goes in binary frames.
 - Push from the agent: `{type: "event", data}` (Incus events), `{type: "stats", data}`.
 - Ops in v1:

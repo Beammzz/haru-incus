@@ -707,3 +707,129 @@ async fn enroll_body_must_arrive_in_time() {
     let head = String::from_utf8_lossy(&buf[..n]);
     assert!(head.starts_with("HTTP/1.1 403"), "{head}");
 }
+
+/// 4 MiB of text: the largest Incus body, which then travels JSON-wrapped.
+fn big() -> String {
+    "a".repeat(4 << 20)
+}
+
+#[tokio::test]
+async fn four_mib_bodies_cross_the_link_both_ways() {
+    let hub = Hub::new().await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    let mut agent = hub.agent(&id, &cert).await;
+
+    let registry = hub.state.registry.clone();
+    let host = id.clone();
+    let call = tokio::spawn(async move {
+        registry
+            .call(
+                &host,
+                "incus.request",
+                json!({"body": big()}),
+                Duration::from_secs(20),
+            )
+            .await
+    });
+    let (req_id, _, args) = agent.req().await;
+    assert_eq!(args["body"].as_str().unwrap().len(), 4 << 20);
+    agent.send(&res_ok(req_id, json!({"body": big()}))).await;
+    let reply = call.await.unwrap().unwrap();
+    assert_eq!(reply["body"].as_str().unwrap().len(), 4 << 20);
+    assert_eq!(hub.status(&id), Some(HostStatus::Online));
+}
+
+#[tokio::test]
+async fn messages_over_16_mib_are_refused_both_ways() {
+    let hub = Hub::new().await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    let mut agent = hub.agent(&id, &cert).await;
+
+    // Outgoing: refused before it reaches the link, which stays up.
+    let err = hub
+        .state
+        .registry
+        .call(
+            &id,
+            "incus.request",
+            json!({"body": "a".repeat(17 << 20)}),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "too_large");
+    assert_eq!(hub.status(&id), Some(HostStatus::Online));
+
+    // Incoming: the hub drops a link that sends more.
+    let _ = agent.ws.send(Message::text("x".repeat(17 << 20))).await;
+    hub.wait_status(&id, HostStatus::Offline { last_seen: at(T) })
+        .await;
+}
+
+#[tokio::test]
+async fn full_queue_is_busy() {
+    let hub = Hub::new().await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    // The agent never reads, so the link's socket fills up and requests queue.
+    let agent = hub.agent(&id, &cert).await;
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for _ in 0..600 {
+        let registry = hub.state.registry.clone();
+        let host = id.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let r = registry
+                .call(
+                    &host,
+                    "incus.request",
+                    json!({"body": "a".repeat(256 << 10)}),
+                    Duration::from_secs(60),
+                )
+                .await;
+            let _ = tx.send(r);
+        });
+    }
+    let first = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("no call was refused within 10 s")
+        .unwrap();
+    assert_eq!(first.unwrap_err().code, "busy");
+    // The rest fail with host_offline once the link goes.
+    drop(agent);
+    hub.state.registry.remove(&id);
+}
+
+#[tokio::test]
+async fn delete_host_needs_the_csrf_header_with_a_cookie_session() {
+    let hub = Hub::new().await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    let delete = |csrf: bool| {
+        let mut req = Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/v1/hosts/{id}"))
+            .header(header::COOKIE, format!("__Host-session={}", hub.session));
+        if csrf {
+            req = req.header("x-incus-ui", "1");
+        }
+        router(hub.state.clone()).oneshot(req.body(Body::empty()).unwrap())
+    };
+    let res = delete(false).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["error"]["code"],
+        "csrf"
+    );
+    let still: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM hosts")
+        .fetch_one(&hub.state.db)
+        .await
+        .unwrap();
+    assert_eq!(still, 1);
+    let res = delete(true).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+}

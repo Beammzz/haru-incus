@@ -23,6 +23,8 @@ pub const HOST_OFFLINE: &str = "host_offline";
 pub const TIMEOUT: &str = "timeout";
 /// The link's outbound queue is full.
 pub const BUSY: &str = "busy";
+/// The request would not fit in one WebSocket message.
+pub const TOO_LARGE: &str = "too_large";
 
 /// A host is `offline` this long after the last message from its agent.
 pub const OFFLINE_AFTER: Duration = Duration::from_secs(30);
