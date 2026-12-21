@@ -40,8 +40,8 @@ mod tests {
     fn token() -> EnrollToken {
         EnrollToken {
             hub_urls: vec![
-                "wss://192.0.2.10:8485/agent".into(),
-                "wss://198.51.100.7:8485/agent".into(),
+                "https://192.0.2.10:8485/".into(),
+                "https://198.51.100.7:8485/".into(),
             ],
             hub_fingerprint: "ab".repeat(32),
             host_id: "host-1".into(),
