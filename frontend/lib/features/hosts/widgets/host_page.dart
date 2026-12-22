@@ -12,7 +12,9 @@ import '../../instances/widgets/detail/overview_tab.dart' show Fact;
 import '../../instances/widgets/instance_status.dart';
 import '../../instances/widgets/version_note.dart';
 import '../../shell_layout/widgets/route_tabs.dart';
+import '../../shell_layout/widgets/shell_layout.dart';
 import '../../terminal/data/shell_target.dart';
+import '../../terminal/widgets/terminal_bar.dart';
 import '../../terminal/widgets/terminal_pane.dart';
 import '../data/host_view.dart';
 import '../providers/hosts_provider.dart';
@@ -39,38 +41,62 @@ class HostPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => PopScope(
-    // Android's Back: to the list, not out of the app.
+    // Android's Back: to the list, not out of the app. From a terminal with
+    // the whole screen it does what the arrow there does.
     canPop: false,
     onPopInvokedWithResult: (popped, _) {
-      if (!popped) context.go('/hosts');
+      if (popped) return;
+      _fills(context) ? _toFirstTab(context) : context.go('/hosts');
     },
     child: _page(context, ref),
   );
 
+  HostTab get _tab => HostTab.values.asNameMap()[tab] ?? HostTab.values.first;
+
+  /// Whether the terminal is shown, and has the whole screen.
+  bool _fills(BuildContext context) =>
+      _tab == HostTab.shell && terminalFillsScreen(context);
+
+  void _toFirstTab(BuildContext context) =>
+      context.go(hostPath(hostId, tab: HostTab.values.first.name));
+
   Widget _page(BuildContext context, WidgetRef ref) {
+    final fills = _fills(context);
     final hosts = ref.watch(hostsProvider);
     final list = hosts.value;
     if (list == null) {
-      return Center(
-        child: hosts.hasError
-            ? Text("Couldn't load hosts: ${errorMessage(hosts.error!)}")
-            : const CircularProgressIndicator(),
+      return Column(
+        children: [
+          if (fills)
+            TerminalBar(title: 'Host', onBack: () => _toFirstTab(context)),
+          Expanded(
+            child: Center(
+              child: hosts.hasError
+                  ? Text("Couldn't load hosts: ${errorMessage(hosts.error!)}")
+                  : const CircularProgressIndicator(),
+            ),
+          ),
+        ],
       );
     }
     final host = list.where((h) => h.id == hostId).firstOrNull;
     if (host == null) return const _Gone();
-    final tab = HostTab.values.asNameMap()[this.tab] ?? HostTab.overview;
+    final tab = _tab;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Header(host),
-        RouteTabs(
-          labels: [for (final tab in HostTab.values) tab.label],
-          selected: tab.index,
-          onSelect: (index) =>
-              context.go(hostPath(hostId, tab: HostTab.values[index].name)),
-        ),
+        if (!fills) ...[
+          _Header(host),
+          RouteTabs(
+            labels: [for (final tab in HostTab.values) tab.label],
+            selected: tab.index,
+            onSelect: (index) =>
+                context.go(hostPath(hostId, tab: HostTab.values[index].name)),
+          ),
+        ],
         Expanded(
+          // The same one with and without those above: its shell stays.
+          key: const ValueKey('body'),
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -78,7 +104,11 @@ class HostPage extends ConsumerWidget {
               Visibility(
                 visible: tab == HostTab.shell,
                 maintainState: true,
-                child: _ShellTab(host: host, shown: tab == HostTab.shell),
+                child: _ShellTab(
+                  host: host,
+                  shown: tab == HostTab.shell,
+                  onBack: fills ? () => _toFirstTab(context) : null,
+                ),
               ),
               if (tab == HostTab.overview) _Overview(host),
             ],
@@ -211,12 +241,16 @@ class _InstanceLink extends ConsumerWidget {
 /// A shell on the host itself. It opens only from the button, and then stays:
 /// behind Overview, and with what it said after the host has gone offline.
 class _ShellTab extends ConsumerStatefulWidget {
-  const _ShellTab({required this.host, required this.shown});
+  const _ShellTab({required this.host, required this.shown, this.onBack});
 
   final HostSummary host;
 
   /// Whether this is the selected tab.
   final bool shown;
+
+  /// Set when the tab has the whole screen: it then has its own bar, with this
+  /// as the way back.
+  final VoidCallback? onBack;
 
   @override
   ConsumerState<_ShellTab> createState() => _ShellTabState();
@@ -246,28 +280,35 @@ class _ShellTabState extends ConsumerState<_ShellTab> {
   @override
   Widget build(BuildContext context) {
     if (!_seen) return const SizedBox.shrink();
-    if (!widget.host.isOnline && !_opened) {
-      return const Center(child: Text('The host is offline.'));
-    }
+    final available = widget.host.isOnline || _opened;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          child: Text(
-            'A shell on ${widget.host.name} itself, as its shell user.',
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+        if (widget.onBack case final onBack?)
+          TerminalBar(
+            title: widget.host.name,
+            subtitle: 'Shell on the host itself',
+            onBack: onBack,
+          )
+        else if (available)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Text(
+              'A shell on ${widget.host.name} itself, as its shell user.',
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
-        ),
         Expanded(
-          child: TerminalPane(
-            target: ShellTarget.host(widget.host.id),
-            autoStart: false,
-            guard: _guard,
-            onOpened: () => _opened = true,
-          ),
+          child: available
+              ? TerminalPane(
+                  target: ShellTarget.host(widget.host.id),
+                  autoStart: false,
+                  guard: _guard,
+                  onOpened: () => _opened = true,
+                )
+              : const Center(child: Text('The host is offline.')),
         ),
       ],
     );

@@ -16,6 +16,7 @@ import '../instance_action_buttons.dart';
 import '../instance_status.dart';
 import '../version_note.dart';
 import '../../../shell_layout/widgets/route_tabs.dart';
+import '../../../shell_layout/widgets/shell_layout.dart';
 import 'config_tab.dart';
 import 'delete_dialog.dart';
 import 'detail_placeholder.dart';
@@ -49,13 +50,25 @@ class InstanceDetailPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => PopScope(
-    // Android's Back: to the list, not out of the app.
+    // Android's Back: to the list, not out of the app. From a terminal with
+    // the whole screen it does what the arrow there does.
     canPop: false,
     onPopInvokedWithResult: (popped, _) {
-      if (!popped) context.go('/instances');
+      if (popped) return;
+      _fills(context) ? _toFirstTab(context) : context.go('/instances');
     },
     child: _page(context, ref),
   );
+
+  DetailTab get _tab =>
+      DetailTab.values.asNameMap()[tab] ?? DetailTab.values.first;
+
+  /// Whether the terminal is shown, and has the whole screen.
+  bool _fills(BuildContext context) =>
+      _tab == DetailTab.terminal && terminalFillsScreen(context);
+
+  void _toFirstTab(BuildContext context) =>
+      context.go(instancePath(instance, tab: DetailTab.values.first.name));
 
   Widget _page(BuildContext context, WidgetRef ref) {
     final state = ref.watch(instanceDetailProvider(instance));
@@ -71,7 +84,8 @@ class InstanceDetailPage extends ConsumerWidget {
     final check = updateCheckProvider(instance);
     if (ref.read(check.exists)) ref.listen(check, (_, _) {});
     if (state.gone) return const _Gone();
-    final tab = DetailTab.values.asNameMap()[this.tab] ?? DetailTab.overview;
+    final tab = _tab;
+    final fills = _fills(context);
 
     final availability = summary == null
         ? const Availability(online: true)
@@ -79,32 +93,36 @@ class InstanceDetailPage extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Header(
-          instance: instance,
-          summary: summary,
-          availability: availability,
-          onDelete: state.detail == null
-              ? null
-              : () => _delete(context, ref, state.detail!.ephemeral),
-        ),
-        if (state.detail != null &&
-            (!availability.online || state.error != null))
-          OutOfDate(
-            availability.online
-                ? errorMessage(state.error!)
-                : 'the host is not online.',
-            onRetry: availability.online
-                ? ref.read(instanceDetailProvider(instance).notifier).refresh
-                : null,
+        if (!fills) ...[
+          _Header(
+            instance: instance,
+            summary: summary,
+            availability: availability,
+            onDelete: state.detail == null
+                ? null
+                : () => _delete(context, ref, state.detail!.ephemeral),
           ),
-        RouteTabs(
-          labels: [for (final tab in DetailTab.values) tab.label],
-          selected: tab.index,
-          onSelect: (index) => context.go(
-            instancePath(instance, tab: DetailTab.values[index].name),
+          if (state.detail != null &&
+              (!availability.online || state.error != null))
+            OutOfDate(
+              availability.online
+                  ? errorMessage(state.error!)
+                  : 'the host is not online.',
+              onRetry: availability.online
+                  ? ref.read(instanceDetailProvider(instance).notifier).refresh
+                  : null,
+            ),
+          RouteTabs(
+            labels: [for (final tab in DetailTab.values) tab.label],
+            selected: tab.index,
+            onSelect: (index) => context.go(
+              instancePath(instance, tab: DetailTab.values[index].name),
+            ),
           ),
-        ),
+        ],
         Expanded(
+          // The same one with and without those above: its shell stays.
+          key: const ValueKey('body'),
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -117,6 +135,7 @@ class InstanceDetailPage extends ConsumerWidget {
                   summary: summary,
                   online: availability.online,
                   shown: tab == DetailTab.terminal,
+                  onBack: fills ? () => _toFirstTab(context) : null,
                   error: state.error,
                   onRetry: ref
                       .read(instanceDetailProvider(instance).notifier)

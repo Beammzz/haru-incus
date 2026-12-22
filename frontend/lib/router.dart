@@ -32,8 +32,11 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/splash', builder: (_, _) => const _Splash()),
       GoRoute(path: '/login', builder: (_, _) => const LoginPage()),
       ShellRoute(
-        builder: (context, state, child) =>
-            ShellLayout(location: state.matchedLocation, child: child),
+        builder: (context, state, child) => ShellLayout(
+          location: state.matchedLocation,
+          terminal: _hasTerminal(state),
+          child: child,
+        ),
         routes: [
           GoRoute(
             path: '/instances',
@@ -93,6 +96,14 @@ final routerProvider = Provider<GoRouter>((ref) {
   ref.onDispose(router.dispose);
   return router;
 });
+
+/// Whether the page is at its tab with a terminal.
+bool _hasTerminal(GoRouterState state) {
+  final tab = state.uri.queryParameters['tab'];
+  return state.pathParameters.containsKey('n')
+      ? tab == DetailTab.terminal.name
+      : state.pathParameters.containsKey('h') && tab == HostTab.shell.name;
+}
 
 String? _redirect(AsyncValue<AuthState> auth, GoRouterState state) {
   final at = state.matchedLocation;

@@ -6,6 +6,7 @@ import 'package:incusui/app.dart';
 import 'package:incusui/core/api.dart';
 import 'package:incusui/core/events.dart';
 import 'package:incusui/core/session.dart';
+import 'package:incusui/features/terminal/providers/screen_awake.dart';
 
 import 'fake_events.dart';
 import 'fake_hub.dart';
@@ -193,7 +194,8 @@ FakeHub signedOutHub() => signedInHub()
     FakeReply.error(401, 'unauthorized', 'not signed in'),
   );
 
-/// Start the app against [hub], [events] and [shells] at [size].
+/// Start the app against [hub], [events] and [shells] at [size]. What the
+/// device is told about its screen goes to [screen].
 Future<void> pumpApp(
   WidgetTester tester, {
   required FakeHub hub,
@@ -202,6 +204,7 @@ Future<void> pumpApp(
   Size size = wide,
   AuthMode mode = AuthMode.cookie,
   SessionStore? store,
+  List<bool>? screen,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
@@ -218,6 +221,7 @@ Future<void> pumpApp(
         dioProvider.overrideWith(
           (ref) => createDio(ref)..interceptors.add(hub),
         ),
+        keepScreenOnProvider.overrideWithValue((on) async => screen?.add(on)),
         hubSocketConnectorProvider.overrideWithValue(
           (uri, {bearer}) => uri.path.endsWith('/shell')
               ? shell.connect(uri, bearer: bearer)

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../api/incus_ui_api.dart' show InstanceSummary;
 import '../../../terminal/data/shell_target.dart';
 import '../../../terminal/providers/open_shells.dart';
+import '../../../terminal/widgets/terminal_bar.dart';
 import '../../../terminal/widgets/terminal_pane.dart';
 import '../../data/instance_view.dart';
 import 'detail_placeholder.dart';
@@ -18,6 +19,7 @@ class TerminalTab extends ConsumerStatefulWidget {
     required this.summary,
     required this.online,
     required this.shown,
+    this.onBack,
     required this.error,
     required this.onRetry,
   });
@@ -32,6 +34,10 @@ class TerminalTab extends ConsumerStatefulWidget {
 
   /// Whether this is the selected tab.
   final bool shown;
+
+  /// Set when the tab has the whole screen: it then has its own bar, with this
+  /// as the way back.
+  final VoidCallback? onBack;
   final Object? error;
   final VoidCallback onRetry;
 
@@ -80,64 +86,102 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_started) return widget.shown ? _why() : const SizedBox.shrink();
+    if (!_started && !widget.shown) return const SizedBox.shrink();
     void openConsole() => _use(console: true);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          child: Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 16,
-            runSpacing: 8,
-            children: [
-              SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(value: false, label: Text('Shell')),
-                  ButtonSegment(value: true, label: Text('Console')),
-                ],
-                selected: {_console},
-                onSelectionChanged: (picked) => _use(console: picked.single),
-              ),
-              if (_console)
-                Text(
-                  "This is the instance's own console. In an OCI container, "
-                  'Ctrl-C stops the app.',
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: TerminalPane(
-            key: _pane,
-            target: _target(),
-            autoStart: true,
-            actions: [
-              if (!_console)
-                for (final code in const ['agent_unavailable', 'no_shell'])
+        if (widget.onBack case final onBack?)
+          _bar(onBack)
+        else if (_started)
+          _choice(context),
+        if (!_started) Expanded(child: _why()),
+        if (_started)
+          Expanded(
+            child: TerminalPane(
+              key: _pane,
+              target: _target(),
+              autoStart: true,
+              actions: [
+                if (!_console)
+                  for (final code in const ['agent_unavailable', 'no_shell'])
+                    ShellAction(
+                      code: code,
+                      label: 'Open the console',
+                      onTap: openConsole,
+                    ),
+                if (_console)
                   ShellAction(
-                    code: code,
-                    label: 'Open the console',
-                    onTap: openConsole,
+                    code: 'console_busy',
+                    label: 'Take over',
+                    // Only now: a later Reconnect takes it from nobody.
+                    onTap: () =>
+                        _pane.currentState?.connect(_target(force: true)),
                   ),
-              if (_console)
-                ShellAction(
-                  code: 'console_busy',
-                  label: 'Take over',
-                  // Only now: a later Reconnect takes it from nobody.
-                  onTap: () =>
-                      _pane.currentState?.connect(_target(force: true)),
-                ),
-            ],
+              ],
+            ),
           ),
-        ),
       ],
     );
   }
+
+  /// The choice between Shell and Console.
+  Widget _choice(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+    child: Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 16,
+      runSpacing: 8,
+      children: [
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: false, label: Text('Shell')),
+            ButtonSegment(value: true, label: Text('Console')),
+          ],
+          selected: {_console},
+          onSelectionChanged: (picked) => _use(console: picked.single),
+        ),
+        if (_console)
+          Text(
+            "This is the instance's own console. In an OCI container, "
+            'Ctrl-C stops the app.',
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+      ],
+    ),
+  );
+
+  /// The same in one slim bar.
+  Widget _bar(VoidCallback onBack) => TerminalBar(
+    title: widget.instance.name,
+    subtitle: !_started
+        ? null
+        : _console
+        ? 'Console. In an OCI container, Ctrl-C stops the app.'
+        : 'Shell',
+    onBack: onBack,
+    menu: !_started
+        ? null
+        : PopupMenuButton<bool>(
+            key: const ValueKey('shell-kind'),
+            tooltip: 'Shell or console',
+            style: TerminalBar.buttonStyle,
+            onSelected: (console) => _use(console: console),
+            itemBuilder: (_) => [
+              for (final (console, label) in const [
+                (false, 'Shell'),
+                (true, 'Console'),
+              ])
+                CheckedPopupMenuItem(
+                  value: console,
+                  checked: console == _console,
+                  child: Text(label),
+                ),
+            ],
+          ),
+  );
 
   /// Why there is no shell yet.
   Widget _why() {

@@ -7,8 +7,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:xterm_plus/xterm_plus.dart';
 
 import '../../../core/api.dart';
+import '../../shell_layout/widgets/shell_layout.dart';
 import '../data/shell_connection.dart';
 import '../data/shell_target.dart';
+import '../data/sticky_keys.dart';
+import '../providers/screen_awake.dart';
+import 'extra_keys.dart';
+import 'pinch_font.dart';
 
 /// A button next to Reconnect, for a shell that ended with the error [code].
 class ShellAction {
@@ -23,7 +28,8 @@ class ShellAction {
   final VoidCallback onTap;
 }
 
-/// A terminal with one shell in it, and a bar that says how it is doing.
+/// A terminal with one shell in it, a bar that says how it is doing, and the
+/// keys that a phone's keyboard lacks.
 ///
 /// The shell lives as long as this widget. Another [target] needs another key.
 class TerminalPane extends ConsumerStatefulWidget {
@@ -76,7 +82,9 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   static const _maxInput = 256 * 1024;
 
   final _focus = FocusNode(debugLabel: 'terminal');
-  late final _terminal = Terminal(
+  final _sticky = StickyKeys();
+  late final _terminal = StickyTerminal(
+    _sticky,
     maxLines: 5000,
     platform: TerminalTargetPlatform.values.byName(
       defaultTargetPlatform.name.toLowerCase(),
@@ -99,6 +107,12 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   /// Whether this isn't behind another tab.
   bool _visible = false;
 
+  /// Whether the extra keys were asked for, where they aren't always there.
+  bool _keysAsked = false;
+
+  /// Read once: [dispose] needs it too.
+  late final _screen = ref.read(screenAwakeProvider);
+
   @override
   void initState() {
     super.initState();
@@ -116,6 +130,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     super.didChangeDependencies();
     final was = _visible;
     _visible = Visibility.of(context);
+    _keepScreenOn();
     if (!_visible || was || _touch) return;
     // Back from another tab, which took the focus. On a phone that would bring
     // up the keyboard over half the output: there, a tap does it.
@@ -131,6 +146,8 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     _opening?.cancel();
     _connection?.close().ignore();
     _connection = null;
+    _screen.ask(this, on: false);
+    _sticky.dispose();
     _focus.dispose();
     super.dispose();
   }
@@ -181,8 +198,13 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     }
   }
 
+  /// While the shell can be seen, and no longer.
+  void _keepScreenOn() =>
+      _screen.ask(this, on: _visible && _status.phase == _Phase.open);
+
   void _attach(ShellConnection connection) {
     _startBelow();
+    _sticky.reset();
     _connection = connection;
     // It may have changed while the shell was opening.
     connection.resize(_terminal.viewWidth, _terminal.viewHeight);
@@ -193,8 +215,10 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
       if (!mounted) return;
       _connection = null;
       setState(() => _status = _ended(end));
+      _keepScreenOn();
     });
     setState(() => _status = const _Status(_Phase.open));
+    _keepScreenOn();
     widget.onOpened?.call();
     _takeFocus();
   }
@@ -265,59 +289,110 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Expanded(
-        child: TerminalView(
-          _terminal,
-          focusNode: _focus,
-          // Dark in both themes of the app: that is what programs expect.
-          theme: TerminalThemes.defaultTheme,
-          textStyle: const TerminalStyle(
-            fontFamily: 'JetBrainsMono',
-            fontSize: 14,
-          ),
-          padding: const EdgeInsets.all(8),
-          // No autocorrection, suggestions or learning on phone keyboards.
-          keyboardType: TextInputType.visiblePassword,
-          enableSuggestions: false,
-          deleteDetection: defaultTargetPlatform == TargetPlatform.android,
-        ),
-      ),
-      _bar(context),
-    ],
-  );
-
-  /// Always there, so that the terminal keeps its size when a shell opens.
-  Widget _bar(BuildContext context) {
-    final status = _status;
-    return Container(
-      constraints: const BoxConstraints(minHeight: 48),
-      alignment: Alignment.centerLeft,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Wrap(
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 12,
-        children: [
-          if (status.text.isNotEmpty)
-            Semantics(liveRegion: true, child: Text(status.text)),
-          if (status.canOpen)
-            TextButton(
-              key: const ValueKey('shell-connect'),
-              onPressed: connect,
-              child: Text(
-                status.phase == _Phase.idle ? 'Open shell' : 'Reconnect',
+  Widget build(BuildContext context) {
+    final fontSize = ref.watch(terminalFontSizeProvider);
+    final fills = terminalFillsScreen(context);
+    final keysAlways = fills || defaultTargetPlatform == TargetPlatform.android;
+    // With the whole screen, the bar isn't there while a shell is open. Before
+    // that it covers the last lines, so that opening doesn't change the size;
+    // once the shell has ended they are worth reading, so it goes below them.
+    final covers = fills && _status.phase != _Phase.ended;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final bar = ConstrainedBox(
+          // On a phone's side, a long error leaves some of the terminal.
+          constraints: BoxConstraints(maxHeight: box.maxHeight / 2),
+          child: _bar(context, keysButton: !keysAlways),
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  PinchFont(child: _view(fontSize, padding: fills ? 4 : 8)),
+                  if (covers && _status.phase != _Phase.open)
+                    Align(alignment: Alignment.bottomCenter, child: bar),
+                ],
               ),
             ),
-          if (status.code case final code?)
-            for (final action in widget.actions)
-              if (action.code == code)
-                TextButton(
-                  key: ValueKey('shell-action:$code'),
-                  onPressed: action.onTap,
-                  child: Text(action.label),
+            if (!covers) bar,
+            if (keysAlways || _keysAsked) ExtraKeys(_terminal),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _view(double fontSize, {required double padding}) => TerminalView(
+    _terminal,
+    focusNode: _focus,
+    // Dark in both themes of the app: that is what programs expect.
+    theme: TerminalThemes.defaultTheme,
+    textStyle: TerminalStyle(fontFamily: 'JetBrainsMono', fontSize: fontSize),
+    padding: EdgeInsets.all(padding),
+    // No autocorrection, suggestions or learning on phone keyboards.
+    keyboardType: TextInputType.visiblePassword,
+    enableSuggestions: false,
+    deleteDetection: defaultTargetPlatform == TargetPlatform.android,
+  );
+
+  /// How the shell is doing, with a button for the extra keys if they aren't
+  /// always there. Next to other things on the page it is always there, so
+  /// that the terminal keeps its size when a shell opens.
+  Widget _bar(BuildContext context, {required bool keysButton}) {
+    final status = _status;
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 48),
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  children: [
+                    if (status.text.isNotEmpty)
+                      Semantics(liveRegion: true, child: Text(status.text)),
+                    if (status.canOpen)
+                      TextButton(
+                        key: const ValueKey('shell-connect'),
+                        onPressed: connect,
+                        child: Text(
+                          status.phase == _Phase.idle
+                              ? 'Open shell'
+                              : 'Reconnect',
+                        ),
+                      ),
+                    if (status.code case final code?)
+                      for (final action in widget.actions)
+                        if (action.code == code)
+                          TextButton(
+                            key: ValueKey('shell-action:$code'),
+                            onPressed: action.onTap,
+                            child: Text(action.label),
+                          ),
+                  ],
                 ),
+              ),
+            ),
+          ),
+          if (keysButton)
+            ExcludeFocus(
+              child: IconButton(
+                key: const ValueKey('extra-keys'),
+                tooltip: _keysAsked ? 'Hide extra keys' : 'Show extra keys',
+                isSelected: _keysAsked,
+                icon: const Icon(Icons.keyboard_outlined),
+                selectedIcon: const Icon(Icons.keyboard),
+                onPressed: () => setState(() => _keysAsked = !_keysAsked),
+              ),
+            ),
         ],
       ),
     );

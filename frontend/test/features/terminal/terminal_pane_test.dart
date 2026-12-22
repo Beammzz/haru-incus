@@ -10,6 +10,7 @@ import 'package:incusui/core/session.dart';
 import 'package:incusui/features/auth/widgets/login_page.dart';
 import 'package:incusui/features/terminal/data/shell_target.dart';
 import 'package:incusui/features/terminal/providers/open_shells.dart';
+import 'package:incusui/features/terminal/providers/screen_awake.dart';
 import 'package:incusui/features/terminal/widgets/terminal_pane.dart';
 import 'package:incusui/router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -369,6 +370,9 @@ void main() {
   testWidgets('back_asks_with_an_open_shell', (tester) async {
     final shells = FakeShells();
     await _openPage(tester, shells: shells, size: narrow);
+    // With the whole screen it only goes to the first tab.
+    await tester.tap(_key('terminal-back'));
+    await tester.pumpAndSettle();
     // Android's Back.
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -377,7 +381,7 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text(_question), findsNothing);
-    expect(find.byType(TerminalView), findsOneWidget);
+    expect(find.widgetWithText(Tab, 'Terminal'), findsOneWidget);
     expect(shells.last.closed, isFalse);
 
     await tester.tap(_key('back'));
@@ -481,7 +485,10 @@ void main() {
   ) async {
     final shells = FakeShells();
     await _openPage(tester, shells: shells, size: narrow);
-    await _tab(tester, 'Snapshots');
+    // Opening one does bring it up.
+    expect(tester.testTextInput.isVisible, isTrue);
+    await tester.tap(_key('terminal-back'));
+    await tester.pumpAndSettle();
     await _tab(tester, 'Terminal');
     expect(_focused(), isFalse);
     expect(tester.testTextInput.isVisible, isFalse);
@@ -590,6 +597,7 @@ void main() {
           authModeProvider.overrideWithValue(AuthMode.cookie),
           webOriginProvider.overrideWithValue(webOrigin),
           hubSocketConnectorProvider.overrideWithValue(shells.connect),
+          keepScreenOnProvider.overrideWithValue((_) async {}),
         ],
         child: MaterialApp(
           home: Scaffold(
