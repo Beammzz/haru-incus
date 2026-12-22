@@ -41,6 +41,7 @@ export 'instances/models/port_map.dart';
 export 'instances/models/port_protocol.dart';
 export 'instances/models/run_state.dart';
 export 'instances/models/snapshot.dart';
+export 'instances/models/update_check.dart';
 export 'instances/models/volume_kind.dart';
 export 'instances/models/volume_mount.dart';
 export 'jobs/jobs_client.dart';

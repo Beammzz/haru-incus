@@ -29,6 +29,10 @@ class InstanceDetail {
 
     /// Unix seconds; null if it never ran.
     required this.lastUsedAt,
+
+    /// The image an OCI container made by incus-ui follows, such as
+    /// `docker.io/library/redis:7`.
+    required this.ociImage,
     required this.profiles,
     required this.running,
     required this.summary,
@@ -41,6 +45,9 @@ class InstanceDetail {
     }
     if (!json.containsKey("last_used_at")) {
       throw ArgumentError("Missing required property: last_used_at");
+    }
+    if (!json.containsKey("oci_image")) {
+      throw ArgumentError("Missing required property: oci_image");
     }
     if (!json.containsKey("running")) {
       throw ArgumentError("Missing required property: running");
@@ -67,6 +74,7 @@ class InstanceDetail {
       lastUsedAt: json["last_used_at"] == null
           ? null
           : _readJsonInteger(json["last_used_at"]),
+      ociImage: json["oci_image"] as String?,
       profiles: (json["profiles"] as List<Object?>)
           .map((item) => item as String)
           .toList(),
@@ -107,6 +115,10 @@ class InstanceDetail {
   /// Unix seconds; null if it never ran.
   final int? lastUsedAt;
 
+  /// The image an OCI container made by incus-ui follows, such as
+  /// `docker.io/library/redis:7`.
+  final String? ociImage;
+
   final List<String> profiles;
 
   final RunState? running;
@@ -123,6 +135,7 @@ class InstanceDetail {
     "disks",
     "ephemeral",
     "last_used_at",
+    "oci_image",
     "profiles",
     "running",
     "summary",
@@ -142,6 +155,7 @@ class InstanceDetail {
     "disks": this.disks.map((item) => item.toJson()).toList(),
     "ephemeral": this.ephemeral,
     "last_used_at": this.lastUsedAt,
+    "oci_image": this.ociImage,
     "profiles": this.profiles.map((item) => item).toList(),
     "running": this.running?.toJson(),
     "summary": this.summary.toJson(),

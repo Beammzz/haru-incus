@@ -1,4 +1,5 @@
-//! OCI containers: image references, registry digests, creating one, and
+//! OCI containers: image references, registry digests, creating and updating
+//! one, and
 //! `/api/v1/registries`.
 
 pub mod create;
@@ -6,6 +7,8 @@ pub mod image;
 pub mod options;
 pub mod registry;
 pub mod steps;
+pub mod swap;
+pub mod update;
 
 use axum::extract::State;
 use axum::routing::get;
@@ -19,6 +22,15 @@ use crate::error::{ApiError, ErrorResponse};
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/v1/registries", get(list))
+}
+
+/// The URL of the registry `name`, if the hub knows it.
+async fn registry_url(state: &AppState, name: &str) -> Result<Option<String>, ApiError> {
+    let url = sqlx::query_scalar("SELECT url FROM registries WHERE name = ?")
+        .bind(name)
+        .fetch_optional(&state.db)
+        .await?;
+    Ok(url)
 }
 
 /// A registry images can come from.

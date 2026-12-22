@@ -4,6 +4,8 @@ use serde::Serialize;
 use serde_json::Value;
 use utoipa::ToSchema;
 
+use crate::oci::steps::PREVIOUS_OF;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -26,6 +28,9 @@ pub struct InstanceSummary {
     /// The image's description, if it has one.
     #[schema(required = true)]
     pub image: Option<String>,
+    /// Set on the version of a container that an update kept: the container's name.
+    #[schema(required = true)]
+    pub previous_of: Option<String>,
     /// The host is offline or its last refresh failed: this may be out of date.
     pub stale: bool,
 }
@@ -62,6 +67,7 @@ pub fn summary(host_id: &str, host_name: &str, record: &Value) -> Option<Instanc
         status: record["status"].as_str().unwrap_or_default().to_owned(),
         ipv4: ipv4(&record["state"]),
         image: config["image.description"].as_str().map(str::to_owned),
+        previous_of: config[PREVIOUS_OF].as_str().map(str::to_owned),
         stale: false,
     })
 }

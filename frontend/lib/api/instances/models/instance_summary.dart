@@ -15,6 +15,9 @@ class InstanceSummary {
     required this.kind,
     required this.name,
 
+    /// Set on the version of a container that an update kept: the container's name.
+    required this.previousOf,
+
     /// The host is offline or its last refresh failed: this may be out of date.
     required this.stale,
 
@@ -27,6 +30,9 @@ class InstanceSummary {
     if (!json.containsKey("image")) {
       throw ArgumentError("Missing required property: image");
     }
+    if (!json.containsKey("previous_of")) {
+      throw ArgumentError("Missing required property: previous_of");
+    }
     return InstanceSummary(
       hostId: json["host_id"] as String,
       hostName: json["host_name"] as String,
@@ -36,6 +42,7 @@ class InstanceSummary {
           .toList(),
       kind: Kind.fromJson(json["kind"]),
       name: json["name"] as String,
+      previousOf: json["previous_of"] as String?,
       stale: json["stale"] as bool,
       status: json["status"] as String,
       additionalProperties: {
@@ -59,6 +66,9 @@ class InstanceSummary {
 
   final String name;
 
+  /// Set on the version of a container that an update kept: the container's name.
+  final String? previousOf;
+
   /// The host is offline or its last refresh failed: this may be out of date.
   final bool stale;
 
@@ -72,6 +82,7 @@ class InstanceSummary {
     "ipv4",
     "kind",
     "name",
+    "previous_of",
     "stale",
     "status",
   };
@@ -87,6 +98,7 @@ class InstanceSummary {
     "ipv4": this.ipv4.map((item) => item).toList(),
     "kind": this.kind.toJson(),
     "name": this.name,
+    "previous_of": this.previousOf,
     "stale": this.stale,
     "status": this.status,
   };

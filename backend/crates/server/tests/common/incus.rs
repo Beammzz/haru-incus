@@ -1,5 +1,6 @@
 //! A fake Incus behind a hand-rolled agent, and a hub with one host on it.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -7,11 +8,12 @@ use axum::http::StatusCode;
 use futures_util::StreamExt;
 use protocol::{AgentMsg, HubMsg};
 use serde_json::{Value, json};
+use server::hosts::status::HostStatus;
 use server::instances::cache;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::hub::{Hub, TestAgent};
+use super::hub::{Hub, TestAgent, wait_until};
 use super::tls::AgentCert;
 
 pub const FIXTURE: &str = include_str!("../fixtures/instances_recursion2.json");
@@ -27,6 +29,9 @@ pub struct Call {
     pub text: bool,
 }
 
+/// The status of a handler's reply that drops the link instead of answering.
+pub const LINK_LOST: u16 = 0;
+
 /// The agent end, answering every `incus.request` from `handler` (which gives
 /// the HTTP status and Incus's body) and pushing events given to it.
 pub struct Fake {
@@ -36,10 +41,18 @@ pub struct Fake {
 
 impl Fake {
     pub fn new(
+        agent: TestAgent,
+        handler: impl FnMut(&Call) -> (u16, Value) + Send + 'static,
+    ) -> Fake {
+        Fake::with_calls(agent, handler, Arc::default())
+    }
+
+    /// [`Fake::new`], adding to the `calls` of an earlier link.
+    fn with_calls(
         mut agent: TestAgent,
         mut handler: impl FnMut(&Call) -> (u16, Value) + Send + 'static,
+        calls: Arc<Mutex<Vec<Call>>>,
     ) -> Fake {
-        let calls = Arc::new(Mutex::new(Vec::new()));
         let (events, mut event_rx) = mpsc::unbounded_channel::<Value>();
         let log = calls.clone();
         tokio::spawn(async move {
@@ -68,10 +81,13 @@ impl Fake {
                         // says "still running" is polled 120 times in a few ms
                         // and the job gives up before a slow machine (or the
                         // Nix sandbox) lets a test react.
-                        if call.path.contains("/wait") {
+                        if body["metadata"]["status_code"] == 103 {
                             tokio::time::sleep(Duration::from_millis(20)).await;
                         }
                         log.lock().unwrap().push(call);
+                        if status == LINK_LOST {
+                            return;
+                        }
                         let res = AgentMsg::Res {
                             id,
                             ok: true,
@@ -137,6 +153,7 @@ pub fn operation(status_code: u16, err: &str) -> (u16, Value) {
 pub struct Env {
     pub hub: Hub,
     pub host: String,
+    pub cert: AgentCert,
     pub fake: Fake,
 }
 
@@ -150,11 +167,26 @@ pub async fn env(handler: impl FnMut(&Call) -> (u16, Value) + Send + 'static) ->
     Env {
         hub,
         host,
+        cert,
         fake: Fake::new(agent, handler),
     }
 }
 
 impl Env {
+    /// Connect the agent again, once the hub has seen the old link end.
+    pub async fn reconnect(&mut self, handler: impl FnMut(&Call) -> (u16, Value) + Send + 'static) {
+        wait_until(|| self.is_offline()).await;
+        let agent = self.hub.agent(&self.host, &self.cert).await;
+        self.fake = Fake::with_calls(agent, handler, self.fake.calls.clone());
+    }
+
+    pub fn is_offline(&self) -> bool {
+        matches!(
+            self.hub.status(&self.host),
+            Some(HostStatus::Offline { .. })
+        )
+    }
+
     pub async fn instances(&self, query: &str) -> Vec<Value> {
         let (status, body) = self.hub.get(&format!("/api/v1/instances{query}")).await;
         assert_eq!(status, StatusCode::OK);
@@ -209,4 +241,466 @@ where
     })
     .await
     .expect("condition not reached within 5 s");
+}
+
+/// What a new container gets from the profile of every [`FakeIncus`] instance.
+pub const PROFILE_SECRET: &str = "from-the-profile";
+/// In the last write of a create, see [`FakeIncus::fault_after_create`].
+const CREATED: &str = "user.incusui.defaults";
+
+/// What to do to a call, see [`FakeIncus::fault_at`].
+#[derive(Debug, Clone, Copy)]
+pub enum Fault {
+    /// Answer an error. A failed `wait` still leaves the operation done.
+    Refuse,
+    /// Drop the link without doing it.
+    DropBefore,
+    /// Do it, then drop the link instead of answering.
+    DropAfter,
+}
+
+/// An Incus that keeps state and refuses what the real one refuses. Give
+/// [`FakeIncus::handler`] to [`env`]; it can serve one link after another.
+#[derive(Clone, Default)]
+pub struct FakeIncus(Arc<Mutex<World>>);
+
+type Effect = Box<dyn FnOnce(&mut World) -> Result<(), String> + Send>;
+
+#[derive(Default)]
+struct World {
+    instances: BTreeMap<String, Value>,
+    /// Cached images, as `GET /1.0/images` lists them.
+    images: Vec<Value>,
+    /// The fingerprint and `oci.*` config of the image at a digest.
+    known: BTreeMap<String, (String, Value)>,
+    /// Ended operations; `None` still runs.
+    operations: BTreeMap<String, Option<Result<(), String>>>,
+    held: Vec<(String, String, Effect)>,
+    hold: Option<String>,
+    fail: Vec<(String, String, String)>,
+    drop_after: Option<(String, String)>,
+    fault: Option<(usize, Fault)>,
+    /// Becomes `fault` when the next create ends.
+    fault_after_create: Option<(usize, Fault)>,
+    exits: Option<String>,
+    /// Numbers MACs and operations.
+    next: usize,
+}
+
+fn refused(status: u16, text: &str) -> (u16, Value) {
+    (
+        status,
+        json!({"type": "error", "error": text, "error_code": status}),
+    )
+}
+
+/// The `oci.*` keys Incus copies from the image at `digest`.
+pub fn image_config(digest: &str) -> Value {
+    let id = &digest[7..11];
+    json!({"oci.entrypoint": format!("run {id}"), "oci.cwd": "/", "oci.uid": "101", "oci.gid": "101"})
+}
+
+fn hwaddrs(instance: &Value) -> Vec<String> {
+    let config = instance["config"].as_object().unwrap();
+    config
+        .iter()
+        .filter(|(key, _)| key.starts_with("volatile.") && key.ends_with(".hwaddr"))
+        .map(|(_, mac)| mac.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn listens(instance: &Value) -> Vec<&str> {
+    let devices = instance["devices"].as_object().unwrap().values();
+    devices.filter_map(|d| d["listen"].as_str()).collect()
+}
+
+impl FakeIncus {
+    pub fn handler(&self) -> impl FnMut(&Call) -> (u16, Value) + Send + 'static {
+        let world = self.0.clone();
+        move |call| world.lock().unwrap().answer(call)
+    }
+
+    /// Put in a running container as the hub makes them, from
+    /// `docker.io/library/nginx:alpine` at `digest`.
+    pub fn add_oci(&self, name: &str, digest: &str) {
+        let image = image_config(digest);
+        let mut config = json!({
+            "boot.autostart": "true",
+            "environment.TOKEN": "hush",
+            "image.description": "docker.io/library/nginx (OCI)",
+            "image.type": "oci",
+            "user.incusui.image": "docker.io/library/nginx:alpine",
+            "user.incusui.digest": digest,
+            "user.incusui.defaults": image.to_string(),
+            "volatile.base_image": "abc",
+        });
+        merge(&mut config, &image);
+        let mut world = self.0.lock().unwrap();
+        config["volatile.eth0.hwaddr"] = world.mac().into();
+        let instance = json!({
+            "name": name, "description": "my site", "type": "container", "status": "Running",
+            "ephemeral": false, "profiles": ["default"], "config": config,
+            "devices": {
+                "port-tcp-8080": {"type": "proxy", "listen": "tcp:0.0.0.0:8080", "connect": "tcp:127.0.0.1:80"},
+                "vol-0": {"type": "disk", "pool": "default", "source": "web-data", "path": "/data"},
+            },
+            "snapshots": ["snap0"],
+        });
+        world.instances.insert(name.to_owned(), instance);
+    }
+
+    pub fn edit(&self, name: &str, f: impl FnOnce(&mut Value)) {
+        f(self.0.lock().unwrap().instances.get_mut(name).unwrap());
+    }
+
+    /// Null if there is none.
+    pub fn instance(&self, name: &str) -> Value {
+        let world = self.0.lock().unwrap();
+        world.instances.get(name).cloned().unwrap_or_default()
+    }
+
+    pub fn instances(&self) -> BTreeMap<String, Value> {
+        self.0.lock().unwrap().instances.clone()
+    }
+
+    pub fn set_instances(&self, instances: BTreeMap<String, Value>) {
+        self.0.lock().unwrap().instances = instances;
+    }
+
+    /// The image at `digest` has these layers, by which Incus knows images.
+    pub fn set_layers(&self, digest: &str, layers: &str) {
+        let image = (layers.to_owned(), image_config(digest));
+        self.0.lock().unwrap().known.insert(digest.into(), image);
+    }
+
+    /// Have the image at `digest` in the cache, pulled from `server`.
+    pub fn cache_image(&self, server: &str, digest: &str) {
+        self.0.lock().unwrap().pull(server, "library/nginx", digest);
+    }
+
+    /// Refuse the next `method` call whose path has `path_part`, with `text`.
+    /// `("GET", "start:web:", ..)`, the `wait` of an operation, makes the next
+    /// start of `web` fail without starting it.
+    pub fn fail_next(&self, method: &str, path_part: &str, text: &str) {
+        let fail = (method.to_owned(), path_part.to_owned(), text.to_owned());
+        self.0.lock().unwrap().fail.push(fail);
+    }
+
+    /// Containers of the image at `digest` stop right after they start.
+    pub fn exits_after_start(&self, digest: &str) {
+        self.0.lock().unwrap().exits = Some(digest.to_owned());
+    }
+
+    /// Do the next such call, then drop the link instead of answering.
+    pub fn drop_link_after(&self, method: &str, path_part: &str) {
+        self.0.lock().unwrap().drop_after = Some((method.to_owned(), path_part.to_owned()));
+    }
+
+    /// Do `fault` to the `n`th call from here.
+    pub fn fault_at(&self, n: usize, fault: Fault) {
+        self.0.lock().unwrap().fault = Some((n, fault));
+    }
+
+    /// Do `fault` to the `n`th call after the next create.
+    pub fn fault_after_create(&self, n: usize, fault: Fault) {
+        self.0.lock().unwrap().fault_after_create = Some((n, fault));
+    }
+
+    /// Whether the fault never came up; it is forgotten.
+    pub fn take_fault(&self) -> bool {
+        self.0.lock().unwrap().fault.take().is_some()
+    }
+
+    /// The next operation with this in its id, such as `stop:web:`, keeps
+    /// running until [`FakeIncus::release`].
+    pub fn hold_next(&self, operation: &str) {
+        self.0.lock().unwrap().hold = Some(operation.to_owned());
+    }
+
+    pub fn is_holding(&self) -> bool {
+        !self.0.lock().unwrap().held.is_empty()
+    }
+
+    pub fn release(&self) {
+        let mut world = self.0.lock().unwrap();
+        for (id, _, effect) in std::mem::take(&mut world.held) {
+            let result = effect(&mut world);
+            world.operations.insert(id, Some(result));
+        }
+    }
+}
+
+/// As `PATCH` does it: by key, and an empty value removes the key.
+fn merge(config: &mut Value, changes: &Value) {
+    let config = config.as_object_mut().unwrap();
+    for (key, value) in changes.as_object().into_iter().flatten() {
+        if value == "" {
+            config.remove(key);
+        } else {
+            config.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+impl World {
+    fn answer(&mut self, call: &Call) -> (u16, Value) {
+        // The instance cache's own reads.
+        if call.path == LIST {
+            return sync(
+                self.instances
+                    .keys()
+                    .map(|name| self.record(name))
+                    .collect(),
+            );
+        }
+        let fault = match &mut self.fault {
+            Some((0, fault)) => {
+                let fault = *fault;
+                self.fault = None;
+                Some(fault)
+            }
+            Some((n, _)) => {
+                *n -= 1;
+                None
+            }
+            None => None,
+        };
+        let is = |(method, part): (&String, &String)| {
+            *method == call.method && call.path.contains(part.as_str())
+        };
+        let lost = matches!(fault, Some(Fault::DropAfter))
+            || self.drop_after.take_if(|(m, p)| is((m, p))).is_some();
+        if matches!(fault, Some(Fault::DropBefore)) {
+            return (LINK_LOST, Value::Null);
+        }
+        let reply = if matches!(fault, Some(Fault::Refuse)) {
+            refused(500, "injected failure")
+        } else if let Some(i) = self.fail.iter().position(|(m, p, _)| is((m, p)))
+            // Those of an operation are used up when it starts.
+            && !call.path.contains("/wait")
+        {
+            refused(400, &self.fail.remove(i).2)
+        } else {
+            self.perform(call)
+        };
+        if lost {
+            return (LINK_LOST, Value::Null);
+        }
+        reply
+    }
+
+    fn perform(&mut self, call: &Call) -> (u16, Value) {
+        let (path, _) = call.path.split_once('?').unwrap_or((&call.path, ""));
+        let parts: Vec<&str> = path.split('/').skip(2).collect();
+        let body = call.body.clone();
+        match (call.method.as_str(), parts.as_slice()) {
+            ("GET", ["operations"]) => {
+                let running = |(id, name, _): &(String, String, Effect)| {
+                    json!({
+                        "id": id, "class": "task", "status": "Running", "status_code": 103,
+                        "resources": {"instances": [format!("/1.0/instances/{name}")]},
+                    })
+                };
+                let running: Vec<Value> = self.held.iter().map(running).collect();
+                sync(json!({"running": running}))
+            }
+            ("GET", ["operations", id, "wait"]) => match self.operations.get(*id) {
+                None => refused(404, "Operation not found"),
+                Some(None) => operation(103, ""),
+                Some(Some(Ok(()))) => operation(200, ""),
+                Some(Some(Err(text))) => operation(400, text),
+            },
+            ("GET", ["images"]) => sync(self.images.clone().into()),
+            ("DELETE", ["images", fingerprint]) => {
+                self.images.retain(|i| i["fingerprint"] != *fingerprint);
+                sync(json!({}))
+            }
+            ("POST", ["instances"]) => {
+                let name = body["name"].as_str().unwrap().to_owned();
+                self.start_operation("create", &name.clone(), move |w| w.create(&name, body))
+            }
+            (_, ["instances", name, ..]) if !self.instances.contains_key(*name) => {
+                refused(404, "Instance not found")
+            }
+            ("GET", ["instances", name]) => sync(self.record(name)),
+            ("PATCH", ["instances", name]) => {
+                if body["config"].get(CREATED).is_some() {
+                    self.fault = self.fault_after_create.take();
+                }
+                let instance = self.instances.get_mut(*name).unwrap();
+                merge(&mut instance["config"], &body["config"]);
+                sync(json!({}))
+            }
+            ("POST", ["instances", name]) => {
+                let (from, to) = (name.to_string(), body["name"].as_str().unwrap().to_owned());
+                self.start_operation("rename", name, move |w| w.rename(&from, &to))
+            }
+            ("PUT", ["instances", name, "state"]) => {
+                if let Some((id, ..)) = self.held.iter().find(|(_, of, _)| of == name) {
+                    return refused(400, &format!("Instance is busy running {id}"));
+                }
+                let action = body["action"].as_str().unwrap().to_owned();
+                let name = name.to_string();
+                self.start_operation(&action.clone(), &name.clone(), move |w| {
+                    w.set_state(&name, &action)
+                })
+            }
+            ("DELETE", ["instances", name]) => {
+                let name = name.to_string();
+                self.start_operation("delete", &name.clone(), move |w| {
+                    if w.instances[&name]["status"] != "Stopped" {
+                        return Err("Instance is running".into());
+                    }
+                    w.instances.remove(&name);
+                    Ok(())
+                })
+            }
+            _ => panic!("unexpected {} {}", call.method, call.path),
+        }
+    }
+
+    /// The operation is done (or failed) by the time its `wait` is asked for.
+    fn start_operation(
+        &mut self,
+        kind: &str,
+        name: &str,
+        effect: impl FnOnce(&mut World) -> Result<(), String> + Send + 'static,
+    ) -> (u16, Value) {
+        self.next += 1;
+        let id = format!("{kind}:{name}:{}", self.next);
+        let fails = |(_, part, _): &(String, String, String)| id.contains(part.as_str());
+        let result = if let Some(i) = self.fail.iter().position(fails) {
+            Some(Err(self.fail.remove(i).2))
+        } else if self
+            .hold
+            .take_if(|hold| id.contains(hold.as_str()))
+            .is_some()
+        {
+            self.held
+                .push((id.clone(), name.to_owned(), Box::new(effect)));
+            None
+        } else {
+            Some(effect(self))
+        };
+        self.operations.insert(id.clone(), result);
+        (
+            202,
+            json!({"type": "async", "operation": format!("/1.0/operations/{id}"), "metadata": {}}),
+        )
+    }
+
+    fn mac(&mut self) -> String {
+        self.next += 1;
+        format!("00:16:3e:00:00:{:02x}", self.next)
+    }
+
+    /// The instance with what its profile adds.
+    fn record(&self, name: &str) -> Value {
+        let mut record = self.instances[name].clone();
+        let mut config = json!({"environment.SHARED": PROFILE_SECRET});
+        merge(&mut config, &record["config"]);
+        record["expanded_config"] = config;
+        let mut devices = json!({
+            "eth0": {"type": "nic", "name": "eth0", "network": "incusbr0"},
+            "root": {"type": "disk", "path": "/", "pool": "default"},
+        });
+        merge(&mut devices, &record["devices"]);
+        record["expanded_devices"] = devices;
+        record
+    }
+
+    /// The config of the image at `digest`, from the cache if one with the
+    /// same layers is there.
+    fn pull(&mut self, server: &str, repo: &str, digest: &str) -> Value {
+        let new = || (digest.to_owned(), image_config(digest));
+        let (fingerprint, config) = self.known.get(digest).cloned().unwrap_or_else(new);
+        let cached = self.images.iter().find(|i| i["fingerprint"] == fingerprint);
+        if let Some(cached) = cached {
+            let id = cached["properties"]["id"].as_str().unwrap();
+            return image_config(id.split_once('@').unwrap().1);
+        }
+        self.images.push(json!({
+            "cached": true, "fingerprint": fingerprint,
+            "properties": {"id": format!("{repo}@{digest}"), "type": "oci"},
+            "update_source": {"protocol": "oci", "server": server},
+        }));
+        config
+    }
+
+    fn free(&self, name: &str) -> Result<(), String> {
+        if self.instances.contains_key(name) {
+            return Err(format!("Instance {name:?} already exists"));
+        }
+        Ok(())
+    }
+
+    fn create(&mut self, name: &str, body: Value) -> Result<(), String> {
+        self.free(name)?;
+        let source = &body["source"];
+        let (image, digest) = source["alias"].as_str().unwrap().split_once('@').unwrap();
+        let repo = image.split_once(':').unwrap().0;
+        let mut config = self.pull(source["server"].as_str().unwrap(), repo, digest);
+        merge(&mut config, &body["config"]);
+        config["image.type"] = "oci".into();
+        config["volatile.eth0.hwaddr"] = self.mac().into();
+        let instance = json!({
+            "name": name, "description": body["description"], "type": "container",
+            "status": "Stopped", "ephemeral": false, "profiles": body["profiles"],
+            "config": config, "devices": body["devices"], "snapshots": [],
+        });
+        self.instances.insert(name.to_owned(), instance);
+        Ok(())
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        if self.instances[from]["status"] != "Stopped" {
+            return Err("Renaming of running instance not allowed".into());
+        }
+        self.free(to)?;
+        let mut instance = self.instances.remove(from).unwrap();
+        instance["name"] = to.into();
+        self.instances.insert(to.to_owned(), instance);
+        Ok(())
+    }
+
+    fn set_state(&mut self, name: &str, action: &str) -> Result<(), String> {
+        let running = self.instances[name]["status"] == "Running";
+        if action == "stop" {
+            if !running {
+                return Err("The instance is already stopped".into());
+            }
+            self.instances.get_mut(name).unwrap()["status"] = "Stopped".into();
+            return Ok(());
+        }
+        assert_eq!(action, "start");
+        if running {
+            return Err("The instance is already running".into());
+        }
+        let macs = hwaddrs(&self.instances[name]);
+        for (other, instance) in self.instances.iter().filter(|(other, _)| *other != name) {
+            if let Some(mac) = hwaddrs(instance).iter().find(|mac| macs.contains(mac)) {
+                return Err(format!(
+                    "Failed start validation for device \"eth0\": MAC address {mac:?} already defined on another NIC"
+                ));
+            }
+            let taken = instance["status"] == "Running"
+                && listens(instance)
+                    .iter()
+                    .any(|l| listens(&self.instances[name]).contains(l));
+            if taken {
+                return Err(format!(
+                    "Error occurred when starting proxy device: {other}: bind: address already in use"
+                ));
+            }
+        }
+        let mac = macs.is_empty().then(|| self.mac());
+        let exits = self.exits.clone();
+        let instance = self.instances.get_mut(name).unwrap();
+        if let Some(mac) = mac {
+            instance["config"]["volatile.eth0.hwaddr"] = mac.into();
+        }
+        let exits = exits.is_some_and(|d| instance["config"]["user.incusui.digest"] == *d);
+        instance["status"] = if exits { "Stopped" } else { "Running" }.into();
+        Ok(())
+    }
 }

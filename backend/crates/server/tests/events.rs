@@ -121,6 +121,7 @@ fn instance(name: &str, status: &str) -> InstanceSummary {
         status: status.into(),
         ipv4: vec!["192.0.2.7".into()],
         image: None,
+        previous_of: None,
         stale: false,
     }
 }

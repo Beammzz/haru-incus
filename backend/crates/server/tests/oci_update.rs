@@ -1,0 +1,865 @@
+//! Checking an OCI container for a newer image, and updating it by swapping,
+//! against a fake Incus that keeps state and a fake registry.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use serde_json::{Value, json};
+use server::app::router;
+use server::oci::steps::Target;
+use server::oci::swap::swap;
+use tower::ServiceExt;
+
+mod common;
+
+use common::hub::{Hub, wait_until};
+use common::incus::{Env, FakeIncus, Fault, PROFILE_SECRET, env, image_config};
+use common::registry::FakeRegistry;
+
+const OLD: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const NEW: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OLDEST: &str = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+const BACK: &str = "; the previous version is back";
+
+struct Test {
+    env: Env,
+    incus: FakeIncus,
+    registry: FakeRegistry,
+}
+
+/// `web` runs [`OLD`], and the registry has its tag at [`NEW`].
+async fn setup() -> Test {
+    let incus = FakeIncus::default();
+    incus.add_oci("web", OLD);
+    let mut env = env(incus.handler()).await;
+    env.hub.state.swap_settle = Duration::from_millis(10);
+    let registry = FakeRegistry::new().await;
+    registry.set("library/nginx", "alpine", NEW);
+    registry.use_for(&env.hub, "docker.io").await;
+    Test {
+        env,
+        incus,
+        registry,
+    }
+}
+
+impl Test {
+    fn url(&self, name: &str, what: &str) -> String {
+        format!(
+            "/api/v1/hosts/{}/instances/{name}/oci/{what}",
+            self.env.host
+        )
+    }
+
+    async fn check(&self, name: &str) -> (StatusCode, Value) {
+        self.env.hub.get(&self.url(name, "update-check")).await
+    }
+
+    async fn post_update(&self, name: &str) -> (StatusCode, Value) {
+        self.env
+            .hub
+            .post(&self.url(name, "update"), json!({}))
+            .await
+    }
+
+    async fn start_update(&self, name: &str) -> String {
+        let (status, reply) = self.post_update(name).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+        reply["job_id"].as_str().unwrap().to_owned()
+    }
+
+    /// Update `web`, and give the finished job.
+    async fn update(&mut self) -> Value {
+        let id = self.start_update("web").await;
+        let job = self.finished(&id).await;
+        assert_eq!(job["kind"], "instance.update");
+        job
+    }
+
+    /// Wait for the job, connecting the agent again whenever its link is lost.
+    async fn finished(&mut self, id: &str) -> Value {
+        for _ in 0..2000 {
+            if self.env.is_offline() {
+                self.env.reconnect(self.incus.handler()).await;
+            }
+            let (_, job) = self.env.hub.get(&format!("/api/v1/jobs/{id}")).await;
+            if job["state"] != "running" {
+                return job;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the job never finished");
+    }
+
+    /// Update `web` and expect it to work.
+    async fn updated(&mut self) {
+        let job = self.update().await;
+        assert_eq!(job["state"], "success", "{job}");
+    }
+
+    /// Update `web`, expect it to fail and nothing to have changed, and give
+    /// the message.
+    async fn refused(&mut self) -> String {
+        let before = self.incus.instances();
+        let job = self.update().await;
+        assert_eq!(job["state"], "failure", "{job}");
+        assert_eq!(self.incus.instances(), before);
+        job["message"].as_str().unwrap().to_owned()
+    }
+
+    fn target(&self) -> Target {
+        Target::new(self.env.hub.state.clone(), self.env.host.clone())
+    }
+
+    /// The writes sent, as `METHOD path[ detail]`.
+    fn writes(&self) -> Vec<String> {
+        let calls = self.env.fake.calls().into_iter();
+        calls
+            .filter(|c| c.method != "GET")
+            .map(|c| {
+                let detail = match c.method.as_str() {
+                    "PUT" => format!(" {}", c.body["action"].as_str().unwrap()),
+                    "POST" => format!(" {}", c.body["name"].as_str().unwrap()),
+                    _ => String::new(),
+                };
+                format!("{} {}{detail}", c.method, c.path)
+            })
+            .collect()
+    }
+
+    fn create_config(&self) -> Value {
+        let calls = self.env.fake.calls();
+        let create = calls
+            .iter()
+            .find(|c| c.method == "POST" && c.path == "/1.0/instances");
+        create.unwrap().body["config"].clone()
+    }
+}
+
+fn mac(instance: &Value) -> &Value {
+    &instance["config"]["volatile.eth0.hwaddr"]
+}
+
+/// `web` as it was, but at [`NEW`], and `before` kept as `web-old`.
+fn assert_swapped(incus: &FakeIncus, before: &Value) {
+    let web = incus.instance("web");
+    assert_eq!(web["status"], before["status"]);
+    assert_eq!(web["devices"], before["devices"]);
+    assert_eq!(web["profiles"], before["profiles"]);
+    assert_eq!(web["description"], before["description"]);
+    let mut config = before["config"].clone();
+    config["user.incusui.digest"] = NEW.into();
+    config["user.incusui.defaults"] = web["config"]["user.incusui.defaults"].clone();
+    config["oci.entrypoint"] = image_config(NEW)["oci.entrypoint"].clone();
+    for key in ["image.description", "volatile.base_image"] {
+        config.as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(web["config"], config);
+
+    let mut kept = before.clone();
+    kept["name"] = "web-old".into();
+    kept["status"] = "Stopped".into();
+    let config = kept["config"].as_object_mut().unwrap();
+    config.remove("volatile.eth0.hwaddr");
+    let own = config.insert("boot.autostart".into(), "false".into());
+    if let Some(own) = own {
+        config.insert("user.incusui.autostart".into(), own);
+    }
+    config.insert("user.incusui.previous_of".into(), "web".into());
+    assert_eq!(incus.instance("web-old"), kept);
+    assert_eq!(incus.instance("web-new"), Value::Null);
+}
+
+#[tokio::test]
+async fn check_compares_digests() {
+    let t = setup().await;
+    let (status, body) = t.check("web").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "image": "docker.io/library/nginx:alpine",
+            "running_digest": OLD, "latest_digest": NEW, "update_available": true,
+        })
+    );
+    t.registry.set("library/nginx", "alpine", OLD);
+    let (_, body) = t.check("web").await;
+    assert_eq!(body["latest_digest"], OLD);
+    assert_eq!(body["update_available"], false);
+
+    t.incus.edit("web", |web| {
+        web["config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("user.incusui.digest");
+    });
+    let (_, body) = t.check("web").await;
+    assert_eq!(body["running_digest"], Value::Null);
+    assert_eq!(body["update_available"], true);
+    assert_eq!(t.writes(), [] as [&str; 0]);
+
+    let req = Request::builder()
+        .uri(t.url("web", "update-check"))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", t.env.hub.session),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let res = router(t.env.hub.state.clone()).oneshot(req).await.unwrap();
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+}
+
+#[tokio::test]
+async fn check_of_a_plain_container_is_409() {
+    let t = setup().await;
+    // None, not a reference, and one from a registry the hub doesn't know.
+    for image in [None, Some("nginx"), Some("quay.io/library/nginx:alpine")] {
+        t.incus.edit("web", |web| {
+            let config = web["config"].as_object_mut().unwrap();
+            config.remove("user.incusui.image");
+            if let Some(image) = image {
+                config.insert("user.incusui.image".into(), image.into());
+            }
+        });
+        for (status, body) in [t.check("web").await, t.post_update("web").await] {
+            assert_eq!(status, StatusCode::CONFLICT, "{image:?}");
+            assert_eq!(
+                body["error"],
+                json!({
+                    "code": "not_updatable",
+                    "message": "only containers made by incus-ui can be updated",
+                })
+            );
+        }
+    }
+    for (status, body) in [t.check("nope").await, t.post_update("nope").await] {
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "not_found");
+    }
+}
+
+#[tokio::test]
+async fn check_registry_errors_have_their_codes() {
+    let t = setup().await;
+    for (reply, status, code) in [
+        (StatusCode::NOT_FOUND, 404, "image_not_found"),
+        (StatusCode::TOO_MANY_REQUESTS, 429, "rate_limited"),
+        (StatusCode::INTERNAL_SERVER_ERROR, 502, "registry_error"),
+    ] {
+        t.registry.set_manifest_status(reply);
+        let (got, body) = t.check("web").await;
+        assert_eq!(got.as_u16(), status);
+        assert_eq!(body["error"]["code"], code);
+    }
+}
+
+#[tokio::test]
+async fn update_swaps_and_keeps_the_old_one() {
+    let mut t = setup().await;
+    let before = t.incus.instance("web");
+    t.updated().await;
+    assert_swapped(&t.incus, &before);
+    let kept = t.incus.instance("web-old");
+    assert_eq!(kept["snapshots"], json!(["snap0"]));
+    assert_eq!(kept["config"]["boot.autostart"], "false");
+    assert_eq!(
+        t.writes(),
+        [
+            "POST /1.0/instances web-new",
+            "PATCH /1.0/instances/web-new",
+            "PUT /1.0/instances/web/state stop",
+            "PATCH /1.0/instances/web",
+            "PATCH /1.0/instances/web",
+            "PATCH /1.0/instances/web-new",
+            "POST /1.0/instances/web web-old",
+            "POST /1.0/instances/web-new web",
+            "PATCH /1.0/instances/web",
+            "PUT /1.0/instances/web/state start",
+        ]
+    );
+
+    // The app sees which is which.
+    t.env.fake.lifecycle("instance-renamed");
+    let list = t.env.wait_instances(2).await;
+    assert_eq!(list[0]["previous_of"], Value::Null);
+    assert_eq!(list[1]["name"], "web-old");
+    assert_eq!(list[1]["previous_of"], "web");
+    let path = format!("/api/v1/hosts/{}/instances/web", t.env.host);
+    let (_, detail) = t.env.hub.get(&path).await;
+    assert_eq!(detail["oci_image"], "docker.io/library/nginx:alpine");
+}
+
+#[tokio::test]
+async fn update_downloads_before_it_stops() {
+    let mut t = setup().await;
+    t.incus.hold_next("create:web-new:");
+    let id = t.start_update("web").await;
+    wait_until(|| t.incus.is_holding()).await;
+    assert_eq!(t.incus.instance("web")["status"], "Running");
+    assert_eq!(t.writes(), ["POST /1.0/instances web-new"]);
+    t.incus.release();
+    assert_eq!(t.finished(&id).await["state"], "success");
+}
+
+#[tokio::test]
+async fn update_takes_the_new_entrypoint() {
+    let mut t = setup().await;
+    t.updated().await;
+    let config = t.create_config();
+    for key in image_config(OLD).as_object().unwrap().keys() {
+        assert_eq!(config.get(key), None, "{key}");
+    }
+    assert_eq!(
+        t.incus.instance("web")["config"]["oci.entrypoint"],
+        image_config(NEW)["oci.entrypoint"]
+    );
+}
+
+#[tokio::test]
+async fn update_keeps_a_changed_uid() {
+    let mut t = setup().await;
+    t.incus
+        .edit("web", |web| web["config"]["oci.uid"] = "1000".into());
+    t.updated().await;
+    let config = t.create_config();
+    assert_eq!(config["oci.uid"], "1000");
+    assert_eq!(config.get("oci.gid"), None);
+    // The next update still knows it was changed by hand.
+    t.registry.set("library/nginx", "alpine", OLDEST);
+    t.updated().await;
+    assert_eq!(t.incus.instance("web")["config"]["oci.uid"], "1000");
+}
+
+#[tokio::test]
+async fn update_without_defaults_keeps_every_oci_key() {
+    let mut t = setup().await;
+    t.incus.edit("web", |web| {
+        web["config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("user.incusui.defaults");
+    });
+    t.updated().await;
+    let config = t.create_config();
+    for (key, value) in image_config(OLD).as_object().unwrap() {
+        assert_eq!(&config[key], value, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn same_layers_new_digest_drops_the_cached_image() {
+    let mut t = setup().await;
+    t.incus.set_layers(OLD, "same");
+    t.incus.set_layers(NEW, "same");
+    t.incus.cache_image(t.registry.url.as_str(), OLD);
+    t.updated().await;
+    assert_eq!(t.writes()[0], "DELETE /1.0/images/same");
+    assert_eq!(
+        t.incus.instance("web")["config"]["oci.entrypoint"],
+        image_config(NEW)["oci.entrypoint"]
+    );
+}
+
+#[tokio::test]
+async fn second_update_replaces_the_old_backup() {
+    let mut t = setup().await;
+    t.registry.set("library/nginx", "alpine", OLDEST);
+    t.updated().await;
+    assert_eq!(
+        t.incus.instance("web-old")["config"]["user.incusui.digest"],
+        OLD
+    );
+    t.registry.set("library/nginx", "alpine", NEW);
+    t.updated().await;
+    let digest = |name: &str| t.incus.instance(name)["config"]["user.incusui.digest"].clone();
+    assert_eq!(digest("web"), NEW);
+    assert_eq!(digest("web-old"), OLDEST);
+    assert_eq!(t.incus.instances().len(), 2);
+}
+
+#[tokio::test]
+async fn foreign_old_name_is_in_the_way() {
+    // Not marked, kept for another one, running, and a foreign `-new`.
+    let cases = [
+        ("web-old", json!({}), "Stopped"),
+        (
+            "web-old",
+            json!({"user.incusui.previous_of": "api"}),
+            "Stopped",
+        ),
+        (
+            "web-old",
+            json!({"user.incusui.previous_of": "web"}),
+            "Running",
+        ),
+        ("web-new", json!({}), "Stopped"),
+        ("web-new", json!({"user.incusui.new_for": "api"}), "Stopped"),
+    ];
+    for (other, config, status) in cases {
+        let mut t = setup().await;
+        let mut instances = t.incus.instances();
+        instances.insert(
+            other.to_owned(),
+            json!({
+                "name": other, "status": status, "ephemeral": false, "profiles": [],
+                "config": config, "devices": {},
+            }),
+        );
+        t.incus.set_instances(instances);
+        assert_eq!(
+            t.refused().await,
+            format!("{other} is in the way; rename or delete it first")
+        );
+        assert_eq!(t.writes(), [] as [&str; 0], "{other} {config}");
+    }
+}
+
+/// Someone makes a `web-old` during the swap: it is neither deleted nor taken
+/// for the kept version when the swap is undone.
+#[tokio::test]
+async fn foreign_old_name_that_turns_up_later_is_left_alone() {
+    for (held, why) in [
+        (
+            "stop:web:",
+            "web-old is in the way; rename or delete it first",
+        ),
+        ("rename:web:", "Instance \"web-old\" already exists"),
+    ] {
+        let mut t = setup().await;
+        let mut want = t.incus.instances();
+        t.incus.hold_next(held);
+        let id = t.start_update("web").await;
+        wait_until(|| t.incus.is_holding()).await;
+        t.incus.add_oci("web-old", OLDEST);
+        t.incus
+            .edit("web-old", |old| old["status"] = "Stopped".into());
+        want.insert("web-old".into(), t.incus.instance("web-old"));
+        t.incus.release();
+        let job = t.finished(&id).await;
+        assert_eq!(job["message"], format!("{why}{BACK}"));
+        assert_eq!(t.incus.instances(), want, "{held}");
+    }
+}
+
+#[tokio::test]
+async fn leftover_new_is_replaced() {
+    let mut t = setup().await;
+    let before = t.incus.instance("web");
+    t.incus.add_oci("web-new", OLDEST);
+    t.incus.edit("web-new", |new| {
+        new["status"] = "Stopped".into();
+        new["config"]["user.incusui.new_for"] = "web".into();
+    });
+    t.updated().await;
+    assert_eq!(t.writes()[0], "DELETE /1.0/instances/web-new");
+    assert_swapped(&t.incus, &before);
+}
+
+#[tokio::test]
+async fn stopped_container_stays_stopped() {
+    let mut t = setup().await;
+    t.incus.edit("web", |web| {
+        web["status"] = "Stopped".into();
+        // Nor does it get an autostart of its own.
+        web["config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("boot.autostart");
+    });
+    let before = t.incus.instance("web");
+    t.updated().await;
+    assert_swapped(&t.incus, &before);
+    assert!(!t.writes().iter().any(|w| w.starts_with("PUT")));
+}
+
+#[tokio::test]
+async fn stop_that_times_out_is_forced() {
+    let mut t = setup().await;
+    let before = t.incus.instance("web");
+    t.incus
+        .fail_next("GET", "stop:web:", "Failed shutting down: timed out");
+    t.updated().await;
+    let stops: Vec<Value> = (t.env.fake.calls().into_iter())
+        .filter(|c| c.method == "PUT" && c.body["action"] == "stop")
+        .map(|c| c.body)
+        .collect();
+    assert_eq!(
+        stops,
+        [
+            json!({"action": "stop", "timeout": 30, "force": false}),
+            json!({"action": "stop", "timeout": 30, "force": true}),
+        ]
+    );
+    assert_swapped(&t.incus, &before);
+}
+
+#[tokio::test]
+async fn failed_start_brings_the_old_one_back() {
+    let mut t = setup().await;
+    t.incus.fail_next("GET", "start:web:", "no such runtime");
+    assert_eq!(t.refused().await, format!("no such runtime{BACK}"));
+    // `refused` compared everything; these are the parts that matter most.
+    let web = t.incus.instance("web");
+    assert_eq!(web["status"], "Running");
+    assert_eq!(web["config"]["boot.autostart"], "true");
+    assert_eq!(web["config"]["user.incusui.digest"], OLD);
+    assert_ne!(mac(&web), &Value::Null);
+    assert_eq!(t.incus.instances().len(), 1);
+}
+
+#[tokio::test]
+async fn new_version_that_exits_brings_the_old_one_back() {
+    let mut t = setup().await;
+    t.incus.exits_after_start(NEW);
+    assert_eq!(
+        t.refused().await,
+        format!("the new version stopped right after it started{BACK}")
+    );
+}
+
+/// A host with a kept `web-old`, so that the swap deletes it.
+fn with_a_kept_one(incus: &FakeIncus) -> BTreeMap<String, Value> {
+    incus.add_oci("web-old", OLDEST);
+    incus.edit("web-old", |old| {
+        old["status"] = "Stopped".into();
+        let config = old["config"].as_object_mut().unwrap();
+        config.remove("volatile.eth0.hwaddr");
+        config.insert("boot.autostart".into(), "false".into());
+        config.insert("user.incusui.autostart".into(), "true".into());
+        config.insert("user.incusui.previous_of".into(), "web".into());
+    });
+    incus.instances()
+}
+
+#[tokio::test]
+async fn every_failing_step_is_undone() {
+    let mut t = setup().await;
+    let before = with_a_kept_one(&t.incus);
+    let mut undone = 0;
+    for n in 0.. {
+        t.incus.set_instances(before.clone());
+        t.incus.fault_after_create(n, Fault::Refuse);
+        let job = t.update().await;
+        if t.incus.take_fault() {
+            assert_eq!(job["state"], "success");
+            break;
+        }
+        if job["state"] == "success" {
+            // A failed stop is forced.
+            assert_swapped(&t.incus, &before["web"]);
+            continue;
+        }
+        undone += 1;
+        assert!(
+            job["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("injected failure"),
+            "call {n}: {job}"
+        );
+        // Deleting the last backup can't be undone.
+        let mut want = before.clone();
+        if t.incus.instance("web-old") == Value::Null {
+            want.remove("web-old");
+        }
+        assert_eq!(t.incus.instances(), want, "call {n}: {job}");
+    }
+    assert!(undone > 15, "{undone}");
+}
+
+#[tokio::test]
+async fn failed_undo_says_where_the_old_one_is() {
+    let mut t = setup().await;
+    t.incus.exits_after_start(NEW);
+    t.incus
+        .fail_next("GET", "rename:web-old:", "database is locked");
+    let job = t.update().await;
+    assert_eq!(
+        job["message"],
+        "the new version stopped right after it started; going back failed: database is locked. \
+         The old version is web-old"
+    );
+    // Both are still there for a repair.
+    let kept = t.incus.instance("web-old");
+    assert_eq!(kept["config"]["user.incusui.previous_of"], "web");
+    assert_eq!(
+        t.incus.instance("web-new")["config"]["user.incusui.new_for"],
+        "web"
+    );
+
+    // Here it had its name again.
+    let mut t = setup().await;
+    t.incus.exits_after_start(NEW);
+    t.incus.hold_next("start:web:");
+    let id = t.start_update("web").await;
+    wait_until(|| t.incus.is_holding()).await;
+    t.incus.fail_next("GET", "start:web:", "no cgroups left");
+    t.incus.release();
+    assert_eq!(
+        t.finished(&id).await["message"],
+        "the new version stopped right after it started; going back failed: no cgroups left. \
+         The old version is web"
+    );
+    assert_eq!(t.incus.instance("web-new"), Value::Null);
+}
+
+#[tokio::test]
+async fn link_drop_in_the_swap_is_waited_out() {
+    let mut t = setup().await;
+    let before = t.incus.instance("web");
+    t.incus.drop_link_after("POST", "/1.0/instances/web");
+    t.updated().await;
+    assert_swapped(&t.incus, &before);
+    // The rename was done when the link went: it isn't sent twice.
+    let renames = t.env.fake.count("POST", "/1.0/instances/web");
+    assert_eq!(renames, 1);
+}
+
+#[tokio::test]
+async fn link_drop_at_any_call_is_waited_out() {
+    let mut t = setup().await;
+    let before = with_a_kept_one(&t.incus);
+    for fault in [Fault::DropBefore, Fault::DropAfter] {
+        for n in 0.. {
+            t.incus.set_instances(before.clone());
+            t.incus.fault_after_create(n, fault);
+            t.updated().await;
+            assert_swapped(&t.incus, &before["web"]);
+            if t.incus.take_fault() {
+                assert!(n > 15, "{n}");
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn link_drop_at_any_call_of_the_undo_is_waited_out() {
+    let mut t = setup().await;
+    let before = t.incus.instances();
+    t.incus.exits_after_start(NEW);
+    for fault in [Fault::DropBefore, Fault::DropAfter] {
+        for n in 0.. {
+            t.incus.fault_after_create(n, fault);
+            let job = t.update().await;
+            assert_eq!(
+                job["message"],
+                format!("the new version stopped right after it started{BACK}"),
+                "call {n}"
+            );
+            assert_eq!(t.incus.instances(), before, "call {n}");
+            if t.incus.take_fault() {
+                assert!(n > 25, "{n}");
+                break;
+            }
+        }
+    }
+}
+
+/// The stop still runs on the host when the link is back.
+#[tokio::test]
+async fn running_operation_is_waited_for_after_a_link_drop() {
+    let mut t = setup().await;
+    let before = t.incus.instance("web");
+    t.incus.hold_next("stop:web:");
+    t.incus.drop_link_after("PUT", "/1.0/instances/web/state");
+    let id = t.start_update("web").await;
+    wait_until(|| t.env.is_offline()).await;
+    t.env.reconnect(t.incus.handler()).await;
+    let asked = || t.env.fake.count("GET", "/1.0/operations?recursion=1");
+    wait_until(|| asked() >= 2).await;
+    t.incus.release();
+    assert_eq!(t.finished(&id).await["state"], "success");
+    assert_swapped(&t.incus, &before);
+    assert_eq!(t.env.fake.count("PUT", "/1.0/instances/web/state"), 2);
+}
+
+#[tokio::test]
+async fn host_that_stays_away_fails_the_job() {
+    let mut t = setup().await;
+    t.env.hub.state.link_wait = Duration::from_millis(50);
+    t.incus.drop_link_after("PUT", "/1.0/instances/web/state");
+    let id = t.start_update("web").await;
+    let job = t.env.finished(&id).await;
+    assert_eq!(
+        job["message"],
+        "the host's agent is not connected; going back failed: the host's agent is not \
+         connected. The old version is web"
+    );
+    // Free for another try.
+    t.env.reconnect(t.incus.handler()).await;
+    t.start_update("web").await;
+}
+
+#[tokio::test]
+async fn link_drop_in_the_create_leaves_the_old_one_alone() {
+    let mut t = setup().await;
+    let before = t.incus.instance("web");
+    t.incus.drop_link_after("POST", "/1.0/instances");
+    let id = t.start_update("web").await;
+    // It doesn't wait for the host.
+    let job = t.env.finished(&id).await;
+    assert_eq!(job["message"], "the host's agent is not connected");
+    t.env.reconnect(t.incus.handler()).await;
+    assert_eq!(t.incus.instance("web"), before);
+    // The leftover goes with the next update.
+    assert_ne!(t.incus.instance("web-new"), Value::Null);
+    t.updated().await;
+    assert_swapped(&t.incus, &before);
+}
+
+/// The swap a rollback makes: the kept version comes back.
+#[tokio::test]
+async fn swap_with_the_kept_version() {
+    let mut t = setup().await;
+    for autostart in [Some("true"), None] {
+        t.incus.set_instances(BTreeMap::new());
+        t.incus.add_oci("web", OLD);
+        t.incus.edit("web", |web| {
+            let config = web["config"].as_object_mut().unwrap();
+            config.remove("boot.autostart");
+            if let Some(own) = autostart {
+                config.insert("boot.autostart".into(), own.into());
+            }
+        });
+        let first = t.incus.instance("web");
+        t.updated().await;
+        let before = t.incus.instances();
+        let target = t.target();
+        for n in 0.. {
+            t.incus.set_instances(before.clone());
+            t.incus.fault_at(n, Fault::Refuse);
+            let result = swap(&target, "web", "web-old", true).await;
+            if t.incus.take_fault() {
+                assert_eq!(result, Ok(()));
+                break;
+            }
+            // A failed stop is forced.
+            if result.is_err() {
+                assert_eq!(t.incus.instances(), before, "call {n}: {result:?}");
+            }
+        }
+        assert_eq!(t.incus.instance("web"), first);
+        let kept = t.incus.instance("web-old");
+        assert_eq!(kept["config"]["user.incusui.digest"], NEW);
+        assert_eq!(kept["config"]["user.incusui.previous_of"], "web");
+        assert_eq!(kept["config"]["boot.autostart"], "false");
+        assert_eq!(t.incus.instances().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn two_updates_at_once_are_409() {
+    let mut t = setup().await;
+    t.incus.hold_next("create:web-new:");
+    let id = t.start_update("web").await;
+    wait_until(|| t.incus.is_holding()).await;
+    let (status, body) = t.post_update("web").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"],
+        json!({"code": "conflict", "message": "an update is already running"})
+    );
+    // Another container isn't held up.
+    t.incus.add_oci("api", OLD);
+    t.start_update("api").await;
+    t.incus.release();
+    assert_eq!(t.finished(&id).await["state"], "success");
+    // Free again, so this one gets to say why not.
+    let job = t.update().await;
+    assert_eq!(job["message"], "already up to date");
+}
+
+#[tokio::test]
+async fn ephemeral_is_refused() {
+    let mut t = setup().await;
+    t.incus.edit("web", |web| web["ephemeral"] = true.into());
+    assert_eq!(
+        t.refused().await,
+        "an ephemeral container is deleted when it stops"
+    );
+}
+
+#[tokio::test]
+async fn containers_that_cannot_be_swapped_are_refused() {
+    let mut t = setup().await;
+    t.incus.edit("web", |web| web["status"] = "Frozen".into());
+    assert_eq!(t.refused().await, "it is Frozen; start or stop it first");
+
+    let mut t = setup().await;
+    t.incus.edit("web", |web| {
+        web["config"]["user.incusui.previous_of"] = "site".into()
+    });
+    assert_eq!(t.refused().await, "it is the kept version of site");
+
+    let t = setup().await;
+    let name = "a".repeat(60);
+    t.incus.add_oci(&name, OLD);
+    let id = t.start_update(&name).await;
+    let job = t.env.finished(&id).await;
+    assert_eq!(job["message"], "its name is over 59 characters");
+    assert_eq!(t.writes(), [] as [&str; 0]);
+}
+
+#[tokio::test]
+async fn env_values_stay_out_of_update_errors() {
+    let logs = common::capture_logs_with("debug");
+    let mut t = setup().await;
+    t.incus.fail_next(
+        "GET",
+        "start:web:",
+        &format!("bad TOKEN=hush SHARED={PROFILE_SECRET}"),
+    );
+    assert_eq!(t.refused().await, format!("bad TOKEN=*** SHARED=***{BACK}"));
+    let text = logs.text();
+    assert!(!text.contains("hush") && !text.contains(PROFILE_SECRET));
+}
+
+#[tokio::test]
+async fn update_on_an_offline_host_is_409_now() {
+    let hub = Hub::new().await;
+    let host = hub.host("web-1", None).await;
+    let url = |host: &str, name: &str, what: &str| {
+        format!("/api/v1/hosts/{host}/instances/{name}/oci/{what}")
+    };
+    for (host, name, want, code) in [
+        (host.as_str(), "web", StatusCode::CONFLICT, "host_offline"),
+        ("nope", "web", StatusCode::NOT_FOUND, "not_found"),
+        ("nope", "we_b", StatusCode::BAD_REQUEST, "bad_request"),
+    ] {
+        let update = hub.post(&url(host, name, "update"), json!({})).await;
+        let check = hub.get(&url(host, name, "update-check")).await;
+        for (status, body) in [update, check] {
+            assert_eq!(status, want, "{body}");
+            assert_eq!(body["error"]["code"], code);
+        }
+    }
+}
+
+#[tokio::test]
+async fn update_needs_the_csrf_header() {
+    let hub = Hub::new().await;
+    let cookie = format!("__Host-session={}", hub.session);
+    let (status, body) = hub
+        .request(
+            Method::POST,
+            "/api/v1/hosts/h1/instances/web/oci/update",
+            None,
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "csrf");
+    let (status, _) = hub
+        .api(
+            Method::GET,
+            "/api/v1/hosts/h1/instances/web/oci/update-check",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

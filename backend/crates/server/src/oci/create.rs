@@ -16,6 +16,7 @@ use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::detail::ConfigEntry;
 use crate::instances::target::{self, ActionResponse};
+use crate::oci;
 use crate::oci::image::ImageRef;
 use crate::oci::steps::Target;
 
@@ -347,11 +348,9 @@ pub async fn create(
     let Json(req) = body.map_err(|e| ApiError::bad_request(e.body_text()))?;
     let CreateKind::Oci = req.kind;
     let image = req.check().map_err(ApiError::bad_request)?;
-    let server: Option<String> = sqlx::query_scalar("SELECT url FROM registries WHERE name = ?")
-        .bind(&image.registry)
-        .fetch_optional(&state.db)
-        .await?;
-    let server = server.ok_or_else(|| ApiError::bad_request("registry: unknown registry"))?;
+    let server = oci::registry_url(&state, &image.registry)
+        .await?
+        .ok_or_else(|| ApiError::bad_request("registry: unknown registry"))?;
     let url = Url::parse(&server).map_err(ApiError::internal)?;
     if req.volumes.iter().any(|v| v.kind == VolumeKind::Path) && !user.fresh {
         return Err(ApiError::REAUTH_REQUIRED);

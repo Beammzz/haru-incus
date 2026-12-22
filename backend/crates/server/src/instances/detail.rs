@@ -19,6 +19,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::incus;
 use crate::instances::model::{InstanceSummary, summary};
 use crate::instances::target;
+use crate::oci::steps::IMAGE;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct InstanceDetail {
@@ -37,6 +38,10 @@ pub struct InstanceDetail {
     /// Global addresses of every interface but `lo`.
     pub addresses: Vec<Address>,
     pub disks: Vec<DiskUsage>,
+    /// The image an OCI container made by incus-ui follows, such as
+    /// `docker.io/library/redis:7`.
+    #[schema(required = true)]
+    pub oci_image: Option<String>,
     /// Null unless it is running.
     #[schema(required = true)]
     pub running: Option<RunState>,
@@ -207,6 +212,7 @@ fn from_record(
         last_used_at: unix_seconds(&record["last_used_at"]),
         addresses: addresses(state),
         disks: disks(state),
+        oci_image: record["config"][IMAGE].as_str().map(str::to_owned),
         running,
         config,
         devices,

@@ -45,6 +45,7 @@ Map<String, Object?> instance(
   String kind = 'container',
   List<String> ipv4 = const [],
   String? image,
+  String? previousOf,
   bool stale = false,
 }) => {
   'host_id': hostId,
@@ -54,6 +55,7 @@ Map<String, Object?> instance(
   'status': status,
   'ipv4': ipv4,
   'image': image,
+  'previous_of': previousOf,
   'stale': stale,
 };
 
@@ -63,6 +65,7 @@ Map<String, Object?> instanceDetail(
   bool ephemeral = false,
   int cpuNs = 1000000000,
   int sampledAtMs = 1000000,
+  String? ociImage,
   List<Map<String, Object?>> config = const [],
   List<Map<String, Object?>> devices = const [],
 }) => {
@@ -79,6 +82,7 @@ Map<String, Object?> instanceDetail(
   'disks': [
     {'name': 'root', 'used': 536870912, 'total': 1073741824},
   ],
+  'oci_image': ociImage,
   'running': summary['status'] == 'Running'
       ? {
           'started_at': fiveMinutesAgo(),

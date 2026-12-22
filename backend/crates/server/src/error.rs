@@ -20,7 +20,8 @@ pub struct ErrorResponse {
 pub struct ErrorBody {
     /// One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,
     /// `csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,
-    /// `host_offline`, `incus_error`, `timeout`, `busy`, `internal`, ...
+    /// `not_updatable`, `host_offline`, `incus_error`, `timeout`, `busy`,
+    /// `image_not_found`, `registry_error`, `internal`, ...
     pub code: &'static str,
     pub message: Cow<'static, str>,
 }
@@ -132,6 +133,16 @@ impl ApiError {
         StatusCode::CONFLICT,
         "host_offline",
         "the host's agent is not connected",
+    );
+    pub const NOT_UPDATABLE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "not_updatable",
+        "only containers made by incus-ui can be updated",
+    );
+    pub const UPDATE_RUNNING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "an update is already running",
     );
     /// An `/api/` path no route answers.
     pub const NO_SUCH_ENDPOINT: Self =

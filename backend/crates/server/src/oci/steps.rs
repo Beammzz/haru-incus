@@ -1,13 +1,120 @@
 //! The steps an OCI job takes on a host's Incus, shared by create and update.
 
-use serde_json::{Map, Value, json};
+use std::time::Duration;
 
+use serde_json::{Map, Value, json};
+use tokio::time::{Instant, sleep};
+
+use crate::agents::rpc;
 use crate::app::AppState;
+use crate::hosts::status::HostStatus;
 use crate::incus::{self, IncusError};
 use crate::oci::image::ImageRef;
 
 /// Config keys Incus copies from the image into a new instance.
 const IMAGE_KEYS: [&str; 4] = ["oci.entrypoint", "oci.cwd", "oci.uid", "oci.gid"];
+
+/// On every container made here: its image, and the digest it was made from.
+pub const IMAGE: &str = "user.incusui.image";
+pub const DIGEST: &str = "user.incusui.digest";
+/// What Incus copied from the image, as a JSON object.
+pub const DEFAULTS: &str = "user.incusui.defaults";
+/// On the kept version of a container: the name of that container.
+pub const PREVIOUS_OF: &str = "user.incusui.previous_of";
+/// On a container made to take the place of another: the name of that one.
+pub const NEW_FOR: &str = "user.incusui.new_for";
+
+/// How long to wait for a host whose link is lost.
+pub const LINK_WAIT: Duration = Duration::from_secs(120);
+/// Between the first two looks whether the host is back; doubles each time, up
+/// to a second.
+const FIRST_PAUSE: Duration = Duration::from_millis(10);
+
+/// A change to an instance. Whether it is already made can be read from Incus,
+/// so [`Target::ensure`] can repeat it.
+#[derive(Debug, Clone)]
+pub enum Change {
+    /// Config keys and their values; an empty one removes the key.
+    Set {
+        name: String,
+        config: Map<String, Value>,
+    },
+    /// Only for an instance marked as one of `of`'s two versions: the marks
+    /// tell it from someone else's instance of that name.
+    Rename {
+        from: String,
+        to: String,
+        of: String,
+    },
+    Start {
+        name: String,
+    },
+    Stop {
+        name: String,
+        force: bool,
+    },
+    /// Refused unless it is stopped and its config has `mark` = `of`.
+    Delete {
+        name: String,
+        mark: &'static str,
+        of: String,
+    },
+}
+
+impl Change {
+    fn request(&self) -> (&'static str, String, Option<Value>) {
+        let path = |name: &str| format!("/1.0/instances/{name}");
+        match self {
+            Change::Set { name, config } => {
+                ("PATCH", path(name), Some(json!({ "config": config })))
+            }
+            Change::Rename { from, to, .. } => ("POST", path(from), Some(json!({ "name": to }))),
+            Change::Start { name } => {
+                let body = json!({"action": "start", "timeout": 30});
+                ("PUT", path(name) + "/state", Some(body))
+            }
+            Change::Stop { name, force } => {
+                let body = json!({"action": "stop", "timeout": 30, "force": force});
+                ("PUT", path(name) + "/state", Some(body))
+            }
+            Change::Delete { name, .. } => ("DELETE", path(name), None),
+        }
+    }
+
+    /// The instances it touches.
+    fn names(&self) -> Vec<&str> {
+        match self {
+            Change::Rename { from, to, .. } => vec![from, to],
+            Change::Set { name, .. }
+            | Change::Start { name }
+            | Change::Stop { name, .. }
+            | Change::Delete { name, .. } => vec![name],
+        }
+    }
+}
+
+/// A key of the instance's own config; empty if it isn't there, as in a `PATCH`.
+pub fn config_value<'a>(record: &'a Value, key: &str) -> &'a str {
+    record["config"][key].as_str().unwrap_or_default()
+}
+
+/// Whether `<name>-old` or `<name>-new` may be deleted: it is stopped and its
+/// `mark` says it belongs to `of`.
+pub fn is_disposable(record: &Value, mark: &str, of: &str) -> bool {
+    record["status"] == "Stopped" && config_value(record, mark) == of
+}
+
+pub fn in_the_way(name: &str) -> String {
+    format!("{name} is in the way; rename or delete it first")
+}
+
+/// Incus itself didn't answer, so what was asked may or may not have happened.
+fn is_lost(e: &IncusError) -> bool {
+    matches!(
+        e.code.as_str(),
+        rpc::HOST_OFFLINE | rpc::TIMEOUT | rpc::BUSY | "incus_unavailable"
+    )
+}
 
 /// The host a job works on.
 pub struct Target {
@@ -64,6 +171,105 @@ impl Target {
             })
     }
 
+    /// The instance's record, `None` if there is none.
+    async fn find(&self, name: &str) -> Result<Option<Value>, IncusError> {
+        let path = format!("/1.0/instances/{name}");
+        match self.call("GET", &path, None).await {
+            Ok(record) => Ok(Some(record)),
+            Err(e) if e.http == Some(404) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The instance's record, `None` if there is none. A lost link is waited out.
+    pub async fn read(&self, name: &str) -> Result<Option<Value>, String> {
+        let mut deadline = None;
+        loop {
+            match self.find(name).await {
+                Err(e) if is_lost(&e) => self.outlast(&e, &[name], &mut deadline).await?,
+                result => return result.map_err(|e| e.to_string()),
+            }
+        }
+    }
+
+    /// Make `change`, unless Incus shows that it is made. A lost link is waited
+    /// out: then Incus is asked again, and the change is made if it still isn't.
+    pub async fn ensure(&self, change: &Change) -> Result<(), String> {
+        let mut deadline = None;
+        loop {
+            match self.make(change).await {
+                Err(e) if is_lost(&e) => self.outlast(&e, &change.names(), &mut deadline).await?,
+                result => return result.map_err(|e| e.to_string()),
+            }
+        }
+    }
+
+    async fn make(&self, change: &Change) -> Result<(), IncusError> {
+        if self.is_made(change).await? {
+            return Ok(());
+        }
+        let (method, path, body) = change.request();
+        self.call(method, &path, body).await.map(drop)
+    }
+
+    async fn is_made(&self, change: &Change) -> Result<bool, IncusError> {
+        let has_status =
+            |record: Option<Value>, status| record.is_some_and(|r| r["status"] == status);
+        Ok(match change {
+            Change::Set { name, config } => self.find(name).await?.is_some_and(|record| {
+                let mut config = config.iter();
+                config.all(|(key, value)| config_value(&record, key) == value)
+            }),
+            Change::Rename { from, to, of } => {
+                let is_ours = |record: Option<Value>| {
+                    record.is_some_and(|r| {
+                        [PREVIOUS_OF, NEW_FOR]
+                            .iter()
+                            .any(|mark| config_value(&r, mark) == of)
+                    })
+                };
+                is_ours(self.find(to).await?) && !is_ours(self.find(from).await?)
+            }
+            Change::Start { name } => has_status(self.find(name).await?, "Running"),
+            Change::Stop { name, .. } => has_status(self.find(name).await?, "Stopped"),
+            Change::Delete { name, mark, of } => match self.find(name).await? {
+                Some(record) if !is_disposable(&record, mark, of) => {
+                    return Err(IncusError::incus(in_the_way(name)));
+                }
+                record => record.is_none(),
+            },
+        })
+    }
+
+    /// After `lost`: wait until the host is online and no operation on the
+    /// instances `names` still runs there, since until then their state says
+    /// nothing. The `deadline`, `link_wait` after the first loss, is for all
+    /// losses of one change; `lost` is the error once it has passed.
+    async fn outlast(
+        &self,
+        lost: &IncusError,
+        names: &[&str],
+        deadline: &mut Option<Instant>,
+    ) -> Result<(), String> {
+        let deadline = *deadline.get_or_insert_with(|| Instant::now() + self.state.link_wait);
+        tracing::warn!("waiting for host {}: {lost}", self.host);
+        let mut pause = FIRST_PAUSE;
+        while Instant::now() < deadline {
+            sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(1));
+            let host = self.state.registry.host(&self.host);
+            if host.is_none_or(|h| h.status != HostStatus::Online) {
+                continue;
+            }
+            match self.call("GET", "/1.0/operations?recursion=1", None).await {
+                Ok(operations) if is_busy(&operations, names) => {}
+                Err(e) if is_lost(&e) => {}
+                _ => return Ok(()),
+            }
+        }
+        Err(lost.to_string())
+    }
+
     /// Delete something while cleaning up: a failure is only logged.
     pub async fn discard(&self, path: &str) {
         if let Err(e) = self.call("DELETE", path, None).await {
@@ -107,8 +313,8 @@ impl Target {
         server: &str,
         digest: &str,
     ) -> Result<Value, IncusError> {
-        config.insert("user.incusui.image".into(), image.to_string().into());
-        config.insert("user.incusui.digest".into(), digest.into());
+        config.insert(IMAGE.into(), image.to_string().into());
+        config.insert(DIGEST.into(), digest.into());
         let body = json!({
             "name": name,
             "description": description,
@@ -144,11 +350,27 @@ impl Target {
             .filter(|key| !sent.contains_key(*key))
             .filter_map(|key| Some((key.to_owned(), record["config"].get(key)?.clone())))
             .collect();
-        let body =
-            json!({"config": {"user.incusui.defaults": Value::Object(defaults).to_string()}});
+        let body = json!({"config": {DEFAULTS: Value::Object(defaults).to_string()}});
         self.call("PATCH", &path, Some(body)).await?;
         Ok(record)
     }
+}
+
+/// Whether a task (not a shell) runs on one of the instances. `operations` are
+/// lists by status.
+fn is_busy(operations: &Value, names: &[&str]) -> bool {
+    let all = operations.as_object().into_iter().flatten();
+    all.flat_map(|(_, list)| list.as_array().into_iter().flatten())
+        // 1xx: it hasn't ended.
+        .filter(|op| op["class"] == "task" && op["status_code"].as_u64().is_some_and(|c| c < 200))
+        .flat_map(|op| {
+            op["resources"]["instances"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .filter_map(|url| url.as_str()?.split('?').next()?.rsplit('/').next())
+        .any(|name| names.contains(&name))
 }
 
 /// A cached OCI image of the same repo on the same server, at another digest.

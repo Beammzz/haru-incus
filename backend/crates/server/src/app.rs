@@ -1,9 +1,9 @@
 //! The hub's HTTP router and shared state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -32,6 +32,7 @@ use crate::events::{self, AppEvent};
 use crate::instances::cache::Cache;
 use crate::jobs::Jobs;
 use crate::oci::registry::Registries;
+use crate::oci::{steps, swap};
 use crate::{access_log, diag, hosts, instances, jobs, oci};
 
 /// State shared by all handlers.
@@ -54,6 +55,15 @@ pub struct AppState {
     pub jobs: Arc<Jobs>,
     /// Asks the OCI registries for digests.
     pub oci: Arc<Registries>,
+    /// The `(host, instance)`s with an update or rollback running, see
+    /// [`swap::claim`].
+    pub swapping: Arc<Mutex<HashSet<(String, String)>>>,
+    /// How long a swapped-in container must keep running
+    /// ([`swap::SETTLE`]; tests lower it).
+    pub swap_settle: Duration,
+    /// How long a swap waits for a host whose link is lost
+    /// ([`steps::LINK_WAIT`]; tests lower it).
+    pub link_wait: Duration,
     /// Changes the hub makes itself (jobs, instance cache), for the event
     /// stream. Agent and host events come from `registry.subscribe()`.
     pub changes: broadcast::Sender<AppEvent>,
@@ -71,6 +81,9 @@ impl AppState {
             jobs: Arc::new(Jobs::new(clock.clone(), changes.clone())),
             instances: Arc::new(Cache::new(changes.clone())),
             oci: Arc::default(),
+            swapping: Arc::default(),
+            swap_settle: swap::SETTLE,
+            link_wait: steps::LINK_WAIT,
             changes,
             ping_every: events::PING_EVERY,
             clock,

@@ -98,10 +98,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   on lifecycle events (any `lifecycle` `IncusEvent` of the host) and every 30 s (all online hosts). One refresh per host runs at a time;
   requests that arrive meanwhile collapse into a single further run, so an event burst is a few requests, not one per event.
 - `GET /api/v1/instances?host=` → `[InstanceSummary]` by host name, then instance name; `host` is optional (a host id); an unknown host gives `[]`.
-  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], image, stale}`.
+  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], image, previous_of, stale}`.
   - `status`: Incus's `status` string as is (`Running`, `Stopped`, ...).
   - `ipv4`: global-scope `inet` addresses in `state.network` of every NIC but `lo`; empty when the instance has no state (stopped).
   - `image`: `config["image.description"]` or null.
+  - `previous_of`: on the version an update kept, the name of its container (`user.incusui.previous_of`), else null.
   - `kind`: `oci` when `config["image.type"] == "oci"` (whatever `type` says), else `vm` for `type: virtual-machine`, else `container`.
     Checked on Incus on 2026-12-21 with a throwaway `incus launch docker:hello-world` (aarch64 host): the record has
     `type: "container"`, `config["image.type"] = "oci"`, `config["image.description"] = "docker.io/library/hello-world (OCI)"` and
@@ -116,7 +117,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Instance detail
 - `GET /api/v1/hosts/{host}/instances/{name}` → `InstanceDetail`, read live from `GET /1.0/instances/{name}?recursion=1` (no cache, `Cache-Control: no-store`:
   the config can hold passwords). `summary` is the same `InstanceSummary` as in the list; the rest is `description`, `architecture`, `ephemeral`, `profiles`,
-  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`), `disks` (also when stopped), `running`,
+  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null), `running`,
   `config` (`expanded_config` without `volatile.*`) and `devices` (`expanded_devices`). Lists are sorted by key or name.
 - `running` is null unless the status is `Running`: `started_at`, `processes`, `cpu_ns`, `cpu_allocated` (ns per second), `memory_used`, `memory_total`, `sampled_at_ms`
   (hub clock). The app works out the CPU load from two samples. Where Incus says `0` for a total, or `-1` processes, the field is null.
@@ -196,7 +197,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET, POST | `.../{name}/snapshots` | list / create `{name?}` |
 | POST, DELETE | `.../{name}/snapshots/{snap}[/restore]` | restore / delete |
 | GET | `.../{name}/log` | console log (OCI app output) |
-| GET | `.../{name}/oci/update-check` | `{running_digest, latest_digest, update_available}` |
+| GET | `.../{name}/oci/update-check` | `{image, running_digest, latest_digest, update_available}` |
 | POST | `.../{name}/oci/update`, `.../{name}/oci/rollback` | swap to the newest image / back to the kept version (see OCI) |
 | GET | `/registries` | configured OCI registries |
 | GET, POST | `/updates`, `/updates/rollout` | update status per host / update all ([spec-updates](spec-updates.md)) |
@@ -211,7 +212,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   Keep schemas generator-friendly: `Job` has a hand-written flat schema (`JobSchema` in `jobs.rs`; a flattened tagged enum came out as
   `allOf` over `oneOf`), and tagged-enum variants carry a `title`, which names the Dart classes (`HostStatusOffline`, `AppEventJobUpdated`).
   The hub does not serve it.
-- Errors: `{error: {code, message}}`, `code` from a fixed list (`host_offline`, `not_found`, `conflict`, `reauth_required`, ...).
+- Errors: `{error: {code, message}}`, `code` from a fixed list (`host_offline`, `not_found`, `conflict`, `reauth_required`, `not_updatable`, `image_not_found`, `registry_error`, ...).
 
 ## Access log
 - One `tracing` event per request to the web listener (`bind`): API, static files and unmatched probes. Target `access`, level `info`,
@@ -309,10 +310,24 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   with `initial.uid`/`gid` it can write. A `shift: "true"` host path mounts and is writable; files keep the container's uid on the host.
   - A stopped container takes devices by `PATCH`, which merges `config` and `devices` by key; a config value `""` removes the key.
   - After a create the record has `oci.{entrypoint,cwd,uid,gid}` from the image, `image.type: oci` and `image.id`: the alias asked for (tag dropped with a digest).
-- Update (`instance.update`), a swap ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)): create `<name>-new` from the new digest with the same
-  config, devices and profiles → stop `<name>` (30 s, then force) → mark it as the kept version → move the MACs → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
-  `<name>-new` to `<name>` → start, if it was running → it must still run 5 s later. Any failure is undone and the old version starts again.
-- The kept version has `user.incusui.previous_of = <name>` and `boot.autostart = false` (its own value waits in `user.incusui.autostart`).
+- `GET .../{name}/oci/update-check` → `{image, running_digest, latest_digest, update_available}` (`Cache-Control: no-store`), asked live. `running_digest` is null
+  if it isn't recorded. Without a `user.incusui.image` from a known registry: `409 not_updatable`; the same for an update.
+- `POST .../{name}/oci/update` → `202 {job_id}`. One update or rollback of an instance at a time, else `409 conflict` "an update is already running".
+- Update (`instance.update`), a swap ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)):
+  1. Refused with nothing changed: ephemeral, neither `Running` nor `Stopped`, a name over 59 characters, a kept version, "already up to date".
+  2. `<name>-old` must be absent, or stopped with `user.incusui.previous_of = <name>`; `<name>-new` absent, or a stopped leftover with `user.incusui.new_for = <name>`
+     (deleted). Else "… is in the way; rename or delete it first". These marks are read again right before every delete.
+  3. Create `<name>-new` from the new digest, marked `new_for`, with the same own config, devices, profiles and description. Left out: `volatile.*`, `image.*`, `user.incusui.*`,
+     and `oci.*` values equal to those in `defaults`, so the new image's apply; ones changed by hand stay.
+  4. Swap: stop `<name>` (30 s, then force) → mark it as the kept version → move the MACs → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
+     `<name>-new` to `<name>` → unmark the new one → start, if it was running → it must still run 5 s later ("the new version stopped right after it started").
+- A failed swap is undone step by step, last one first: "…; the previous version is back", and `<name>-new` is deleted. A last `<name>-old` that was already deleted stays gone.
+  If the undo fails too: "…; going back failed: …. The old version is `<name>-old`" (or `<name>`, if it has its name),
+  and `<name>-new` is kept for a repair as long as `<name>` is missing or still marked.
+- Each step first reads from Incus whether it is already done. An unanswered request (`host_offline`, `timeout`, `busy`, `incus_unavailable`) isn't a failure: the job waits
+  up to 2 min for the host and for operations still running on these instances, reads again, and goes on or repeats the step. The undo does the same.
+  A link lost while `<name>-new` is being created fails the job; the leftover goes with the next update.
+- The kept version has `user.incusui.previous_of = <name>` and `boot.autostart = false` (its own value waits in `user.incusui.autostart`; none there: it had none).
 - Rollback (`instance.rollback`): the same swap with `<name>-old`. It also repairs a swap cut short by a hub restart: the marked version gets its name, MAC and autostart back.
 - Data in the root disk stays behind in `<name>-old`; only volumes move on. The create form says so.
 - Private images (if ever): needs a registry credential on each host (an agent op could set it). Out of v1 until Harumi needs it.

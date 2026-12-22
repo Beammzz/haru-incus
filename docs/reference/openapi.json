@@ -963,6 +963,224 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/instances/{name}/oci/update": {
+      "post": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Update an OCI container to the newest image of its tag",
+        "operationId": "updateInstance",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad instance name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), incus-ui didn't make the container (`not_updatable`), or an update of it is running (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/instances/{name}/oci/update-check": {
+      "get": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Look for a newer image of an OCI container",
+        "operationId": "checkUpdate",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The digests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateCheck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad instance name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or instance, or the registry has no such image (`image_not_found`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or incus-ui didn't make the container (`not_updatable`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The registry's rate limit is reached (`rate_limited`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "No good answer from the registry (`registry_error`) or Incus (`incus_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances/{name}/snapshots": {
       "get": {
         "tags": [
@@ -2212,7 +2430,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,\n`csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,\n`host_offline`, `incus_error`, `timeout`, `busy`, `internal`, ..."
+            "description": "One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,\n`csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,\n`not_updatable`, `host_offline`, `incus_error`, `timeout`, `busy`,\n`image_not_found`, `registry_error`, `internal`, ..."
           },
           "message": {
             "type": "string"
@@ -2479,6 +2697,7 @@
           "last_used_at",
           "addresses",
           "disks",
+          "oci_image",
           "running",
           "config",
           "devices"
@@ -2537,6 +2756,13 @@
             "format": "int64",
             "description": "Unix seconds; null if it never ran."
           },
+          "oci_image": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The image an OCI container made by incus-ui follows, such as\n`docker.io/library/redis:7`."
+          },
           "profiles": {
             "type": "array",
             "items": {
@@ -2586,6 +2812,7 @@
           "status",
           "ipv4",
           "image",
+          "previous_of",
           "stale"
         ],
         "properties": {
@@ -2614,6 +2841,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "previous_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set on the version of a container that an update kept: the container's name."
           },
           "stale": {
             "type": "boolean",
@@ -2890,6 +3124,35 @@
           "stateful": {
             "type": "boolean",
             "description": "Includes the memory of the running instance."
+          }
+        }
+      },
+      "UpdateCheck": {
+        "type": "object",
+        "required": [
+          "image",
+          "running_digest",
+          "latest_digest",
+          "update_available"
+        ],
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "Such as `docker.io/library/redis:7`."
+          },
+          "latest_digest": {
+            "type": "string",
+            "description": "What the tag points to now."
+          },
+          "running_digest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The digest the container was made from; null if it isn't recorded."
+          },
+          "update_available": {
+            "type": "boolean"
           }
         }
       },

@@ -31,7 +31,7 @@ pub struct IncusError {
 }
 
 impl IncusError {
-    fn incus(message: impl Into<String>) -> Self {
+    pub fn incus(message: impl Into<String>) -> Self {
         Self {
             code: INCUS_ERROR.to_owned(),
             message: message.into(),

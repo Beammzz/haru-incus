@@ -130,6 +130,7 @@ async fn reconnecting_host_is_fresh_again() {
     let env = Env {
         hub,
         host,
+        cert,
         fake: first,
     };
     env.wait_instances(4).await;
@@ -138,7 +139,7 @@ async fn reconnecting_host_is_fresh_again() {
     env.hub.state.registry.sweep();
     wait_until_async(|| async { env.instances("").await.iter().all(|i| i["stale"] == true) }).await;
 
-    let agent = env.hub.agent(&env.host, &cert).await;
+    let agent = env.hub.agent(&env.host, &env.cert).await;
     let _second = Fake::new(agent, incus(|_| panic!("unexpected")));
     wait_until_async(|| async {
         let list = env.instances("").await;
