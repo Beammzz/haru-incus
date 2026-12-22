@@ -48,6 +48,13 @@ pub fn hook_timings(t: &mut Test) -> Vec<HookTiming> {
     timings.collect()
 }
 
+/// The hooks of a failed start clean up for a while after it, without a lock,
+/// but not for as long as the hub lets it settle.
+pub fn settle_after_early_hooks(t: &mut Test) {
+    t.incus.set_early_hooks(Duration::from_millis(300));
+    t.env.hub.state.swap_settle = Duration::from_millis(500);
+}
+
 impl Test {
     pub fn url(&self, name: &str, what: &str) -> String {
         format!(

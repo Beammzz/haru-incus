@@ -515,13 +515,14 @@ async fn kept_version_that_runs_can_be_stopped() {
 }
 
 #[tokio::test]
-async fn env_values_stay_out_of_start_and_restore_errors() {
+async fn env_values_stay_out_of_action_and_restore_errors() {
     let logs = common::capture_logs_with("debug");
     let t = setup().await;
     let text = format!("bad TOKEN=hush SHARED={PROFILE_SECRET}");
     for (write, operation) in [
         (action("web", "start"), "start:web:"),
         (action("web", "restart"), "restart:web:"),
+        (action("web", "stop"), "stop:web:"),
         (restore("web"), "restore:web:"),
     ] {
         t.incus.fail_next("GET", operation, &text);

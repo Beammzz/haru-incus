@@ -181,13 +181,13 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `{id, kind, host_id, state: running|success|failure, message?}`; unknown or expired is `404 not_found`.
 - A failed or cancelled operation, an Incus error reply, a lost link or a panic is a `failure` whose `message` is Incus's text (or the error's).
 - Jobs live in memory; a finished job is kept for 1 h on the hub clock (running ones until they end).
-- A job that fails is logged as one `WARN` line: kind, host id and its message.
+- A job that fails is logged as one `WARN` line: kind, host id and its message, with line breaks escaped.
 - `POST /api/v1/hosts/{host}/instances/{name}/actions {action: start|stop|restart, force}` (signed in, normal CSRF rules) → `202 {job_id}`.
   It sends `PUT /1.0/instances/{name}/state {action, force, timeout: 60}`; `force` only applies to stop and restart.
   Unknown host `404 not_found`, host not `online` `409 host_offline` at once, bad name (letters, digits, `-`, up to 63) or body `400 bad_request`.
 - A start or restart reads the instance first. If it is marked as a version of another one that exists and has the same `user.incusui.image`, it is refused, as both would write to the same volumes:
   "it is the kept version of `<x>`; restore it as `<x>` instead" or "it is the unfinished new version of `<x>`". A stop is never refused for that.
-- Env values are replaced with `***` in the errors of a start, a restart and a snapshot restore, as for a create (see OCI).
+- Env values, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
 - Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI).
 
 ## REST API (`/api/v1`, JSON)
@@ -300,14 +300,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   All lists are required, may be empty. A refusal is `400 bad_request` naming the field. Order: body and names, fresh TOTP, unknown host, offline host.
   - `name`: 1–59 letters, digits, `-` (room for `-old`, `-new`), starts with a letter, no `-` at the end.
   - `env`: key `[A-Za-z_][A-Za-z0-9_.-]*`, no duplicates; value without control characters but tab. Values never reach a log line or job message:
-    Incus quotes them in some errors, so they are replaced with `***` in its texts.
+    Incus quotes them in some errors, so they are replaced with `***` in its texts, and so are those of the profile `default`.
   - No control characters in `entrypoint` (tab is fine) or a volume's `source` and `path`: Incus writes them into the LXC config, read line by line,
     so a line break would add directives such as hooks that run as root on the host, without the fresh TOTP.
   - `ports`: not 0, no duplicate protocol + host port.
   - `volumes`: `source` is a volume name (`[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, `pool` needed, same rule) or for `path` an absolute host path;
     `path` is absolute and not `/`; no `..` in either; no duplicate `path`.
   - `entrypoint`: as typed, into `oci.entrypoint`; blank counts as none.
-- Create job (`instance.create`): digest → drop stale cached images → create stopped, with env, entrypoint and ports, profile `default`, source
+- Create job (`instance.create`): digest → read the profile `default` (for its env values) → drop stale cached images → create stopped, with env, entrypoint and ports, profile `default`, source
   `{type: image, mode: pull, protocol: oci, server: <registries.url>, alias}` → write `defaults` → new volumes, owned by the image's `oci.uid`/`oci.gid`
   (`initial.uid`, `initial.gid`) → `PATCH` the volume devices in → start (`timeout: 30`, its own request). A failure before the start deletes the
   instance, then the volumes made here, and reports the first error; a failed create itself deletes nothing (the name may be taken by another).
@@ -349,10 +349,13 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   up to 2 min for the host and for operations still running on these instances, reads again, and goes on or repeats the step. The undo does the same.
   A link lost while `<name>-new` is being created fails the job; the leftover goes with the next update.
 - Incus cleans up after a crashed container (or one whose start failed) late, by the name it had when it started, and meanwhile reads it as `Running` (see the decision). So in all steps, the undo and a repair:
-  - Before a rename, delete or start, the instance must be `Stopped` with a `volatile.last_state.power` other than `RUNNING`. That is waited for up to 15 s, then the step is tried anyway: a power loss
-    leaves the same state for good. An instance that stayed like that isn't waited for again in this job, unless the job has started it since.
+  - Before a rename, delete or start, the instance must be `Stopped` with a `volatile.last_state.power` other than `RUNNING`. That is waited for up to 15 s, as a power loss
+    leaves the same state for good; then a rename or start is tried anyway, and so is a delete if the instance is `Stopped` (else it is "in the way").
+    An instance that stayed like that isn't waited for again in this job, unless the job has started it since.
+    One that is `Running` with `STOPPED` has a stop hook at work: that is waited for up to 2 min.
+  - After a start that failed, or whose answer was lost, the job waits 5 s before it goes on, repeats it or ends: if the hooks came before the start had ended, they clean up without a lock then, and nothing shows it.
   - An instance counts as running if it is `Running`, that key isn't `STOPPED`, and both still hold after an empty `PATCH`, which Incus takes only when no stop hook has the instance locked.
-  - Incus's "Instance is busy running a …" is waited out like a lost link, up to 2 min; its locks aren't in `/1.0/operations`. The pauses between tries grow from 10 ms to 1 s.
+  - Incus's "Instance is busy running a …" is waited out like a lost link, up to 2 min; its locks aren't in `/1.0/operations`. The pauses between tries grow from 10 ms to 1 s. Each such wait is logged once.
 - Only the instance that was checked is touched: config and start go by its `volatile.uuid`, stop and rename by the marks. Someone else's that took a name meanwhile is "in the way".
 - The marks of the kept version, set in one `PATCH`: `user.incusui.previous_of = <name>`, `boot.autostart = false` (its own value in `user.incusui.autostart`; none there: it had none),
   `user.incusui.macs` (JSON object of its `volatile.<nic>.hwaddr` keys) and `user.incusui.running` (`true` if it ran). They are set first and removed last, so a repair finds all it needs on the host.

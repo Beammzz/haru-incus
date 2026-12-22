@@ -30,6 +30,8 @@ The first design was snapshot → stop → rebuild in place → start. Incus 7.0
 - 2026-12-22: A crashed container is renamed, deleted or started only once Incus has cleaned up after it. LXC's stop hooks carry the name the container had when it started, and incusd looks it up by that name
   when they arrive, after it already reads `Stopped`. An undo that renamed at once had the hook of the new version lock the old one, and would have had it take the devices of a running one.
   While a hook works, Incus reads the instance as `Running` and refuses a rename, delete or start as such; only a `PATCH` says that it is busy. Hence the empty `PATCH` before a container counts as running.
+  The exception is a hook that comes before a failing start has ended: it takes over the lock of the start, which then ends it, and cleans up without one while the container reads `Stopped`.
+  No field shows that, so every failed start is given 5 s.
 - 2026-12-22: While a swap runs, the hub refuses other writes on the three names, so that none hits an instance under a name it has just got. In memory is enough: a dead hub starts none.
   In an update the container itself is locked only after the download, so that it can be stopped meanwhile.
 - 2026-12-22: A kept or unfinished version isn't started beside its container (same volumes), and its snapshots aren't restored (the old config brings back its MAC and drops the marks). Rolling back is the way.

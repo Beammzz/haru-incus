@@ -17,7 +17,8 @@ mod common;
 use common::hub::{Hub, wait_until};
 use common::incus::{FakeIncus, Fault, PROFILE_SECRET, image_config};
 use common::oci::{
-    BACK, NEW, OLD, OLDEST, hook_timings, mac, names, running, setup, with_a_kept_one,
+    BACK, NEW, OLD, OLDEST, hook_timings, mac, names, running, settle_after_early_hooks, setup,
+    with_a_kept_one,
 };
 
 const POWER: &str = "volatile.last_state.power";
@@ -456,6 +457,33 @@ async fn late_hooks_of_a_failed_start_do_not_hit_the_old_one() {
     }
 }
 
+/// The hooks took over the lock of the start, which ended it: nothing shows
+/// that they are still at work.
+#[tokio::test]
+async fn failed_start_settles_before_its_undo() {
+    let mut t = setup().await;
+    settle_after_early_hooks(&mut t);
+    t.incus.never_starts(NEW);
+    assert_eq!(t.refused().await, format!("no such runtime{BACK}"));
+    // Nor is it started again at once if its answer got lost.
+    t.incus.drop_link_after("GET", "start:web:");
+    assert_eq!(t.refused().await, format!("no such runtime{BACK}"));
+}
+
+/// One at work is waited for longer than one that may never come.
+#[tokio::test]
+async fn slow_hooks_are_waited_for() {
+    let mut t = setup().await;
+    t.env.hub.state.hook_wait = Duration::from_millis(200);
+    t.incus.never_starts(NEW);
+    // They come after the undo's stop, which would wait for them, and the
+    // pauses between the looks add up to more than that.
+    t.incus.set_hook_timing(Some([4, 0, 12]));
+    let began = Instant::now();
+    assert_eq!(t.refused().await, format!("no such runtime{BACK}"));
+    assert!(began.elapsed() > Duration::from_millis(300));
+}
+
 #[tokio::test]
 async fn late_hooks_of_a_crash_do_not_hit_the_old_one() {
     let mut t = setup().await;
@@ -617,6 +645,26 @@ async fn busy_instance_is_waited_for() {
         assert_eq!(result.map(drop), Ok(()), "{change:?}");
     }
     assert_eq!(t.incus.instances(), BTreeMap::new());
+}
+
+#[tokio::test]
+async fn a_wait_is_logged_once() {
+    let logs = common::capture_logs_with("warn");
+    let t = setup().await;
+    let changes = changes(&t.incus.instance("web"));
+    let (change, method, path, text) = &changes[0];
+    for waits in 1..=2 {
+        for _ in 0..4 {
+            t.incus.fail_next(method, path, text);
+        }
+        t.target().ensure(change).await.unwrap();
+        let text = logs.text();
+        assert_eq!(text.matches("waiting for").count(), waits, "{text}");
+        t.incus.edit("web", |web| {
+            let config = web["config"].as_object_mut().unwrap();
+            config.remove("user.incusui.previous_of");
+        });
+    }
 }
 
 #[tokio::test]

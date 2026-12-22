@@ -13,7 +13,8 @@ mod common;
 use common::hub::{Hub, wait_until};
 use common::incus::{Call, FakeIncus, Fault, LIST, PROFILE_SECRET};
 use common::oci::{
-    BACK, NEW, OLD, OLDEST, Test, hook_timings, mac, names, running, setup, with_a_kept_one,
+    BACK, NEW, OLD, OLDEST, Test, hook_timings, mac, names, running, settle_after_early_hooks,
+    setup, with_a_kept_one,
 };
 
 const AGAIN: &str = "; rolling back again continues it";
@@ -427,6 +428,32 @@ async fn late_hooks_of_a_failed_rollback_do_not_hit_the_other_version() {
         assert_eq!(job["message"], want, "{timing:?}");
         assert_eq!(t.incus.instances(), before, "{timing:?}");
     }
+}
+
+#[tokio::test]
+async fn failed_start_of_a_rollback_settles_before_its_undo() {
+    let mut t = updated().await;
+    let before = t.incus.instances();
+    settle_after_early_hooks(&mut t);
+    t.incus.never_starts(OLD);
+    let job = roll_back(&mut t).await;
+    assert_eq!(job["message"], format!("no such runtime{BACK}"));
+    assert_eq!(t.incus.instances(), before);
+}
+
+/// The repair itself leaves the instance where it is, but the next job on it
+/// may not.
+#[tokio::test]
+async fn failed_start_of_a_repair_settles_before_the_job_ends() {
+    let mut t = setup().await;
+    let (_, state) = new_one_runs(&mut t).await;
+    t.incus.set_instances(state);
+    settle_after_early_hooks(&mut t);
+    t.incus.never_starts(OLD);
+    assert_eq!(roll_back(&mut t).await["message"], NO_START);
+    t.updated().await;
+    assert_eq!(digest(&t.incus.instance("web")), NEW);
+    assert_eq!(t.incus.instance("web-old")["status"], "Stopped");
 }
 
 #[tokio::test]

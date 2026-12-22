@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use futures_util::StreamExt;
@@ -333,6 +333,11 @@ struct World {
     hooks: Vec<Hook>,
     /// `None`: they never come, as after a power loss.
     hook_timing: Option<HookTiming>,
+    /// Set: the hooks of a start that fails come before it has ended. They take
+    /// over its lock, so its end leaves this much of their cleanup without one.
+    early_hooks: Option<Duration>,
+    /// Such cleanups: whose, and when they are done.
+    unlocked: Vec<(String, Instant)>,
     /// The calls Incus still answers with `503`.
     starting: usize,
     /// The config each snapshot has, by the instance's uuid and its own name.
@@ -438,6 +443,13 @@ impl FakeIncus {
         let mut world = self.0.lock().unwrap();
         world.instances = instances;
         world.hooks.clear();
+        world.unlocked.clear();
+    }
+
+    /// From here on, the hooks of a failed start come before it has ended, and
+    /// clean up for `cleanup` after it, which nothing shows.
+    pub fn set_early_hooks(&self, cleanup: Duration) {
+        self.0.lock().unwrap().early_hooks = Some(cleanup);
     }
 
     /// When the hooks of a container that crashes come; `None` is never.
@@ -653,6 +665,9 @@ impl World {
                 Some(Some(Ok(()))) => operation(200, ""),
                 Some(Some(Err(text))) => operation(400, text),
             },
+            ("GET", ["profiles", "default"]) => sync(json!({
+                "name": "default", "config": {"environment.SHARED": PROFILE_SECRET},
+            })),
             ("GET", ["images"]) => sync(self.images.clone().into()),
             ("DELETE", ["images", fingerprint]) => {
                 self.images.retain(|i| i["fingerprint"] != *fingerprint);
@@ -726,6 +741,9 @@ impl World {
                     if w.status(&name) != "Stopped" {
                         return Err("Instance is running".into());
                     }
+                    if w.is_in_unlocked_cleanup(&name) {
+                        return Err("Failed to unmount: device or resource busy".into());
+                    }
                     w.instances.remove(&name);
                     Ok(())
                 })
@@ -748,7 +766,7 @@ impl World {
             let text = self.fail.remove(i).2;
             // One that is busy isn't started at all.
             if kind == "start" && !text.contains("busy") {
-                self.crash(name);
+                self.fail_start(name);
             }
             Some(Err(text))
         } else if self
@@ -769,7 +787,26 @@ impl World {
         )
     }
 
-    /// It exits, or fails to start once its hooks are set up.
+    /// It fails to start once its hooks are set up.
+    fn fail_start(&mut self, name: &str) {
+        let Some(cleanup) = self.early_hooks else {
+            return self.crash(name);
+        };
+        let instance = self.instances.get_mut(name).unwrap();
+        instance["status"] = "Stopped".into();
+        instance["config"][POWER] = "STOPPED".into();
+        let done = Instant::now() + cleanup;
+        self.unlocked.push((name.to_owned(), done));
+    }
+
+    fn is_in_unlocked_cleanup(&self, name: &str) -> bool {
+        let now = Instant::now();
+        self.unlocked
+            .iter()
+            .any(|(n, done)| n == name && now < *done)
+    }
+
+    /// It exits.
     fn crash(&mut self, name: &str) {
         let instance = self.instances.get_mut(name).unwrap();
         instance["status"] = "Stopped".into();
@@ -867,6 +904,7 @@ impl World {
         self.held.clear();
         self.operations.clear();
         self.hooks.clear();
+        self.unlocked.clear();
         let mut starts = Vec::new();
         for (name, instance) in &mut self.instances {
             instance["status"] = "Stopped".into();
@@ -953,6 +991,10 @@ impl World {
         self.free(to)?;
         let mut instance = self.instances.remove(from).unwrap();
         instance["name"] = to.into();
+        if self.is_in_unlocked_cleanup(from) {
+            // Its cleanup goes on at paths that are no longer its own.
+            instance["status"] = "Error".into();
+        }
         self.instances.insert(to.to_owned(), instance);
         Ok(())
     }
@@ -980,9 +1022,14 @@ impl World {
         if running {
             return Err("The instance is already running".into());
         }
+        if self.is_in_unlocked_cleanup(name) {
+            // Its devices go while it starts.
+            self.instances.get_mut(name).unwrap()["status"] = "Error".into();
+            return Err("started during its cleanup".into());
+        }
         let digest = self.instances[name]["config"]["user.incusui.digest"].as_str();
         if digest.is_some() && digest == self.never_starts.as_deref() {
-            self.crash(name);
+            self.fail_start(name);
             return Err("no such runtime".into());
         }
         let macs = hwaddrs(&self.instances[name]);

@@ -144,6 +144,8 @@ impl Jobs {
                 },
             };
             if let JobStatus::Failure { message } = &status {
+                // Incus's texts can have several lines.
+                let message = message.replace('\r', "\\r").replace('\n', "\\n");
                 tracing::warn!("job {kind} on host {host_id} failed: {message}");
             }
             let now = this.clock.now();
@@ -215,14 +217,14 @@ mod tests {
         let changes = events::channel();
         let mut updates = changes.subscribe();
         let jobs = Arc::new(Jobs::new(Arc::new(SystemClock), changes));
-        jobs.spawn("instance.update", "h1", async { Err("no luck".into()) });
+        jobs.spawn("instance.update", "h1", async { Err("no\r\nluck".into()) });
         jobs.spawn("instance.action", "h2", async { Ok(()) });
         for _ in 0..4 {
             updates.recv().await.unwrap();
         }
         let log = sink.text();
         assert_eq!(log.lines().count(), 1, "{log}");
-        for part in ["WARN", "instance.update", "h1", "no luck"] {
+        for part in ["WARN", "instance.update", "h1", r"no\r\nluck"] {
             assert!(log.contains(part), "{log}");
         }
     }

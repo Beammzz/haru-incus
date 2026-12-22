@@ -19,6 +19,7 @@ const START_WAIT: &str = "/1.0/operations/start/wait?timeout=30";
 const IMAGES: &str = "/1.0/images?recursion=1";
 const INSTANCE: &str = "/1.0/instances/web";
 const STATE: &str = "/1.0/instances/web/state";
+const PROFILE: &str = "/1.0/profiles/default";
 const VOLUMES: &str = "/1.0/storage-pools/default/volumes/custom";
 
 /// What the fake Incus holds, and which requests it refuses.
@@ -66,6 +67,9 @@ fn answer(script: &Script, call: &Call) -> (u16, Value) {
     }
     match (call.method.as_str(), call.path.as_str()) {
         ("GET", path) if path.contains("/wait") => operation(200, ""),
+        ("GET", PROFILE) => sync(json!({
+            "name": "default", "config": {"environment.SHARED": "from-the-profile"},
+        })),
         ("GET", IMAGES) => sync(script.images.clone()),
         ("GET", INSTANCE) => sync(json!({"name": "web", "config": script.config})),
         ("POST", "/1.0/instances") => accepted("create"),
@@ -159,6 +163,7 @@ async fn create_sends_the_whole_container() {
     assert_eq!(
         lines(&env),
         [
+            "GET /1.0/profiles/default",
             "GET /1.0/images?recursion=1",
             "POST /1.0/instances",
             "GET /1.0/operations/create/wait?timeout=30",
@@ -342,7 +347,7 @@ async fn failed_volume_cleans_up() {
     assert_eq!(job["state"], "failure");
     assert_eq!(job["message"], "Volume already exists");
     assert_eq!(
-        lines(&env)[5..],
+        lines(&env)[6..],
         [
             "POST /1.0/storage-pools/default/volumes/custom",
             "POST /1.0/storage-pools/default/volumes/custom",
@@ -362,7 +367,7 @@ async fn failed_record_write_removes_the_instance() {
     let job = create(&env, two_volumes()).await;
     assert_eq!(job["message"], "Bad patch");
     assert_eq!(
-        lines(&env)[4..],
+        lines(&env)[5..],
         ["PATCH /1.0/instances/web", "DELETE /1.0/instances/web"]
     );
 }
@@ -381,6 +386,7 @@ async fn failed_pull_makes_no_volume() {
     assert_eq!(
         lines(&env),
         [
+            "GET /1.0/profiles/default",
             "GET /1.0/images?recursion=1",
             "POST /1.0/instances",
             "GET /1.0/operations/create/wait?timeout=30",
@@ -659,10 +665,15 @@ async fn env_values_stay_out_of_errors() {
         create_failed,
         r#"Failed to set LXC config: lxc.environment.runtime="TOKEN=***""#
     );
-    let start_failed = run(vec![("GET", START_WAIT, "bad SHORT=hush TOKEN=hush-hush")]).await;
+    let start_failed = run(vec![(
+        "GET",
+        START_WAIT,
+        "bad SHORT=hush TOKEN=hush-hush SHARED=from-the-profile",
+    )])
+    .await;
     assert_eq!(
         start_failed,
-        "created, but it didn't start: bad SHORT=*** TOKEN=***"
+        "created, but it didn't start: bad SHORT=*** TOKEN=*** SHARED=***"
     );
     // The volume fails and so does removing the instance, which is logged.
     let cleanup_failed = run(vec![
@@ -674,7 +685,7 @@ async fn env_values_stay_out_of_errors() {
 
     let text = logs.text();
     assert!(text.contains(r#"busy: "QUOTED=***""#), "{text}");
-    for value in ["hush", "psst"] {
+    for value in ["hush", "psst", "from-the-profile"] {
         assert!(!text.contains(value), "{value}: {text}");
     }
 }

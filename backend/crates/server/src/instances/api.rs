@@ -153,15 +153,17 @@ async fn beside_its_container(
     Ok(None)
 }
 
-/// The job of a start or restart, whose request to Incus has this `body`.
-async fn start(mut target: Target, name: String, body: Value) -> Result<(), String> {
+/// The job of an action, whose request to Incus has this `body`.
+async fn act(mut target: Target, name: String, action: Action, body: Value) -> Result<(), String> {
     let path = format!("/1.0/instances/{name}");
     let record = target
         .call("GET", &path, None)
         .await
         .map_err(|e| e.to_string())?;
     hide_env(&mut target, &record);
-    if let Some(why) = beside_its_container(&target, &name, &record).await? {
+    if action != Action::Stop
+        && let Some(why) = beside_its_container(&target, &name, &record).await?
+    {
         return Err(why);
     }
     target
@@ -214,12 +216,7 @@ async fn action(
         "force": req.force && req.action != Action::Start,
         "timeout": STATE_TIMEOUT_SECS,
     });
-    let kind = "instance.action";
-    if req.action == Action::Stop {
-        let path = format!("/1.0/instances/{name}/state");
-        return target::spawn_request(&state, kind, &host, &name, "PUT", path, Some(incus_body));
-    }
     let target = Target::new(state.clone(), host.clone());
-    let job = start(target, name.clone(), incus_body);
-    target::spawn_write(&state, kind, &host, &name, job)
+    let job = act(target, name.clone(), req.action, incus_body);
+    target::spawn_write(&state, "instance.action", &host, &name, job)
 }

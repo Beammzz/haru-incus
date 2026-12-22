@@ -10,7 +10,8 @@ use crate::oci::steps::{
     uuid,
 };
 
-/// How long the swapped-in container must keep running.
+/// How long the swapped-in container must keep running, and how long Incus gets
+/// to clean up after a start that failed.
 pub const SETTLE: Duration = Duration::from_secs(5);
 
 /// For a repair, on a version that may have to be the container: the MACs as a

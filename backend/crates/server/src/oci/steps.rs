@@ -33,8 +33,8 @@ pub const AUTOSTART: &str = "user.incusui.autostart";
 
 /// How long to wait for a host whose link is lost.
 pub const LINK_WAIT: Duration = Duration::from_secs(120);
-/// How long to wait for Incus to clean up after a container that crashed. After
-/// a power loss it looks the same for good.
+/// How long to wait for Incus to begin to clean up after a container that
+/// crashed. After a power loss it looks the same for good.
 pub const HOOK_WAIT: Duration = Duration::from_secs(15);
 /// Between the first two looks whether the host is back; doubles each time, up
 /// to a second.
@@ -148,6 +148,11 @@ fn is_up(record: &Value) -> bool {
 /// Whether it is stopped and none of its stop hooks is still to come or at work.
 fn is_clean(record: &Value) -> bool {
     record["status"] == "Stopped" && config_value(record, POWER) != "RUNNING"
+}
+
+/// Whether a stop hook is seen at work on it. A power loss doesn't leave this.
+fn is_in_cleanup(record: &Value) -> bool {
+    record["status"] == "Running" && config_value(record, POWER) == "STOPPED"
 }
 
 /// Whether `<name>-old` or `<name>-new` may be deleted: it is stopped and its
@@ -286,16 +291,25 @@ impl Target {
     /// Make `change`, unless Incus shows that it is made, and give whether it
     /// was asked to. A lost link and a busy instance are waited out: then Incus
     /// is asked again, and the change is made if it still isn't.
+    ///
+    /// A start that failed is given time first: if its stop hooks came before
+    /// it had ended, they go on without a lock, and nothing shows it.
     pub async fn ensure(&self, change: &Change) -> Result<bool, String> {
         let mut patience = Patience::default();
         let mut asked = false;
         loop {
-            match self.make(change, &mut asked).await {
-                Err(e) if is_lost(&e) || is_busy_error(&e) => {
-                    self.outlast(&e, &change.names(), &mut patience).await?
-                }
-                result => return result.map(|()| asked).map_err(|e| e.to_string()),
+            let Err(e) = self.make(change, &mut asked).await else {
+                return Ok(asked);
+            };
+            let again = if is_lost(&e) || is_busy_error(&e) {
+                self.outlast(&e, &change.names(), &mut patience).await
+            } else {
+                Err(e.to_string())
+            };
+            if asked && matches!(change, Change::Start { .. }) {
+                sleep(self.state.swap_settle).await;
             }
+            again?;
         }
     }
 
@@ -330,12 +344,18 @@ impl Target {
     /// A crashed container's stop hooks come late, and by the name it had when
     /// it started: they lock and clean up what has that name then.
     async fn wait_clean(&self, change: &Change, mut record: Value) -> Result<bool, IncusError> {
-        let deadline = Instant::now() + self.state.hook_wait;
+        let began = Instant::now();
         let mut pause = FIRST_PAUSE;
         while !is_clean(&record) {
-            // Once is enough for one that stays like that, as after a power loss.
-            let known = self.unclean.lock().unwrap().contains(uuid(&record));
-            if known || Instant::now() >= deadline {
+            let give_up = if is_in_cleanup(&record) {
+                began.elapsed() >= self.state.link_wait
+            } else {
+                // Once is enough for one that stays like that, as after a power
+                // loss.
+                let known = self.unclean.lock().unwrap().contains(uuid(&record));
+                known || began.elapsed() >= self.state.hook_wait
+            };
+            if give_up {
                 self.unclean.lock().unwrap().insert(uuid(&record).into());
                 break;
             }
@@ -426,9 +446,11 @@ impl Target {
         names: &[&str],
         patience: &mut Patience,
     ) -> Result<(), String> {
-        let end = || Instant::now() + self.state.link_wait;
-        let deadline = *patience.deadline.get_or_insert_with(end);
-        tracing::warn!("waiting for host {}: {lost}", self.host);
+        let deadline = *patience.deadline.get_or_insert_with(|| {
+            let names = names.join(", ");
+            tracing::warn!("waiting for {names} on host {}: {lost}", self.host);
+            Instant::now() + self.state.link_wait
+        });
         if self.is_idle_by(names, deadline, &mut patience.pause).await {
             return Ok(());
         }
