@@ -1,6 +1,6 @@
 //! Live agent links and host status, in memory. Everything that talks to a
-//! host goes through `Registry::call`; everything that follows hosts reads
-//! `Registry::subscribe`.
+//! host goes through `Registry::call` or `Registry::open_stream`; everything
+//! that follows hosts reads `Registry::subscribe`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +17,7 @@ use crate::agents::rpc::{
     self, BUSY, LinkTiming, MAX_MESSAGE, OFFLINE_AFTER, OUTBOX, Pending, TIMEOUT, TOO_LARGE,
     host_offline,
 };
+use crate::agents::streams::{AgentStream, STREAM_OUTBOX, Streams};
 use crate::clock::Clock;
 use crate::hosts::status::HostStatus;
 
@@ -43,6 +44,11 @@ pub enum HubEvent {
     },
 }
 
+/// The host's agent speaks a protocol version without streams.
+pub const AGENT_TOO_OLD: &str = "agent_too_old";
+/// The first protocol version with streams.
+const STREAMS_SINCE: u32 = 2;
+
 /// Broadcast channel capacity.
 const EVENTS: usize = 1024;
 
@@ -62,19 +68,27 @@ pub struct HostView {
 pub struct Attached {
     pub conn: u64,
     pub outbox: mpsc::Receiver<Message>,
+    /// Frames of the streams, apart from the calls.
+    pub stream_outbox: mpsc::Receiver<Message>,
     pub pending: Arc<Pending>,
+    pub streams: Arc<Streams>,
 }
 
 struct Link {
     conn: u64,
     tx: mpsc::Sender<Message>,
+    /// Keeps the queue open; the streams only hold it weakly.
+    _stream_tx: mpsc::Sender<Message>,
     pending: Arc<Pending>,
+    streams: Arc<Streams>,
 }
 
 impl Link {
     /// Drop the link: its task sees the outbox end and closes the socket.
+    /// Its calls and streams fail with `host_offline` now.
     fn close(self) {
         self.pending.fail_all();
+        self.streams.fail_all();
     }
 }
 
@@ -197,6 +211,31 @@ impl Registry {
         }
     }
 
+    /// Open a stream of `kind` on the host's agent. Errors: `host_offline`,
+    /// `busy` when the link's queue is full, `agent_too_old` for an agent that
+    /// doesn't know streams. What the agent says about it comes as events.
+    pub fn open_stream(
+        &self,
+        host_id: &str,
+        kind: &str,
+        args: Value,
+    ) -> Result<AgentStream, RpcError> {
+        let streams = {
+            let inner = self.inner.lock().unwrap();
+            let entry = inner.hosts.get(host_id).ok_or_else(host_offline)?;
+            let link = entry.link.as_ref().ok_or_else(host_offline)?;
+            let version = entry.view.hello.as_ref().map_or(0, |h| h.protocol_version);
+            if version < STREAMS_SINCE {
+                return Err(rpc::error(
+                    AGENT_TOO_OLD,
+                    "this host's agent is too old for shells; update it",
+                ));
+            }
+            link.streams.clone()
+        };
+        streams.open(kind, args)
+    }
+
     /// A link for `host_id` said a compatible hello: make it the host's link,
     /// replacing (and closing) any older one. `None` if the host was removed.
     pub fn attach(&self, host_id: &str, hello: Hello) -> Option<Attached> {
@@ -206,7 +245,9 @@ impl Registry {
         }
         let conn = self.next_conn.fetch_add(1, Ordering::Relaxed);
         let (tx, outbox) = mpsc::channel(OUTBOX);
+        let (stream_tx, stream_outbox) = mpsc::channel(STREAM_OUTBOX);
         let pending = Arc::new(Pending::default());
+        let streams = Streams::new(&stream_tx);
         let entry = inner
             .hosts
             .entry(host_id.to_owned())
@@ -214,7 +255,9 @@ impl Registry {
         let new = Link {
             conn,
             tx,
+            _stream_tx: stream_tx,
             pending: pending.clone(),
+            streams: streams.clone(),
         };
         if let Some(old) = entry.link.replace(new) {
             old.close();
@@ -225,7 +268,9 @@ impl Registry {
         Some(Attached {
             conn,
             outbox,
+            stream_outbox,
             pending,
+            streams,
         })
     }
 

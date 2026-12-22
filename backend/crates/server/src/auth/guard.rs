@@ -32,13 +32,30 @@ pub const CAPACITY: usize = 64;
 /// How long the client gets to take the `session ended` Close.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The session of one open socket. Its database checks are by token hash and
-/// write nothing, so an open socket does not count as use of the session.
-pub struct SessionGuard {
+/// Asks the database about one session. By token hash and without writing, so
+/// it does not count as use of the session.
+#[derive(Clone)]
+pub struct SessionCheck {
     token_hash: String,
-    ended: Receiver<String>,
     db: SqlitePool,
     clock: Arc<dyn Clock>,
+}
+
+impl SessionCheck {
+    /// Whether the session exists and has not expired. In a task of its own, so
+    /// dropping this future (the socket closed) never cuts a query short: the
+    /// pool would lose the connection.
+    pub async fn is_live(&self) -> anyhow::Result<bool> {
+        let (db, hash) = (self.db.clone(), self.token_hash.clone());
+        let now = self.clock.now();
+        tokio::spawn(async move { session::is_live(&db, &hash, now).await }).await?
+    }
+}
+
+/// The session of one open socket.
+pub struct SessionGuard {
+    session: SessionCheck,
+    ended: Receiver<String>,
     every: Duration,
     next_check: Instant,
 }
@@ -49,13 +66,21 @@ impl SessionGuard {
     /// the upgrade completes: no logout can fall between the two.
     pub fn new(state: &AppState, headers: &HeaderMap) -> Result<Self, ApiError> {
         Ok(Self {
-            token_hash: session::token_hash(extract::token(headers)?.0),
+            session: SessionCheck {
+                token_hash: session::token_hash(extract::token(headers)?.0),
+                db: state.db.clone(),
+                clock: state.clock.clone(),
+            },
             ended: state.ended_sessions.subscribe(),
-            db: state.db.clone(),
-            clock: state.clock.clone(),
             every: state.session_check,
             next_check: Instant::now(),
         })
+    }
+
+    /// For what must not start without a live session: `serve` in [`guarded`]
+    /// runs beside the first check here, not after it.
+    pub fn session(&self) -> SessionCheck {
+        self.session.clone()
     }
 
     /// Returns once the session is gone: signed out, deleted or expired, or
@@ -65,7 +90,7 @@ impl SessionGuard {
             // A logout is heard also while the database is slow to answer.
             tokio::select! {
                 hash = self.ended.recv() => match hash {
-                    Ok(hash) if hash == self.token_hash => return,
+                    Ok(hash) if hash == self.session.token_hash => return,
                     Ok(_) => {}
                     // Ours may be among the missed ones: ask now.
                     Err(RecvError::Lagged(_)) => self.next_check = Instant::now(),
@@ -73,15 +98,10 @@ impl SessionGuard {
                 },
                 live = async {
                     sleep_until(self.next_check).await;
-                    // A task of its own, so dropping this future (the socket
-                    // closed) never cuts a query short: the pool would lose
-                    // the connection.
-                    let (db, hash) = (self.db.clone(), self.token_hash.clone());
-                    let now = self.clock.now();
-                    tokio::spawn(async move { session::is_live(&db, &hash, now).await }).await
+                    self.session.is_live().await
                 } => {
                     // The app reconnects and is authenticated again.
-                    match live.map_err(anyhow::Error::from).flatten() {
+                    match live {
                         Ok(true) => self.next_check = Instant::now() + self.every,
                         Ok(false) => return,
                         Err(e) => {
@@ -138,7 +158,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::future::{Future, poll_fn};
     use std::pin::pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -152,7 +172,7 @@ mod tests {
 
     /// A state with one signed-in session, whose checks are `every` apart, and
     /// a guard for that session.
-    async fn guard_every(every: Duration) -> (AppState, SessionGuard) {
+    pub(crate) async fn guard_every(every: Duration) -> (AppState, SessionGuard) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "incus-ui-guard-{}-{}.toml",
@@ -203,7 +223,10 @@ mod tests {
                 .await
                 .is_err()
         );
-        state.ended_sessions.send(guard.token_hash.clone()).unwrap();
+        state
+            .ended_sessions
+            .send(guard.session.token_hash.clone())
+            .unwrap();
         timeout(Duration::from_secs(2), guard.ended())
             .await
             .expect("the logout was not heard");
@@ -225,7 +248,8 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(2)).await;
                 }
             }
-            let live = session::is_live(&state.db, &guard.token_hash, state.clock.now()).await;
+            let live =
+                session::is_live(&state.db, &guard.session.token_hash, state.clock.now()).await;
             assert!(live.expect("the database is gone"), "round {round}");
         }
     }
@@ -247,7 +271,7 @@ mod tests {
                 .is_err()
         );
         tokio::time::pause();
-        let hash = guard.token_hash.clone();
+        let hash = guard.session.token_hash.clone();
         let socket = tokio::spawn(guarded(Stuck, guard, async |socket: &mut Stuck| {
             let _ = socket.send(Message::text("output")).await;
         }));

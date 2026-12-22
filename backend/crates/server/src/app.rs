@@ -34,7 +34,7 @@ use crate::jobs::Jobs;
 use crate::oci::lock::Locks;
 use crate::oci::registry::Registries;
 use crate::oci::{steps, swap};
-use crate::{access_log, diag, hosts, instances, jobs, oci};
+use crate::{access_log, diag, hosts, instances, jobs, oci, shells};
 
 /// State shared by all handlers.
 #[derive(Clone)]
@@ -79,6 +79,9 @@ pub struct AppState {
     /// How often an open socket's session is checked again
     /// ([`guard::CHECK_EVERY`]; tests lower it).
     pub session_check: Duration,
+    /// How long a shell is kept for a client that is silent or doesn't read
+    /// ([`shells::SILENCE`]; tests lower it).
+    pub shell_silence: Duration,
 }
 
 impl AppState {
@@ -98,6 +101,7 @@ impl AppState {
             ping_every: events::PING_EVERY,
             ended_sessions: broadcast::channel(guard::CAPACITY).0,
             session_check: guard::CHECK_EVERY,
+            shell_silence: shells::SILENCE,
             clock,
             db,
             limiter: Arc::new(Limiter::default()),
@@ -148,6 +152,7 @@ pub fn router(state: AppState) -> Router {
         .merge(instances::api::routes())
         .merge(jobs::routes())
         .merge(oci::routes())
+        .merge(shells::routes())
         .fallback(move |req: Request| {
             let web = web.clone();
             async move { fallback(web, req).await }

@@ -10,6 +10,10 @@ use server::app::{AppState, router};
 use server::clock::SystemClock;
 use server::config::Config;
 use server::{cli, db, instances};
+use tracing::level_filters::LevelFilter;
+use tracing_subscriber::layer::{Filter, Layer as _, SubscriberExt as _};
+use tracing_subscriber::util::SubscriberInitExt as _;
+use tracing_subscriber::{EnvFilter, filter, registry::LookupSpan};
 
 #[derive(Parser)]
 #[command(name = "incus-ui", version)]
@@ -45,23 +49,37 @@ enum AdminCommand {
     },
 }
 
-/// `RUST_LOG` if set and valid, else `info`.
-fn log_filter() -> tracing_subscriber::EnvFilter {
-    std::env::var("RUST_LOG")
+/// `RUST_LOG` if set and valid, else `info`, but never `tungstenite` at
+/// `trace`: there it logs the content of every frame, so what is typed and
+/// shown in a shell, and the headers and URLs of handshakes.
+/// A filter of its own, since any `RUST_LOG` directive could be more specific
+/// than one added here.
+fn log_filter<S>() -> impl Filter<S>
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+{
+    use tracing_subscriber::filter::FilterExt as _;
+    let chosen = std::env::var("RUST_LOG")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .and_then(|s| tracing_subscriber::EnvFilter::try_new(s).ok())
-        .unwrap_or_else(|| "info".into())
+        .and_then(|s| EnvFilter::try_new(s).ok())
+        .unwrap_or_else(|| "info".into());
+    let no_payloads = filter::filter_fn(|meta| {
+        *meta.level() != tracing::Level::TRACE || !meta.target().starts_with("tungstenite")
+    })
+    // Else the hint of `chosen` is lost, and every disabled event gets here.
+    .with_max_level_hint(LevelFilter::TRACE);
+    chosen.and(no_payloads)
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Logs go to stderr (the journal); stdout is for command output such as `openapi`.
-    tracing_subscriber::fmt()
+    let log = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
-        .with_env_filter(log_filter())
-        .init();
+        .with_filter(log_filter());
+    tracing_subscriber::registry().with(log).init();
     // Everything the hub creates (database, later key files) is private by default.
     // SAFETY: umask only sets the process file-creation mask and cannot fail.
     unsafe { libc::umask(0o077) };

@@ -16,69 +16,17 @@ use server::app::router;
 use server::auth::session;
 use server::hosts::status::HostStatus;
 use server::instances::model::{InstanceSummary, Kind};
-use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tower::ServiceExt;
 
 mod common;
 
-use common::hub::{Hub, T};
+use common::hub::{Auth, Hub, T, Ws, expect_session_ended, logout, refusal, serve, try_connect_to};
 use common::tls::AgentCert;
 use server::clock::Clock;
 
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-/// How the app proves who it is.
-enum Auth<'a> {
-    None,
-    Bearer(&'a str),
-    /// A cookie and, optionally, an `Origin`.
-    Cookie(&'a str, Option<&'a str>),
-}
-
-/// Serve the hub's web router on a real socket.
-async fn serve(hub: &Hub) -> SocketAddr {
-    let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = tcp.local_addr().unwrap();
-    let app = router(hub.state.clone()).into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(tcp, app).await });
-    addr
-}
-
 async fn try_connect(addr: SocketAddr, auth: Auth<'_>) -> Result<Ws, tungstenite::Error> {
     try_connect_to(addr, "/api/v1/events", auth).await
-}
-
-async fn try_connect_to(
-    addr: SocketAddr,
-    path: &str,
-    auth: Auth<'_>,
-) -> Result<Ws, tungstenite::Error> {
-    let mut req = format!("ws://{addr}{path}").into_client_request().unwrap();
-    let headers = req.headers_mut();
-    match auth {
-        Auth::None => {}
-        Auth::Bearer(token) => {
-            headers.insert(
-                header::AUTHORIZATION,
-                format!("Bearer {token}").parse().unwrap(),
-            );
-        }
-        Auth::Cookie(token, origin) => {
-            headers.insert(
-                header::COOKIE,
-                format!("__Host-session={token}").parse().unwrap(),
-            );
-            if let Some(origin) = origin {
-                headers.insert(header::ORIGIN, origin.parse().unwrap());
-            }
-        }
-    }
-    tokio_tungstenite::connect_async(req)
-        .await
-        .map(|(ws, _)| ws)
 }
 
 async fn connect(hub: &Hub, addr: SocketAddr) -> Ws {
@@ -456,38 +404,12 @@ async fn server_pings_every_20_seconds() {
     );
 }
 
-/// The hub sends Close `1008` `session ended` within 1 s.
-async fn expect_session_ended(ws: &mut Ws) {
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            match ws.next().await {
-                Some(Ok(Message::Close(Some(frame)))) => {
-                    assert_eq!(u16::from(frame.code), 1008);
-                    assert_eq!(frame.reason.as_str(), "session ended");
-                    return;
-                }
-                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Text(_))) => {}
-                other => panic!("expected Close 1008, got {other:?}"),
-            }
-        }
-    })
-    .await
-    .expect("no Close within 1 s");
-}
-
 /// A hub that asks the database about open sockets only every 60 s after the
 /// opening check, so a later check cannot stand in for the logout's broadcast.
 async fn patient_hub() -> Hub {
     let mut hub = Hub::new().await;
     hub.state.session_check = Duration::from_secs(60);
     hub
-}
-
-async fn logout(hub: &Hub, token: &str) {
-    let (status, _) = hub
-        .api(Method::POST, "/api/v1/auth/logout", Some(token))
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 /// A round trip: the socket is up and serving. The guard's opening check runs
@@ -558,22 +480,6 @@ fn with_diag(hub: &mut Hub) {
     let mut config = common::test_config();
     config.diag = true;
     hub.state.config = Arc::new(config);
-}
-
-/// The status and error body of a refused handshake.
-fn refusal(result: Result<Ws, tungstenite::Error>) -> (StatusCode, Value) {
-    match result {
-        Err(tungstenite::Error::Http(res)) => {
-            let status = res.status();
-            let body = res.into_body().unwrap_or_default();
-            let text = String::from_utf8_lossy(&body);
-            let json = serde_json::from_str(&text)
-                .unwrap_or_else(|_| panic!("not a JSON error body: {status} {text:?}"));
-            (status, json)
-        }
-        Err(other) => panic!("expected an HTTP refusal, got {other:?}"),
-        Ok(_) => panic!("the handshake was accepted"),
-    }
 }
 
 #[tokio::test]

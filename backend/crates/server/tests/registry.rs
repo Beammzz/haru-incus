@@ -219,7 +219,10 @@ async fn incompatible_protocol_sets_error_status() {
     let Some(HostStatus::Error { message }) = hub.status(&id) else {
         panic!("expected an error status, got {:?}", hub.status(&id));
     };
-    assert!(message.contains('3') && message.contains('1'), "{message}");
+    assert!(
+        message.contains("version 3") && message.contains("speaks 2"),
+        "{message}"
+    );
     // The host row stays; the list shows the error.
     let (status, list) = hub.get("/api/v1/hosts").await;
     assert_eq!(status, StatusCode::OK);
@@ -550,6 +553,45 @@ async fn messages_over_16_mib_are_refused_both_ways() {
     let _ = agent.ws.send(Message::text("x".repeat(17 << 20))).await;
     hub.wait_status(&id, HostStatus::Offline { last_seen: at(T) })
         .await;
+}
+
+/// Both ends send more than the sockets hold, and this agent (like a version 1
+/// one) reads nothing while it sends: the hub must read while its own sends wait.
+#[tokio::test]
+async fn big_transfers_both_ways_do_not_block_each_other() {
+    let hub = Hub::new().await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    let mut agent = hub.agent(&id, &cert).await;
+    let calls: Vec<_> = (0..4)
+        .map(|_| {
+            let (registry, host) = (hub.state.registry.clone(), id.clone());
+            tokio::spawn(async move {
+                let args = json!({"body": "a".repeat(8 << 20)});
+                registry
+                    .call(&host, "incus.request", args, Duration::from_secs(20))
+                    .await
+            })
+        })
+        .collect();
+    let both = async {
+        // The hub is stuck in a send by now.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        for _ in 0..4 {
+            let data = json!("b".repeat(8 << 20));
+            agent.send(&AgentMsg::Stats { data }).await;
+        }
+        for _ in 0..4 {
+            let (req, _, _) = agent.req().await;
+            agent.send(&res_ok(req, json!(1))).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), both)
+        .await
+        .expect("both ends wait for each other");
+    for call in calls {
+        assert_eq!(call.await.unwrap().unwrap(), json!(1));
+    }
 }
 
 #[tokio::test]

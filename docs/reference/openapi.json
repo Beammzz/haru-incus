@@ -1301,6 +1301,121 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/instances/{name}/shell": {
+      "get": {
+        "tags": [
+          "shells"
+        ],
+        "summary": "Shell or console of an instance (WebSocket)",
+        "operationId": "instanceShell",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ShellKind"
+            }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "description": "Take the console over from whoever has it open.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "cols",
+            "in": "query",
+            "description": "Width of the terminal.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 80,
+              "maximum": 1000,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "rows",
+            "in": "query",
+            "description": "Height of the terminal.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 24,
+              "maximum": 1000,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Switching protocols: a WebSocket whose binary messages are the terminal's bytes, both ways (at most 64 KiB from the app). Text messages are JSON. The hub sends `{\"type\":\"opened\"}` first and at the end `{\"type\":\"exit\",\"code\":0}` (`null` without a code) or `{\"type\":\"error\",\"code\":\"...\",\"message\":\"...\"}`, then Close `1000`. The app sends `{\"type\":\"resize\",\"cols\":80,\"rows\":24}`."
+          },
+          "400": {
+            "description": "Not a WebSocket upgrade, or a bad query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie without the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances/{name}/snapshots": {
       "get": {
         "tags": [
@@ -3211,6 +3326,13 @@
           }
         }
       },
+      "ShellKind": {
+        "type": "string",
+        "enum": [
+          "exec",
+          "console"
+        ]
+      },
       "Snapshot": {
         "type": "object",
         "required": [
@@ -3389,6 +3511,10 @@
     {
       "name": "events",
       "description": "The event stream"
+    },
+    {
+      "name": "shells",
+      "description": "Terminals over WebSockets"
     },
     {
       "name": "registries",
