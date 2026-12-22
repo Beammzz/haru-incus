@@ -6,6 +6,7 @@ import 'features/auth/providers/auth_controller.dart';
 import 'features/auth/widgets/login_page.dart';
 import 'features/auth/widgets/settings_page.dart';
 import 'features/create/widgets/create_page.dart';
+import 'features/hosts/widgets/host_page.dart';
 import 'features/hosts/widgets/hosts_page.dart';
 import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
@@ -14,8 +15,8 @@ import 'features/terminal/providers/open_shells.dart';
 
 const _home = '/instances';
 
-/// `/login`, `/instances`, `/create`, `/hosts`, `/hosts/:h/instances/:n`,
-/// `/settings`. Signed out, everything goes to `/login` (remembering where it
+/// `/login`, `/instances`, `/create`, `/hosts`, `/hosts/:h`,
+/// `/hosts/:h/instances/:n`, `/settings`. Signed out, everything goes to `/login` (remembering where it
 /// was going); `/splash` while auth loads.
 final routerProvider = Provider<GoRouter>((ref) {
   final authChanged = ValueNotifier<int>(0);
@@ -46,6 +47,21 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/hosts',
             pageBuilder: (_, _) => const NoTransitionPage(child: HostsPage()),
+          ),
+          GoRoute(
+            path: '/hosts/:h',
+            onExit: mayExitShellPage,
+            pageBuilder: (_, state) {
+              final hostId = state.pathParameters['h']!;
+              return NoTransitionPage(
+                // One page per host; changing its tab keeps the state.
+                key: ValueKey('host:$hostId'),
+                child: HostPage(
+                  hostId: hostId,
+                  tab: state.uri.queryParameters['tab'],
+                ),
+              );
+            },
           ),
           GoRoute(
             path: '/hosts/:h/instances/:n',

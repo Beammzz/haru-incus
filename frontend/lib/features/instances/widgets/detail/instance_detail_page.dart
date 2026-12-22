@@ -15,7 +15,7 @@ import '../../providers/update_check_provider.dart';
 import '../instance_action_buttons.dart';
 import '../instance_status.dart';
 import '../version_note.dart';
-import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
+import '../../../shell_layout/widgets/route_tabs.dart';
 import 'config_tab.dart';
 import 'delete_dialog.dart';
 import 'detail_placeholder.dart';
@@ -97,9 +97,12 @@ class InstanceDetailPage extends ConsumerWidget {
                 ? ref.read(instanceDetailProvider(instance).notifier).refresh
                 : null,
           ),
-        _Tabs(
-          selected: tab,
-          onSelect: (tab) => context.go(instancePath(instance, tab: tab.name)),
+        RouteTabs(
+          labels: [for (final tab in DetailTab.values) tab.label],
+          selected: tab.index,
+          onSelect: (index) => context.go(
+            instancePath(instance, tab: DetailTab.values[index].name),
+          ),
         ),
         Expanded(
           child: Stack(
@@ -198,48 +201,6 @@ class InstanceDetailPage extends ConsumerWidget {
     // Unless they went somewhere else meanwhile.
     if (deleted && context.mounted) router.go('/instances');
   }
-}
-
-/// The tab bar; which one is selected comes from the URL.
-class _Tabs extends StatefulWidget {
-  const _Tabs({required this.selected, required this.onSelect});
-
-  final DetailTab selected;
-  final ValueChanged<DetailTab> onSelect;
-
-  @override
-  State<_Tabs> createState() => _TabsState();
-}
-
-class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
-  late final _controller = TabController(
-    length: DetailTab.values.length,
-    initialIndex: widget.selected.index,
-    vsync: this,
-  );
-
-  @override
-  void didUpdateWidget(_Tabs old) {
-    super.didUpdateWidget(old);
-    if (_controller.index != widget.selected.index) {
-      _controller.animateTo(widget.selected.index);
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => TabBar(
-    controller: _controller,
-    isScrollable: true,
-    tabAlignment: isWide(context) ? TabAlignment.start : TabAlignment.center,
-    onTap: (index) => widget.onSelect(DetailTab.values[index]),
-    tabs: [for (final tab in DetailTab.values) Tab(text: tab.label)],
-  );
 }
 
 class _Header extends StatelessWidget {

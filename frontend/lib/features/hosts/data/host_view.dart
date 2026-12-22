@@ -1,6 +1,12 @@
 import '../../../api/incus_ui_api.dart';
 import '../../../core/status_label.dart';
 
+/// The page of one host, on [tab] if given.
+String hostPath(String hostId, {String? tab}) => Uri(
+  pathSegments: ['', 'hosts', hostId],
+  queryParameters: tab == null ? null : {'tab': tab},
+).toString();
+
 /// Reading a [HostSummary] for display.
 extension HostView on HostSummary {
   bool get isOnline => status is HostStatusOnline;
