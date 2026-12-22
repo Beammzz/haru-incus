@@ -259,7 +259,7 @@ An update makes a new container beside the old one and swaps their names, with a
 
 **Files:**
 - Create: `frontend/lib/features/instances/providers/update_check_provider.dart`, `frontend/lib/features/instances/widgets/detail/image_card.dart`
-- Modify: `frontend/lib/features/instances/data/instance_op.dart`, `frontend/lib/features/instances/providers/{instance_actions.dart,instance_detail_provider.dart}`,
+- Modify: `backend/crates/server/src/instances/detail.rs` and its test, `frontend/lib/features/instances/data/instance_op.dart`, `frontend/lib/features/instances/providers/{instance_actions.dart,instance_detail_provider.dart}`,
   `frontend/lib/features/instances/widgets/{instance_table.dart,instance_card.dart,detail/overview_tab.dart}`
 - Test: `frontend/test/features/instances/image_card_test.dart`, `frontend/test/features/instances/instance_detail_test.dart`
 
@@ -273,11 +273,14 @@ An update makes a new container beside the old one and swaps their names, with a
   - Update asks: "Update <name>? The new image is downloaded first, then it's down for a few seconds. Its volumes, env and ports stay. Files outside a volume, and its snapshots, stay in <name>-old."
     With a kept version already there, add: "This replaces the current <name>-old and its snapshots."
   - Roll back asks: "Roll <name> back? The version running now is kept as <name>-old."
+  - Hub: `InstanceDetail.update_cut_short: bool`, true when `user.incusui.new_for` is the instance's own name. Then the card says "The last update was cut short.", has no Update, and has Roll back
+    also without a kept version (the hub finishes the update then). It asks: "Finish or undo the update of <name>? If the version before it is still there, it comes back and the new one is deleted."
   - An instance with `previousOf` shows "Previous version of <x>" under its name in the list, the cards and on its page, and its Image card has only "Restore as <x>", which calls `rollback` on `<x>`. It works when `<x>` is missing, and when `<x>` is this instance itself (a swap cut short).
+    With another `<x>` there it asks what Roll back asks for `<x>`. Otherwise: "Restore <x>? An update or rollback of it was cut short. This version becomes <x> again, and an unfinished new version is deleted."
   - `instance_detail_provider`: `instance.changed` for a gone instance makes one read; if it's there again, so is the page.
 
 - [ ] **Step 1: Write failing tests:** `image_card_only_for_oci_made_here`, `shows_up_to_date` / `shows_update_available` / `shows_why_the_check_failed`, `update_asks_then_sends`, `update_warns_about_the_old_version`,
-  `check_runs_again_after_an_update`, `check_does_not_run_on_events`, `rollback_only_with_a_kept_version`, `previous_version_offers_restore`, `failed_update_shows_the_message`,
+  `check_runs_again_after_an_update`, `check_does_not_run_on_events`, `rollback_only_with_a_kept_version`, `previous_version_offers_restore`, `restore_of_a_missing_one_says_what_is_deleted`, `cut_short_update_offers_only_roll_back`, `failed_update_shows_the_message`,
   and in `instance_detail_test.dart` `page_comes_back_after_a_swap` (a `404`, then `instance.changed` with the detail back) next to the unchanged `removed_elsewhere_shows_gone`.
 - [ ] **Step 2:** `flutter test test/features/instances` → FAIL. **Step 3:** Implement. **Step 4:** App gate PASS, `flutter build web --no-web-resources-cdn` succeeds.
 - [ ] **Step 5:** Update spec-frontend. Commit `feat(app): update and roll back oci containers`.
