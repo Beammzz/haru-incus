@@ -99,7 +99,7 @@ pub async fn check(
 }
 
 /// Why the container can't be swapped, if so.
-fn refusal(name: &str, record: &Value) -> Option<String> {
+pub(super) fn refusal(name: &str, record: &Value) -> Option<String> {
     let status = record["status"].as_str().unwrap_or_default();
     let kept_for = config_value(record, PREVIOUS_OF);
     let new_for = config_value(record, NEW_FOR);
@@ -168,14 +168,23 @@ async fn read_again(target: &Target, name: &str, before: &Value) -> Result<Value
         .ok_or_else(|| "it was changed during the download; try again".into())
 }
 
+/// Delete a leftover `<name>-new`.
+pub(super) fn delete_new(name: &str) -> Change {
+    Change::Delete {
+        name: format!("{name}-new"),
+        mark: NEW_FOR,
+        of: name.to_owned(),
+    }
+}
+
 /// Delete something of this job's own; a failure is only logged.
-async fn clean_up(target: &Target, delete: &Change) {
+pub(super) async fn clean_up(target: &Target, delete: &Change) {
     if let Err(e) = target.ensure(delete).await {
         tracing::warn!("cleaning up on host {}: {delete:?}: {e}", target.host);
     }
 }
 
-fn hide_env(target: &mut Target, record: &Value) {
+pub(super) fn hide_env(target: &mut Target, record: &Value) {
     if let Some(config) = record["expanded_config"].as_object() {
         target.hide_env(config);
     }
@@ -210,11 +219,7 @@ async fn run(
     }
 
     hide_env(&mut target, &record);
-    let delete_new = Change::Delete {
-        name: new.clone(),
-        mark: NEW_FOR,
-        of: name.clone(),
-    };
+    let delete_new = delete_new(&name);
     target.ensure(&delete_new).await?;
     target.evict(&source.image, &source.server, &digest).await;
     target

@@ -8,157 +8,17 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 use server::app::router;
-use server::oci::steps::Target;
 use server::oci::swap::swap;
 use tower::ServiceExt;
 
 mod common;
 
 use common::hub::{Hub, wait_until};
-use common::incus::{Env, FakeIncus, Fault, PROFILE_SECRET, env, image_config};
-use common::registry::FakeRegistry;
+use common::incus::{FakeIncus, Fault, PROFILE_SECRET, image_config};
+use common::oci::{BACK, NEW, OLD, OLDEST, mac, names, running, setup, with_a_kept_one};
 
-const OLD: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const NEW: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const OLDEST: &str = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 const POWER: &str = "volatile.last_state.power";
 const CHANGED: &str = "it was changed during the download; try again";
-const BACK: &str = "; the previous version is back";
-
-struct Test {
-    env: Env,
-    incus: FakeIncus,
-    registry: FakeRegistry,
-}
-
-/// `web` runs [`OLD`], and the registry has its tag at [`NEW`].
-async fn setup() -> Test {
-    let incus = FakeIncus::default();
-    incus.add_oci("web", OLD);
-    let mut env = env(incus.handler()).await;
-    env.hub.state.swap_settle = Duration::from_millis(10);
-    let registry = FakeRegistry::new().await;
-    registry.set("library/nginx", "alpine", NEW);
-    registry.use_for(&env.hub, "docker.io").await;
-    Test {
-        env,
-        incus,
-        registry,
-    }
-}
-
-impl Test {
-    fn url(&self, name: &str, what: &str) -> String {
-        format!(
-            "/api/v1/hosts/{}/instances/{name}/oci/{what}",
-            self.env.host
-        )
-    }
-
-    async fn check(&self, name: &str) -> (StatusCode, Value) {
-        self.env.hub.get(&self.url(name, "update-check")).await
-    }
-
-    async fn post_update(&self, name: &str) -> (StatusCode, Value) {
-        self.env
-            .hub
-            .post(&self.url(name, "update"), json!({}))
-            .await
-    }
-
-    async fn start_update(&self, name: &str) -> String {
-        let (status, reply) = self.post_update(name).await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
-        reply["job_id"].as_str().unwrap().to_owned()
-    }
-
-    /// Update `web`, and give the finished job.
-    async fn update(&mut self) -> Value {
-        let id = self.start_update("web").await;
-        let job = self.finished(&id).await;
-        assert_eq!(job["kind"], "instance.update");
-        job
-    }
-
-    /// Wait for the job, connecting the agent again whenever its link is lost.
-    async fn finished(&mut self, id: &str) -> Value {
-        self.finished_with(id, |_| {}).await
-    }
-
-    /// [`Test::finished`], doing something on the host while the link is lost.
-    async fn finished_with(&mut self, id: &str, mut offline: impl FnMut(&FakeIncus)) -> Value {
-        for _ in 0..2000 {
-            if self.env.is_offline() {
-                offline(&self.incus);
-                self.env.reconnect(self.incus.handler()).await;
-            }
-            let (_, job) = self.env.hub.get(&format!("/api/v1/jobs/{id}")).await;
-            if job["state"] != "running" {
-                return job;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        panic!("the job never finished");
-    }
-
-    /// Update `web` and expect it to work.
-    async fn updated(&mut self) {
-        let job = self.update().await;
-        assert_eq!(job["state"], "success", "{job}");
-    }
-
-    /// Update `web`, expect it to fail and nothing to have changed, and give
-    /// the message.
-    async fn refused(&mut self) -> String {
-        let before = self.incus.instances();
-        let job = self.update().await;
-        assert_eq!(job["state"], "failure", "{job}");
-        assert_eq!(self.incus.instances(), before);
-        job["message"].as_str().unwrap().to_owned()
-    }
-
-    fn target(&self) -> Target {
-        Target::new(self.env.hub.state.clone(), self.env.host.clone())
-    }
-
-    /// The writes sent, as `METHOD path[ detail]`.
-    fn writes(&self) -> Vec<String> {
-        let calls = self.env.fake.calls().into_iter();
-        calls
-            .filter(|c| c.method != "GET")
-            .map(|c| {
-                let detail = match c.method.as_str() {
-                    "PUT" => format!(" {}", c.body["action"].as_str().unwrap()),
-                    "POST" => format!(" {}", c.body["name"].as_str().unwrap()),
-                    _ => String::new(),
-                };
-                format!("{} {}{detail}", c.method, c.path)
-            })
-            .collect()
-    }
-
-    fn create_config(&self) -> Value {
-        let calls = self.env.fake.calls();
-        let create = calls
-            .iter()
-            .find(|c| c.method == "POST" && c.path == "/1.0/instances");
-        create.unwrap().body["config"].clone()
-    }
-}
-
-fn mac(instance: &Value) -> &Value {
-    &instance["config"]["volatile.eth0.hwaddr"]
-}
-
-/// The instances that `keep`.
-fn names(incus: &FakeIncus, keep: impl Fn(&Value) -> bool) -> Vec<String> {
-    let instances = incus.instances().into_iter();
-    instances.filter(|(_, i)| keep(i)).map(|(n, _)| n).collect()
-}
-
-fn running(incus: &FakeIncus) -> Vec<String> {
-    names(incus, |i| i["status"] == "Running")
-}
 
 /// What a repair needs of `original`, the instance that was `web` when the
 /// swap began: its marks, unless nothing has changed yet.
@@ -576,20 +436,6 @@ async fn new_version_that_exits_brings_the_old_one_back() {
     );
 }
 
-/// A host with a kept `web-old`, so that the swap deletes it.
-fn with_a_kept_one(incus: &FakeIncus) -> BTreeMap<String, Value> {
-    incus.add_oci("web-old", OLDEST);
-    incus.edit("web-old", |old| {
-        old["status"] = "Stopped".into();
-        let config = old["config"].as_object_mut().unwrap();
-        config.remove("volatile.eth0.hwaddr");
-        config.insert("boot.autostart".into(), "false".into());
-        config.insert("user.incusui.autostart".into(), "true".into());
-        config.insert("user.incusui.previous_of".into(), "web".into());
-    });
-    incus.instances()
-}
-
 #[tokio::test]
 async fn every_failing_step_is_undone() {
     let mut t = setup().await;
@@ -740,8 +586,16 @@ async fn cut_short_swap_can_be_repaired() {
         t.env.reconnect(t.incus.handler()).await;
     }
 
-    // And in the direction of a rollback, where both can be marked.
+    // And in the direction of a rollback, where both can be marked. The kept
+    // version was stopped at its update, and had another MAC.
+    t.incus.edit("web-old", |old| {
+        let config = old["config"].as_object_mut().unwrap();
+        config.remove("user.incusui.running");
+        let macs = json!({"volatile.eth0.hwaddr": "00:16:3e:00:00:ff"}).to_string();
+        config.insert("user.incusui.macs".into(), macs.into());
+    });
     let before = t.incus.instances();
+    let macs = json!({"volatile.eth0.hwaddr": mac(&before["web"])}).to_string();
     let target = t.target();
     for n in 0.. {
         t.incus.set_instances(before.clone());
@@ -755,10 +609,15 @@ async fn cut_short_swap_can_be_repaired() {
         let kept = |i: &Value| i["config"]["user.incusui.digest"] == OLD;
         let [kept] = names(&t.incus, kept).try_into().unwrap();
         let kept = t.incus.instance(&kept);
-        if kept["config"]["user.incusui.previous_of"] == "web" {
-            for mark in ["macs", "autostart", "running"] {
-                let key = format!("user.incusui.{mark}");
-                assert_eq!(kept["config"][&key], before["web-old"]["config"][&key]);
+        let config = &kept["config"];
+        if config["user.incusui.previous_of"] == "web" {
+            assert_eq!(config["user.incusui.autostart"], "true", "call {n}");
+            if mac(&kept) == &Value::Null {
+                assert_eq!(kept, before["web-old"], "call {n}");
+            } else {
+                // With the MAC it got what a repair needs if it becomes `web`.
+                assert_eq!(config["user.incusui.macs"], macs, "call {n}");
+                assert_eq!(config["user.incusui.running"], "true", "call {n}");
             }
         }
         t.incus.reboot();

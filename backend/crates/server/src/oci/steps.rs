@@ -295,21 +295,44 @@ impl Target {
     ) -> Result<(), String> {
         let deadline = *deadline.get_or_insert_with(|| Instant::now() + self.state.link_wait);
         tracing::warn!("waiting for host {}: {lost}", self.host);
+        if self.is_idle_by(names, deadline).await {
+            return Ok(());
+        }
+        Err(lost.to_string())
+    }
+
+    /// Wait until no operation runs on the instances `names`: a hub that died
+    /// may have left one.
+    pub async fn wait_idle(&self, names: &[&str]) -> Result<(), String> {
+        let deadline = Instant::now() + self.state.link_wait;
+        if self.is_idle(names).await || self.is_idle_by(names, deadline).await {
+            return Ok(());
+        }
+        Err("the host is offline or still busy with it; try again later".into())
+    }
+
+    async fn is_idle_by(&self, names: &[&str], deadline: Instant) -> bool {
         let mut pause = FIRST_PAUSE;
         while Instant::now() < deadline {
             sleep(pause).await;
             pause = (pause * 2).min(Duration::from_secs(1));
-            let host = self.state.registry.host(&self.host);
-            if host.is_none_or(|h| h.status != HostStatus::Online) {
-                continue;
-            }
-            match self.call("GET", "/1.0/operations?recursion=1", None).await {
-                Ok(operations) if is_busy(&operations, names) => {}
-                Err(e) if is_lost(&e) => {}
-                _ => return Ok(()),
+            if self.is_idle(names).await {
+                return true;
             }
         }
-        Err(lost.to_string())
+        false
+    }
+
+    /// Whether the host is online and runs no operation on the instances `names`.
+    async fn is_idle(&self, names: &[&str]) -> bool {
+        let host = self.state.registry.host(&self.host);
+        if host.is_none_or(|h| h.status != HostStatus::Online) {
+            return false;
+        }
+        match self.call("GET", "/1.0/operations?recursion=1", None).await {
+            Ok(operations) => !is_busy(&operations, names),
+            Err(e) => !is_lost(&e),
+        }
     }
 
     /// Delete something while cleaning up: a failure is only logged.

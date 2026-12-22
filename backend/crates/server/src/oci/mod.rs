@@ -1,11 +1,11 @@
-//! OCI containers: image references, registry digests, creating and updating
-//! one, and
-//! `/api/v1/registries`.
+//! OCI containers: image references, registry digests, creating, updating and
+//! rolling back one, and `/api/v1/registries`.
 
 pub mod create;
 pub mod image;
 pub mod options;
 pub mod registry;
+pub mod rollback;
 pub mod steps;
 pub mod swap;
 pub mod update;

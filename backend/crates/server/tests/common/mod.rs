@@ -11,6 +11,7 @@ use server::config::Config;
 
 pub mod hub;
 pub mod incus;
+pub mod oci;
 pub mod registry;
 pub mod tls;
 

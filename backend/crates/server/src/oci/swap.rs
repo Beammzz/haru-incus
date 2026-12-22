@@ -17,10 +17,10 @@ use crate::oci::steps::{
 /// How long the swapped-in container must keep running.
 pub const SETTLE: Duration = Duration::from_secs(5);
 
-/// On the kept version, for a repair: its MACs as a JSON object of its
-/// `volatile.<nic>.hwaddr` keys, and `true` if it ran.
-const MACS: &str = "user.incusui.macs";
-const RUNNING: &str = "user.incusui.running";
+/// For a repair, on a version that may have to be the container: the MACs as a
+/// JSON object of `volatile.<nic>.hwaddr` keys, and `true` if it is to run.
+pub(super) const MACS: &str = "user.incusui.macs";
+pub(super) const RUNNING: &str = "user.incusui.running";
 
 /// The right to swap one instance, until it is dropped.
 pub struct Claim {
@@ -64,28 +64,41 @@ impl Step {
     }
 }
 
-/// Set config keys on the instance `name`; undone, they are as in `record`.
+/// Set config keys on the instance of `record`, which is at `name`.
+pub(super) fn set_config(name: &str, record: &Value, config: Map<String, Value>) -> Change {
+    Change::Set {
+        name: name.to_owned(),
+        uuid: uuid(record).to_owned(),
+        config,
+    }
+}
+
+/// [`set_config`]; undone, the keys are as in `record`.
 fn set(name: &str, record: &Value, config: Map<String, Value>) -> Step {
     let old = config
         .keys()
         .map(|key| (key.clone(), config_value(record, key).into()))
         .collect();
-    let change = |config| Change::Set {
-        name: name.to_owned(),
-        uuid: uuid(record).to_owned(),
-        config,
-    };
-    Step::new(change(config), vec![change(old)])
+    Step::new(
+        set_config(name, record, config),
+        vec![set_config(name, record, old)],
+    )
 }
 
 /// Rename a version of `of`.
-fn rename(from: &str, to: &str, of: &str) -> Step {
-    let change = |from: &str, to: &str| Change::Rename {
+pub(super) fn rename_version(from: &str, to: &str, of: &str) -> Change {
+    Change::Rename {
         from: from.to_owned(),
         to: to.to_owned(),
         of: of.to_owned(),
-    };
-    Step::new(change(from, to), vec![change(to, from)])
+    }
+}
+
+fn rename(from: &str, to: &str, of: &str) -> Step {
+    Step::new(
+        rename_version(from, to, of),
+        vec![rename_version(to, from, of)],
+    )
 }
 
 fn values<const N: usize>(config: [(&str, &str); N]) -> Map<String, Value> {
@@ -97,7 +110,7 @@ fn values<const N: usize>(config: [(&str, &str); N]) -> Map<String, Value> {
 
 /// The `volatile.<nic>.hwaddr` keys, but not `volatile.<nic>.last_state.hwaddr`,
 /// which is the host's side.
-fn macs(record: &Value) -> Map<String, Value> {
+pub(super) fn macs(record: &Value) -> Map<String, Value> {
     let config = record["config"].as_object().into_iter().flatten();
     config
         .filter(|(key, _)| {
@@ -109,14 +122,32 @@ fn macs(record: &Value) -> Map<String, Value> {
         .collect()
 }
 
+/// To take `macs` off an instance.
+pub(super) fn without(macs: &Map<String, Value>) -> Map<String, Value> {
+    macs.keys().map(|key| (key.clone(), "".into())).collect()
+}
+
+/// To make the version of `record` the container again: its own
+/// `boot.autostart`, and no marks.
+pub(super) fn unmarked(record: &Value) -> Map<String, Value> {
+    values([
+        ("boot.autostart", config_value(record, AUTOSTART)),
+        (AUTOSTART, ""),
+        (NEW_FOR, ""),
+        (PREVIOUS_OF, ""),
+        (MACS, ""),
+        (RUNNING, ""),
+    ])
+}
+
 /// Give `name` to `incoming`, and `<name>-old` to the instance that has it now;
 /// the last `<name>-old` is deleted, unless it is `incoming`. With `start`, the
 /// new `name` must start and keep running. On an error everything is as before
 /// (but a deleted `<name>-old` stays gone), or the message says what isn't.
 ///
 /// The hub may die at any point, so all that a repair needs is on the host: the
-/// marks on `name` are the first thing made and the last undone, and `incoming`
-/// is unmarked last.
+/// marks on `name` are the first thing made and the last undone, `incoming`
+/// gets the same with the MACs, and is unmarked last.
 pub async fn swap(target: &Target, name: &str, incoming: &str, start: bool) -> Result<(), String> {
     let current = target.read(name).await?.ok_or_else(|| missing(name))?;
     swap_from(target, name, &current, incoming, start).await
@@ -172,19 +203,19 @@ async fn plan(
     let was_running = current["status"] == "Running";
     let macs = macs(current);
     let macs_json = Value::Object(macs.clone()).to_string();
+    let for_a_repair = values([
+        (MACS, &macs_json),
+        (RUNNING, if was_running { "true" } else { "" }),
+    ]);
 
     let mut steps = Vec::new();
-    let mut mark = set(
-        name,
-        current,
-        values([
-            (PREVIOUS_OF, name),
-            (AUTOSTART, config_value(current, "boot.autostart")),
-            ("boot.autostart", "false"),
-            (MACS, &macs_json),
-            (RUNNING, if was_running { "true" } else { "" }),
-        ]),
-    );
+    let mut marks = values([
+        (PREVIOUS_OF, name),
+        (AUTOSTART, config_value(current, "boot.autostart")),
+        ("boot.autostart", "false"),
+    ]);
+    marks.extend(for_a_repair.clone());
+    let mut mark = set(name, current, marks);
     if was_running {
         // Once more: until it was unmarked, a reboot left it stopped.
         mark.undo.push(start_it(current));
@@ -197,10 +228,17 @@ async fn plan(
 
     // An instance doesn't start while another one, even stopped, has its MAC.
     if !macs.is_empty() {
-        let none = macs.keys().map(|key| (key.clone(), "".into())).collect();
-        steps.push(set(name, current, none));
-        steps.push(set(incoming, &next, macs));
+        steps.push(set(name, current, without(&macs)));
     }
+    // A kept version's own marks are from its last update.
+    let mut arrival = for_a_repair;
+    arrival.extend(macs);
+    // Undone, the unmark must bring back these marks, not the ones before them.
+    let mut arrived = next.clone();
+    for (key, value) in &arrival {
+        arrived["config"][key] = value.clone();
+    }
+    steps.push(set(incoming, &next, arrival));
 
     let mut incoming = incoming;
     if incoming == old {
@@ -225,15 +263,7 @@ async fn plan(
         step.settle = true;
         steps.push(step);
     }
-    let unmarked = values([
-        ("boot.autostart", config_value(&next, AUTOSTART)),
-        (AUTOSTART, ""),
-        (NEW_FOR, ""),
-        (PREVIOUS_OF, ""),
-        (MACS, ""),
-        (RUNNING, ""),
-    ]);
-    steps.push(set(name, &next, unmarked));
+    steps.push(set(name, &arrived, unmarked(&next)));
     if start {
         // Once more: until it was unmarked, a reboot left it stopped.
         steps.push(Step::new(start_it(&next), Vec::new()));
@@ -241,7 +271,8 @@ async fn plan(
     Ok(steps)
 }
 
-async fn make(target: &Target, change: &Change) -> Result<(), String> {
+/// Make `change`; a stop that fails is forced.
+pub(super) async fn make(target: &Target, change: &Change) -> Result<(), String> {
     let result = target.ensure(change).await;
     match change {
         Change::Stop {

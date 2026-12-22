@@ -282,6 +282,8 @@ struct World {
     fail: Vec<(String, String, String)>,
     drop_after: Option<(String, String)>,
     fault: Option<(usize, Fault)>,
+    /// Becomes `fault` once that one has come up.
+    next_fault: Option<(usize, Fault)>,
     /// Becomes `fault` when the next create ends.
     fault_after_create: Option<(usize, Fault)>,
     exits: Option<String>,
@@ -395,6 +397,11 @@ impl FakeIncus {
         self.0.lock().unwrap().fail.push(fail);
     }
 
+    /// Forget what [`FakeIncus::fail_next`] asked for and never came up.
+    pub fn forget_failures(&self) {
+        self.0.lock().unwrap().fail.clear();
+    }
+
     /// Containers of the image at `digest` stop right after they start.
     pub fn exits_after_start(&self, digest: &str) {
         self.0.lock().unwrap().exits = Some(digest.to_owned());
@@ -408,6 +415,11 @@ impl FakeIncus {
     /// Do `fault` to the `n`th call from here.
     pub fn fault_at(&self, n: usize, fault: Fault) {
         self.0.lock().unwrap().fault = Some((n, fault));
+    }
+
+    /// Do `fault` to the `n`th call after the one of [`FakeIncus::fault_at`].
+    pub fn then_fault_at(&self, n: usize, fault: Fault) {
+        self.0.lock().unwrap().next_fault = Some((n, fault));
     }
 
     /// Do `fault` to the `n`th call after the next create.
@@ -465,7 +477,7 @@ impl World {
         let fault = match &mut self.fault {
             Some((0, fault)) => {
                 let fault = *fault;
-                self.fault = None;
+                self.fault = self.next_fault.take();
                 Some(fault)
             }
             Some((n, _)) => {

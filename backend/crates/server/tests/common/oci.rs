@@ -1,0 +1,172 @@
+//! A hub with one host whose fake Incus runs `web`, an OCI container with a
+//! newer image in its fake registry.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use server::oci::steps::Target;
+
+use super::incus::{Env, FakeIncus, env};
+use super::registry::FakeRegistry;
+
+pub const OLD: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub const NEW: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const OLDEST: &str = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+pub const BACK: &str = "; the previous version is back";
+
+pub struct Test {
+    pub env: Env,
+    pub incus: FakeIncus,
+    pub registry: FakeRegistry,
+}
+
+/// `web` runs [`OLD`], and the registry has its tag at [`NEW`].
+pub async fn setup() -> Test {
+    let incus = FakeIncus::default();
+    incus.add_oci("web", OLD);
+    let mut env = env(incus.handler()).await;
+    env.hub.state.swap_settle = Duration::from_millis(10);
+    let registry = FakeRegistry::new().await;
+    registry.set("library/nginx", "alpine", NEW);
+    registry.use_for(&env.hub, "docker.io").await;
+    Test {
+        env,
+        incus,
+        registry,
+    }
+}
+
+impl Test {
+    pub fn url(&self, name: &str, what: &str) -> String {
+        format!(
+            "/api/v1/hosts/{}/instances/{name}/oci/{what}",
+            self.env.host
+        )
+    }
+
+    pub async fn check(&self, name: &str) -> (StatusCode, Value) {
+        self.env.hub.get(&self.url(name, "update-check")).await
+    }
+
+    pub async fn post_update(&self, name: &str) -> (StatusCode, Value) {
+        self.post(name, "update").await
+    }
+
+    pub async fn post(&self, name: &str, what: &str) -> (StatusCode, Value) {
+        self.env.hub.post(&self.url(name, what), json!({})).await
+    }
+
+    pub async fn start_update(&self, name: &str) -> String {
+        self.start(name, "update").await
+    }
+
+    /// Start an `update` or `rollback`, and give the job's id.
+    pub async fn start(&self, name: &str, what: &str) -> String {
+        let (status, reply) = self.post(name, what).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+        reply["job_id"].as_str().unwrap().to_owned()
+    }
+
+    /// Update `web`, and give the finished job.
+    pub async fn update(&mut self) -> Value {
+        let id = self.start_update("web").await;
+        let job = self.finished(&id).await;
+        assert_eq!(job["kind"], "instance.update");
+        job
+    }
+
+    /// Wait for the job, connecting the agent again whenever its link is lost.
+    pub async fn finished(&mut self, id: &str) -> Value {
+        self.finished_with(id, |_| {}).await
+    }
+
+    /// [`Test::finished`], doing something on the host while the link is lost.
+    pub async fn finished_with(&mut self, id: &str, mut offline: impl FnMut(&FakeIncus)) -> Value {
+        for _ in 0..2000 {
+            if self.env.is_offline() {
+                offline(&self.incus);
+                self.env.reconnect(self.incus.handler()).await;
+            }
+            let (_, job) = self.env.hub.get(&format!("/api/v1/jobs/{id}")).await;
+            if job["state"] != "running" {
+                return job;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the job never finished");
+    }
+
+    /// Update `web` and expect it to work.
+    pub async fn updated(&mut self) {
+        let job = self.update().await;
+        assert_eq!(job["state"], "success", "{job}");
+    }
+
+    /// Update `web`, expect it to fail and nothing to have changed, and give
+    /// the message.
+    pub async fn refused(&mut self) -> String {
+        let before = self.incus.instances();
+        let job = self.update().await;
+        assert_eq!(job["state"], "failure", "{job}");
+        assert_eq!(self.incus.instances(), before);
+        job["message"].as_str().unwrap().to_owned()
+    }
+
+    pub fn target(&self) -> Target {
+        Target::new(self.env.hub.state.clone(), self.env.host.clone())
+    }
+
+    /// The writes sent, as `METHOD path[ detail]`.
+    pub fn writes(&self) -> Vec<String> {
+        let calls = self.env.fake.calls().into_iter();
+        calls
+            .filter(|c| c.method != "GET")
+            .map(|c| {
+                let detail = match c.method.as_str() {
+                    "PUT" => format!(" {}", c.body["action"].as_str().unwrap()),
+                    "POST" => format!(" {}", c.body["name"].as_str().unwrap()),
+                    _ => String::new(),
+                };
+                format!("{} {}{detail}", c.method, c.path)
+            })
+            .collect()
+    }
+
+    pub fn create_config(&self) -> Value {
+        let calls = self.env.fake.calls();
+        let create = calls
+            .iter()
+            .find(|c| c.method == "POST" && c.path == "/1.0/instances");
+        create.unwrap().body["config"].clone()
+    }
+}
+
+pub fn mac(instance: &Value) -> &Value {
+    &instance["config"]["volatile.eth0.hwaddr"]
+}
+
+/// The instances that `keep`.
+pub fn names(incus: &FakeIncus, keep: impl Fn(&Value) -> bool) -> Vec<String> {
+    let instances = incus.instances().into_iter();
+    instances.filter(|(_, i)| keep(i)).map(|(n, _)| n).collect()
+}
+
+pub fn running(incus: &FakeIncus) -> Vec<String> {
+    names(incus, |i| i["status"] == "Running")
+}
+
+/// A host with a kept `web-old`, so that the swap deletes it.
+pub fn with_a_kept_one(incus: &FakeIncus) -> BTreeMap<String, Value> {
+    incus.add_oci("web-old", OLDEST);
+    incus.edit("web-old", |old| {
+        old["status"] = "Stopped".into();
+        let config = old["config"].as_object_mut().unwrap();
+        config.remove("volatile.eth0.hwaddr");
+        config.insert("boot.autostart".into(), "false".into());
+        config.insert("user.incusui.autostart".into(), "true".into());
+        config.insert("user.incusui.previous_of".into(), "web".into());
+    });
+    incus.instances()
+}

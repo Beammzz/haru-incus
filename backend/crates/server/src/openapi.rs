@@ -56,6 +56,7 @@ impl Modify for Security {
         crate::oci::options::options,
         crate::oci::update::check,
         crate::oci::update::update,
+        crate::oci::rollback::rollback,
         crate::events::events,
         crate::diag::page,
         crate::diag::headers,
