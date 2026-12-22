@@ -8,16 +8,17 @@ die() {
   exit 1
 }
 
-[[ $# -eq 1 && -f $1 ]] || die "usage: build.sh <source.tar>"
 [[ $(id -un) == build ]] || die "run as the user 'build'"
+# First, so that no APK of an earlier build stays behind when this one fails, whatever fails.
+rm -rf "$HOME/out"
+[[ $# -eq 1 && -f $1 ]] || die "usage: build.sh <source.tar>"
 
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 export ANDROID_HOME=$HOME/android-sdk
 readonly src=$HOME/src out=$HOME/out
 readonly apk=build/app/outputs/flutter-apk/app-release.apk
 
-# No APK of an earlier build stays behind if this one fails.
-rm -rf "$src" "$out"
+rm -rf "$src"
 mkdir "$src" "$out"
 tar -xf "$1" -C "$src"
 cd "$src/frontend"
