@@ -126,6 +126,28 @@ FakeHub signedInHub() {
     ..reply('GET', '/api/v1/hosts', FakeReply(200, defaultHosts()))
     ..reply(
       'GET',
+      '/api/v1/registries',
+      const FakeReply(200, [
+        {'name': 'docker.io'},
+        {'name': 'ghcr.io'},
+      ]),
+    )
+    ..reply(
+      'GET',
+      '/api/v1/hosts/h-a/options',
+      const FakeReply(200, {
+        'pools': ['default'],
+        'volumes': [
+          {
+            'pool': 'default',
+            'name': 'data',
+            'used_by': ['web1'],
+          },
+        ],
+      }),
+    )
+    ..reply(
+      'GET',
       '/api/v1/instances',
       FakeReply(200, [
         instance(

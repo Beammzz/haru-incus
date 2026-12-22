@@ -26,7 +26,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Web: same origin, cookie session. Android: first launch asks for the server URL
   (default `https://incus.example.com`), then username, password, TOTP. The token goes in secure storage.
 - Android's login request has `"bearer": true`, which makes the hub put the token in the response (and an Android sign-in with no token in the reply fails with an error). The web app leaves it out: it never sees the token, only the HttpOnly cookie.
-- A `401` anywhere goes back to sign-in.
+- A `401` anywhere goes back to sign-in, except a wrong password or code (`bad_credentials`).
 - Built: the server URL is a field on the Android sign-in form (https only: Android blocks cleartext); it and the token are stored after the first good sign-in.
   Every sign-in and sign-out starts a new session epoch: lists, filters and pending actions are read afresh, never carried over.
   While the stored session is checked (`GET /auth/me`) the app shows `/splash`; signed out, any route goes to `/login?from=<route>`.
@@ -40,7 +40,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/hosts/:h` | Host detail: info, stats, its instances, Shell tab, Updates tab (generations, update log, rollback). |
 | `/updates` | Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Log, Config (read-only in v1); Terminal comes with the shells. The tab is in the URL. |
-| `/create` | Pick host, then "OCI image" or "Linux image (container / VM)". |
+| `/create` | New OCI container (see the create form below). "Linux image (container / VM)" comes with phase 5. |
 | `/settings` | Registries, sessions (sign out), app info. |
 - Overview: state, CPU/memory/disk, IPs, image (digest: phase 3), buttons (start, stop, restart, force stop, delete).
   For OCI: "Update available" badge and an Update button, and Roll back while a kept version exists.
@@ -59,10 +59,18 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
 
 ## OCI create form
-- Registry (dropdown) + image + tag (default `latest`), name, host.
-- Env vars (key/value list), ports (host port → container port, TCP/UDP), volumes
-  (new or existing custom volume, or host path → container path), optional entrypoint.
-- A warning: data not on a volume doesn't move to the new version on update.
+- Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide.
+- Host (online ones only; the only one is preselected), name, registry (`docker.io` preselected), image, tag (default `latest`),
+  env vars, ports (host port → container port, TCP/UDP), volumes, optional entrypoint. Blank rows aren't sent.
+- Pasting `ghcr.io/owner/app:1.2` or `docker.io/redis` into Image splits it into registry, image and tag. A digest is refused.
+- Volume: new (with a pool: `default`, else the first), existing (shows who uses it) or host path, each with a path in the container.
+  Another host reads its pools and volumes again and clears the picked ones. A failed read offers a retry.
+- Under Volumes, always: data outside a volume doesn't move to the new version on update.
+- After the first Create the fields show their errors, by the hub's rules (`lib/features/create/data/create_form.dart`, [spec-backend](spec-backend.md#oci)).
+- A host that goes offline stays picked, with everything typed; Create then shows the hub's error.
+- A host path asks for a fresh 6-digit code first (`lib/core/reauth.dart`); Cancel creates nothing.
+- While the job runs, Create is disabled. Success opens the instance; a failure shows its message and keeps the form.
+  "created, but it didn't start" also offers to open the instance. Leaving the page doesn't stop the job.
 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, instance cards instead of table rows.

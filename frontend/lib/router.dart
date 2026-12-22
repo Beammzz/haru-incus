@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'features/auth/providers/auth_controller.dart';
 import 'features/auth/widgets/login_page.dart';
 import 'features/auth/widgets/settings_page.dart';
+import 'features/create/widgets/create_page.dart';
 import 'features/hosts/widgets/hosts_page.dart';
 import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
@@ -12,8 +13,9 @@ import 'features/shell_layout/widgets/shell_layout.dart';
 
 const _home = '/instances';
 
-/// `/login`, `/instances`, `/hosts`, `/hosts/:h/instances/:n`, `/settings`. Signed out, everything goes
-/// to `/login` (remembering where it was going); `/splash` while auth loads.
+/// `/login`, `/instances`, `/create`, `/hosts`, `/hosts/:h/instances/:n`,
+/// `/settings`. Signed out, everything goes to `/login` (remembering where it
+/// was going); `/splash` while auth loads.
 final routerProvider = Provider<GoRouter>((ref) {
   final authChanged = ValueNotifier<int>(0);
   ref.listen(authProvider, (_, _) => authChanged.value++);
@@ -35,6 +37,10 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: '/instances',
             pageBuilder: (_, _) =>
                 const NoTransitionPage(child: InstancesPage()),
+          ),
+          GoRoute(
+            path: '/create',
+            pageBuilder: (_, _) => const NoTransitionPage(child: CreatePage()),
           ),
           GoRoute(
             path: '/hosts',

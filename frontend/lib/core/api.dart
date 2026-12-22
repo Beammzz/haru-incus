@@ -7,7 +7,8 @@ import 'session.dart';
 /// Path of the sign-in call: its `401` means bad credentials, not "expired".
 const loginPath = '/api/v1/auth/login';
 
-/// Counts `401` answers to anything but sign-in. Auth listens and signs out.
+/// Counts `401` answers that mean the session is over: not sign-in's, and not a
+/// wrong TOTP code (`bad_credentials`). Auth listens and signs out.
 class Unauthorized extends Notifier<int> {
   @override
   int build() => 0;
@@ -45,7 +46,8 @@ class HubInterceptor extends Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
     if (err.response?.statusCode == 401 &&
-        err.requestOptions.path != loginPath) {
+        err.requestOptions.path != loginPath &&
+        errorCode(err) != 'bad_credentials') {
       _ref.read(unauthorizedProvider.notifier).report();
     }
     handler.next(err);
