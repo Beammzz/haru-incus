@@ -450,7 +450,12 @@ async fn what_a_job_starts_at_the_last_moment_is_not_the_shell() {
         output += str::from_utf8(&buf[..n]).unwrap();
     }
     let job = word(&output, "job ").to_owned();
-    assert!(process::children(session, login).unwrap().is_empty());
+    // The shell that started the job ends a moment after the job says its pid.
+    while !process::children(session, login).unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Start times are in ticks of 10 ms: the job must be older than `since`.
+    tokio::time::sleep(Duration::from_millis(50)).await;
 
     let since = process::now();
     unsafe { libc::kill(job.parse().unwrap(), libc::SIGUSR1) };
