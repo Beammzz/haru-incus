@@ -6,12 +6,13 @@ import 'features/auth/providers/auth_controller.dart';
 import 'features/auth/widgets/login_page.dart';
 import 'features/auth/widgets/settings_page.dart';
 import 'features/hosts/widgets/hosts_page.dart';
+import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
 import 'features/shell_layout/widgets/shell_layout.dart';
 
 const _home = '/instances';
 
-/// `/login`, `/instances`, `/hosts`, `/settings`. Signed out, everything goes
+/// `/login`, `/instances`, `/hosts`, `/hosts/:h/instances/:n`, `/settings`. Signed out, everything goes
 /// to `/login` (remembering where it was going); `/splash` while auth loads.
 final routerProvider = Provider<GoRouter>((ref) {
   final authChanged = ValueNotifier<int>(0);
@@ -38,6 +39,23 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/hosts',
             pageBuilder: (_, _) => const NoTransitionPage(child: HostsPage()),
+          ),
+          GoRoute(
+            path: '/hosts/:h/instances/:n',
+            pageBuilder: (_, state) {
+              final instance = (
+                hostId: state.pathParameters['h']!,
+                name: state.pathParameters['n']!,
+              );
+              return NoTransitionPage(
+                // One page per instance; changing its tab keeps the state.
+                key: ValueKey('instance:${instance.hostId}/${instance.name}'),
+                child: InstanceDetailPage(
+                  instance: instance,
+                  tab: state.uri.queryParameters['tab'],
+                ),
+              );
+            },
           ),
           GoRoute(
             path: '/settings',

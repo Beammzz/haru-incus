@@ -1,0 +1,331 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../support/fake_events.dart';
+import '../../support/fake_hub.dart';
+import '../../support/harness.dart';
+
+const web = '/api/v1/hosts/h-a/instances/web1';
+const db = '/api/v1/hosts/h-a/instances/db1';
+
+final web1 = instance('h-a', 'alpha', 'web1', ipv4: ['192.0.2.10']);
+final db1 = instance('h-a', 'alpha', 'db1', status: 'Stopped', kind: 'vm');
+
+FakeHub detailHub({bool ephemeral = false}) => signedInHub()
+  ..reply(
+    'GET',
+    web,
+    FakeReply(200, instanceDetail(web1, ephemeral: ephemeral)),
+  )
+  ..reply('GET', db, FakeReply(200, instanceDetail(db1)));
+
+Finder key(String value) => find.byKey(ValueKey(value));
+
+Future<void> open(WidgetTester tester, String instanceKey) async {
+  await tester.tap(key('open:$instanceKey'));
+  await tester.pumpAndSettle();
+}
+
+Map<String, Object?> changed(String name) => {
+  'type': 'instance.changed',
+  'host_id': 'h-a',
+  'name': name,
+};
+
+Map<String, Object?> hostStatus(String state) => {
+  'type': 'host.status',
+  'host_id': 'h-a',
+  'status': {
+    'state': state,
+    if (state == 'offline') 'last_seen': fiveMinutesAgo(),
+  },
+};
+
+Map<String, Object?> job(String id, String state) => {
+  'type': 'job.updated',
+  'job': {'id': id, 'kind': 'x', 'host_id': 'h-a', 'state': state},
+};
+
+bool enabled(WidgetTester tester, String value) =>
+    tester.widget<IconButton>(key(value)).onPressed != null;
+
+void main() {
+  for (final (label, size) in [('wide', wide), ('narrow', narrow)]) {
+    testWidgets('tapping_a_row_opens_the_detail ($label)', (tester) async {
+      final hub = detailHub();
+      await pumpApp(tester, hub: hub, size: size);
+      await open(tester, 'h-a/web1');
+      expect(hub.sent('GET', web), hasLength(1));
+      expect(find.text('web1'), findsOneWidget);
+      expect(find.textContaining('alpha'), findsOneWidget);
+      expect(find.text('512.0 MiB of 1.0 GiB'), findsOneWidget);
+      // No limit known: the amount without a bar.
+      expect(find.text('256.0 MiB'), findsOneWidget);
+      expect(find.text('192.0.2.10'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(key('back'));
+      await tester.pumpAndSettle();
+      expect(key('open:h-a/web1'), findsOneWidget);
+    });
+  }
+
+  testWidgets('detail_highlights_instances_in_the_sidebar', (tester) async {
+    await pumpApp(tester, hub: detailHub());
+    await open(tester, 'h-a/web1');
+    final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
+    expect(rail.selectedIndex, 0);
+  });
+
+  testWidgets('deep_link_opens_the_page', (tester) async {
+    final hub = detailHub();
+    await pumpApp(tester, hub: hub);
+    GoRouter.of(tester.element(key('open:h-a/web1')))
+        .go('/hosts/h-a/instances/web1?tab=nonsense');
+    await tester.pumpAndSettle();
+    expect(hub.sent('GET', web), hasLength(1));
+    expect(find.text('512.0 MiB of 1.0 GiB'), findsOneWidget);
+  });
+
+  testWidgets('changed_event_reads_the_detail_again', (tester) async {
+    final hub = detailHub();
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    events.emit(changed('db1'));
+    await deliver(tester);
+    expect(hub.sent('GET', web), hasLength(1));
+    events.emit(changed('web1'));
+    await deliver(tester);
+    expect(hub.sent('GET', web), hasLength(2));
+    events.emit({'type': 'resync'});
+    await deliver(tester);
+    expect(hub.sent('GET', web), hasLength(3));
+  });
+
+  testWidgets('event_burst_makes_one_more_request', (tester) async {
+    final hub = detailHub();
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    for (var i = 0; i < 10; i++) {
+      events.emit(changed('web1'));
+    }
+    await tester.pump(const Duration(milliseconds: 50));
+    // One that was running, and one for everything asked meanwhile.
+    expect(hub.sent('GET', web).length, inInclusiveRange(2, 3));
+  });
+
+  testWidgets('overview_polls_while_running', (tester) async {
+    final hub = detailHub();
+    var polls = 0;
+    hub.on('GET', web, (_) {
+      polls++;
+      return FakeReply(
+        200,
+        // Half a CPU: 2.5 s of CPU time every 5 s.
+        instanceDetail(
+          web1,
+          cpuNs: polls * 2500000000,
+          sampledAtMs: polls * 5000,
+        ),
+      );
+    });
+    await pumpApp(tester, hub: hub);
+    await open(tester, 'h-a/web1');
+    expect(polls, 1);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(polls, 2);
+    expect(find.text('50%'), findsOneWidget);
+
+    await tester.tap(key('back'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 20));
+    expect(polls, 2);
+  });
+
+  testWidgets('a stopped instance is not polled', (tester) async {
+    final hub = detailHub();
+    await pumpApp(tester, hub: hub);
+    await open(tester, 'h-a/db1');
+    await tester.pump(const Duration(seconds: 20));
+    expect(hub.sent('GET', db), hasLength(1));
+    expect(find.text('CPU'), findsNothing);
+    expect(find.text('512.0 MiB of 1.0 GiB'), findsOneWidget);
+  });
+
+  testWidgets('in the background nothing is polled', (tester) async {
+    final hub = detailHub();
+    await pumpApp(tester, hub: hub);
+    await open(tester, 'h-a/web1');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump(const Duration(seconds: 20));
+    expect(hub.sent('GET', web), hasLength(1));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump(const Duration(seconds: 5));
+    expect(hub.sent('GET', web), hasLength(2));
+  });
+
+  testWidgets('host_going_offline_keeps_the_data_and_disables_buttons', (
+    tester,
+  ) async {
+    final hub = detailHub();
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    expect(enabled(tester, 'stop:h-a/web1'), isTrue);
+
+    hub.reply('GET', web, FakeReply.error(409, 'host_offline', 'offline'));
+    events.emit(hostStatus('offline'));
+    await deliver(tester);
+    await tester.pump(const Duration(seconds: 20));
+    expect(hub.sent('GET', web), hasLength(1));
+    expect(find.text('512.0 MiB of 1.0 GiB'), findsOneWidget);
+    expect(find.textContaining('Out of date'), findsOneWidget);
+    for (final op in ['stop', 'restart', 'forceStop', 'delete']) {
+      expect(enabled(tester, '$op:h-a/web1'), isFalse, reason: op);
+    }
+
+    hub.reply('GET', web, FakeReply(200, instanceDetail(web1)));
+    events.emit(hostStatus('online'));
+    await deliver(tester);
+    await deliver(tester);
+    expect(hub.sent('GET', web), hasLength(2));
+    expect(find.textContaining('Out of date'), findsNothing);
+    expect(enabled(tester, 'stop:h-a/web1'), isTrue);
+  });
+
+  testWidgets('an offline host still shows what the list knows', (
+    tester,
+  ) async {
+    final hub = detailHub()
+      ..reply(
+        'GET',
+        '/api/v1/hosts/h-b/instances/cache1',
+        FakeReply.error(409, 'host_offline', 'offline'),
+      );
+    await pumpApp(tester, hub: hub);
+    await open(tester, 'h-b/cache1');
+    expect(find.text('cache1'), findsOneWidget);
+    expect(find.textContaining('last seen'), findsOneWidget);
+    expect(find.text('Details need the host online.'), findsOneWidget);
+  });
+
+  testWidgets('a failed read shows why and heals', (tester) async {
+    final hub = detailHub()
+      ..reply('GET', web, FakeReply.error(502, 'incus_error', 'disk on fire'));
+    await pumpApp(tester, hub: hub);
+    await open(tester, 'h-a/web1');
+    expect(find.textContaining('disk on fire'), findsOneWidget);
+    hub.reply('GET', web, FakeReply(200, instanceDetail(web1)));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('disk on fire'), findsNothing);
+    expect(find.text('512.0 MiB of 1.0 GiB'), findsOneWidget);
+  });
+
+  testWidgets('removed_elsewhere_shows_gone', (tester) async {
+    final hub = detailHub();
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    hub.reply('GET', web, FakeReply.error(404, 'not_found', 'no such'));
+    events.emit({'type': 'instance.removed', 'host_id': 'h-a', 'name': 'web1'});
+    await deliver(tester);
+    expect(find.text('This instance no longer exists.'), findsOneWidget);
+    events.emit(changed('web1'));
+    await tester.pump(const Duration(seconds: 10));
+    expect(hub.sent('GET', web), hasLength(1));
+    await tester.tap(find.text('Back to instances'));
+    await tester.pumpAndSettle();
+    expect(key('open:h-a/db1'), findsOneWidget);
+  });
+
+  testWidgets('delete_needs_the_name_typed', (tester) async {
+    final hub = detailHub()
+      ..reply('DELETE', db, const FakeReply(202, {'job_id': 'd1'}));
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/db1');
+    await tester.tap(key('delete:h-a/db1'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('This deletes db1 and its snapshots.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('force-stopped first'), findsNothing);
+    FilledButton confirm() => tester.widget(key('confirm'));
+    expect(confirm().onPressed, isNull);
+    await tester.enterText(find.byType(TextField), 'db');
+    await tester.pump();
+    expect(confirm().onPressed, isNull);
+    await tester.enterText(find.byType(TextField), 'db1');
+    await tester.pump();
+    await tester.tap(key('confirm'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(hub.sent('DELETE', db), hasLength(1));
+    events.emit(job('d1', 'success'));
+    await deliver(tester);
+    await tester.pumpAndSettle();
+    expect(key('open:h-a/web1'), findsOneWidget);
+  });
+
+  testWidgets('a failed delete stays on the page', (tester) async {
+    final hub = detailHub()
+      ..reply('DELETE', db, FakeReply.error(409, 'host_offline', 'went away'));
+    await pumpApp(tester, hub: hub);
+    await open(tester, 'h-a/db1');
+    await tester.tap(key('delete:h-a/db1'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'db1');
+    await tester.pump();
+    await tester.tap(key('confirm'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete db1: went away'), findsOneWidget);
+    expect(key('back'), findsOneWidget);
+  });
+
+  testWidgets('deleting a running instance says it stops first', (
+    tester,
+  ) async {
+    await pumpApp(tester, hub: detailHub());
+    await open(tester, 'h-a/web1');
+    await tester.tap(key('delete:h-a/web1'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('force-stopped first'), findsOneWidget);
+  });
+
+  testWidgets('force_stop_asks_first', (tester) async {
+    final hub = detailHub()
+      ..reply('POST', '$web/actions', const FakeReply(202, {'job_id': 'f'}));
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    await tester.tap(key('forceStop:h-a/web1'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('unsaved data can be lost'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(hub.sent('POST', '$web/actions'), isEmpty);
+    await tester.tap(key('forceStop:h-a/web1'));
+    await tester.pumpAndSettle();
+    await tester.tap(key('confirm'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(hub.sent('POST', '$web/actions').single.json, {
+      'action': 'stop',
+      'force': true,
+    });
+    events.emit(job('f', 'success'));
+    await deliver(tester);
+  });
+
+  testWidgets('an ephemeral instance says so', (tester) async {
+    await pumpApp(tester, hub: detailHub(ephemeral: true));
+    await open(tester, 'h-a/web1');
+    expect(find.textContaining('deleted when it stops'), findsOneWidget);
+  });
+}

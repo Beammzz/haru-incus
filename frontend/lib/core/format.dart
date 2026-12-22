@@ -8,3 +8,33 @@ String ago(int unixSeconds, {DateTime? now}) {
   final days = seconds ~/ 86400;
   return days == 1 ? '1 day ago' : '$days days ago';
 }
+
+/// `512 B`, `1.5 GiB`.
+String formatBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  const units = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  var value = bytes / 1024;
+  var unit = 0;
+  // 1023.95 would round to "1024.0".
+  while (value >= 1023.95 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return '${value.toStringAsFixed(1)} ${units[unit]}';
+}
+
+/// `5 min`, `3 h 5 min`, `2 d 4 h`.
+String formatDuration(Duration d) {
+  if (d.inMinutes < 1) return 'under a minute';
+  if (d.inHours < 1) return '${d.inMinutes} min';
+  if (d.inDays < 1) return '${d.inHours} h ${d.inMinutes % 60} min';
+  return '${d.inDays} d ${d.inHours % 24} h';
+}
+
+/// Local `2026-12-20 12:55` for a unix time.
+String formatDate(int unixSeconds) {
+  final t = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${t.year}-${two(t.month)}-${two(t.day)} '
+      '${two(t.hour)}:${two(t.minute)}';
+}

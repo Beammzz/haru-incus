@@ -45,6 +45,8 @@ class ShellLayout extends ConsumerWidget {
   final Widget child;
 
   int get _selected {
+    // An instance's page, /hosts/:h/instances/:n, belongs to Instances.
+    if (location.contains('/instances/')) return 0;
     final index = _destinations.indexWhere((d) => location.startsWith(d.path));
     return index < 0 ? 0 : index;
   }

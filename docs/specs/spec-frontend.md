@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-21
+updated: 2026-12-22
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and OCI forms.
 ---
 
@@ -39,11 +39,17 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/hosts` | Hosts with status, Incus version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy. |
 | `/hosts/:h` | Host detail: info, stats, its instances, Shell tab, Updates tab (generations, update log, rollback). |
 | `/updates` | Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
-| `/hosts/:h/instances/:n` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). |
+| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal (not built), Log, Config (read-only in v1). The tab is in the URL. |
 | `/create` | Pick host, then "OCI image" or "Linux image (container / VM)". |
 | `/settings` | Registries, sessions (sign out), app info. |
-- Overview: state, CPU/memory/disk, IPs, image and digest, buttons (start, stop, restart, force stop, delete).
+- Overview: state, CPU/memory/disk, IPs, image (digest: phase 3), buttons (start, stop, restart, force stop, delete).
   For OCI: "Update available" badge and an Update button.
+- Instance page: opened from the name in the table or the whole card. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
+  offline host too; the body then shows the last detail under "Out of date", or asks for the host to be online. A deleted instance shows "This instance no longer exists."
+  - Overview shows CPU, memory and disks as bars (just the used amount when there is no known limit), then processes, uptime and facts. No history or graphs.
+    Usage has no events, so it reads the detail every 5 s, only while the tab is on screen, the app in the foreground, the host online and the instance running.
+  - Force stop asks first. Delete asks to type the name; a running instance is force-stopped first, and an ephemeral one is then already gone.
+- One operation at a time per instance (`instanceActionsProvider`); jobs are followed in `lib/core/jobs.dart`.
 - Write buttons show a spinner until their job's `job.updated` arrives. Failures show the message.
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
 
@@ -65,6 +71,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - A choice between exec shell (default) and text console. On exit it shows the code and a Reconnect button.
 
 ## Live updates
+- An open instance page reads itself again on `instance.changed`, on `instance.updated` and when its host comes back online.
 - One `/api/v1/events` socket per app session. Events refresh the matching Riverpod providers.
 - On disconnect: a small "reconnecting" banner, retry with backoff (1 s doubling to 30 s), then refetch lists.
   The app turns a reconnect into a local `resync`; on `resync` it also asks `GET /jobs/{id}` about jobs it still waits for

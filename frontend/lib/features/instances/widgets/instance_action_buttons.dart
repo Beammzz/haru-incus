@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart' show InstanceSummary;
 import '../../../core/api.dart';
+import '../../../core/confirm.dart';
 import '../../../core/jobs.dart';
 import '../data/instance_op.dart';
 import '../data/instance_view.dart';
@@ -15,12 +16,20 @@ class InstanceActionButtons extends ConsumerWidget {
     super.key,
     required this.instance,
     required this.enabled,
+    this.full = false,
+    this.onDelete,
   });
 
   final InstanceSummary instance;
 
   /// False when the host is not online.
   final bool enabled;
+
+  /// On the instance's own page: force stop and delete too.
+  final bool full;
+
+  /// Null while it can't be deleted yet. Only used with [full].
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -39,7 +48,7 @@ class InstanceActionButtons extends ConsumerWidget {
       );
     }
     final ops = instance.isRunning
-        ? const [InstanceOp.stop, InstanceOp.restart]
+        ? [InstanceOp.stop, InstanceOp.restart, if (full) InstanceOp.forceStop]
         : const [InstanceOp.start];
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -49,24 +58,37 @@ class InstanceActionButtons extends ConsumerWidget {
             key: ValueKey('${op.name}:$key'),
             tooltip: op.label,
             icon: Icon(_icon(op)),
-            onPressed: enabled
-                ? () => runOp(
-                    context,
-                    op,
-                    instance.name,
-                    () => ref
-                        .read(instanceActionsProvider.notifier)
-                        .run(instance.ref, op),
-                  )
-                : null,
+            onPressed: enabled ? () => _run(context, ref, op) : null,
+          ),
+        if (full)
+          IconButton(
+            key: ValueKey('delete:$key'),
+            tooltip: InstanceOp.delete.label,
+            icon: const Icon(Icons.delete_outline),
+            onPressed: enabled ? onDelete : null,
           ),
       ],
     );
   }
 
+  Future<void> _run(BuildContext context, WidgetRef ref, InstanceOp op) async {
+    if (op == InstanceOp.forceStop) {
+      final sure = await confirm(
+        context,
+        title: 'Force stop ${instance.name}?',
+        text: "It's like pulling the plug: unsaved data can be lost.",
+        action: op.label,
+      );
+      if (!sure || !context.mounted) return;
+    }
+    final ops = ref.read(instanceActionsProvider.notifier);
+    await runOp(context, op, instance.name, () => ops.run(instance.ref, op));
+  }
+
   static IconData _icon(InstanceOp op) => switch (op) {
     InstanceOp.start => Icons.play_arrow,
     InstanceOp.restart => Icons.restart_alt,
+    InstanceOp.forceStop => Icons.power_off_outlined,
     _ => Icons.stop,
   };
 }

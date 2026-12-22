@@ -56,6 +56,43 @@ Map<String, Object?> instance(
   'stale': stale,
 };
 
+/// `GET .../instances/{name}` for a running instance; [cpuNs] at [sampledAtMs].
+Map<String, Object?> instanceDetail(
+  Map<String, Object?> summary, {
+  bool ephemeral = false,
+  int cpuNs = 1000000000,
+  int sampledAtMs = 1000000,
+  List<Map<String, Object?>> config = const [],
+  List<Map<String, Object?>> devices = const [],
+}) => {
+  'summary': summary,
+  'description': '',
+  'architecture': 'aarch64',
+  'ephemeral': ephemeral,
+  'profiles': ['default'],
+  'created_at': 1797742800,
+  'last_used_at': null,
+  'addresses': [
+    {'nic': 'eth0', 'family': 'inet', 'address': '192.0.2.10'},
+  ],
+  'disks': [
+    {'name': 'root', 'used': 536870912, 'total': 1073741824},
+  ],
+  'running': summary['status'] == 'Running'
+      ? {
+          'started_at': fiveMinutesAgo(),
+          'processes': 20,
+          'cpu_ns': cpuNs,
+          'cpu_allocated': 1000000000,
+          'memory_used': 268435456,
+          'memory_total': null,
+          'sampled_at_ms': sampledAtMs,
+        }
+      : null,
+  'config': config,
+  'devices': devices,
+};
+
 /// `alpha` online, `beta` offline since five minutes ago.
 List<Map<String, Object?>> defaultHosts() {
   final seen = fiveMinutesAgo();

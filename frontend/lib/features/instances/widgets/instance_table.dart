@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
@@ -41,7 +42,11 @@ class InstanceTable extends ConsumerWidget {
                 ],
                 rows: [
                   for (final instance in instances)
-                    _row(instance, availabilityOf(instance, hosts)),
+                    _row(
+                      instance,
+                      availabilityOf(instance, hosts),
+                      () => context.go(instancePath(instance.ref)),
+                    ),
                 ],
               ),
             ),
@@ -51,7 +56,11 @@ class InstanceTable extends ConsumerWidget {
     );
   }
 
-  DataRow _row(InstanceSummary instance, Availability availability) {
+  DataRow _row(
+    InstanceSummary instance,
+    Availability availability,
+    VoidCallback open,
+  ) {
     Widget dim(Widget child) =>
         availability.online ? child : Opacity(opacity: 0.55, child: child);
     return DataRow(
@@ -61,9 +70,11 @@ class InstanceTable extends ConsumerWidget {
           dim(
             Text(
               instance.name,
+              key: ValueKey('open:${instance.key}'),
               style: const TextStyle(fontWeight: FontWeight.w500),
             ),
           ),
+          onTap: open,
         ),
         DataCell(dim(Text(instance.hostName))),
         DataCell(dim(Text(kindLabel(instance.kind)))),
