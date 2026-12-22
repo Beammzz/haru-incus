@@ -88,6 +88,11 @@ impl ApiError {
         "bad_request",
         "expected a WebSocket upgrade",
     );
+    pub const BAD_QUERY: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "bad query parameters",
+    );
     pub const BAD_HOST_NAME: Self = Self::new(
         StatusCode::BAD_REQUEST,
         "bad_request",

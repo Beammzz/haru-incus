@@ -1,10 +1,14 @@
 //! The app event stream (`GET /api/v1/events`) and the committed OpenAPI file.
 //! The app side is a real WebSocket client on a real socket.
 
+use std::future::{Future, poll_fn};
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
-use axum::http::{Method, StatusCode, header};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
 use futures_util::{SinkExt, StreamExt};
 use protocol::AgentMsg;
 use serde_json::{Value, json};
@@ -12,62 +16,17 @@ use server::app::router;
 use server::auth::session;
 use server::hosts::status::HostStatus;
 use server::instances::model::{InstanceSummary, Kind};
-use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tower::ServiceExt;
 
 mod common;
 
-use common::hub::{Hub, T};
+use common::hub::{Auth, Hub, T, Ws, expect_session_ended, logout, refusal, serve, try_connect_to};
 use common::tls::AgentCert;
 use server::clock::Clock;
 
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-/// How the app proves who it is.
-enum Auth<'a> {
-    None,
-    Bearer(&'a str),
-    /// A cookie and, optionally, an `Origin`.
-    Cookie(&'a str, Option<&'a str>),
-}
-
-/// Serve the hub's web router on a real socket.
-async fn serve(hub: &Hub) -> SocketAddr {
-    let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = tcp.local_addr().unwrap();
-    let app = router(hub.state.clone()).into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(tcp, app).await });
-    addr
-}
-
 async fn try_connect(addr: SocketAddr, auth: Auth<'_>) -> Result<Ws, tungstenite::Error> {
-    let mut req = format!("ws://{addr}/api/v1/events")
-        .into_client_request()
-        .unwrap();
-    let headers = req.headers_mut();
-    match auth {
-        Auth::None => {}
-        Auth::Bearer(token) => {
-            headers.insert(
-                header::AUTHORIZATION,
-                format!("Bearer {token}").parse().unwrap(),
-            );
-        }
-        Auth::Cookie(token, origin) => {
-            headers.insert(
-                header::COOKIE,
-                format!("__Host-session={token}").parse().unwrap(),
-            );
-            if let Some(origin) = origin {
-                headers.insert(header::ORIGIN, origin.parse().unwrap());
-            }
-        }
-    }
-    tokio_tungstenite::connect_async(req)
-        .await
-        .map(|(ws, _)| ws)
+    try_connect_to(addr, "/api/v1/events", auth).await
 }
 
 async fn connect(hub: &Hub, addr: SocketAddr) -> Ws {
@@ -445,9 +404,173 @@ async fn server_pings_every_20_seconds() {
     );
 }
 
-/// A hub whose event sockets re-check their session every 50 ms.
+/// A hub that asks the database about open sockets only every 60 s after the
+/// opening check, so a later check cannot stand in for the logout's broadcast.
+async fn patient_hub() -> Hub {
+    let mut hub = Hub::new().await;
+    hub.state.session_check = Duration::from_secs(60);
+    hub
+}
+
+/// A round trip: the socket is up and serving. The guard's opening check runs
+/// beside that and may still be in flight; `guard.rs` has the test that the
+/// broadcast alone ends a socket.
+async fn expect_event(hub: &Hub, ws: &mut Ws) {
+    hub.state.jobs.spawn("marker", "h1", async { Ok(()) });
+    assert_eq!(next(ws).await["type"], "job.updated");
+    assert_eq!(next(ws).await["type"], "job.updated");
+}
+
+#[tokio::test]
+async fn logout_closes_the_event_socket_at_once() {
+    let hub = patient_hub().await;
+    let addr = serve(&hub).await;
+    let mut ws = connect(&hub, addr).await;
+    expect_event(&hub, &mut ws).await;
+    logout(&hub, &hub.session).await;
+    expect_session_ended(&mut ws).await;
+}
+
+#[tokio::test]
+async fn logout_leaves_other_sessions_open() {
+    let hub = patient_hub().await;
+    let addr = serve(&hub).await;
+    let other = session::create(&hub.state.db, 1, hub.clock.now())
+        .await
+        .unwrap();
+    let mut kept = connect(&hub, addr).await;
+    let mut gone = try_connect(addr, Auth::Bearer(&other)).await.unwrap();
+    expect_event(&hub, &mut kept).await;
+    logout(&hub, &other).await;
+    // `gone` also has the two marker events queued.
+    expect_session_ended(&mut gone).await;
+    expect_event(&hub, &mut kept).await;
+}
+
+#[tokio::test]
+async fn a_deleted_row_ends_the_socket_at_the_next_check() {
+    let mut hub = Hub::new().await;
+    hub.state.session_check = Duration::from_millis(50);
+    let addr = serve(&hub).await;
+    let mut ws = connect(&hub, addr).await;
+    expect_event(&hub, &mut ws).await;
+    sqlx::query("DELETE FROM sessions")
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
+    expect_session_ended(&mut ws).await;
+}
+
+#[tokio::test]
+async fn logout_closes_the_echo_socket() {
+    let mut hub = patient_hub().await;
+    with_diag(&mut hub);
+    let addr = serve(&hub).await;
+    let mut ws = try_connect_to(addr, "/api/v1/diag/echo", Auth::Bearer(&hub.session))
+        .await
+        .unwrap();
+    ws.send(Message::text("hello")).await.unwrap();
+    assert_eq!(ws.next().await.unwrap().unwrap(), Message::text("hello"));
+    logout(&hub, &hub.session).await;
+    expect_session_ended(&mut ws).await;
+}
+
+/// Turn the diagnostics routes on.
+fn with_diag(hub: &mut Hub) {
+    let mut config = common::test_config();
+    config.diag = true;
+    hub.state.config = Arc::new(config);
+}
+
+#[tokio::test]
+async fn echo_refuses_what_the_event_socket_refuses() {
+    let mut hub = Hub::new().await;
+    with_diag(&mut hub);
+    let addr = serve(&hub).await;
+    let echo = "/api/v1/diag/echo";
+    let s = hub.session.as_str();
+
+    let (status, body) = refusal(try_connect_to(addr, echo, Auth::Cookie(s, None)).await);
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "csrf");
+
+    let (status, body) = hub.get(echo).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "bad_request");
+}
+
+#[tokio::test]
+async fn echo_refuses_a_bad_query_after_the_origin_check() {
+    let mut hub = Hub::new().await;
+    with_diag(&mut hub);
+    let addr = serve(&hub).await;
+    let echo = "/api/v1/diag/echo?ping=abc";
+    let s = hub.session.as_str();
+
+    let (status, body) = refusal(try_connect_to(addr, echo, Auth::Bearer(s)).await);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "bad_request");
+    assert_eq!(body["error"]["message"], "bad query parameters");
+
+    let (status, body) = refusal(try_connect_to(addr, echo, Auth::Cookie(s, None)).await);
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "csrf");
+}
+
+/// The client goes away while the session row is being deleted: whatever was
+/// deleted is still announced.
+#[tokio::test]
+async fn logout_is_announced_even_if_the_client_goes_away() {
+    let mut hub = Hub::new().await;
+    // A database on disk: the dropped request may hold a connection, and the
+    // in-memory one has only one to watch the row from.
+    let dir = std::env::temp_dir().join(format!("incus-ui-logout-{}", std::process::id()));
+    hub.state.db = server::db::open(&dir).await.unwrap();
+    server::auth::create_user(
+        &hub.state.db,
+        "alice",
+        "correct horse battery",
+        "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+    )
+    .await
+    .unwrap();
+    let token = session::create(&hub.state.db, 1, hub.clock.now())
+        .await
+        .unwrap();
+    let mut ended = hub.state.ended_sessions.subscribe();
+    let request = Request::post("/api/v1/auth/logout")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let mut logout = Box::pin(router(hub.state.clone()).oneshot(request));
+    // One step of the request at a time, until the row is gone.
+    'steps: loop {
+        let done = poll_fn(|cx| Poll::Ready(logout.as_mut().poll(cx).is_ready())).await;
+        assert!(!done, "the logout finished before it could be dropped");
+        for _ in 0..50 {
+            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+                .fetch_one(&hub.state.db)
+                .await
+                .unwrap();
+            if rows == 0 {
+                break 'steps;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+    drop(logout);
+    let announced = tokio::time::timeout(Duration::from_secs(1), ended.recv()).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+    let hash = announced
+        .expect("the deleted session was never announced")
+        .unwrap();
+    assert_eq!(hash, session::token_hash(&token));
+}
+
+/// A hub whose app sockets re-check their session every 50 ms.
 async fn quick_hub() -> Hub {
     let mut hub = Hub::new().await;
+    hub.state.session_check = Duration::from_millis(50);
     hub.state.ping_every = Duration::from_millis(50);
     hub
 }

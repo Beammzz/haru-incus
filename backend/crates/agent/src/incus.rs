@@ -1,5 +1,6 @@
 //! The local Incus API over its unix socket: plain request forwarding for
-//! `incus.request`, the server version for `hello`, and the event stream.
+//! `incus.request`, the server version for `hello`, its WebSockets, and the
+//! event stream.
 
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::backoff;
@@ -26,8 +28,8 @@ pub const DEFAULT_SOCKET: &str = "/var/lib/incus/unix.socket";
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest Incus reply body forwarded; bigger transfers need a stream.
 pub const MAX_BODY: usize = 4 * 1024 * 1024;
-/// Connecting to the event stream (socket + WebSocket handshake) must finish within this.
-pub const EVENTS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Connecting a WebSocket (socket + handshake) must finish within this.
+pub const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Where Incus keeps `<instance>/console.log`.
 pub const DEFAULT_LOG_DIR: &str = "/var/log/incus";
 /// Only the end of a longer console log file is read. More than the hub shows,
@@ -53,11 +55,16 @@ struct RequestArgs {
     text: bool,
 }
 
-fn err(code: &str, message: impl Into<String>) -> RpcError {
+pub(crate) fn err(code: &str, message: impl Into<String>) -> RpcError {
     RpcError {
         code: code.to_owned(),
         message: message.into(),
     }
+}
+
+/// The arguments of a stream.
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, RpcError> {
+    serde_json::from_value(args).map_err(|e| err("bad_args", e.to_string()))
 }
 
 /// Whether `path` is under the Incus `/1.0` API: the part before `?` is
@@ -105,8 +112,14 @@ fn console_instance(path: &str) -> Option<String> {
     let name = path
         .strip_prefix("/1.0/instances/")?
         .strip_suffix("/console")?;
+    plain_name(name).then(|| name.to_owned())
+}
+
+/// Whether `name` has only what instance names and operation ids are made of,
+/// so that it can go into a path as it is.
+pub(crate) fn plain_name(name: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
-    (!name.is_empty() && name.chars().all(plain)).then(|| name.to_owned())
+    !name.is_empty() && name.chars().all(plain)
 }
 
 /// The last `max` bytes of `file`.
@@ -245,6 +258,36 @@ impl Incus {
             .ok_or_else(|| anyhow::anyhow!("GET /1.0 has no server_version"))
     }
 
+    /// One request for the agent itself. A reply with an error status is `Ok`.
+    pub(crate) async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), RpcError> {
+        tokio::time::timeout(REQUEST_TIMEOUT, self.send(method, path, body, false))
+            .await
+            .map_err(|_| err("incus_unavailable", "Incus did not answer within 30 s"))?
+            .map_err(|e| match e {
+                SendError::Unavailable(e) => err("incus_unavailable", format!("{e:#}")),
+                SendError::TooLarge | SendError::BadBody => {
+                    err("incus_error", "Incus gave an unusable reply")
+                }
+            })
+    }
+
+    /// Open a WebSocket at `path` (with its query) on the Incus socket.
+    pub async fn websocket(&self, path: &str) -> anyhow::Result<WebSocketStream<UnixStream>> {
+        let connect = async {
+            let stream = UnixStream::connect(&self.socket).await?;
+            let url = format!("ws://localhost{path}");
+            anyhow::Ok(tokio_tungstenite::client_async(url, stream).await?.0)
+        };
+        tokio::time::timeout(WS_CONNECT_TIMEOUT, connect)
+            .await
+            .map_err(|_| anyhow::anyhow!("connecting timed out"))?
+    }
+
     async fn send(
         &self,
         method: Method,
@@ -306,14 +349,7 @@ impl Incus {
         tx: &mpsc::Sender<AgentMsg>,
         attempt: &mut u32,
     ) -> anyhow::Result<()> {
-        let connect = async {
-            let stream = UnixStream::connect(&self.socket).await?;
-            let url = format!("ws://localhost{EVENTS_PATH}");
-            anyhow::Ok(tokio_tungstenite::client_async(url, stream).await?.0)
-        };
-        let mut ws = tokio::time::timeout(EVENTS_CONNECT_TIMEOUT, connect)
-            .await
-            .map_err(|_| anyhow::anyhow!("connecting timed out"))??;
+        let mut ws = self.websocket(EVENTS_PATH).await?;
         tracing::info!("subscribed to Incus events");
         *attempt = 0;
         while let Some(msg) = ws.next().await {

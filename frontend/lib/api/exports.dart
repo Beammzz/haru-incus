@@ -59,3 +59,5 @@ export 'models/app_event_job_updated_type.dart';
 export 'models/app_event_resync_type.dart';
 export 'registries/models/registry.dart';
 export 'registries/registries_client.dart';
+export 'shells/models/shell_kind.dart';
+export 'shells/shells_client.dart';

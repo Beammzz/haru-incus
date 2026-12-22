@@ -2,10 +2,13 @@
 //! host root, a fake Incus on a unix socket and an in-memory link.
 #![allow(dead_code)]
 
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use agent::host_shell::HostShell;
 use agent::incus::Incus;
 use agent::link::{self, Ctx};
 use axum::Router;
@@ -14,11 +17,12 @@ use axum::extract::ws::{Message as AxMessage, WebSocketUpgrade};
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use futures_util::StreamExt;
 use protocol::{AgentMsg, Hello};
 use serde_json::{Value, json};
 use tokio::io::DuplexStream;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::Role;
@@ -79,16 +83,102 @@ pub struct Seen {
 /// `GET /1.0/ctrl` is `MAX_BODY` control characters (6 bytes each as JSON),
 /// `GET /1.0/binary` is not UTF-8, `GET /1.0/instances/{name}` see [`instance_info`], `/1.0/events` is a WebSocket that
 /// pushes `events` and then stays open, and anything else is recorded and
-/// answered `201 {"echo": true}`.
+/// answered `201 {"echo": true}`. `POST .../exec` and `.../console` are recorded
+/// and take the next answer given with [`FakeIncus::refuse`] or [`FakeIncus::op`].
 pub struct FakeIncus {
     pub socket: PathBuf,
     pub seen: Arc<Mutex<Vec<Seen>>>,
+    answers: Arc<Mutex<VecDeque<Answer>>>,
+}
+
+/// What the fake answers to the next exec or console.
+enum Answer {
+    Refuse(u16, String),
+    Start(Arc<Op>),
+}
+
+/// How an operation ends: `metadata.return` and `err`.
+#[derive(Clone, Default)]
+pub struct OpEnd {
+    pub code: Option<i32>,
+    pub err: &'static str,
+}
+
+/// An exec or console operation: its two sockets and its end.
+struct Op {
+    end: OpEnd,
+    /// Frames for the client on socket `0`, taken by that socket.
+    output: Mutex<Option<mpsc::UnboundedReceiver<AxMessage>>>,
+    seen: mpsc::UnboundedSender<OpSeen>,
+    /// Whether the program reads socket `0`.
+    reads: watch::Receiver<bool>,
+    data_closed: watch::Sender<bool>,
+}
+
+/// What the client did on the sockets of an operation.
+#[derive(Debug, PartialEq)]
+pub enum OpSeen {
+    Data(Vec<u8>),
+    /// A text frame on `0`: real Incus ends the shell's input there.
+    DataText(String),
+    Control(String),
+    DataClosed,
+    ControlClosed,
+}
+
+/// The test's end of an operation: plays the program.
+pub struct OpHandle {
+    output: mpsc::UnboundedSender<AxMessage>,
+    seen: mpsc::UnboundedReceiver<OpSeen>,
+    reads: watch::Sender<bool>,
+}
+
+impl OpHandle {
+    pub fn output(&self, bytes: &[u8]) {
+        self.output.send(AxMessage::binary(bytes.to_vec())).unwrap();
+    }
+
+    /// The mark after the last output: an empty text frame.
+    pub fn end_mark(&self) {
+        self.output.send(AxMessage::text("")).unwrap();
+    }
+
+    /// Close socket `0` from Incus's side.
+    pub fn close_data(&self) {
+        self.output.send(AxMessage::Close(None)).unwrap();
+    }
+
+    /// Whether the program reads its input (it does at first).
+    pub fn reads(&self, on: bool) {
+        self.reads.send_replace(on);
+    }
+
+    pub async fn seen(&mut self) -> OpSeen {
+        tokio::time::timeout(Duration::from_secs(10), self.seen.recv())
+            .await
+            .expect("the client should use the operation's sockets")
+            .expect("operation gone")
+    }
+
+    /// Both sockets get closed by the client; data before that is skipped.
+    pub async fn both_closed(&mut self) {
+        let (mut data, mut control) = (false, false);
+        while !(data && control) {
+            match self.seen().await {
+                OpSeen::DataClosed => data = true,
+                OpSeen::ControlClosed => control = true,
+                _ => {}
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
 struct FakeState {
     seen: Arc<Mutex<Vec<Seen>>>,
     events: Arc<Vec<Value>>,
+    answers: Arc<Mutex<VecDeque<Answer>>>,
+    ops: Arc<Mutex<HashMap<String, Arc<Op>>>>,
 }
 
 impl FakeIncus {
@@ -98,7 +188,10 @@ impl FakeIncus {
         let state = FakeState {
             seen: seen.clone(),
             events: Arc::new(events),
+            answers: Arc::default(),
+            ops: Arc::default(),
         };
+        let answers = state.answers.clone();
         let app = Router::new()
             .route("/1.0", get(server_info))
             .route("/1.0/plain", get(|| async { "plain text" }))
@@ -119,13 +212,51 @@ impl FakeIncus {
                 }),
             )
             .route("/1.0/instances/{name}", get(instance_info).fallback(record))
+            .route("/1.0/instances/{name}/exec", post(start_op))
+            .route(
+                "/1.0/instances/{name}/console",
+                post(start_op).fallback(record),
+            )
+            .route("/1.0/operations/{id}/websocket", get(op_ws))
+            .route("/1.0/operations/{id}/wait", get(op_wait))
             .route("/1.0/binary", get(|| async { vec![0xffu8, 0xfe, 0x00] }))
             .route("/1.0/events", get(events_ws))
             .fallback(record)
             .with_state(state);
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        FakeIncus { socket, seen }
+        FakeIncus {
+            socket,
+            seen,
+            answers,
+        }
+    }
+
+    /// Answer the next exec or console with an error.
+    pub fn refuse(&self, status: u16, error: &str) {
+        let answer = Answer::Refuse(status, error.to_owned());
+        self.answers.lock().unwrap().push_back(answer);
+    }
+
+    /// Start an operation for the next exec or console; it ends as `end`.
+    pub fn op(&self, end: OpEnd) -> OpHandle {
+        let (output, output_rx) = mpsc::unbounded_channel();
+        let (seen_tx, seen) = mpsc::unbounded_channel();
+        let (reads, reads_rx) = watch::channel(true);
+        let op = Op {
+            end,
+            output: Mutex::new(Some(output_rx)),
+            seen: seen_tx,
+            reads: reads_rx,
+            data_closed: watch::Sender::new(false),
+        };
+        let answer = Answer::Start(Arc::new(op));
+        self.answers.lock().unwrap().push_back(answer);
+        OpHandle {
+            output,
+            seen,
+            reads,
+        }
     }
 
     pub fn seen(&self) -> Vec<Seen> {
@@ -174,6 +305,105 @@ async fn record(State(state): State<FakeState>, req: Request) -> Response {
     (StatusCode::CREATED, axum::Json(json!({ "echo": true }))).into_response()
 }
 
+async fn start_op(state: State<FakeState>, req: Request) -> Response {
+    let (answers, ops) = (state.answers.clone(), state.ops.clone());
+    record(state, req).await;
+    let answer = answers.lock().unwrap().pop_front();
+    match answer.expect("no exec or console expected") {
+        Answer::Refuse(status, error) => {
+            let body = json!({"type": "error", "error": error, "error_code": status});
+            (StatusCode::from_u16(status).unwrap(), axum::Json(body)).into_response()
+        }
+        Answer::Start(op) => {
+            let mut ops = ops.lock().unwrap();
+            let id = format!("0f-{}", ops.len());
+            ops.insert(id.clone(), op);
+            let fds = json!({"0": format!("data-{id}"), "control": format!("control-{id}")});
+            let body = json!({
+                "type": "async",
+                "status_code": 100,
+                "operation": format!("/1.0/operations/{id}"),
+                "metadata": {"id": id, "class": "websocket", "status": "Running", "metadata": {"fds": fds}},
+            });
+            (StatusCode::ACCEPTED, axum::Json(body)).into_response()
+        }
+    }
+}
+
+async fn op_ws(
+    State(state): State<FakeState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let op = state.ops.lock().unwrap()[&id].clone();
+    let query = query.unwrap();
+    if query == format!("secret=control-{id}") {
+        return ws.on_upgrade(move |mut socket| async move {
+            while let Some(Ok(msg)) = socket.recv().await {
+                if let AxMessage::Text(t) = msg {
+                    let _ = op.seen.send(OpSeen::Control(t.to_string()));
+                }
+            }
+            let _ = op.seen.send(OpSeen::ControlClosed);
+        });
+    }
+    assert_eq!(query, format!("secret=data-{id}"));
+    ws.on_upgrade(move |socket| async move {
+        use futures_util::SinkExt;
+        let mut output = op.output.lock().unwrap().take().expect("one data socket");
+        let mut reads = op.reads.clone();
+        let (mut sink, mut stream) = socket.split();
+        let write = async {
+            while let Some(msg) = output.recv().await {
+                let last = matches!(msg, AxMessage::Close(_));
+                if sink.send(msg).await.is_err() || last {
+                    break;
+                }
+            }
+            std::future::pending::<()>().await
+        };
+        let read = async {
+            loop {
+                let _ = reads.wait_for(|on| *on).await;
+                let seen = match stream.next().await {
+                    Some(Ok(AxMessage::Binary(b))) => OpSeen::Data(b.to_vec()),
+                    Some(Ok(AxMessage::Text(t))) => OpSeen::DataText(t.to_string()),
+                    Some(Ok(AxMessage::Ping(_) | AxMessage::Pong(_))) => continue,
+                    _ => break,
+                };
+                let _ = op.seen.send(seen);
+            }
+        };
+        tokio::select! { () = write => {}, () = read => {} }
+        let _ = op.seen.send(OpSeen::DataClosed);
+        op.data_closed.send_replace(true);
+    })
+}
+
+/// `Running` and no exit code until the client has closed socket `0`.
+async fn op_wait(
+    State(state): State<FakeState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> axum::Json<Value> {
+    assert_eq!(query.as_deref(), Some("timeout=5"));
+    let op = state.ops.lock().unwrap()[&id].clone();
+    let mut closed = op.data_closed.subscribe();
+    let ended = tokio::time::timeout(Duration::from_secs(5), closed.wait_for(|c| *c));
+    let operation = if ended.await.is_err() {
+        json!({"id": id, "status": "Running", "status_code": 103, "err": "", "metadata": {}})
+    } else {
+        let (status, code) = match op.end.err {
+            "" => ("Success", 200),
+            _ => ("Failure", 400),
+        };
+        let metadata = op.end.code.map_or(json!({}), |c| json!({"return": c}));
+        json!({"id": id, "status": status, "status_code": code, "err": op.end.err, "metadata": metadata})
+    };
+    axum::Json(json!({"type": "sync", "status_code": 200, "metadata": operation}))
+}
+
 async fn events_ws(
     State(state): State<FakeState>,
     req: axum::extract::RawQuery,
@@ -195,7 +425,30 @@ pub fn ctx(socket: &Path, root: &Path) -> Arc<Ctx> {
     Arc::new(Ctx {
         incus: Incus::new(socket),
         root: root.to_owned(),
+        host_shell: HostShell {
+            program: "/nonexistent".into(),
+            args: vec![],
+            user: "nobody".into(),
+        },
     })
+}
+
+/// A link context without Incus, for host shells that run `host_shell`.
+pub fn shell_ctx(host_shell: HostShell) -> Arc<Ctx> {
+    Arc::new(Ctx {
+        incus: Incus::new("/nonexistent"),
+        root: fixture_root(),
+        host_shell,
+    })
+}
+
+/// The absolute path of a program on the tests' `PATH`.
+pub fn which(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|file| file.is_file())
+        .unwrap_or_else(|| panic!("{name} is not on the PATH"))
 }
 
 pub fn test_hello() -> Hello {
@@ -210,6 +463,13 @@ pub fn test_hello() -> Hello {
         system: None,
         booted_kernel: None,
     }
+}
+
+/// What the hub gets about streams.
+#[derive(Debug, PartialEq)]
+pub enum Frame {
+    Msg(AgentMsg),
+    Data(u32, Vec<u8>),
 }
 
 /// The hub's end of an in-memory link whose agent end runs `link::session`.
@@ -243,6 +503,36 @@ impl HubEnd {
         }
     }
 
+    /// The next message about streams, or data of one. Replies count too;
+    /// `hello`, events and stats are skipped.
+    pub async fn next_stream(&mut self) -> Frame {
+        let next = async {
+            loop {
+                match self.ws.next().await.expect("link open").expect("frame") {
+                    Message::Binary(b) => {
+                        let (id, data) = protocol::frame::decode(&b).unwrap();
+                        assert!(data.len() <= protocol::STREAM_CHUNK, "{} bytes", data.len());
+                        return Frame::Data(id, data.to_vec());
+                    }
+                    Message::Text(t) => match serde_json::from_str(&t).unwrap() {
+                        AgentMsg::Hello(_) | AgentMsg::Event { .. } | AgentMsg::Stats { .. } => {}
+                        msg => return Frame::Msg(msg),
+                    },
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), next)
+            .await
+            .expect("the agent should send something")
+    }
+
+    pub async fn input(&mut self, stream_id: u32, bytes: &[u8]) {
+        use futures_util::SinkExt;
+        let frame = protocol::frame::encode(stream_id, bytes);
+        self.ws.send(Message::binary(frame)).await.unwrap();
+    }
+
     pub async fn send(&mut self, v: Value) {
         use futures_util::SinkExt;
         self.ws.send(Message::text(v.to_string())).await.unwrap();
@@ -256,5 +546,43 @@ pub async fn until<F: FnMut(&AgentMsg) -> bool>(hub: &mut HubEnd, mut pred: F) -
         if pred(&m) {
             return m;
         }
+    }
+}
+
+/// What this thread logs, while it lives.
+pub struct Log {
+    text: Arc<Mutex<Vec<u8>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+struct LogWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    pub fn start() -> Log {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let writer = text.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || LogWriter(writer.clone()))
+            .finish();
+        Log {
+            text,
+            _guard: tracing::subscriber::set_default(subscriber),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8(self.text.lock().unwrap().clone()).unwrap()
     }
 }

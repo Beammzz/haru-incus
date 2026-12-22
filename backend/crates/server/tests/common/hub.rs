@@ -22,8 +22,9 @@ use server::hosts::status::HostStatus;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tokio_rustls::client::TlsStream;
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{self, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tower::ServiceExt;
 
 use super::tls::{self, AgentCert};
@@ -242,6 +243,31 @@ impl TestAgent {
         }
     }
 
+    /// The next message from the hub.
+    pub async fn msg(&mut self) -> HubMsg {
+        match self.next().await {
+            Some(Message::Text(t)) => serde_json::from_str(&t).unwrap(),
+            other => panic!("expected a message, got {other:?}"),
+        }
+    }
+
+    /// Output of a stream.
+    pub async fn binary(&mut self, stream_id: u32, bytes: &[u8]) {
+        let frame = protocol::frame::encode(stream_id, bytes);
+        self.ws.send(Message::binary(frame)).await.unwrap();
+    }
+
+    /// The next frame, which must be input for a stream.
+    pub async fn next_binary(&mut self) -> (u32, Vec<u8>) {
+        match self.next().await {
+            Some(Message::Binary(b)) => {
+                let (id, bytes) = protocol::frame::decode(&b).unwrap();
+                (id, bytes.to_vec())
+            }
+            other => panic!("expected input, got {other:?}"),
+        }
+    }
+
     /// The hub closes the link: a Close frame or the end, within 5 s.
     pub async fn expect_closed(&mut self) -> Option<String> {
         match self.next().await {
@@ -273,4 +299,97 @@ pub async fn next_event(rx: &mut broadcast::Receiver<HubEvent>, f: impl Fn(&HubE
     })
     .await
     .expect("event not seen within 5 s")
+}
+
+/// An app's socket.
+pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// How the app proves who it is.
+pub enum Auth<'a> {
+    None,
+    Bearer(&'a str),
+    /// A cookie and, optionally, an `Origin`.
+    Cookie(&'a str, Option<&'a str>),
+}
+
+/// Serve the hub's web router on a real socket.
+pub async fn serve(hub: &Hub) -> SocketAddr {
+    let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = tcp.local_addr().unwrap();
+    let app = router(hub.state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(tcp, app).await });
+    addr
+}
+
+pub async fn try_connect_to(
+    addr: SocketAddr,
+    path: &str,
+    auth: Auth<'_>,
+) -> Result<Ws, tungstenite::Error> {
+    let mut req = format!("ws://{addr}{path}").into_client_request().unwrap();
+    let headers = req.headers_mut();
+    match auth {
+        Auth::None => {}
+        Auth::Bearer(token) => {
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {token}").parse().unwrap(),
+            );
+        }
+        Auth::Cookie(token, origin) => {
+            headers.insert(
+                header::COOKIE,
+                format!("__Host-session={token}").parse().unwrap(),
+            );
+            if let Some(origin) = origin {
+                headers.insert(header::ORIGIN, origin.parse().unwrap());
+            }
+        }
+    }
+    tokio_tungstenite::connect_async(req)
+        .await
+        .map(|(ws, _)| ws)
+}
+
+/// The hub sends Close `1008` `session ended` within 1 s.
+pub async fn expect_session_ended(ws: &mut Ws) {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => {
+                    assert_eq!(u16::from(frame.code), 1008);
+                    assert_eq!(frame.reason.as_str(), "session ended");
+                    return;
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(Message::Text(_) | Message::Binary(_))) => {}
+                other => panic!("expected Close 1008, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("no Close within 1 s");
+}
+
+pub async fn logout(hub: &Hub, token: &str) {
+    let (status, _) = hub
+        .api(Method::POST, "/api/v1/auth/logout", Some(token))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+/// The status and error body of a refused handshake.
+pub fn refusal(result: Result<Ws, tungstenite::Error>) -> (StatusCode, Value) {
+    match result {
+        Err(tungstenite::Error::Http(res)) => {
+            let status = res.status();
+            let body = res.into_body().unwrap_or_default();
+            let text = String::from_utf8_lossy(&body);
+            let json = serde_json::from_str(&text)
+                .unwrap_or_else(|_| panic!("not a JSON error body: {status} {text:?}"));
+            (status, json)
+        }
+        Err(other) => panic!("expected an HTTP refusal, got {other:?}"),
+        Ok(_) => panic!("the handshake was accepted"),
+    }
 }

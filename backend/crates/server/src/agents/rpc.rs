@@ -1,5 +1,5 @@
 //! One agent link after the upgrade: `hello` first, then requests out and
-//! replies back, pushes from the agent (`event`, `stats`) and hub pings.
+//! replies back, streams, pushes from the agent (`event`, `stats`) and hub pings.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -11,9 +11,11 @@ use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{AgentMsg, Hello, PROTOCOL_VERSION, RpcError, is_compatible};
 use serde_json::Value;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, timeout};
 
+use crate::agents::registry::Attached;
+use crate::agents::streams::{Queued, Streams};
 use crate::app::AppState;
 use crate::auth::session::unix;
 
@@ -162,41 +164,90 @@ pub async fn run_link(state: AppState, host_id: String, fingerprint: String, soc
     let Some(attached) = registry.attach(&host_id, hello) else {
         return close(&mut sink, close_code::POLICY, "host removed").await;
     };
-    let (conn, mut outbox, pending) = (attached.conn, attached.outbox, attached.pending);
+    let Attached {
+        conn,
+        outbox,
+        stream_outbox,
+        pending,
+        streams,
+    } = attached;
 
-    let mut ping = tokio::time::interval_at(Instant::now() + timing.ping_every, timing.ping_every);
-    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            frame = stream.next() => {
-                let Some(Ok(frame)) = frame else { break };
-                registry.touch(&host_id, conn);
-                match frame {
-                    Message::Text(text) => {
-                        handle(&state, &host_id, conn, &pending, text.as_str());
-                    }
-                    Message::Close(_) => break,
-                    // Pings are answered by axum; binary frames are for streams (later).
-                    _ => {}
-                }
-            }
-            out = outbox.recv() => {
-                // `None`: the registry dropped this link (replaced, removed or silent).
-                let Some(msg) = out else { break };
-                if send(&mut sink, msg).await.is_err() {
-                    break;
-                }
-            }
-            _ = ping.tick() => {
-                if send(&mut sink, Message::Ping(Bytes::new())).await.is_err() {
-                    break;
-                }
-            }
-        }
+    let read = read_agent(&state, &host_id, conn, &pending, &streams, &mut stream);
+    let write = write_agent(
+        &mut sink,
+        &streams,
+        outbox,
+        stream_outbox,
+        timing.ping_every,
+    );
+    // Side by side: if both ends stopped reading while a send waits, big
+    // transfers in both directions would block each other until one gives up.
+    tokio::select! {
+        () = read => {}
+        () = write => {}
     }
     pending.fail_all();
+    streams.fail_all();
     registry.detach(&host_id, conn);
     close(&mut sink, close_code::NORMAL, "").await;
+}
+
+/// Take in what the agent sends, until it closes or the link fails. Never
+/// waits for anything else.
+async fn read_agent(
+    state: &AppState,
+    host_id: &str,
+    conn: u64,
+    pending: &Pending,
+    streams: &Streams,
+    stream: &mut Stream,
+) {
+    while let Some(Ok(frame)) = stream.next().await {
+        state.registry.touch(host_id, conn);
+        match frame {
+            Message::Text(text) => {
+                handle(state, host_id, conn, pending, streams, text.as_str());
+            }
+            Message::Binary(frame) => match protocol::frame::decode(&frame) {
+                Ok((id, bytes)) => streams.data(id, bytes),
+                Err(e) => tracing::warn!("agent for host {host_id}: unreadable frame: {e}"),
+            },
+            Message::Close(_) => return,
+            // Pings are answered by axum.
+            _ => {}
+        }
+    }
+}
+
+/// Send pings and everything queued, until a send fails or the registry drops
+/// this link (replaced, removed or silent), which ends `outbox`.
+async fn write_agent(
+    sink: &mut Sink,
+    streams: &Streams,
+    mut outbox: mpsc::Receiver<Message>,
+    mut stream_outbox: mpsc::UnboundedReceiver<Queued>,
+    ping_every: Duration,
+) {
+    let mut ping = tokio::time::interval_at(Instant::now() + ping_every, ping_every);
+    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        // Not biased: no queue can keep the others waiting.
+        // The place is free again after the send.
+        let (msg, _place) = tokio::select! {
+            out = outbox.recv() => {
+                let Some(msg) = out else { return };
+                (msg, None)
+            }
+            Some(queued) = stream_outbox.recv() => {
+                let Some(frame) = streams.to_send(queued) else { continue };
+                frame
+            }
+            _ = ping.tick() => (Message::Ping(Bytes::new()), None),
+        };
+        if send(sink, msg).await.is_err() {
+            return;
+        }
+    }
 }
 
 /// Wait for the first data message; `Some` only if it is a `hello`.
@@ -215,7 +266,14 @@ async fn first_hello(stream: &mut Stream) -> Option<Hello> {
     }
 }
 
-fn handle(state: &AppState, host_id: &str, conn: u64, pending: &Pending, text: &str) {
+fn handle(
+    state: &AppState,
+    host_id: &str,
+    conn: u64,
+    pending: &Pending,
+    streams: &Streams,
+    text: &str,
+) {
     let registry = &state.registry;
     match serde_json::from_str::<AgentMsg>(text) {
         Ok(AgentMsg::Res {
@@ -233,8 +291,14 @@ fn handle(state: &AppState, host_id: &str, conn: u64, pending: &Pending, text: &
         }
         Ok(AgentMsg::Event { data }) => registry.incus_event(host_id, conn, data),
         Ok(AgentMsg::Stats { data }) => registry.host_stats(host_id, conn, data),
-        // Streams come in a later task; a second hello changes nothing.
-        Ok(AgentMsg::StreamClose { .. } | AgentMsg::Hello(_)) => {}
+        Ok(AgentMsg::StreamOpened { stream_id }) => streams.opened(stream_id),
+        Ok(AgentMsg::StreamClose {
+            stream_id,
+            code,
+            error,
+        }) => streams.closed(stream_id, code, error),
+        // A second hello changes nothing.
+        Ok(AgentMsg::Hello(_)) => {}
         Err(e) => tracing::warn!("agent for host {host_id}: unreadable message: {e}"),
     }
 }

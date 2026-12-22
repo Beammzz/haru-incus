@@ -9,7 +9,13 @@ pub use token::EnrollToken;
 
 use sha2::{Digest, Sha256};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Version 2 added streams (shells and consoles).
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// Output of one stream the agent may send before the hub acknowledges it.
+pub const STREAM_WINDOW: usize = 256 << 10;
+/// Most payload in one binary frame.
+pub const STREAM_CHUNK: usize = 16 << 10;
 
 /// The hub accepts its own protocol version or one older.
 pub fn is_compatible(hub: u32, agent: u32) -> bool {
@@ -37,6 +43,12 @@ mod tests {
         assert!(is_compatible(2, 1));
         assert!(!is_compatible(1, 2));
         assert!(!is_compatible(3, 1));
+    }
+
+    #[test]
+    fn a_version_1_agent_is_still_accepted() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        assert!(is_compatible(PROTOCOL_VERSION, 1));
     }
 
     #[test]

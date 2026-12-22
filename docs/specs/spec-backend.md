@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-22
+updated: 2026-12-23
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, OCI update.
 ---
 
@@ -56,7 +56,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `last_seen` is written at most once a minute. A new session is fresh for 10 min (login used a TOTP code).
 - Web: cookie `__Host-session=<token>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=7776000`.
   Android: `Authorization: Bearer <token>` (it logs in with `"bearer": true`, so the body carries the token). With an `Authorization` header the cookie is ignored.
-- `POST /api/v1/auth/logout` → `204`, deletes the session row, clears the cookie (`Max-Age=0`; also on `401`).
+- `POST /api/v1/auth/logout` → `204`, deletes the session row, ends the session's open sockets (see Events), clears the cookie (`Max-Age=0`; also on `401`).
   `GET /api/v1/auth/me` → `{user: {id, username}, fresh}`.
 - CSRF: cookie-authenticated writes (not GET/HEAD/OPTIONS) must carry `X-Incus-UI: 1`, else `403 csrf`.
   Any cookie request (so also WebSocket upgrades) with an `Origin` whose scheme, host and port differ from `public_origin` is `403 csrf`. Bearer requests skip both checks.
@@ -90,7 +90,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `GET /api/v1/hosts/{id}` (signed in) → the same object plus `hostname`, `kernel`, `system`, `booted_kernel` and `host_info`
   (the latest `stats` push, or null; no live call). Unknown id: `404 not_found`.
 - `DELETE /api/v1/hosts/{id}` (fresh TOTP, normal CSRF rules) → `204`: deletes the host row, its tokens and pinned cert,
-  closes the agent link (waiting calls fail with `host_offline`) and broadcasts `host.removed`. Unknown id: `404 not_found`.
+  closes the agent link (waiting calls and open shells fail with `host_offline`) and broadcasts `host.removed`. Unknown id: `404 not_found`.
 - Incus project: always `default` in v1.
 
 ## Instance cache
@@ -164,9 +164,12 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   and carries on with the newest events; the app refetches its lists.
 - Messages from the app are ignored; at most 4 KiB each, a bigger one closes the socket. The hub pings every 20 s, and closes
   a socket that does not take a message within 40 s (a client that stopped reading).
-- The session is checked again at every ping. Once it is gone (logout, row deleted) or expired (idle or absolute, hub clock), the hub
-  sends Close `1008` `session ended`, so within about 20 s; a failed database check closes it too. The check is by token hash and
-  writes nothing: an open socket does not count as use, so it does not put off the idle expiry.
+- One guard for every app socket (`auth/guard.rs`; also `/api/v1/diag/echo`): the `Origin` and upgrade checks above (then a bad query is
+  `400 bad_request`), then it ends the socket as soon as the session is gone. A logout ends that session's sockets at once. A deleted row or an expiry (idle or absolute, hub clock) is
+  noticed by a check every 5 s; a failed database check ends the socket too. The check is by token hash and writes nothing: an open socket
+  does not count as use, so it does not put off the idle expiry.
+- When the session ends, the socket's work is dropped wherever it is, also in the middle of a send to a client that stopped reading. The hub
+  then sends Close `1008` `session ended`, giving the client 5 s to take it.
 - Inside the hub: `Registry::subscribe()` gives a broadcast (capacity 1024; a lagging receiver misses events) of
   `HostStatus` (on change only), `HostRemoved`, `IncusEvent` (raw agent `event`) and `HostStats` (raw agent `stats`).
   `AppState::changes` is a second broadcast (capacity 1024) of `AppEvent`s the hub makes itself: `Jobs` sends `job.updated` on every
@@ -213,7 +216,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | per-host update actions (fresh TOTP) |
 | GET | `/jobs/{id}` | job status |
 | WS | `/events` | event stream |
-| WS | `.../{name}/shell?kind=exec|console&force=&cols=&rows=` | instance terminal (phase 4) |
+| WS | `.../{name}/shell?kind=exec|console&force=&cols=&rows=` | instance terminal, see [Shells](#shells) |
 | WS | `/hosts/{host}/shell?cols=&rows=` | host terminal (needs a fresh TOTP; phase 4) |
 - OpenAPI (`utoipa`, annotations next to the handlers, list in `server/src/openapi.rs`): `incus-ui openapi` prints it. The committed copy is
   `docs/reference/openapi.json` and the Dart client is generated from it. After changing a route or a type run
@@ -268,30 +271,41 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   With `diag = false` (the default) none of the three routes exist: `/api/v1/diag/*` answers the JSON `404 not_found` like any unknown `/api` path
   and `/diag` follows the static-file rules (`404`, or the app's `index.html` when `web_dir` is set).
 - When on, all three need a signed-in session (`AuthUser`, so `401` without one; the page works in a browser that has the cookie).
-  The echo accepts messages and frames up to 1 MiB and closes the socket on a larger one; pings are 1 to 3600 s apart.
+  The echo is behind the session guard of Events (`403 csrf`, `400 bad_request` also for a bad query, ends with the session), accepts messages and frames up to 1 MiB and closes the socket on a larger one; pings are 1 to 3600 s apart.
 - Tests: `diag_routes_do_not_exist_by_default`, `diag_routes_need_a_session_when_on`, `echo_closes_on_a_message_over_1_mib`.
 
 ## Shells
-Not built yet: [plan-phase-4-shell](../plans/plan-phase-4-shell.md).
-- App side: WS, one per shell, `?cols=&rows=` for the first size. Binary frames are terminal bytes both ways, at most 64 KiB from the app. Text frames are JSON:
+Instance shells are built; host shells are not yet: [plan-phase-4-shell](../plans/plan-phase-4-shell.md). Code: `shells/` (route, relay) and `agents/streams.rs`.
+- App side: WS, one per shell, `?kind=exec|console` (instances only), `force=false`, and `cols=80&rows=24` for the first size, each 1 to 1000. Binary frames are terminal bytes both ways, at most 64 KiB from the app. Text frames are JSON:
   the app sends `{"type":"resize","cols":N,"rows":N}`; the hub sends `{"type":"opened"}` first, then at the end `{"type":"exit","code":N}` (`null` when there is none)
-  or `{"type":"error","code":"...","message":"..."}`, and closes.
+  or `{"type":"error","code":"...","message":"..."}`, and closes with `1000`. A resize out of range and any other text from the app are ignored; a message over 64 KiB ends the shell with Close `1009`.
+  A Close from the app is answered.
 - Browsers hide the status and body of a failed upgrade. So only `401`, `403 csrf` and `400` (not an upgrade, bad query) come before it, as for `/events`. All other refusals are an `error` message after it:
-  - from the hub: `reauth_required`, `bad_request` (name), `not_found`, `host_offline`, `agent_too_old`;
+  - from the hub: `reauth_required`, `bad_request` (name), `not_found`, `host_offline`, `agent_too_old` (protocol version 1), `busy`.
+    Checked in this order: name, host, online, then the session once more, so no shell starts for one that has just been signed out; then the agent;
+  - at any time: `host_offline` when the link is lost, replaced or removed (at once), `protocol_error` when the agent sends more than its window;
   - from the agent: `not_running`, `not_found`, `console_busy`, `agent_unavailable`, `no_shell`, `busy`, `incus_error`, ...
 - Hub side: each app shell opens one agent stream (`incus.exec`, `incus.console` or `host.shell`, see [spec-agent](spec-agent.md))
-  and relays bytes and resizes. It acknowledges output to the agent once the app has taken it, so a slow client slows down only its own shell.
+  and relays bytes and resizes. It acknowledges output to the agent once the app's socket has taken it, so a slow client slows down only its own shell
+  and the hub holds at most one window (256 KiB) of output per shell; small chunks are merged, so many of them don't cost more. Reading the link never waits for a shell.
+- Stream frames to the agent have a queue of their own, so calls to the host don't become `busy`. At most 2 frames of input (32 KiB) per shell are in it: a big paste waits for its turn,
+  and other shells' input, acknowledgements and every `stream_close` don't wait for the paste. At most 64 shells per link wait to be opened (`busy`).
+  Acknowledgements that wait are added up, one frame per shell. The hub counts output as acknowledged when that frame's turn comes, so an agent that ignores its window is cut off also while the link is slow.
+  Nothing goes on waiting for a link that is lost: its shells get `host_offline` at once.
+- Input and output of the app's socket run side by side: while a send to the app is stuck, typing and resizes still go through.
 - Exec command: `["sh","-c","command -v bash >/dev/null && exec bash -l || exec sh -l"]` with `TERM=xterm-256color`.
-  For OCI containers without `-l`: a login shell reads `/etc/profile`, which replaces the `PATH` set by the image.
+  For OCI containers (by the instance cache; an instance not in it yet counts as a normal one) without `-l`: a login shell reads `/etc/profile`, which replaces the `PATH` set by the image.
 - A VM without `incus-agent` gives `agent_unavailable`, and the UI offers the console. It comes after the opening, see spec-agent.
 - `console_busy`: someone else has the console open; `force=true` takes it over.
 - A shell ends at once when its session is signed out, and within 5 s when the session's row is deleted or expires, also when the client has stopped reading.
-- The hub pings every 20 s, so idle proxies don't cut the socket. A client that is silent, pongs included, or doesn't read keeps its shell for 5 minutes (a phone showing another app).
+- The hub pings every 20 s, so idle proxies don't cut the socket. A client that is silent, pongs included, or doesn't read keeps its shell for 5 minutes (a phone showing another app); one send may be stuck for as long.
   A closed socket ends it at once. There is no reattach (Harumi, 2026-12-22).
 - Host shells need a fresh TOTP, checked at the opening only and before the host is looked up, and close after 1 hour without input from the app (`idle`).
   Programs that make the terminal answer by itself, such as a repeated cursor position query, count as input.
 - Shells in privileged containers, or ones with a host path, ask for no code, although they can reach the host (Harumi, 2026-12-22).
 - The hub logs each open and close (kind, host, instance, session id, duration, exit or error code; for host shells the client IP too), never the content.
+  Besides the codes above, `error` can be `client_closed`, `client_silent`, `session_ended`, `too_large` (a message over 64 KiB) or `internal` (a panic). An instance shell refused before the agent is asked is only in the access log.
+  `RUST_LOG` can't turn on `tungstenite` at `trace`: it logs whole frames and handshakes.
 
 ## OCI
 - Only containers made by incus-ui can be updated: they carry `user.incusui.image` (`docker.io/library/redis:7`), `user.incusui.digest` and

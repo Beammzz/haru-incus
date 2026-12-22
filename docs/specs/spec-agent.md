@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-22
+updated: 2026-12-23
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -26,10 +26,12 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   ([guide-dev-setup](../guides/guide-dev-setup.md)). Tested by the flake's `checks.<system>.modules` VM test.
 - State in `/var/lib/incus-ui-agent/` (0700, `--state-dir`): `agent.crt`, `agent.key` (0600), `hub.toml` (`hub_urls`, `hub_fingerprint`, `host_id`).
 - CLI: `incus-ui-agent enroll <token|-> [--state-dir DIR] [--force]` and
-  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root]`.
+  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root] [--login-program login]`.
   `enroll -` reads the token from stdin (whitespace trimmed) and is the preferred form, since an argument shows in `/proc/<pid>/cmdline`;
   the token as an argument still works. `run` without a `hub.toml` logs "not enrolled; run `incus-ui-agent enroll <token>`" and exits 0, so systemd doesn't restart-loop on it.
+  `--shell-user` must match `[a-z_][a-z0-9_-]*` as a whole, else `run` exits 1 (enrolled or not): `login` could take it for an option. The module's `shellUser` has the same rule.
 - Logs go to stderr (journald); `RUST_LOG` sets the level (default `info`). The token secret and keys are never logged.
+  `tungstenite` never logs at `trace`, whatever `RUST_LOG` says: there it prints every frame (what is typed and shown in a shell) and the socket URLs with their secrets.
 - Small: target < 20 MB RAM when idle.
 
 ## Enrollment
@@ -95,8 +97,13 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   `stream_resize {stream_id, cols, rows}`, `stream_ack {stream_id, bytes}`, `stream_close {stream_id}`; from the agent `stream_opened {stream_id}` and
   `stream_close {stream_id, code?, error?}` (`error` as in `res`). Data goes in binary frames of at most 16 KiB.
   - All streams share the one link, so each has a window: the agent sends at most 256 KiB that the hub hasn't acknowledged, then waits. The hub acknowledges what the app has taken.
-  - Input isn't acknowledged. Over 1 MiB waiting for a program that doesn't read ends that stream (`input_overflow`). At most 16 streams per link (`busy`).
+  - Input isn't acknowledged. Over 1 MiB waiting for a program that doesn't read ends that stream (`input_overflow`). A resize overtakes input that waits. At most 16 streams per link (`busy`).
   - A lost link ends all its streams, and what runs in them.
+  - Stream frames have a queue of their own (64), so output can't hold up replies or events, and the agent's `stream_close` always comes after the last data.
+    The agent goes on reading from the hub while a send waits.
+  - A `stream_close` from the hub gets no answer. Messages for an unknown stream are ignored, since it may just have ended. A `stream_id` is not used twice on a link.
+  - A stream that can't start gets a `stream_close` with an `error`, also after `stream_opened` if the program fails late: `busy`, `unknown_kind`, `bad_args` and the kind's own codes.
+    A bug in the agent that ends a stream is `internal`.
 - Push from the agent: `{type: "event", data}` (Incus events), `{type: "stats", data}`.
 - Ops in v1:
   - `incus.request {method, path, body, text?}` → `{status, body}`. A plain forward to the unix socket (30 s timeout);
@@ -129,7 +136,21 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
 - The operation stays `Running`, without an exit code, until the client closes `0` after the end mark. Then `GET .../wait` has it in `metadata.return`. A finished operation is gone after 5 s.
 - 126 and 127 make the operation a `Failure` ("Command not found"), but `metadata.return` is still set. The same comes for a program that isn't there, with no output at all, and for a shell whose last command wasn't found.
 - Closing `control` kills the shell (`SIGKILL`, exit code 137) and what runs in its foreground; background processes live on. Closing only `0` doesn't end it. Stopping the instance gives 137 too.
-- A stopped or frozen instance is refused at once (`400`). A VM without `incus-agent` isn't: the operation starts, then fails with "VM agent isn't currently running" (from Incus's source).
+- A stopped or frozen instance is refused at once (`400`). A VM without `incus-agent` isn't: the operation starts, then fails with "VM agent isn't currently running".
+  An exec that can't start has `metadata.return` -1 beside its error, so with an error a negative code doesn't count (both from Incus's source).
+- The agent closes `0` first, waits for the operation (`wait?timeout=5`), and only then drops `control`. When the hub closes the stream or the link is lost it drops both at once.
+- `error.code` of the `stream_close`, with Incus's text as the message where there is one:
+
+  | Incus | `code` |
+  |---|---|
+  | `400` "Instance is not running" or "Instance is frozen" | `not_running` |
+  | `404` | `not_found` |
+  | `500` with "Force is required to take it over" | `console_busy` |
+  | operation error with "VM agent isn't currently running" or "Failed to connect to the agent" | `agent_unavailable` |
+  | exit code 126 or 127 without any output | `no_shell` |
+  | the socket can't be reached, or no reply within 30 s | `incus_unavailable` |
+  | anything else, an exec without an exit code included | `incus_error` |
+
 - The console (`POST .../console`, `type: "console"`) has the same two sockets and no exit code. A second one is a `500` "This console is already connected. Force is required to take it over."; `force: true` drops the first.
 
 ## Host shell
@@ -142,14 +163,28 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
   | `systemd-run --scope ... runuser -l` | a scope in `user.slice` | no | kept |
 
   In the agent's unit everything started there, `tmux` too, dies when the agent restarts, so also on each update of the host. Hence `login -f`, and a host shell ends without an exit code.
-- The module passes the path of `login` (`services.getty.loginProgram`); the unit's own `PATH` doesn't have it.
-- When the stream ends, the PTY is closed: the shell gets `SIGHUP`. A `login` still there after 10 s is killed.
+- The module passes the path of `login` (`--login-program`, from `services.getty.loginProgram`); the unit's own `PATH` doesn't have it.
+- The program leads a new session with the PTY as its controlling terminal. Its environment is only `TERM=xterm-256color`, its signals are at their defaults, and it has no other open file of the agent
+  (`close_range`, so Linux 5.11 or newer; without it no shell opens).
+- NixOS has shadow's `login`, other systems mostly util-linux's. That one lets go of the terminal at its start and opens it again, which looks like the end (`EIO`) from outside.
+  So the agent keeps the shell's side open too, until `login` has exited.
+- The stream ends when `login` exits, after the output still in the PTY. A process left in the background doesn't hold it open.
+- When the hub closes the stream or the link is lost, the PTY is closed, which hangs up the shell. The two kinds of `login` differ (from their sources):
+  - shadow's leads the terminal's session, so it gets the `SIGHUP` itself and ends at once; then the kernel sends one to what runs in the foreground, and the shell can't read any more. The shell may outlive it.
+  - util-linux's waits for the shell, which leads the session and gets the `SIGHUP`.
+- So the agent looks up the shell in `/proc` just before the hangup (`login`'s children in the terminal's session, and one started since) and waits for both. What is still there after 10 s it kills (`SIGKILL`), with a warning.
+  If it can't watch the shell (out of file descriptors), it logs an error instead.
+- Only `login` and the shell are killed. A `nohup` job lives on without a terminal, a `tmux` server too.
+  A direct child of `login` that moved to a session of its own is neither killed nor logged.
+- When the agent itself stops or crashes, the kernel closes its PTYs: the same hangup, but nobody kills a shell that ignores it.
+- `error.code`: `bad_args`, and `shell_failed` when `login` can't be started, or the PTY or the wait for `login` fails.
 
 ## Security
 - The agent is root, so the hub is effectively root on every host. Hub-side safeguards:
   a fresh TOTP (within 10 min) before opening a host shell, and login rate limits ([spec-backend](spec-backend.md)).
 - The agent accepts no inbound connections and only talks to the pinned hub.
-- The agent logs each `host.shell` open and close to the journal, never what is typed or shown. `login` adds its own PAM line.
+- The agent logs each `host.shell` open and close to the journal (`host shell <stream_id> opened for <user>`, `host shell <stream_id> closed after <n> s`), never what is typed or shown.
+  An agent that is stopped logs no close. `login` adds its own PAM line.
 
 ## Later (v2 ideas, not designed)
 - Samba shares, a web file browser, package/OS update status, richer stats. Each adds ops or stream kinds.
