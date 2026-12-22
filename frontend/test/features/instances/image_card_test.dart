@@ -224,6 +224,59 @@ void main() {
     expect(hub.sent('GET', check), hasLength(2));
   });
 
+  /// `web1` made again, as an update or rollback does.
+  FakeReply replaced() => FakeReply(200, {
+    ...instanceDetail(web1, ociImage: image),
+    'created_at': 1790000000,
+  });
+
+  for (final (label, removed) in [('in place', false), ('after a gap', true)]) {
+    testWidgets('an update from another device is checked once ($label)', (
+      tester,
+    ) async {
+      final hub = ociHub(available: true);
+      final events = await openPage(tester, hub);
+      expect(find.text('Update available'), findsOneWidget);
+      hub
+        ..reply('GET', web, replaced())
+        ..reply('GET', check, checked());
+      if (removed) {
+        events.emit({
+          'type': 'instance.removed',
+          'host_id': 'h-a',
+          'name': 'web1',
+        });
+        await deliver(tester);
+      }
+      for (var i = 0; i < 3; i++) {
+        events.emit({'type': 'instance.updated', 'instance': web1});
+        await deliver(tester);
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Up to date'), findsOneWidget);
+      expect(hub.sent('GET', check), hasLength(2));
+    });
+  }
+
+  testWidgets('an update from here is checked once, at its end', (
+    tester,
+  ) async {
+    final hub = ociHub(available: true);
+    final events = await openPage(tester, hub);
+    await tap(tester, 'update');
+    await tap(tester, 'confirm');
+    hub
+      ..reply('GET', web, replaced())
+      ..reply('GET', check, checked());
+    events.emit({'type': 'instance.changed', 'host_id': 'h-a', 'name': 'web1'});
+    await deliver(tester);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(hub.sent('GET', check), hasLength(1));
+    await jobEnds(tester, events, 'u');
+    expect(find.text('Up to date'), findsOneWidget);
+    expect(hub.sent('GET', check), hasLength(2));
+  });
+
   testWidgets('check_does_not_run_on_events', (tester) async {
     final hub = ociHub();
     final events = await openPage(tester, hub);

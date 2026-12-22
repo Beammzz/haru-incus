@@ -321,8 +321,10 @@ An update makes a new container beside the old one and swaps their names, with a
 - Three images that can't stay up (can't start, exits after 3 s, after 5 s): each time the old version came back by itself.
   The first try stopped halfway: a crashed container's stop hook reaches Incus late and by name, see
   [decision-oci-update-swap](../decisions/decision-oci-update-swap.md).
-- Not checked live: a tag that really moves (the image name on the container was changed instead), an update where only the
-  entrypoint differs, a host path, a second device that keeps the page open, a host that reboots in the middle of an update.
+- Checked live later on 2026-12-22 (`phone-2`, a small image made for it): a tag that really moves, an update where only the
+  entrypoint differs, a host path (asks for a fresh TOTP, kept by updates), and a host that reboots right after the swap: the hub waited
+  for the agent, started the new version and finished the update. A Stop sent during the download is kept: the new version stays stopped.
+- A second device with the page open showed the old digest and "Update available" after the update. Fixed: it checks once when `created_at` changes.
 
 ## See also
 - [plan-phase-2-detail](plan-phase-2-detail.md), [spec-v1-overview](../specs/spec-v1-overview.md), [decision-oci-update-swap](../decisions/decision-oci-update-swap.md)

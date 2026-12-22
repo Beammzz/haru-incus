@@ -84,7 +84,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   or why the check failed, "Check again", Update, and Roll back while the list has an instance on this host with `previous_of` equal to this name.
 - Update asks first; with a kept version it also says that one is replaced. Roll back asks first.
 - The registry limits how often it can be asked, so the update check is sent only: when Overview first shows the card while the page is open (opening the page again
-  asks again), on "Check again", and after an update or roll back started here. Never on events, usage reads or tab switches.
+  asks again), on "Check again", after an update or roll back started here, and once when `created_at` changes (replaced from another device).
+  Never on other events, usage reads or tab switches.
 - `new_for` = own name: the card says "An update is running, or was cut short.", with no check and no Update, and Roll back also without a kept version.
   `new_for` = another name: "Unfinished new version of <x>" under the name (list, cards, page); the card has no check and no buttons.
 - A kept version shows "Previous version of <x>" under its name (list, cards, page). Its card has only "Restore as <x>", which rolls `<x>` back.
