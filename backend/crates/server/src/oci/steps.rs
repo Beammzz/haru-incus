@@ -13,9 +13,39 @@ const IMAGE_KEYS: [&str; 4] = ["oci.entrypoint", "oci.cwd", "oci.uid", "oci.gid"
 pub struct Target {
     pub state: AppState,
     pub host: String,
+    /// Env values to take out of Incus's error texts, longest first.
+    secrets: Vec<String>,
 }
 
 impl Target {
+    pub fn new(state: AppState, host: String) -> Target {
+        Target {
+            state,
+            host,
+            secrets: Vec::new(),
+        }
+    }
+
+    /// From here on, errors show `***` for the values of the `environment.*`
+    /// keys of `config`: Incus quotes them in some, and they must not reach a
+    /// job message or the log.
+    pub fn hide_env(&mut self, config: &Map<String, Value>) {
+        for (key, value) in config {
+            let Some(value) = value.as_str() else {
+                continue;
+            };
+            if !key.starts_with("environment.") || value.is_empty() {
+                continue;
+            }
+            // Also as it looks between quotes, with `"` and `\` escaped.
+            let quoted = Value::from(value).to_string();
+            self.secrets.push(quoted[1..quoted.len() - 1].to_owned());
+            self.secrets.push(value.to_owned());
+        }
+        self.secrets
+            .sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    }
+
     /// One request to the host's Incus, waiting for the operation if it
     /// starts one.
     pub async fn call(
@@ -24,7 +54,14 @@ impl Target {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, IncusError> {
-        incus::call(&self.state.registry, &self.host, method, path, body).await
+        incus::call(&self.state.registry, &self.host, method, path, body)
+            .await
+            .map_err(|mut e| {
+                for secret in &self.secrets {
+                    e.message = e.message.replace(secret, "***");
+                }
+                e
+            })
     }
 
     /// Delete something while cleaning up: a failure is only logged.

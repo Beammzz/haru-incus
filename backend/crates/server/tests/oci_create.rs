@@ -479,6 +479,22 @@ async fn bad_requests_are_400() {
         ),
         (host_path("srv"), "volumes"),
         (host_path("/srv/.."), "volumes"),
+        // A line break would add lines to the container's LXC config.
+        (
+            json!({"entrypoint": "sh\nlxc.hook.pre-start = /bin/true"}),
+            "entrypoint",
+        ),
+        (json!({"entrypoint": "sh\r"}), "entrypoint"),
+        (json!({"entrypoint": "sh\u{0}"}), "entrypoint"),
+        (host_path("/srv\n/x"), "volumes[0].source"),
+        (host_path("/srv\t"), "volumes[0].source"),
+        (at_path("/data\n/x"), "volumes[0].path"),
+        (at_path("/data\t"), "volumes[0].path"),
+        (volume(new_volume("da\nta", "/x")), "volumes[0].source"),
+        (
+            volume(json!({"kind": "new", "pool": "a\nb", "source": "data", "path": "/x"})),
+            "volumes[0].pool",
+        ),
     ];
     for (changes, field) in cases {
         let body = with(changes.clone());
@@ -501,6 +517,7 @@ async fn longest_names_are_accepted() {
             {"protocol": "tcp", "host": 53, "container": 53},
             {"protocol": "udp", "host": 53, "container": 53},
         ],
+        "entrypoint": "sh\t-c",
     }));
     let (status, reply) = env.hub.post(&url(&env.host), body).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
@@ -609,26 +626,55 @@ async fn options_list_pools_and_volumes() {
     );
 }
 
+/// Incus's own texts can quote a variable, as it is or escaped.
 #[tokio::test]
 async fn env_values_stay_out_of_errors() {
     let logs = common::capture_logs_with("debug");
-    // The volume fails and so does removing the instance, which is logged.
-    let script = Script {
-        fail: vec![
-            ("POST", VOLUMES, "Pool is full"),
-            ("DELETE", INSTANCE, "Instance is busy"),
-        ],
-        ..Script::default()
-    };
-    let (env, _registry) = setup(script).await;
     let body = with(json!({
-        "env": [{"key": "TOKEN", "value": "hush-hush"}],
+        "env": [
+            // `SHORT` first: the longer value must still be replaced first.
+            {"key": "SHORT", "value": "hush"},
+            {"key": "TOKEN", "value": "hush-hush"},
+            {"key": "QUOTED", "value": "say \"psst\""},
+            {"key": "EMPTY", "value": ""},
+        ],
         "volumes": [new_volume("data", "/data")],
     }));
-    let job = create(&env, body).await;
-    assert_eq!(job["message"], "Pool is full");
+    let run = async |fail| {
+        let script = Script {
+            fail,
+            ..Script::default()
+        };
+        let (env, _registry) = setup(script).await;
+        create(&env, body.clone()).await["message"].clone()
+    };
+
+    let create_failed = run(vec![(
+        "GET",
+        CREATE_WAIT,
+        r#"Failed to set LXC config: lxc.environment.runtime="TOKEN=hush-hush""#,
+    )])
+    .await;
+    assert_eq!(
+        create_failed,
+        r#"Failed to set LXC config: lxc.environment.runtime="TOKEN=***""#
+    );
+    let start_failed = run(vec![("GET", START_WAIT, "bad SHORT=hush TOKEN=hush-hush")]).await;
+    assert_eq!(
+        start_failed,
+        "created, but it didn't start: bad SHORT=*** TOKEN=***"
+    );
+    // The volume fails and so does removing the instance, which is logged.
+    let cleanup_failed = run(vec![
+        ("POST", VOLUMES, r#"Pool is full: QUOTED=say "psst""#),
+        ("DELETE", INSTANCE, r#"busy: "QUOTED=say \"psst\"""#),
+    ])
+    .await;
+    assert_eq!(cleanup_failed, "Pool is full: QUOTED=***");
+
     let text = logs.text();
-    assert!(text.contains("Instance is busy"), "{text}");
-    assert!(!text.contains("hush-hush"), "{text}");
-    assert!(!job.to_string().contains("hush-hush"));
+    assert!(text.contains(r#"busy: "QUOTED=***""#), "{text}");
+    for value in ["hush", "psst"] {
+        assert!(!text.contains(value), "{value}: {text}");
+    }
 }

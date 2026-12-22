@@ -289,7 +289,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `{kind: "oci", name, registry, image, tag, env: [{key, value}], ports: [{protocol: tcp|udp, host, container}], volumes: [{kind: new|existing|path, pool?, source, path}], entrypoint?}`.
   All lists are required, may be empty. A refusal is `400 bad_request` naming the field. Order: body and names, fresh TOTP, unknown host, offline host.
   - `name`: 1–59 letters, digits, `-` (room for `-old`, `-new`), starts with a letter, no `-` at the end.
-  - `env`: key `[A-Za-z_][A-Za-z0-9_.-]*`, no duplicates; value without control characters but tab. Values never reach a log line or job message.
+  - `env`: key `[A-Za-z_][A-Za-z0-9_.-]*`, no duplicates; value without control characters but tab. Values never reach a log line or job message:
+    Incus quotes them in some errors, so they are replaced with `***` in its texts.
+  - No control characters in `entrypoint` (tab is fine) or a volume's `source` and `path`: Incus writes them into the LXC config, read line by line,
+    so a line break would add directives such as hooks that run as root on the host, without the fresh TOTP.
   - `ports`: not 0, no duplicate protocol + host port.
   - `volumes`: `source` is a volume name (`[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, `pool` needed, same rule) or for `path` an absolute host path;
     `path` is absolute and not `/`; no `..` in either; no duplicate `path`.

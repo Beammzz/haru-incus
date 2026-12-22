@@ -105,6 +105,13 @@ fn valid_env_key(key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
+/// Incus writes these strings into the container's LXC config, which liblxc
+/// reads line by line: a line break would add directives, hooks included.
+fn has_control(text: &str, tab_ok: bool) -> bool {
+    text.chars()
+        .any(|c| c.is_control() && !(tab_ok && c == '\t'))
+}
+
 fn absolute(path: &str) -> bool {
     path.starts_with('/') && !path.split('/').any(|part| part == "..")
 }
@@ -130,9 +137,16 @@ impl CreateInstance {
             if !keys.insert(&entry.key) {
                 return Err(format!("env[{i}].key: given twice"));
             }
-            if entry.value.chars().any(|c| c.is_control() && c != '\t') {
+            if has_control(&entry.value, true) {
                 return Err(format!("env[{i}].value: has control characters"));
             }
+        }
+        if self
+            .entrypoint
+            .as_deref()
+            .is_some_and(|e| has_control(e, true))
+        {
+            return Err("entrypoint: has control characters".into());
         }
         let mut ports = HashSet::new();
         for (i, port) in self.ports.iter().enumerate() {
@@ -145,6 +159,11 @@ impl CreateInstance {
         }
         let mut paths = HashSet::new();
         for (i, volume) in self.volumes.iter().enumerate() {
+            for (field, text) in [("source", &volume.source), ("path", &volume.path)] {
+                if has_control(text, false) {
+                    return Err(format!("volumes[{i}].{field}: has control characters"));
+                }
+            }
             if volume.kind == VolumeKind::Path {
                 if !absolute(&volume.source) {
                     return Err(format!(
@@ -252,7 +271,7 @@ async fn add_volumes(
 
 /// The `instance.create` job. A failure before the start removes what it made.
 async fn run(
-    target: Target,
+    mut target: Target,
     req: CreateInstance,
     image: ImageRef,
     server: String,
@@ -264,11 +283,13 @@ async fn run(
         .digest(&url, &image)
         .await
         .map_err(|e| e.to_string())?;
+    let config = req.config();
+    target.hide_env(&config);
     target.evict(&image, &server, &digest).await;
     let record = target
         .create_stopped(
             &req.name,
-            req.config(),
+            config,
             req.port_devices(),
             json!(["default"]),
             "",
@@ -337,10 +358,7 @@ pub async fn create(
     }
     target::check_host(&state, &host).await?;
 
-    let target = Target {
-        state: state.clone(),
-        host: host.clone(),
-    };
+    let target = Target::new(state.clone(), host.clone());
     let job_id = state.jobs.spawn(
         "instance.create",
         &host,
