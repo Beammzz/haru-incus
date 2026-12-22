@@ -130,6 +130,9 @@ impl Registries {
         let client = Client::builder()
             .timeout(TIMEOUT)
             .redirect(redirect::Policy::none())
+            // Lookups are rare: a kept connection is one the registry may be
+            // closing just as it is used again.
+            .pool_max_idle_per_host(0)
             .build()
             .map_err(unreachable)?;
         Ok(self.client.get_or_init(|| client))

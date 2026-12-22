@@ -4,6 +4,7 @@ use axum::http::{Method, StatusCode};
 use serde_json::json;
 use server::oci::image::ImageRef;
 use server::oci::registry::{Registries, RegistryError};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 mod common;
 
@@ -114,6 +115,37 @@ async fn digest_of_an_unreachable_registry() {
     let url = url::Url::parse(&format!("http://127.0.0.1:{port}")).unwrap();
     let got = Registries::default().digest(&url, &redis()).await;
     assert_eq!(got, Err(RegistryError::Unreachable));
+}
+
+/// A registry that closes each connection when a second request comes on it,
+/// as one does that gave it up while the request was on its way.
+#[tokio::test]
+async fn digest_does_not_depend_on_an_idle_connection() {
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", tcp.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut link, _) = tcp.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = [0; 4096];
+                assert_ne!(link.read(&mut buf).await.unwrap(), 0);
+                let digest = format!("sha256:{}", "a".repeat(64));
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ndocker-content-digest: {digest}\r\ncontent-length: 0\r\n\r\n"
+                );
+                link.write_all(reply.as_bytes()).await.unwrap();
+                let _ = link.read(&mut buf).await;
+            });
+        }
+    });
+    let registries = Registries::default();
+    let url = url.parse().unwrap();
+    for _ in 0..2 {
+        let got = registries.digest(&url, &redis()).await;
+        assert_eq!(got.unwrap(), format!("sha256:{}", "a".repeat(64)));
+        // Until the client has put the connection aside.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test]
