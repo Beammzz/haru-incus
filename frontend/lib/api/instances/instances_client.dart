@@ -6,12 +6,60 @@ import 'package:dio/dio.dart' show Dio, Options, ResponseType, CancelToken;
 
 import 'models/action_request.dart' as models show ActionRequest;
 import 'models/action_response.dart' as models show ActionResponse;
+import 'models/instance_detail.dart' as models show InstanceDetail;
 import 'models/instance_summary.dart' as models show InstanceSummary;
 
 class InstancesClient {
   InstancesClient(this._transport);
 
   final Dio _transport;
+
+  /// Show an instance with its live state
+  Future<models.InstanceDetail> getInstance({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Instance name
+    required String name,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(name))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "GET",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/json"},
+      validateStatus: (status) => status != null && (status == 200),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/instances/" +
+          Uri.encodeComponent(name),
+      options: _options,
+      cancelToken: cancelToken,
+    );
+    return models.InstanceDetail.fromJson(
+      response.data as Map<String, Object?>,
+    );
+  }
 
   /// Start, stop or restart an instance
   Future<models.ActionResponse> instanceAction({

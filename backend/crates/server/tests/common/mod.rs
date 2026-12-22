@@ -10,6 +10,7 @@ use server::clock::SystemClock;
 use server::config::Config;
 
 pub mod hub;
+pub mod incus;
 pub mod tls;
 
 pub fn test_config() -> Config {

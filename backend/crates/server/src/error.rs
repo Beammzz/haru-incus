@@ -1,10 +1,14 @@
 //! API errors: a status and a JSON body `{"error": {"code", "message"}}`.
 
+use std::borrow::Cow;
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use utoipa::ToSchema;
+
+use crate::incus::{INCUS_ERROR, IncusError};
 
 /// The body of every error response.
 #[derive(Debug, Serialize, ToSchema)]
@@ -16,9 +20,9 @@ pub struct ErrorResponse {
 pub struct ErrorBody {
     /// One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,
     /// `csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,
-    /// `host_offline`, `internal`, ...
+    /// `host_offline`, `incus_error`, `timeout`, `busy`, `internal`, ...
     pub code: &'static str,
-    pub message: &'static str,
+    pub message: Cow<'static, str>,
 }
 
 /// The `code` of an error response, left on it for the access log.
@@ -30,7 +34,8 @@ pub struct ApiError {
     pub status: StatusCode,
     /// One of a fixed list of codes the app can match on.
     pub code: &'static str,
-    pub message: &'static str,
+    /// A fixed text, or Incus's own for `incus_error`.
+    pub message: Cow<'static, str>,
 }
 
 impl ApiError {
@@ -38,7 +43,7 @@ impl ApiError {
         Self {
             status,
             code,
-            message,
+            message: Cow::Borrowed(message),
         }
     }
 
@@ -98,6 +103,21 @@ impl ApiError {
         "bad_request",
         "instance name must be 1 to 63 characters of letters, digits or '-'",
     );
+    pub const INSTANCE_NOT_FOUND: Self = Self::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "no such instance or snapshot",
+    );
+    pub const HOST_TIMEOUT: Self = Self::new(
+        StatusCode::GATEWAY_TIMEOUT,
+        "timeout",
+        "the host did not answer in time",
+    );
+    pub const HOST_BUSY: Self = Self::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "busy",
+        "the host is handling too many requests; try again",
+    );
     pub const BAD_ACTION: Self = Self::new(
         StatusCode::BAD_REQUEST,
         "bad_request",
@@ -122,6 +142,23 @@ impl ApiError {
     pub fn internal(err: impl std::fmt::Display) -> Self {
         tracing::error!("internal error: {err:#}");
         Self::INTERNAL
+    }
+}
+
+/// For reads, which answer at once. Jobs carry the message themselves.
+impl From<IncusError> for ApiError {
+    fn from(err: IncusError) -> Self {
+        match (err.http, err.code.as_str()) {
+            (Some(404), _) => Self::INSTANCE_NOT_FOUND,
+            (_, "host_offline") => Self::HOST_OFFLINE,
+            (_, "timeout") => Self::HOST_TIMEOUT,
+            (_, "busy") => Self::HOST_BUSY,
+            _ => Self {
+                status: StatusCode::BAD_GATEWAY,
+                code: INCUS_ERROR,
+                message: Cow::Owned(err.message),
+            },
+        }
     }
 }
 

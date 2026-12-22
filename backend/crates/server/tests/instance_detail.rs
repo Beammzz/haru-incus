@@ -1,0 +1,194 @@
+//! `GET /hosts/{host}/instances/{name}` over the real agent listener.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use serde_json::{Value, json};
+use server::app::router;
+use server::hosts::status::HostStatus;
+use tower::ServiceExt;
+
+mod common;
+
+use common::hub::Hub;
+use common::incus::{Call, Env, env, fixture, incus, sync};
+
+/// The fixture's record of `name`, as `?recursion=1` on the instance gives it.
+fn record(name: &str) -> Value {
+    fixture()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == name)
+        .unwrap()
+        .clone()
+}
+
+fn error(status: u16, text: &str) -> (u16, Value) {
+    (
+        status,
+        json!({"type": "error", "error": text, "error_code": status}),
+    )
+}
+
+/// An Incus that knows the fixture's instances one by one.
+fn by_name(call: &Call) -> (u16, Value) {
+    let name = call
+        .path
+        .strip_prefix("/1.0/instances/")
+        .and_then(|p| p.strip_suffix("?recursion=1"))
+        .unwrap_or_else(|| panic!("unexpected {} {}", call.method, call.path));
+    match name {
+        "nope" => error(404, "Instance not found"),
+        "broken" => error(500, "disk on fire"),
+        _ => sync(record(name)),
+    }
+}
+
+fn path(env: &Env, name: &str) -> String {
+    format!("/api/v1/hosts/{}/instances/{name}", env.host)
+}
+
+async fn detail(name: &str) -> Value {
+    let env = env(incus(by_name)).await;
+    let (status, body) = env.hub.get(&path(&env, name)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+#[tokio::test]
+async fn detail_maps_a_running_container() {
+    let d = detail("App-CT").await;
+    assert_eq!(d["summary"]["name"], "App-CT");
+    assert_eq!(d["summary"]["host_name"], "web-1");
+    assert_eq!(d["summary"]["kind"], "container");
+    assert_eq!(d["summary"]["stale"], false);
+    assert_eq!(d["architecture"], "x86_64");
+    assert_eq!(d["ephemeral"], false);
+    // 2026-12-20T05:54:36Z
+    let run = &d["running"];
+    assert_eq!(run["started_at"], 1_797_746_076);
+    assert_eq!(run["cpu_ns"], 59_109_650_000_u64);
+    assert_eq!(run["cpu_allocated"], 1_000_000_000);
+    assert_eq!(run["memory_used"], 259_923_968);
+    assert_eq!(run["memory_total"], 384_000_000);
+    assert_eq!(run["processes"], 20);
+    assert!(run["sampled_at_ms"].as_i64().unwrap() > 0);
+    assert_eq!(
+        d["disks"],
+        json!([{"name": "root", "used": 183_377_920, "total": 3_221_225_472_u64}])
+    );
+    let addresses = d["addresses"].as_array().unwrap();
+    assert!(addresses.contains(&json!({"nic": "eth0", "family": "inet", "address": "192.0.2.10"})));
+    for a in addresses {
+        let ip = a["address"].as_str().unwrap();
+        assert!(!ip.starts_with("fe80::") && ip != "127.0.0.1", "{ip}");
+    }
+    let devices = d["devices"].as_array().unwrap();
+    assert_eq!(devices[1]["name"], "root");
+    assert!(
+        devices[1]["props"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"key": "pool", "value": "nvme"}))
+    );
+}
+
+#[tokio::test]
+async fn detail_of_a_stopped_vm() {
+    let d = detail("Win-VM").await;
+    assert_eq!(d["summary"]["kind"], "vm");
+    assert_eq!(d["running"], Value::Null);
+    assert_eq!(d["disks"][0]["used"], 26_401_972_224_u64);
+}
+
+#[tokio::test]
+async fn detail_without_any_state_still_maps() {
+    let d = detail("oci-probe").await;
+    assert_eq!(d["running"], Value::Null);
+    assert_eq!(d["disks"], json!([]));
+    assert_eq!(d["addresses"], json!([]));
+}
+
+#[tokio::test]
+async fn detail_hides_volatile_config() {
+    let d = detail("App-CT").await;
+    let config = d["config"].as_array().unwrap();
+    assert!(config.contains(&json!({"key": "limits.memory", "value": "384MB"})));
+    assert!(
+        config
+            .iter()
+            .all(|e| !e["key"].as_str().unwrap().starts_with("volatile."))
+    );
+}
+
+#[tokio::test]
+async fn detail_is_no_store() {
+    let env = env(incus(by_name)).await;
+    let req = Request::get(path(&env, "App-CT"))
+        .header(header::AUTHORIZATION, format!("Bearer {}", env.hub.session))
+        .body(Body::empty())
+        .unwrap();
+    let res = router(env.hub.state.clone()).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+}
+
+#[tokio::test]
+async fn detail_needs_a_session() {
+    let hub = Hub::new().await;
+    let (status, _) = hub
+        .api(
+            axum::http::Method::GET,
+            "/api/v1/hosts/h/instances/web",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn detail_unknown_instance_is_404() {
+    let env = env(incus(by_name)).await;
+    let (status, body) = env.hub.get(&path(&env, "nope")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+    assert_eq!(body["error"]["message"], "no such instance or snapshot");
+}
+
+#[tokio::test]
+async fn detail_unknown_host_is_404() {
+    let hub = Hub::new().await;
+    let (status, body) = hub.get("/api/v1/hosts/nope/instances/web").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["message"], "no such host");
+}
+
+#[tokio::test]
+async fn detail_bad_name_is_400() {
+    let env = env(incus(by_name)).await;
+    let (status, _) = env.hub.get(&path(&env, "a%2Fb")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn detail_on_offline_host_is_409_now() {
+    let hub = Hub::new().await;
+    let host = hub.host("web-1", None).await;
+    assert_ne!(hub.status(&host), Some(HostStatus::Online));
+    let started = std::time::Instant::now();
+    let (status, body) = hub
+        .get(&format!("/api/v1/hosts/{host}/instances/web"))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "host_offline");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn detail_incus_error_keeps_its_text() {
+    let env = env(incus(by_name)).await;
+    let (status, body) = env.hub.get(&path(&env, "broken")).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(body["error"]["code"], "incus_error");
+    assert_eq!(body["error"]["message"], "disk on fire");
+}

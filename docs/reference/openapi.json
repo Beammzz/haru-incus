@@ -439,6 +439,125 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/instances/{name}": {
+      "get": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Show an instance with its live state",
+        "operationId": "getInstance",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad instance name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host has too many requests (`busy`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The host did not answer in time (`timeout`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances/{name}/actions": {
       "post": {
         "tags": [
@@ -880,6 +999,26 @@
           }
         }
       },
+      "Address": {
+        "type": "object",
+        "required": [
+          "nic",
+          "family",
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "family": {
+            "type": "string",
+            "description": "`inet` or `inet6`."
+          },
+          "nic": {
+            "type": "string"
+          }
+        }
+      },
       "AppEvent": {
         "oneOf": [
           {
@@ -1033,6 +1172,21 @@
         ],
         "description": "A message to the app."
       },
+      "ConfigEntry": {
+        "type": "object",
+        "required": [
+          "key",
+          "value"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
       "CreateRequest": {
         "type": "object",
         "required": [
@@ -1066,6 +1220,52 @@
           }
         }
       },
+      "Device": {
+        "type": "object",
+        "required": [
+          "name",
+          "props"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "props": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigEntry"
+            }
+          }
+        }
+      },
+      "DiskUsage": {
+        "type": "object",
+        "required": [
+          "name",
+          "used",
+          "total"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes; null when it has no limit of its own.",
+            "minimum": 0
+          },
+          "used": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes.",
+            "minimum": 0
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "required": [
@@ -1075,7 +1275,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,\n`csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,\n`host_offline`, `internal`, ..."
+            "description": "One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,\n`csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,\n`host_offline`, `incus_error`, `timeout`, `busy`, `internal`, ..."
           },
           "message": {
             "type": "string"
@@ -1307,6 +1507,98 @@
           }
         }
       },
+      "InstanceDetail": {
+        "type": "object",
+        "required": [
+          "summary",
+          "description",
+          "architecture",
+          "ephemeral",
+          "profiles",
+          "created_at",
+          "last_used_at",
+          "addresses",
+          "disks",
+          "running",
+          "config",
+          "devices"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Address"
+            },
+            "description": "Global addresses of every interface but `lo`."
+          },
+          "architecture": {
+            "type": "string"
+          },
+          "config": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigEntry"
+            },
+            "description": "Profiles included, by key, without Incus's internal `volatile.*`."
+          },
+          "created_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "description": {
+            "type": "string"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            },
+            "description": "Profiles included, by name."
+          },
+          "disks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiskUsage"
+            }
+          },
+          "ephemeral": {
+            "type": "boolean",
+            "description": "Incus deletes it when it stops."
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds; null if it never ran."
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "running": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunState",
+                "description": "Null unless it is running."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "$ref": "#/components/schemas/InstanceSummary"
+          }
+        }
+      },
       "InstanceSummary": {
         "type": "object",
         "required": [
@@ -1469,6 +1761,71 @@
           "totp": {
             "type": "string",
             "description": "A new 6-digit code (one that was not used before)."
+          }
+        }
+      },
+      "RunState": {
+        "type": "object",
+        "required": [
+          "started_at",
+          "processes",
+          "cpu_ns",
+          "cpu_allocated",
+          "memory_used",
+          "memory_total",
+          "sampled_at_ms"
+        ],
+        "properties": {
+          "cpu_allocated": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "CPU time it may use per second, in nanoseconds.",
+            "minimum": 0
+          },
+          "cpu_ns": {
+            "type": "integer",
+            "format": "int64",
+            "description": "CPU time used since it started, in nanoseconds.",
+            "minimum": 0
+          },
+          "memory_total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes; null when unknown.",
+            "minimum": 0
+          },
+          "memory_used": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes.",
+            "minimum": 0
+          },
+          "processes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "sampled_at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the hub got these numbers, in unix milliseconds. Two samples give\nthe CPU load."
+          },
+          "started_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds."
           }
         }
       },

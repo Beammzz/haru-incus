@@ -42,7 +42,8 @@ pub fn summaries(host_id: &str, host_name: &str, metadata: &Value) -> Vec<Instan
         .collect()
 }
 
-fn summary(host_id: &str, host_name: &str, record: &Value) -> Option<InstanceSummary> {
+/// One record as a summary; `None` without a name.
+pub fn summary(host_id: &str, host_name: &str, record: &Value) -> Option<InstanceSummary> {
     let name = record["name"].as_str()?;
     let config = &record["config"];
     // An OCI instance is a container to Incus: its config tells.

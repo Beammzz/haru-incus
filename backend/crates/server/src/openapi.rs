@@ -43,6 +43,7 @@ impl Modify for Security {
         crate::hosts::api::remove,
         crate::instances::api::list,
         crate::instances::api::action,
+        crate::instances::detail::detail,
         crate::jobs::show,
         crate::events::events,
         crate::diag::page,

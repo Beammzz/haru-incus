@@ -26,6 +26,8 @@ pub const INCUS_ERROR: &str = "incus_error";
 pub struct IncusError {
     pub code: String,
     pub message: String,
+    /// The HTTP status of an error reply from Incus itself.
+    pub http: Option<u16>,
 }
 
 impl IncusError {
@@ -33,6 +35,7 @@ impl IncusError {
         Self {
             code: INCUS_ERROR.to_owned(),
             message: message.into(),
+            http: None,
         }
     }
 }
@@ -42,6 +45,7 @@ impl From<RpcError> for IncusError {
         Self {
             code: e.code,
             message: e.message,
+            http: None,
         }
     }
 }
@@ -86,7 +90,10 @@ fn unwrap_reply(reply: &Value) -> Result<Value, IncusError> {
             .or_else(|| body.as_str().map(|s| s.trim().to_owned()))
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| format!("Incus answered HTTP {status}"));
-        return Err(IncusError::incus(message));
+        return Err(IncusError {
+            http: u16::try_from(status).ok(),
+            ..IncusError::incus(message)
+        });
     }
     match body["type"].as_str() {
         Some("async") => match body["operation"].as_str() {

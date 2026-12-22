@@ -4,7 +4,7 @@ class ErrorBody {
   const ErrorBody({
     /// One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,
     /// `csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,
-    /// `host_offline`, `internal`, ...
+    /// `host_offline`, `incus_error`, `timeout`, `busy`, `internal`, ...
     required this.code,
     required this.message,
     this.additionalProperties = const {},
@@ -21,7 +21,7 @@ class ErrorBody {
 
   /// One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,
   /// `csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,
-  /// `host_offline`, `internal`, ...
+  /// `host_offline`, `incus_error`, `timeout`, `busy`, `internal`, ...
   final String code;
 
   final String message;

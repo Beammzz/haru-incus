@@ -5,26 +5,28 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 
-use crate::agents::registry::HostView;
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
-use crate::hosts::status::HostStatus;
-use crate::incus;
+use crate::instances::detail;
 use crate::instances::model::InstanceSummary;
+use crate::instances::target::{self, ActionResponse};
 
 /// How long Incus may take to stop or restart an instance cleanly.
 const STATE_TIMEOUT_SECS: i64 = 60;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/v1/instances", get(list)).route(
-        "/api/v1/hosts/{host}/instances/{name}/actions",
-        post(action),
-    )
+    Router::new()
+        .route("/api/v1/instances", get(list))
+        .route("/api/v1/hosts/{host}/instances/{name}", get(detail::detail))
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/actions",
+            post(action),
+        )
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -85,21 +87,6 @@ pub struct ActionRequest {
     force: bool,
 }
 
-#[derive(Serialize, ToSchema)]
-pub struct ActionResponse {
-    /// Follow it with `GET /api/v1/jobs/{id}` or `job.updated` events.
-    job_id: String,
-}
-
-/// Incus instance names: letters, digits and `-`, at most 63 characters.
-fn valid_instance_name(name: &str) -> bool {
-    (1..=63).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-}
-
-fn online(live: Option<HostView>) -> bool {
-    live.is_some_and(|h| h.status == HostStatus::Online)
-}
-
 /// `POST /api/v1/hosts/{host}/instances/{name}/actions {action, force}` →
 /// `202 {job_id}`; follow it with `GET /api/v1/jobs/{id}`. Unknown host:
 /// `404 not_found`; a host that is not online: `409 host_offline` at once; a
@@ -134,19 +121,7 @@ async fn action(
     let Ok(Json(req)) = body else {
         return Err(ApiError::BAD_ACTION);
     };
-    if !valid_instance_name(&name) {
-        return Err(ApiError::BAD_INSTANCE_NAME);
-    }
-    let known: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM hosts WHERE id = ?")
-        .bind(&host)
-        .fetch_optional(&state.db)
-        .await?;
-    if known.is_none() {
-        return Err(ApiError::HOST_NOT_FOUND);
-    }
-    if !online(state.registry.host(&host)) {
-        return Err(ApiError::HOST_OFFLINE);
-    }
+    target::check(&state, &host, &name).await?;
 
     // `force` only means something for stopping.
     let incus_body = json!({
@@ -154,19 +129,12 @@ async fn action(
         "force": req.force && req.action != Action::Start,
         "timeout": STATE_TIMEOUT_SECS,
     });
-    let path = format!("/1.0/instances/{name}/state");
-    let registry = state.registry.clone();
-    let host_id = host.clone();
-    let job_id = state.jobs.spawn("instance.action", &host, async move {
-        let op = incus::send(&registry, &host_id, "PUT", &path, Some(incus_body))
-            .await
-            .map_err(|e| e.to_string())?;
-        match op {
-            Value::String(operation) => incus::wait(&registry, &host_id, &operation)
-                .await
-                .map_err(|e| e.to_string()),
-            _ => Ok(()),
-        }
-    });
-    Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
+    Ok(target::spawn_request(
+        &state,
+        "instance.action",
+        &host,
+        "PUT",
+        format!("/1.0/instances/{name}/state"),
+        Some(incus_body),
+    ))
 }

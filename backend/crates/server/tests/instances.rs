@@ -6,198 +6,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
-use futures_util::StreamExt;
-use protocol::{AgentMsg, HubMsg};
-use serde_json::{Value, json};
+use serde_json::json;
 use server::hosts::status::HostStatus;
 use server::instances::cache;
 use server::instances::model::{Kind, summaries};
-use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message;
 
 mod common;
 
-use common::hub::{Hub, T, TestAgent, at, wait_until};
+use common::hub::{Hub, T, at, wait_until};
+use common::incus::{
+    Env, Fake, LIST, NEVER, env, fixture, incus, operation, sync, wait_until_async,
+};
 use common::tls::AgentCert;
-
-const FIXTURE: &str = include_str!("fixtures/instances_recursion2.json");
-/// A refresh period too long to matter, so tests see only the refreshes they cause.
-const NEVER: Duration = Duration::from_secs(3600);
-
-#[derive(Debug, Clone)]
-struct Call {
-    method: String,
-    path: String,
-    body: Value,
-}
-
-/// The agent end, answering every `incus.request` from `handler` (which gives
-/// the HTTP status and Incus's body) and pushing events given to it.
-struct Fake {
-    calls: Arc<Mutex<Vec<Call>>>,
-    events: mpsc::UnboundedSender<Value>,
-}
-
-impl Fake {
-    fn new(
-        mut agent: TestAgent,
-        mut handler: impl FnMut(&Call) -> (u16, Value) + Send + 'static,
-    ) -> Fake {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let (events, mut event_rx) = mpsc::unbounded_channel::<Value>();
-        let log = calls.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    msg = agent.ws.next() => {
-                        let Some(Ok(Message::Text(text))) = msg else {
-                            match msg {
-                                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                                _ => return,
-                            }
-                        };
-                        let HubMsg::Req { id, op, args } = serde_json::from_str(&text).unwrap()
-                        else {
-                            continue;
-                        };
-                        assert_eq!(op, "incus.request");
-                        let call = Call {
-                            method: args["method"].as_str().unwrap().to_owned(),
-                            path: args["path"].as_str().unwrap().to_owned(),
-                            body: args["body"].clone(),
-                        };
-                        let (status, body) = handler(&call);
-                        // A real `wait` takes a while. Without this, a fake that
-                        // says "still running" is polled 120 times in a few ms
-                        // and the job gives up before a slow machine (or the
-                        // Nix sandbox) lets a test react.
-                        if call.path.contains("/wait") {
-                            tokio::time::sleep(Duration::from_millis(20)).await;
-                        }
-                        log.lock().unwrap().push(call);
-                        let res = AgentMsg::Res {
-                            id,
-                            ok: true,
-                            data: Some(json!({"status": status, "body": body})),
-                            error: None,
-                        };
-                        agent.send(&res).await;
-                    }
-                    Some(data) = event_rx.recv() => agent.send(&AgentMsg::Event { data }).await,
-                }
-            }
-        });
-        Fake { calls, events }
-    }
-
-    fn calls(&self) -> Vec<Call> {
-        self.calls.lock().unwrap().clone()
-    }
-
-    fn count(&self, method: &str, path: &str) -> usize {
-        self.calls()
-            .iter()
-            .filter(|c| c.method == method && c.path == path)
-            .count()
-    }
-
-    fn lifecycle(&self, action: &str) {
-        let data = json!({"type": "lifecycle", "metadata": {"action": action}});
-        self.events.send(data).unwrap();
-    }
-}
-
-const LIST: &str = "/1.0/instances?recursion=2";
-
-fn sync(metadata: Value) -> (u16, Value) {
-    (
-        200,
-        json!({"type": "sync", "status_code": 200, "metadata": metadata}),
-    )
-}
-
-fn fixture() -> Value {
-    serde_json::from_str(FIXTURE).unwrap()
-}
-
-/// An Incus that lists the fixture and answers `rest` for anything else.
-fn incus(
-    rest: impl Fn(&Call) -> (u16, Value) + Send + 'static,
-) -> impl FnMut(&Call) -> (u16, Value) + Send + 'static {
-    move |call| {
-        if call.method == "GET" && call.path == LIST {
-            sync(fixture())
-        } else {
-            rest(call)
-        }
-    }
-}
-
-fn operation(status_code: u16, err: &str) -> (u16, Value) {
-    sync(json!({"id": "op1", "status_code": status_code, "err": err}))
-}
-
-struct Env {
-    hub: Hub,
-    host: String,
-    fake: Fake,
-}
-
-/// A hub with the cache worker and one connected host named `web-1`.
-async fn env(handler: impl FnMut(&Call) -> (u16, Value) + Send + 'static) -> Env {
-    let hub = Hub::new().await;
-    cache::spawn_every(hub.state.clone(), NEVER);
-    let cert = AgentCert::new();
-    let host = hub.host("web-1", Some(&cert)).await;
-    let agent = hub.agent(&host, &cert).await;
-    Env {
-        hub,
-        host,
-        fake: Fake::new(agent, handler),
-    }
-}
-
-impl Env {
-    async fn instances(&self, query: &str) -> Vec<Value> {
-        let (status, body) = self.hub.get(&format!("/api/v1/instances{query}")).await;
-        assert_eq!(status, StatusCode::OK);
-        body.as_array().unwrap().clone()
-    }
-
-    /// Wait until the list has `n` entries.
-    async fn wait_instances(&self, n: usize) -> Vec<Value> {
-        for _ in 0..500 {
-            let list = self.instances("").await;
-            if list.len() == n {
-                return list;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("the list never reached {n} instances");
-    }
-
-    async fn action(&self, name: &str, body: Value) -> (StatusCode, Value) {
-        self.hub
-            .post(
-                &format!("/api/v1/hosts/{}/instances/{name}/actions", self.host),
-                body,
-            )
-            .await
-    }
-
-    /// Poll the job until it is not running.
-    async fn finished(&self, job_id: &str) -> Value {
-        for _ in 0..500 {
-            let (status, job) = self.hub.get(&format!("/api/v1/jobs/{job_id}")).await;
-            assert_eq!(status, StatusCode::OK);
-            if job["state"] != "running" {
-                return job;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("the job never finished");
-    }
-}
 
 #[test]
 fn map_fixture_to_summaries() {
@@ -663,19 +483,4 @@ async fn finished_jobs_are_forgotten_after_an_hour() {
         env.hub.get("/api/v1/jobs/nope").await.0,
         StatusCode::NOT_FOUND
     );
-}
-
-/// Poll the async condition until it holds, for up to 5 s.
-async fn wait_until_async<F, Fut>(mut f: F)
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !f().await {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("condition not reached within 5 s");
 }

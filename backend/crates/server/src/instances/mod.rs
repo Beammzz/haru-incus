@@ -2,4 +2,6 @@
 
 pub mod api;
 pub mod cache;
+pub mod detail;
 pub mod model;
+pub mod target;
