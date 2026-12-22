@@ -1,9 +1,9 @@
 ---
 id: plan-phase-0-1-core
 type: plan
-status: active
+status: done
 tags: [plan, phase-0, phase-1, backend, agent, frontend, nix]
-updated: 2026-12-20
+updated: 2026-12-22
 summary: Build plan for phase 0 (proxy WebSocket spike) and phase 1 (hub, agent, enrollment, instance list, start/stop, web app).
 ---
 

@@ -1,7 +1,7 @@
 ---
 id: plan-phase-2-detail
 type: plan
-status: active
+status: done
 tags: [plan, phase-2, backend, agent, frontend, incus-api, events]
 updated: 2026-12-22
 summary: Build plan for phase 2: instance detail page, live state, snapshots, force stop, delete, console log and config tabs.
@@ -320,18 +320,21 @@ stateful snapshots, snapshot schedules, editing config.
 **Files:**
 - Modify: `docs/plans/plan-phase-0-1-core.md` and this plan (`status: done`), `docs/INDEX.md` (by `docs/index.sh`)
 
-- [ ] **Step 1:** Builds pass: `nix build .#hub .#agent .#web`, `nix build .#hub-aarch64 .#agent-aarch64`, and the modules VM test for this machine
+- [x] **Step 1:** Builds pass: `nix build .#hub .#agent .#web`, `nix build .#hub-aarch64 .#agent-aarch64`, and the modules VM test for this machine
   (`nix build .#checks.<system>.modules -L`, needs KVM).
-- [ ] **Step 2:** Ask Harumi before deploying. Hub first (`phone-1`), and check that all 3 hosts are `online` and an instance detail opens while the agents are still the old version. Then the agents, one host at a time.
-- [ ] **Step 3:** Harumi makes or picks a **throwaway** container. Never test restore, force stop or delete on a real instance.
-- [ ] **Step 4: Phase 2 done check**, on the laptop and in the phone's browser, with the throwaway:
+- [x] **Step 2:** Ask Harumi before deploying. Hub first (`phone-1`), and check that all 3 hosts are `online` and an instance detail opens while the agents are still the old version. Then the agents, one host at a time.
+- [x] **Step 3:** Harumi makes or picks a **throwaway** container. Never test restore, force stop or delete on a real instance.
+- [x] **Step 4: Phase 2 done check**, on the laptop and in the phone's browser, with the throwaway:
   - CPU and memory move on Overview; running `incus stop` on the host changes the open page within about 2 s;
   - make a file, snapshot, delete the file, restore: the file is back;
   - a snapshot made with `incus snapshot create` on the host shows up without a reload;
   - the Log tab shows text, and the hub's access log shows no repeated `/log` requests;
   - stop that host's agent: the page keeps its data and says out of date; start it again: it recovers;
   - force stop asks first, then works; delete goes back to the list and the instance is gone on the host.
-- [ ] **Step 5:** Set both plans to `done`, run `docs/index.sh`, commit `docs: phase 2 done`.
+- [x] **Step 5:** Set both plans to `done`, run `docs/index.sh`, commit `docs: phase 2 done`.
+
+**Result (2026-12-22):** done, all 3 hosts on 0.2.1. Built natively on aarch64 instead of with the cross builds; the VM test passes without KVM (slower).
+The check found one bug, fixed in 0.2.1: Incus empties a running container's console buffer when it is read, so the agent reads the log file ([spec-agent](../specs/spec-agent.md)).
 
 ## See also
 - [plan-phase-0-1-core](plan-phase-0-1-core.md), [spec-v1-overview](../specs/spec-v1-overview.md)
