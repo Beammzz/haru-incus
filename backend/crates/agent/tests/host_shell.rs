@@ -433,6 +433,41 @@ async fn a_shell_forked_at_the_last_moment_is_found() {
     kill(&old[0].0.to_string());
 }
 
+/// The shell is gone, `login` still closes its PAM session, and a script that
+/// ignores the hangup starts its next step: neither is the shell.
+#[tokio::test]
+async fn what_a_job_starts_at_the_last_moment_is_not_the_shell() {
+    let job = "trap \"sleep 30 & echo step \\$!\" USR1; trap \"\" HUP; echo job $$; \
+        while :; do sleep 0.05; done";
+    let shell = sh(&format!("(sh -c '{job}' &); read -r line"));
+    let (pty, child) = pty::spawn(&shell.program, &shell.args, 80, 24).unwrap();
+    let login = child.id().unwrap() as libc::pid_t;
+    let session = pty.session().unwrap();
+    let mut output = String::new();
+    let mut buf = [0; 100];
+    while !output.ends_with('\n') {
+        let n = pty.read(&mut buf).await.unwrap();
+        output += str::from_utf8(&buf[..n]).unwrap();
+    }
+    let job = word(&output, "job ").to_owned();
+    assert!(process::children(session, login).unwrap().is_empty());
+
+    let since = process::now();
+    unsafe { libc::kill(job.parse().unwrap(), libc::SIGUSR1) };
+    while !(output.contains("step ") && output.ends_with('\n')) {
+        let n = pty.read(&mut buf).await.unwrap();
+        output += str::from_utf8(&buf[..n]).unwrap();
+    }
+    let step = word(&output, "step ");
+    let found = process::born_since(session, login, since).unwrap();
+    let found: Vec<_> = found.iter().map(|(pid, _)| *pid).collect();
+    let alive = exists(step);
+    kill(&job);
+    kill(step);
+    assert!(alive);
+    assert!(found.is_empty(), "step {step}: {found:?}");
+}
+
 /// Its own process, so that no other test runs out of files. Run by the next test.
 #[test]
 #[ignore = "the program of another test, not a test"]

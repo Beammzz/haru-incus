@@ -175,6 +175,7 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
 - So the agent looks up the shell in `/proc` just before the hangup (`login`'s children in the terminal's session, and one started since) and waits for both. What is still there after 10 s it kills (`SIGKILL`), with a warning.
   If it can't watch the shell (out of file descriptors), it logs an error instead.
 - Only `login` and the shell are killed. A `nohup` job lives on without a terminal, a `tmux` server too.
+  A direct child of `login` that moved to a session of its own is neither killed nor logged.
 - When the agent itself stops or crashes, the kernel closes its PTYs: the same hangup, but nobody kills a shell that ignores it.
 - `error.code`: `bad_args`, and `shell_failed` when `login` can't be started, or the PTY or the wait for `login` fails.
 
