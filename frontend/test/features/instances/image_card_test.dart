@@ -140,8 +140,13 @@ void main() {
   testWidgets('shows_update_available', (tester) async {
     await openPage(tester, ociHub(available: true));
     expect(find.text('Update available'), findsOneWidget);
+    expect(find.text('Digest'), findsOneWidget);
     expect(find.text('a' * 12), findsOneWidget);
     expect(find.text('Up to date'), findsNothing);
+    final badge = tester.widget<Badge>(find.byType(Badge));
+    final colors = Theme.of(tester.element(find.byType(Badge))).colorScheme;
+    expect(badge.backgroundColor, colors.primary);
+    expect(badge.textColor, colors.onPrimary);
   });
 
   testWidgets('shows_why_the_check_failed', (tester) async {
@@ -493,6 +498,53 @@ void main() {
       expect(find.text("The instance list isn't loaded."), findsOneWidget);
     });
   }
+
+  testWidgets('card buttons are off after a failed reload of the list', (
+    tester,
+  ) async {
+    final hub = ociHub(available: true);
+    final events = await openPage(tester, hub);
+    expect(enabled(tester, 'update'), isTrue);
+    hub.reply('GET', list, FakeReply.error(500, 'internal', 'boom'));
+    events.emit({'type': 'resync'});
+    await tester.pumpAndSettle();
+    expect(enabled(tester, 'update'), isFalse);
+    expect(find.text("The instance list isn't loaded."), findsOneWidget);
+
+    // An event brings one instance up to date, not what was missed.
+    events.emit({'type': 'instance.updated', 'instance': db1});
+    await tester.pumpAndSettle();
+    expect(enabled(tester, 'update'), isFalse);
+
+    hub.reply('GET', list, FakeReply(200, [db1, web1, web1Old]));
+    events.emit({'type': 'resync'});
+    await tester.pumpAndSettle();
+    await tap(tester, 'update');
+    expect(find.textContaining('replaces the current web1-old'), findsOne);
+  });
+
+  testWidgets('card buttons are off while the list is reloaded', (
+    tester,
+  ) async {
+    final hub = ociHub(available: true);
+    final events = await openPage(tester, hub);
+    hub.hang('GET', list);
+    events.emit({'type': 'resync'});
+    await deliver(tester);
+    expect(enabled(tester, 'update'), isFalse);
+    // Nor does an event end the reload.
+    events.emit({'type': 'instance.updated', 'instance': db1});
+    await deliver(tester);
+    expect(enabled(tester, 'update'), isFalse);
+  });
+
+  testWidgets('an event does not turn the card buttons off', (tester) async {
+    final events = await openPage(tester, ociHub(available: true));
+    events.emit({'type': 'instance.updated', 'instance': web1Old});
+    await deliver(tester);
+    expect(enabled(tester, 'update'), isTrue);
+    expect(enabled(tester, 'rollback'), isTrue);
+  });
 
   for (final (label, digest, shown) in [
     ('short', 'sha256:abc', 'abc'),

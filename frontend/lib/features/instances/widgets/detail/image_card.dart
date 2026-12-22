@@ -45,7 +45,9 @@ class ImageCard extends ConsumerWidget {
       instancesProvider.select((list) {
         final all = list.value;
         return (
-          loaded: all != null,
+          // Not while events may have been missed: a kept version could be
+          // missing from it.
+          loaded: all != null && !list.isLoading && !list.hasError,
           kept:
               all?.any(
                 (i) =>
@@ -181,7 +183,10 @@ class ImageCard extends ConsumerWidget {
           if (busy)
             const SizedBox.square(
               dimension: 20,
-              child: CircularProgressIndicator(strokeWidth: 2),
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                semanticsLabel: 'Something is running on it',
+              ),
             ),
         ],
       ),
@@ -263,10 +268,19 @@ class _Check extends ConsumerWidget {
       spacing: 8,
       children: [
         if (digest != null && digest.isNotEmpty)
-          Text(
-            digest.length > 12 ? digest.substring(0, 12) : digest,
-            key: const ValueKey('digest'),
-            style: const TextStyle(fontFamily: 'monospace'),
+          Wrap(
+            spacing: 8,
+            children: [
+              Text(
+                'Digest',
+                style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+              ),
+              Text(
+                digest.length > 12 ? digest.substring(0, 12) : digest,
+                key: const ValueKey('digest'),
+                style: const TextStyle(fontFamily: 'monospace'),
+              ),
+            ],
           ),
         Wrap(
           spacing: 8,
@@ -281,7 +295,11 @@ class _Check extends ConsumerWidget {
               )
             else if (check?.value case final result?)
               result.updateAvailable
-                  ? const Badge(label: Text('Update available'))
+                  ? Badge(
+                      backgroundColor: theme.colorScheme.primary,
+                      textColor: theme.colorScheme.onPrimary,
+                      label: const Text('Update available'),
+                    )
                   : const Text('Up to date'),
             TextButton(
               key: const ValueKey('check-again'),

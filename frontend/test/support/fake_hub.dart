@@ -66,6 +66,12 @@ class FakeHub extends Interceptor {
   /// Never answer `method path`, so it stays loading.
   void hang(String method, String path) => _hung.add('$method $path');
 
+  final _held = <String, Future<void>>{};
+
+  /// Answer `method path` only after [until].
+  void hold(String method, String path, Future<void> until) =>
+      _held['$method $path'] = until;
+
   /// The requests sent to `method path`.
   List<RecordedRequest> sent(String method, String path) => [
     for (final r in requests)
@@ -77,6 +83,13 @@ class FakeHub extends Interceptor {
     final request = RecordedRequest(options);
     requests.add(request);
     if (_hung.contains('${options.method} ${options.path}')) return;
+    final until = _held['${options.method} ${options.path}'];
+    if (until == null) return _answer(request, handler);
+    until.then((_) => _answer(request, handler));
+  }
+
+  void _answer(RecordedRequest request, RequestInterceptorHandler handler) {
+    final options = request.options;
     final route = _routes['${options.method} ${options.path}'];
     final reply = route == null
         ? FakeReply.error(404, 'not_found', 'no fake route')

@@ -27,16 +27,16 @@ class InstancesController extends AsyncNotifier<List<InstanceSummary>> {
             if (i.key != instance.key) i,
           instance,
         ]..sort(_byHostThenName);
-        state = AsyncData(next);
+        _show(next);
       case AppEventInstanceRemoved(:final hostId, :final name):
         if (list == null) return;
-        state = AsyncData([
+        _show([
           for (final i in list)
             if (!(i.hostId == hostId && i.name == name)) i,
         ]);
       case AppEventHostRemoved(:final hostId):
         if (list == null) return;
-        state = AsyncData([
+        _show([
           for (final i in list)
             if (i.hostId != hostId) i,
         ]);
@@ -44,6 +44,18 @@ class InstancesController extends AsyncNotifier<List<InstanceSummary>> {
         ref.invalidateSelf();
       default:
         break;
+    }
+  }
+
+  /// Show [next], an event's change to the list. It doesn't make up for a
+  /// reload that failed or still runs: the state goes on saying so.
+  void _show(List<InstanceSummary> next) {
+    final before = state;
+    state = AsyncData(next);
+    if (before.isLoading) {
+      state = const AsyncLoading();
+    } else if (before case AsyncValue(:final error?, :final stackTrace?)) {
+      state = AsyncError(error, stackTrace);
     }
   }
 }

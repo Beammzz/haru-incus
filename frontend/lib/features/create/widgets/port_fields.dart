@@ -5,6 +5,9 @@ import '../../../api/incus_ui_api.dart';
 import '../data/create_form.dart';
 import 'rows.dart';
 
+/// From this width on, a port's fields fit in one line with their labels.
+const _oneLineWidth = 480.0;
+
 /// Host ports that lead into the container.
 class PortFields extends StatelessWidget {
   const PortFields({
@@ -21,38 +24,23 @@ class PortFields extends StatelessWidget {
   @override
   Widget build(BuildContext context) => RowList(
     title: 'Ports',
+    what: 'port',
     name: 'ports',
     rows: rows,
     newRow: PortRow.new,
     onChanged: onChanged,
-    builder: (i, row, remove) => Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 100,
-          child: DropdownButtonFormField<PortProtocol>(
-            key: ValueKey('ports.$i.protocol'),
-            initialValue: row.protocol,
-            isExpanded: true,
-            decoration: fieldDecoration('Protocol', null),
-            items: const [
-              DropdownMenuItem(value: PortProtocol.tcp, child: Text('TCP')),
-              DropdownMenuItem(value: PortProtocol.udp, child: Text('UDP')),
-            ],
-            onChanged: (protocol) {
-              row.protocol = protocol!;
-              onChanged();
-            },
-          ),
-        ),
-        const SizedBox(width: 8),
+    builder: (i, row, remove) {
+      final ports = [
         Expanded(
+          flex: 3,
           child: _number('ports.$i.host', 'Host port', row.host, (text) {
             row.host = text;
           }),
         ),
         const SizedBox(width: 8),
+        // The longer label.
         Expanded(
+          flex: 4,
           child: _number(
             'ports.$i.container',
             'Container port',
@@ -60,9 +48,50 @@ class PortFields extends StatelessWidget {
             (text) => row.container = text,
           ),
         ),
-        remove,
-      ],
-    ),
+      ];
+      return LayoutBuilder(
+        builder: (context, constraints) => constraints.maxWidth < _oneLineWidth
+            ? Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: _protocol(i, row)),
+                      remove,
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: ports,
+                  ),
+                ],
+              )
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(width: 100, child: _protocol(i, row)),
+                  const SizedBox(width: 8),
+                  ...ports,
+                  remove,
+                ],
+              ),
+      );
+    },
+  );
+
+  Widget _protocol(int i, PortRow row) => DropdownButtonFormField<PortProtocol>(
+    key: ValueKey('ports.$i.protocol'),
+    initialValue: row.protocol,
+    isExpanded: true,
+    decoration: fieldDecoration('Protocol', null),
+    items: const [
+      DropdownMenuItem(value: PortProtocol.tcp, child: Text('TCP')),
+      DropdownMenuItem(value: PortProtocol.udp, child: Text('UDP')),
+    ],
+    onChanged: (protocol) {
+      row.protocol = protocol!;
+      onChanged();
+    },
   );
 
   Widget _number(

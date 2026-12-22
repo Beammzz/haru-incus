@@ -39,6 +39,9 @@ class _CreatePageState extends ConsumerState<CreatePage> {
   /// Errors show once Create was pressed.
   bool _tried = false;
   bool _busy = false;
+
+  /// The hub has taken the create, and its job runs.
+  bool _accepted = false;
   String? _failure;
 
   /// The container that was made but didn't start.
@@ -56,24 +59,33 @@ class _CreatePageState extends ConsumerState<CreatePage> {
   void _imageChanged(String text, List<Registry> registries) {
     // Not one character typed or erased: a paste.
     final pasted = (text.length - _form.image.length).abs() != 1;
-    final parts = pasted
-        ? splitReference(text, registries.map((r) => r.name))
-        : null;
-    if (parts != null) {
-      _form
-        ..registry = parts.registry
-        ..tag = parts.tag;
-      _image.value = TextEditingValue(
-        text: parts.image,
-        selection: TextSelection.collapsed(offset: parts.image.length),
-      );
-      _tag.text = parts.tag;
-    }
-    _form.image = parts?.image ?? text;
+    _form.image = text;
+    if (pasted) _split(registries);
     _changed();
   }
 
+  /// If Image has a whole reference, move its registry and tag to their fields.
+  /// Without a tag, that becomes [noTag].
+  void _split(List<Registry> registries, {String noTag = 'latest'}) {
+    final names = registries.map((r) => r.name);
+    final parts = splitReference(_form.image, names, noTag: noTag);
+    if (parts == null) return;
+    _form
+      ..registry = parts.registry
+      ..image = parts.image
+      ..tag = parts.tag;
+    _image.value = TextEditingValue(
+      text: parts.image,
+      selection: TextSelection.collapsed(offset: parts.image.length),
+    );
+    _tag.text = parts.tag;
+  }
+
   Future<void> _create() async {
+    // Typed, or pasted over text of about its length. The tag field was in
+    // sight then, so it counts.
+    final registries = ref.read(registriesProvider).value ?? const [];
+    _split(registries, noTag: _form.tag);
     setState(() {
       _tried = true;
       _failure = null;
@@ -83,18 +95,35 @@ class _CreatePageState extends ConsumerState<CreatePage> {
     final request = _form.toRequest();
     final instance = (hostId: _form.hostId!, name: request.name);
     final creator = ref.read(creatorProvider);
-    setState(() => _busy = true);
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() {
+      _busy = true;
+      _accepted = false;
+    });
     try {
       final done = await withFreshCode(
         context,
         ref,
-        () => creator.create(instance.hostId, request),
+        () => creator.create(
+          instance.hostId,
+          request,
+          onAccepted: () {
+            if (mounted) setState(() => _accepted = true);
+          },
+        ),
+        reason: 'A host path gives the container access to files on the host.',
       );
       if (done && mounted) context.go(instancePath(instance));
     } on Object catch (error) {
-      if (!mounted) return;
+      final why = errorMessage(error);
+      if (!mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Create ${instance.name}: $why')),
+        );
+        return;
+      }
       setState(() {
-        _failure = errorMessage(error);
+        _failure = why;
         if (error is ActionFailed && error.message.startsWith(_notStarted)) {
           _made = instance;
         }
@@ -268,6 +297,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                         // As the env values: line breaks stay, and are refused.
                         minLines: 1,
                         maxLines: null,
+                        inputFormatters: const [NoEnter()],
                         autocorrect: false,
                         enableSuggestions: false,
                         onChanged: (text) {
@@ -297,11 +327,13 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                       ],
                       if (_busy) ...[
                         const LinearProgressIndicator(),
-                        const SizedBox(height: 8),
-                        const Text(
-                          'Downloading and creating. This can take a few '
-                          'minutes.',
-                        ),
+                        if (_accepted) ...[
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Downloading and creating. This can take a few '
+                            'minutes.',
+                          ),
+                        ],
                         const SizedBox(height: 12),
                       ],
                       Align(

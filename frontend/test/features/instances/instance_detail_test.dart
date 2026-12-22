@@ -1,5 +1,8 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:incusui/features/instances/data/instance_op.dart';
+import 'package:incusui/features/instances/providers/instance_actions.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../support/fake_events.dart';
@@ -256,16 +259,42 @@ void main() {
     events.emit(changed('web1'));
     await deliver(tester);
     expect(find.text('This instance no longer exists.'), findsOneWidget);
+    // Another failure says nothing about whether it is there.
     hub.reply('GET', web, FakeReply.error(504, 'timeout', 'too slow'));
     events.emit(changed('web1'));
     await deliver(tester);
-    expect(find.text('This instance no longer exists.'), findsOneWidget);
+    expect(find.text('This instance no longer exists.'), findsNothing);
+    expect(find.text('too slow'), findsOneWidget);
     hub.reply('GET', web, FakeReply(200, instanceDetail(web1)));
-    events.emit(changed('web1'));
+    await tester.tap(find.text('Try again'));
     await tester.pumpAndSettle();
     expect(find.text('This instance no longer exists.'), findsNothing);
     expect(find.text('512.0 MiB of 1.0 GiB'), findsOneWidget);
     expect(hub.sent('GET', web), hasLength(4));
+  });
+
+  // The `instance.updated` that says it is back can get lost with the socket.
+  testWidgets('a removed one that is back shows after a resync', (
+    tester,
+  ) async {
+    final hub = detailHub();
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    events.emit({'type': 'instance.removed', 'host_id': 'h-a', 'name': 'web1'});
+    await deliver(tester);
+    expect(find.text('This instance no longer exists.'), findsOneWidget);
+    events.emit({'type': 'resync'});
+    await tester.pumpAndSettle();
+    expect(find.text('This instance no longer exists.'), findsNothing);
+    expect(find.text('512.0 MiB of 1.0 GiB'), findsOneWidget);
+
+    // One that is really gone still says so.
+    events.emit({'type': 'instance.removed', 'host_id': 'h-a', 'name': 'web1'});
+    hub.reply('GET', web, FakeReply.error(404, 'not_found', 'no such'));
+    events.emit({'type': 'resync'});
+    await tester.pumpAndSettle();
+    expect(find.text('This instance no longer exists.'), findsOneWidget);
   });
 
   testWidgets('delete_needs_the_name_typed', (tester) async {
@@ -344,6 +373,35 @@ void main() {
     });
     events.emit(job('f', 'success'));
     await deliver(tester);
+  });
+
+  testWidgets('one confirmed while another runs says it was not done', (
+    tester,
+  ) async {
+    final hub = detailHub()
+      ..reply('POST', '$web/actions', const FakeReply(202, {'job_id': 'f'}));
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    final container = ProviderScope.containerOf(tester.element(key('back')));
+    await tester.tap(key('forceStop:h-a/web1'));
+    await tester.pumpAndSettle();
+    // Started elsewhere in the app while the question was open.
+    final restart = container.read(instanceActionsProvider.notifier).run((
+      hostId: 'h-a',
+      name: 'web1',
+    ), InstanceOp.restart);
+    await tester.pump();
+    await tester.tap(key('confirm'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(hub.sent('POST', '$web/actions'), hasLength(1));
+    expect(
+      find.text('Force stop web1: something else is running on it; try again'),
+      findsOneWidget,
+    );
+    events.emit(job('f', 'success'));
+    await deliver(tester);
+    expect(await restart, isTrue);
   });
 
   testWidgets('an ephemeral instance says so', (tester) async {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:incusui/features/create/widgets/create_page.dart';
@@ -276,6 +278,150 @@ void main() {
     await jobEnds(tester, events);
     expect(find.byType(InstanceDetailPage), findsNothing);
     expect(find.byType(CreatePage), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('a create that fails after the page was left says so', (
+    tester,
+  ) async {
+    final events = await openCreate(tester, createHub());
+    await fillBasics(tester);
+    await tap(tester, 'submit');
+    GoRouter.of(tester.element(find.byType(CreatePage))).go('/hosts');
+    await tester.pumpAndSettle();
+    await jobEnds(tester, events, 'image not found');
+    expect(find.text('Create app: image not found'), findsOneWidget);
+    expect(find.byType(CreatePage), findsNothing);
+  });
+
+  testWidgets('a code asked for after the page was left says so', (
+    tester,
+  ) async {
+    final reply = Completer<void>();
+    final hub = createHub()
+      ..reply(
+        'POST',
+        createA,
+        FakeReply.error(403, 'reauth_required', 'enter a fresh code'),
+      )
+      ..hold('POST', createA, reply.future);
+    await openCreate(tester, hub);
+    await fillBasics(tester);
+    await addHostPath(tester);
+    await tap(tester, 'submit');
+    GoRouter.of(tester.element(find.byType(CreatePage))).go('/hosts');
+    await tester.pumpAndSettle();
+    reply.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(CreatePage), findsNothing);
+    expect(field('code'), findsNothing);
+    expect(find.text('Create app: enter a fresh code'), findsOneWidget);
+    expect(hub.sent('POST', createA), hasLength(1));
+  });
+
+  testWidgets('a typed reference is split on submit', (tester) async {
+    for (final (typedImage, typedTag, registry, image, tag) in [
+      ('ghcr.io/owner/app:1.2', 'latest', 'ghcr.io', 'owner/app', '1.2'),
+      // Its own tag field counts if the reference has none.
+      ('ghcr.io/owner/app', '1.3', 'ghcr.io', 'owner/app', '1.3'),
+      ('docker.io/redis:7', 'latest', 'docker.io', 'redis', '7'),
+    ]) {
+      final hub = createHub()
+        ..reply('POST', createA, FakeReply.error(409, 'conflict', 'busy'));
+      await openCreate(tester, hub);
+      await type(tester, 'name', 'app');
+      await type(tester, 'tag', typedTag);
+      for (var i = 1; i <= typedImage.length; i++) {
+        await tester.enterText(field('image'), typedImage.substring(0, i));
+      }
+      await tester.pump();
+      expect(typed(tester, 'image'), typedImage);
+      await tap(tester, 'submit');
+      await tester.pumpAndSettle();
+      final sent = hub.sent('POST', createA).single.json! as Map;
+      expect(
+        (sent['registry'], sent['image'], sent['tag']),
+        (registry, image, tag),
+      );
+      // And the form shows what was sent.
+      expect(typed(tester, 'image'), image);
+      expect(typed(tester, 'tag'), tag);
+      expect(
+        find.descendant(of: field('registry'), matching: find.text(registry)),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('enter adds no line break', (tester) async {
+    await openCreate(tester, createHub());
+    await tap(tester, 'env-add');
+    await tap(tester, 'volumes-add');
+    await pick(tester, 'volumes.0.kind', 'Host path');
+    for (final key in [
+      'env.0.value',
+      'volumes.0.source',
+      'volumes.0.path',
+      'entrypoint',
+    ]) {
+      // At the end, and in the middle.
+      await type(tester, key, '/ab');
+      await type(tester, key, '/ab\n');
+      expect(typed(tester, key), '/ab', reason: key);
+      await type(tester, key, '/a\nb');
+      expect(typed(tester, key), '/ab', reason: key);
+      // More than Enter does is a paste, which is kept to be refused.
+      await type(tester, key, '/ab\nc');
+      expect(typed(tester, key), '/ab\nc', reason: key);
+      await type(tester, key, '/ab\nc\n');
+      expect(typed(tester, key), '/ab\nc', reason: key);
+    }
+  });
+
+  testWidgets('downloading shows once the hub has taken the create', (
+    tester,
+  ) async {
+    const downloading =
+        'Downloading and creating. This can take a few minutes.';
+    var creates = 0;
+    final hub = createHub()
+      ..on('POST', createA, (_) {
+        return ++creates == 1
+            ? FakeReply.error(403, 'reauth_required', 'enter a fresh code')
+            : const FakeReply(202, {'job_id': 'c1'});
+      })
+      ..reply('POST', reauth, const FakeReply(204));
+    final events = await openCreate(tester, hub);
+    await fillBasics(tester);
+    await addHostPath(tester);
+    await tap(tester, 'submit');
+    expect(field('code'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.text(downloading), findsNothing);
+    await type(tester, 'code', '222222');
+    await tap(tester, 'confirm-code');
+    expect(find.text(downloading), findsOneWidget);
+
+    // Not left over from the last try.
+    await jobEnds(tester, events, 'no space left');
+    expect(find.text(downloading), findsNothing);
+    hub.hang('POST', createA);
+    await tap(tester, 'submit');
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.text(downloading), findsNothing);
+  });
+
+  testWidgets('remove buttons say what they remove', (tester) async {
+    await openCreate(tester, createHub());
+    for (final (list, what) in [
+      ('env', 'variable'),
+      ('ports', 'port'),
+      ('volumes', 'volume'),
+    ]) {
+      await tap(tester, '$list-add');
+      expect(find.byTooltip('Remove $what'), findsOneWidget);
+    }
   });
 
   testWidgets('only_online_hosts_are_offered', (tester) async {
@@ -402,11 +548,23 @@ void main() {
     await addHostPath(tester);
     await tap(tester, 'submit');
 
+    expect(
+      find.text('A host path gives the container access to files on the host.'),
+      findsOneWidget,
+    );
     await type(tester, 'code', '111111');
-    await tap(tester, 'confirm-code');
+    // Enter takes the focus away.
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     // A wrong code is not an expired session: the dialog stays.
     expect(find.textContaining('Wrong code'), findsOneWidget);
     expect(typed(tester, 'code'), '');
+    final input = find.descendant(
+      of: field('code'),
+      matching: find.byType(EditableText),
+    );
+    expect(tester.widget<EditableText>(input).focusNode.hasFocus, isTrue);
     expect(creates, 1);
 
     await type(tester, 'code', '222222');

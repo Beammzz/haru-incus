@@ -60,18 +60,20 @@ class VolumeRow extends FormRow {
 String? defaultPool(List<String> pools) =>
     pools.contains('default') ? 'default' : pools.firstOrNull;
 
-/// `registry/repo[:tag]` with a registry the hub has, as its parts; else null.
+/// `registry/repo[:tag]` with a registry the hub has, as its parts, with
+/// [noTag] if it has no tag; else null.
 ({String registry, String image, String tag})? splitReference(
   String text,
-  Iterable<String> registries,
-) {
+  Iterable<String> registries, {
+  String noTag = 'latest',
+}) {
   final reference = text.trim();
   final slash = reference.indexOf('/');
   if (slash < 0 || reference.contains('@')) return null;
   final registry = reference.substring(0, slash);
   if (!registries.contains(registry)) return null;
   var image = reference.substring(slash + 1);
-  var tag = 'latest';
+  var tag = noTag;
   final colon = image.lastIndexOf(':');
   if (colon >= 0) {
     tag = image.substring(colon + 1);

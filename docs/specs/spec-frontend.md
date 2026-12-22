@@ -47,7 +47,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Instance page: opened from the name in the table or the whole card. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
   offline host too; the body then shows the last detail under "Out of date", or asks for the host to be online. A deleted instance shows "This instance no longer exists."
   - A swap (update, roll back) leaves the name missing for some seconds. After a read that found nothing, `instance.changed` makes one more, and the page comes back;
-    after `instance.removed` it waits for the list's `instance.updated`.
+    after `instance.removed` it waits for the list's `instance.updated`, or reads again on a `resync`, which means that events were missed.
+    A read that fails for another reason shows that error with Try again, not "no longer exists".
   - Overview shows CPU, memory and disks as bars (just the used amount when there is no known limit), then processes, uptime and facts. No history or graphs.
     Usage has no events, so it reads the detail every 5 s, only while the tab is on screen, the app in the foreground, the host online and the instance running.
   - Snapshots: create (name optional), restore and delete, both after asking. The list is read again on `instance.changed` and after every operation here.
@@ -57,6 +58,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   - Force stop is offered for every status but `Stopped`; a paused (`Frozen`) instance is force-stopped before a delete, like a running one.
   - Force stop asks first. Delete asks to type the name; a running instance is force-stopped first, and an ephemeral one is then already gone.
 - One operation at a time per instance (`instanceActionsProvider`); jobs are followed in `lib/core/jobs.dart`.
+  One confirmed while another runs isn't sent; a snack bar says so.
 - Write buttons show a spinner until their job's `job.updated` arrives. Failures show the message.
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
 
@@ -64,19 +66,21 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide.
 - Host (online ones only; the only one is preselected), name, registry (`docker.io` preselected), image, tag (default `latest`),
   env vars, ports (host port → container port, TCP/UDP), volumes, optional entrypoint. Blank rows aren't sent.
-- Pasting `ghcr.io/owner/app:1.2` or `docker.io/redis` into Image splits it into registry, image and tag. A digest is refused.
+- Pasting `ghcr.io/owner/app:1.2` or `docker.io/redis` into Image splits it into registry, image and tag. Create splits one that was typed, and the
+  form shows the parts; if it has no tag, the tag field counts. A digest is refused.
 - Volume: new (with a pool: `default`, else the first), existing (shows who uses it) or host path, each with a path in the container.
   Another host reads its pools and volumes again and clears the picked ones. A failed read offers a retry.
 - Under Volumes, always: data outside a volume doesn't move to the new version on update.
 - After the first Create the fields show their errors, by the hub's rules (`lib/features/create/data/create_form.dart`, [spec-backend](spec-backend.md#oci)).
-- Env values, the entrypoint and a volume's source and path keep typed or pasted line breaks, a trailing one too, so they are refused, never silently removed.
+- Env values, the entrypoint and a volume's source and path keep pasted line breaks, a trailing one too, so they are refused, never silently removed.
+  Enter adds none: a single typed line break is dropped (`NoEnter` in `lib/features/create/widgets/rows.dart`).
 - A host that goes offline stays picked, with everything typed; Create then shows the hub's error.
-- A host path asks for a fresh 6-digit code first (`lib/core/reauth.dart`); Cancel creates nothing.
-- While the job runs, Create is disabled. Success opens the instance; a failure shows its message and keeps the form.
-  "created, but it didn't start" also offers to open the instance. Leaving the page doesn't stop the job.
+- A host path asks for a fresh 6-digit code first and says why (`lib/core/reauth.dart`); Cancel creates nothing. A wrong code clears the field and focuses it again.
+- While the job runs, Create is disabled. "Downloading and creating…" shows once the hub has taken the create (`202`), only a bar before that. Success opens the instance; a failure shows its message and keeps the form.
+  "created, but it didn't start" also offers to open the instance. Leaving the page doesn't stop the job; if it then fails, a snack bar says so.
 
 ## OCI update and roll back
-- Image card, on Overview when the detail has `oci_image`: the reference, the first 12 characters of the running digest, "Up to date", an "Update available" badge
+- Image card, on Overview when the detail has `oci_image`: the reference, "Digest" with the first 12 characters of the running one, "Up to date", an "Update available" badge
   or why the check failed, "Check again", Update, and Roll back while the list has an instance on this host with `previous_of` equal to this name.
 - Update asks first; with a kept version it also says that one is replaced. Roll back asks first.
 - The registry limits how often it can be asked, so the update check is sent only: when Overview first shows the card while the page is open (opening the page again
@@ -94,10 +98,12 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   under way, and `<x>` itself gets no "Previous version of" line.
 - The card's buttons are off, with the reason, while the host isn't online, the data is out of date or the instance list isn't loaded (without it, what gets
   deleted is unknown), and while another operation runs on the instance.
+  A list whose last reload failed, or that is being reloaded after a `resync`, doesn't count as loaded; an event doesn't change that.
 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, instance cards instead of table rows.
 - Detail tabs become a scrollable tab bar on phones.
+- Create form, ports: when the form is narrower than 480 px, protocol and Remove are on one line and the two ports under it, so that their labels fit.
 
 ## Terminal
 - One `xterm` terminal widget for instance shells and host shells (protocol in spec-backend). It sends `resize` on layout change.

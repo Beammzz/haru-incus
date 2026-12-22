@@ -97,8 +97,8 @@ class InstanceActionButtons extends ConsumerWidget {
   };
 }
 
-/// Runs [body], says why in a snack bar if it fails, and returns whether it
-/// was done.
+/// Runs [body], says why in a snack bar if it fails or the instance is busy,
+/// and returns whether it was done.
 Future<bool> runOp(
   BuildContext context,
   InstanceOp op,
@@ -106,14 +106,16 @@ Future<bool> runOp(
   Future<bool> Function() body,
 ) async {
   final messenger = ScaffoldMessenger.of(context);
+  String why;
   try {
-    return await body();
+    if (await body()) return true;
+    why = 'something else is running on it; try again';
   } on Object catch (error) {
-    final why = switch (error) {
+    why = switch (error) {
       ActionFailed() || ActionOutcomeUnknown() => error.toString(),
       _ => errorMessage(error),
     };
-    messenger.showSnackBar(SnackBar(content: Text('${op.label} $name: $why')));
-    return false;
   }
+  messenger.showSnackBar(SnackBar(content: Text('${op.label} $name: $why')));
+  return false;
 }

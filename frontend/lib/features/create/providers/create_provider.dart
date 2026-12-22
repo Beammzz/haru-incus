@@ -26,14 +26,20 @@ class Creator {
   final Ref _ref;
 
   /// Completes when the job succeeds. Throws `ActionFailed` for a failed job,
-  /// or the call's error if the hub refused.
-  Future<void> create(String hostId, CreateInstance request) async {
+  /// or the call's error if the hub refused. [onAccepted] runs when it didn't:
+  /// the job is running.
+  Future<void> create(
+    String hostId,
+    CreateInstance request, {
+    required void Function() onAccepted,
+  }) async {
     // Alive before the call, so its `job.updated` isn't missed.
     final jobs = _ref.read(jobsProvider.notifier);
     final reply = await _ref
         .read(apiProvider)
         .instances
         .createInstance(host: hostId, body: request);
+    onAccepted();
     await jobs.follow(reply.jobId);
   }
 }

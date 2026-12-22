@@ -44,8 +44,8 @@ class InstanceDetailController extends Notifier<DetailState> {
   bool _again = false;
 
   /// The hub said it was removed. It says so too if it comes back, so until
-  /// then nothing is read. A read that found nothing may only have hit a swap,
-  /// which the list needn't notice.
+  /// then, or until events were missed, nothing is read. A read that found
+  /// nothing may only have hit a swap, which the list needn't notice.
   bool _removed = false;
 
   /// The older of the two samples the CPU load is worked out from.
@@ -81,6 +81,8 @@ class InstanceDetailController extends Notifier<DetailState> {
           when event.hostId == hostId:
         refresh();
       case AppEventResync():
+        // What says that it is back may be among the missed events.
+        _removed = false;
         refresh();
       default:
         break;
@@ -116,8 +118,6 @@ class InstanceDetailController extends Notifier<DetailState> {
       state = DetailState(detail: detail, cpuPercent: _load(detail.running));
     } on Object catch (error) {
       if (!ref.mounted || _removed) return;
-      // Another failure doesn't bring a gone one back.
-      if (state.gone) return;
       state = errorCode(error) == 'not_found'
           ? const DetailState(gone: true)
           : DetailState(

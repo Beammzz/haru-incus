@@ -23,6 +23,7 @@ class VolumeFields extends StatelessWidget {
   @override
   Widget build(BuildContext context) => RowList(
     title: 'Volumes',
+    what: 'volume',
     name: 'volumes',
     rows: rows,
     newRow: VolumeRow.new,
@@ -59,6 +60,7 @@ class VolumeFields extends StatelessWidget {
               // Line breaks stay, and are refused.
               minLines: 1,
               maxLines: null,
+              inputFormatters: const [NoEnter()],
               autocorrect: false,
               onChanged: (text) {
                 row.source = text;
@@ -77,6 +79,7 @@ class VolumeFields extends StatelessWidget {
           ),
           minLines: 1,
           maxLines: null,
+          inputFormatters: const [NoEnter()],
           autocorrect: false,
           onChanged: (text) {
             row.path = text;

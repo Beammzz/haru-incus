@@ -19,6 +19,7 @@ class EnvFields extends StatelessWidget {
   @override
   Widget build(BuildContext context) => RowList(
     title: 'Environment variables',
+    what: 'variable',
     name: 'env',
     rows: rows,
     newRow: EnvRow.new,
@@ -48,6 +49,7 @@ class EnvFields extends StatelessWidget {
             // A single-line field would drop line breaks unseen.
             minLines: 1,
             maxLines: null,
+            inputFormatters: const [NoEnter()],
             // Often a secret: keep it out of the keyboard's dictionary.
             autocorrect: false,
             enableSuggestions: false,

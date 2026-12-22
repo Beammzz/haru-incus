@@ -5,24 +5,27 @@ import 'package:material_ui/material_ui.dart';
 import '../api/incus_ui_api.dart';
 import 'api.dart';
 
-/// Runs [body]. If the hub wants a fresh TOTP code for it, asks for one and
-/// runs [body] once more. False when the code wasn't given: nothing was done.
+/// Runs [body]. If the hub wants a fresh TOTP code for it, asks for one, with
+/// the [reason] if given, and runs [body] once more. False when the code wasn't
+/// given: nothing was done.
 Future<bool> withFreshCode(
   BuildContext context,
   WidgetRef ref,
-  Future<void> Function() body,
-) async {
+  Future<void> Function() body, {
+  String? reason,
+}) async {
   final auth = ref.read(apiProvider).auth;
   try {
     await body();
     return true;
   } on Object catch (error) {
-    if (errorCode(error) != 'reauth_required') rethrow;
+    // With the page gone, nobody can be asked: the caller hears the refusal.
+    if (errorCode(error) != 'reauth_required' || !context.mounted) rethrow;
   }
   if (!context.mounted) return false;
   final fresh = await showDialog<bool>(
     context: context,
-    builder: (_) => _CodeDialog(auth),
+    builder: (_) => _CodeDialog(auth, reason),
   );
   if (fresh != true || !context.mounted) return false;
   await body();
@@ -31,9 +34,10 @@ Future<bool> withFreshCode(
 
 /// Asks for a code until the hub takes one (`true`) or it is closed.
 class _CodeDialog extends StatefulWidget {
-  const _CodeDialog(this.auth);
+  const _CodeDialog(this.auth, this.reason);
 
   final AuthClient auth;
+  final String? reason;
 
   @override
   State<_CodeDialog> createState() => _CodeDialogState();
@@ -41,12 +45,14 @@ class _CodeDialog extends StatefulWidget {
 
 class _CodeDialogState extends State<_CodeDialog> {
   final _code = TextEditingController();
+  final _focus = FocusNode();
   bool _busy = false;
   String? _error;
 
   @override
   void dispose() {
     _code.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
@@ -75,6 +81,7 @@ class _CodeDialogState extends State<_CodeDialog> {
     if (!mounted || !ModalRoute.of(context)!.isCurrent) return;
     if (error == null) return Navigator.pop(context, true);
     _code.clear();
+    _focus.requestFocus();
     setState(() {
       _busy = false;
       _error = error;
@@ -86,22 +93,33 @@ class _CodeDialogState extends State<_CodeDialog> {
     title: const Text('Enter a new code'),
     content: SizedBox(
       width: 400,
-      child: TextField(
-        key: const ValueKey('code'),
-        controller: _code,
-        autofocus: true,
-        decoration: InputDecoration(
-          labelText: '6-digit code',
-          errorText: _error,
-          errorMaxLines: 3,
-        ),
-        keyboardType: TextInputType.number,
-        inputFormatters: [
-          FilteringTextInputFormatter.digitsOnly,
-          LengthLimitingTextInputFormatter(6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.reason case final reason?) ...[
+            Text(reason),
+            const SizedBox(height: 16),
+          ],
+          TextField(
+            key: const ValueKey('code'),
+            controller: _code,
+            focusNode: _focus,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: '6-digit code',
+              errorText: _error,
+              errorMaxLines: 3,
+            ),
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(6),
+            ],
+            autofillHints: const [AutofillHints.oneTimeCode],
+            onSubmitted: (_) => _send(),
+          ),
         ],
-        autofillHints: const [AutofillHints.oneTimeCode],
-        onSubmitted: (_) => _send(),
       ),
     ),
     actions: [
