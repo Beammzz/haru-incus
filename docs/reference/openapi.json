@@ -1522,6 +1522,48 @@
         ]
       }
     },
+    "/api/v1/registries": {
+      "get": {
+        "tags": [
+          "registries"
+        ],
+        "summary": "List the OCI registries",
+        "operationId": "listRegistries",
+        "responses": {
+          "200": {
+            "description": "The registries, by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Registry"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/diag": {
       "get": {
         "tags": [
@@ -2435,6 +2477,18 @@
           }
         }
       },
+      "Registry": {
+        "type": "object",
+        "description": "A registry images can come from.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "RunState": {
         "type": "object",
         "required": [
@@ -2593,6 +2647,10 @@
     {
       "name": "events",
       "description": "The event stream"
+    },
+    {
+      "name": "registries",
+      "description": "OCI registries"
     },
     {
       "name": "diag",

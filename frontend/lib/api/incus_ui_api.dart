@@ -4,7 +4,13 @@ import 'package:dio/dio.dart' as transport;
 
 import 'exports.dart'
     as clients
-    show AuthClient, EventsClient, HostsClient, InstancesClient, JobsClient;
+    show
+        AuthClient,
+        EventsClient,
+        HostsClient,
+        InstancesClient,
+        JobsClient,
+        RegistriesClient;
 
 export 'exports.dart';
 
@@ -28,4 +34,7 @@ final class IncusUiApi {
     _client,
   );
   late final clients.JobsClient jobs = clients.JobsClient(_client);
+  late final clients.RegistriesClient registries = clients.RegistriesClient(
+    _client,
+  );
 }

@@ -31,7 +31,8 @@ use crate::error::ApiError;
 use crate::events::{self, AppEvent};
 use crate::instances::cache::Cache;
 use crate::jobs::Jobs;
-use crate::{access_log, diag, hosts, instances, jobs};
+use crate::oci::registry::Registries;
+use crate::{access_log, diag, hosts, instances, jobs, oci};
 
 /// State shared by all handlers.
 #[derive(Clone)]
@@ -51,6 +52,8 @@ pub struct AppState {
     pub instances: Arc<Cache>,
     /// Background jobs following Incus operations.
     pub jobs: Arc<Jobs>,
+    /// Asks the OCI registries for digests.
+    pub oci: Arc<Registries>,
     /// Changes the hub makes itself (jobs, instance cache), for the event
     /// stream. Agent and host events come from `registry.subscribe()`.
     pub changes: broadcast::Sender<AppEvent>,
@@ -67,6 +70,7 @@ impl AppState {
             registry: Arc::new(Registry::new(clock.clone(), LinkTiming::default())),
             jobs: Arc::new(Jobs::new(clock.clone(), changes.clone())),
             instances: Arc::new(Cache::new(changes.clone())),
+            oci: Arc::default(),
             changes,
             ping_every: events::PING_EVERY,
             clock,
@@ -118,6 +122,7 @@ pub fn router(state: AppState) -> Router {
         .merge(hosts::api::routes())
         .merge(instances::api::routes())
         .merge(jobs::routes())
+        .merge(oci::routes())
         .fallback(move |req: Request| {
             let web = web.clone();
             async move { fallback(web, req).await }

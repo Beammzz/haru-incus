@@ -276,6 +276,13 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Registries: `docker.io` and `ghcr.io`, anonymous. `docker.io` is asked at `registry-1.docker.io`; a one-part name gets `library/`.
 - Digest: `HEAD /v2/<repo>/manifests/<tag>` (index and manifest Accept types) → `Docker-Content-Digest`, with an anonymous token from the
   `WWW-Authenticate` realm. The hub asks, not the host. Images are always created from `repo:tag@digest`, so a tag push in between can't mix versions.
+- References: `registry/repo:tag`. Repo: lowercase parts (`a-z0-9`, joined inside by `.`, `_`, `__` or dashes) joined by `/`, at most 255 characters.
+  Tag: `[A-Za-z0-9_][A-Za-z0-9._-]{0,127}`.
+- Registry calls: 10 s per request, no redirects, token reply at most 64 KiB, TLS roots from the system. The token realm must be `https` or on the
+  registry's own origin. The digest must be `sha256:` and 64 lowercase hex digits.
+- Registry errors: `404 image_not_found` (`404`, or `401`/`403` from the token or the retry: missing or private), `429 rate_limited`,
+  `502 registry_error` (unreachable, or an unexpected reply).
+- `GET /api/v1/registries` (signed in) → `[{name}]`, by name.
 - Before a pull, cached images of the same repo at another digest are deleted on the host (only `cached: true` ones), see the decision below.
 - Create (`instance.create`): digest → instance without volumes, stopped → new volumes, owned by the image's `oci.uid`/`oci.gid` (`initial.uid`, `initial.gid`)
   → devices → start. A failure before the start removes what it made; a failed start keeps the instance and says so.

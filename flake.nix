@@ -33,6 +33,8 @@
           cargoBuildFlags = [ "-p" crate ];
           cargoTestFlags = [ "-p" crate ];
           inherit doCheck;
+          # The registry client needs TLS roots, even for the tests' plain HTTP.
+          nativeCheckInputs = [ p.cacert ];
           # nixpkgs' cargo hook points libsqlite3-sys at the system sqlite. We use
           # the bundled copy instead (one static binary, no host/target sqlite
           # mismatch when cross-compiling).

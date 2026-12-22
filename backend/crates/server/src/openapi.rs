@@ -51,6 +51,7 @@ impl Modify for Security {
         crate::instances::snapshots::restore,
         crate::instances::snapshots::remove,
         crate::jobs::show,
+        crate::oci::list,
         crate::events::events,
         crate::diag::page,
         crate::diag::headers,
@@ -64,6 +65,7 @@ impl Modify for Security {
         (name = "instances", description = "Instances across hosts and their actions"),
         (name = "jobs", description = "Background jobs that follow Incus operations"),
         (name = "events", description = "The event stream"),
+        (name = "registries", description = "OCI registries"),
         (name = "diag", description = "Liveness and, when the hub config sets `diag = true`, reverse proxy diagnostics"),
     ),
 )]
