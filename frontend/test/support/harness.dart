@@ -59,6 +59,10 @@ Map<String, Object?> instance(
   'stale': stale,
 };
 
+/// One for the whole test run: a start time that moves between two samples
+/// reads as a restart.
+final _startedAt = fiveMinutesAgo();
+
 /// `GET .../instances/{name}` for a running instance; [cpuNs] at [sampledAtMs].
 Map<String, Object?> instanceDetail(
   Map<String, Object?> summary, {
@@ -85,7 +89,7 @@ Map<String, Object?> instanceDetail(
   'oci_image': ociImage,
   'running': summary['status'] == 'Running'
       ? {
-          'started_at': fiveMinutesAgo(),
+          'started_at': _startedAt,
           'processes': 20,
           'cpu_ns': cpuNs,
           'cpu_allocated': 1000000000,

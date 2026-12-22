@@ -36,8 +36,9 @@ void main() {
     ops = container.read(instanceActionsProvider.notifier);
   });
 
-  Future<void> settle() =>
-      Future<void>.delayed(const Duration(milliseconds: 5));
+  // Turns of the event loop, not a span of time, which a busy machine
+  // overshoots before the request is out.
+  Future<void> settle() => pumpEventQueue();
 
   Future<void> jobEnds(String id, String state, [String? message]) async {
     container
