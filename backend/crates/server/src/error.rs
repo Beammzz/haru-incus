@@ -21,6 +21,10 @@ pub struct ErrorBody {
     pub message: &'static str,
 }
 
+/// The `code` of an error response, left on it for the access log.
+#[derive(Debug, Clone, Copy)]
+pub struct ErrorCode(pub &'static str);
+
 #[derive(Debug)]
 pub struct ApiError {
     pub status: StatusCode,
@@ -141,7 +145,9 @@ impl IntoResponse for ApiError {
                 message: self.message,
             },
         };
-        (self.status, Json(body)).into_response()
+        let mut res = (self.status, Json(body)).into_response();
+        res.extensions_mut().insert(ErrorCode(self.code));
+        res
     }
 }
 

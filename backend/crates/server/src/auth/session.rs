@@ -60,6 +60,24 @@ pub async fn create(pool: &SqlitePool, user_id: i64, now: SystemTime) -> anyhow:
     Ok(token)
 }
 
+/// Idle for [`IDLE`] or older than [`ABSOLUTE`] (all in unix seconds).
+fn expired(now: i64, created_at: i64, last_seen: i64) -> bool {
+    now - last_seen >= secs(IDLE) || now - created_at >= secs(ABSOLUTE)
+}
+
+/// Whether the session with this [`token_hash`] still exists and has not
+/// expired. Unlike [`lookup`] it writes nothing, so asking does not count as
+/// use. By hash, not row id: SQLite may give a deleted row's id to a new one.
+pub async fn is_live(pool: &SqlitePool, token_hash: &str, now: SystemTime) -> anyhow::Result<bool> {
+    let row: Option<(i64, i64)> =
+        sqlx::query_as("SELECT created_at, last_seen FROM sessions WHERE token_hash = ?")
+            .bind(token_hash)
+            .fetch_optional(pool)
+            .await?;
+    let now = unix(now);
+    Ok(row.is_some_and(|(created_at, last_seen)| !expired(now, created_at, last_seen)))
+}
+
 /// The session for `token`, if it exists and has not expired. An expired
 /// session is deleted. Notes the use in `last_seen` (at most once per
 /// `TOUCH_EVERY`).
@@ -78,7 +96,7 @@ pub async fn lookup(
     let Some((id, user_id, created_at, last_seen, fresh_until)) = row else {
         return Ok(None);
     };
-    if now - last_seen >= secs(IDLE) || now - created_at >= secs(ABSOLUTE) {
+    if expired(now, created_at, last_seen) {
         delete(pool, id).await?;
         return Ok(None);
     }

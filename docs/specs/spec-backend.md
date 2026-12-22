@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-21
+updated: 2026-12-22
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, OCI update.
 ---
 
@@ -19,7 +19,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `axum` + `tokio`, `rustls` (mTLS listener for agents), `reqwest` (registry digest checks only).
 - `sqlx` (SQLite) with migrations. `argon2`, `totp-rs`, `rcgen` (hub cert), `utoipa` (OpenAPI), `tracing`.
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
-- `server` modules: `config`, `db`, `auth`, `agents` (link, enroll, rpc), `incus` (typed calls over `incus.request`),
+- `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc), `incus` (typed calls over `incus.request`),
   `hosts`, `instances` (cache, model, API), `oci`, `jobs`, `api/*`.
 
 ## Config and state
@@ -135,7 +135,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   and carries on with the newest events; the app refetches its lists.
 - Messages from the app are ignored; at most 4 KiB each, a bigger one closes the socket. The hub pings every 20 s, and closes
   a socket that does not take a message within 40 s (a client that stopped reading).
-- Follow-up: the socket is not closed when its session is revoked or expires; it lives until the client leaves.
+- The session is checked again at every ping. Once it is gone (logout, row deleted) or expired (idle or absolute, hub clock), the hub
+  sends Close `1008` `session ended`, so within about 20 s; a failed database check closes it too. The check is by token hash and
+  writes nothing: an open socket does not count as use, so it does not put off the idle expiry.
 - Inside the hub: `Registry::subscribe()` gives a broadcast (capacity 1024; a lagging receiver misses events) of
   `HostStatus` (on change only), `HostRemoved`, `IncusEvent` (raw agent `event`) and `HostStats` (raw agent `stats`).
   `AppState::changes` is a second broadcast (capacity 1024) of `AppEvent`s the hub makes itself: `Jobs` sends `job.updated` on every
@@ -186,6 +188,17 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `allOf` over `oneOf`), and tagged-enum variants carry a `title`, which names the Dart classes (`HostStatusOffline`, `AppEventJobUpdated`).
   The hub does not serve it.
 - Errors: `{error: {code, message}}`, `code` from a fixed list (`host_offline`, `not_found`, `conflict`, `reauth_required`, ...).
+
+## Access log
+- One `tracing` event per request to the web listener (`bind`): API, static files and unmatched probes. Target `access`, level `info`,
+  so on by default; `RUST_LOG=info,access=off` turns it off. A successful `/healthz` is `debug` (`RUST_LOG=info,access=debug`).
+- Fields: `ip` (as for rate limits, see Client IP), `method`, `path`, `status`, `latency_ms` (to the response head; a WebSocket is
+  its `101`), `user_agent`, and `code` (the API error code, on error responses that have one). A missing value is left out.
+- Privacy: nothing else is ever logged. No query string, no body (the login body holds the password and TOTP), no `Cookie`,
+  `Authorization`, `Proxy-Authorization` or other header, no token.
+- `method`, `path` and `user_agent` are the client's text: quoted, escaped and cut at 256 characters.
+- Not logged: the agent listener (`agent_bind`), and requests the HTTP server rejects before routing.
+- Read it with `journalctl -u incus-ui | grep ' access: '`. Tests: `tests/access_log.rs`.
 
 ## Web app (static files)
 - `web_dir` (optional) is the Flutter web build (`flutter build web --no-web-resources-cdn`, so CanvasKit and the fonts come from the hub, not a CDN).

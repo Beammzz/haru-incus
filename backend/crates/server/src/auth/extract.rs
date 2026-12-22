@@ -72,7 +72,7 @@ impl FromRequestParts<AppState> for FreshAuthUser {
 }
 
 /// The session token and whether it came from the cookie.
-fn token(headers: &HeaderMap) -> Result<(&str, bool), ApiError> {
+pub(crate) fn token(headers: &HeaderMap) -> Result<(&str, bool), ApiError> {
     if let Some(value) = headers.get(header::AUTHORIZATION) {
         let value = value.to_str().map_err(|_| ApiError::UNAUTHORIZED)?;
         let (scheme, token) = value.split_once(' ').ok_or(ApiError::UNAUTHORIZED)?;

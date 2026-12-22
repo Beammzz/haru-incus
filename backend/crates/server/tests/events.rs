@@ -9,6 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use protocol::AgentMsg;
 use serde_json::{Value, json};
 use server::app::router;
+use server::auth::session;
 use server::hosts::status::HostStatus;
 use server::instances::model::{InstanceSummary, Kind};
 use tokio::net::{TcpListener, TcpStream};
@@ -20,6 +21,7 @@ mod common;
 
 use common::hub::{Hub, T};
 use common::tls::AgentCert;
+use server::clock::Clock;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -411,6 +413,86 @@ async fn server_pings_every_20_seconds() {
         waited >= Duration::from_secs(19) && waited <= Duration::from_secs(21),
         "{waited:?}"
     );
+}
+
+/// A hub whose event sockets re-check their session every 50 ms.
+async fn quick_hub() -> Hub {
+    let mut hub = Hub::new().await;
+    hub.state.ping_every = Duration::from_millis(50);
+    hub
+}
+
+/// `ws` is still delivering events after several re-check intervals.
+async fn expect_open(hub: &Hub, ws: &mut Ws) {
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    hub.state.jobs.spawn("marker", "h1", async { Ok(()) });
+    assert_eq!(next(ws).await["type"], "job.updated");
+    assert_eq!(next(ws).await["type"], "job.updated");
+}
+
+#[tokio::test]
+async fn logout_closes_the_event_socket() {
+    let hub = quick_hub().await;
+    let addr = serve(&hub).await;
+    let mut ws = connect(&hub, addr).await;
+    expect_open(&hub, &mut ws).await;
+    let (status, _) = hub
+        .api(Method::POST, "/api/v1/auth/logout", Some(&hub.session))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    expect_closed(&mut ws).await;
+}
+
+#[tokio::test]
+async fn deleted_session_closes_only_its_own_cookie_socket() {
+    let hub = quick_hub().await;
+    let addr = serve(&hub).await;
+    let other = session::create(&hub.state.db, 1, hub.clock.now())
+        .await
+        .unwrap();
+    let origin = Some("https://incus.example.com");
+    let mut kept = connect(&hub, addr).await;
+    let mut gone = try_connect(addr, Auth::Cookie(&other, origin))
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        .bind(session::token_hash(&other))
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
+    // A later sign-in may get the deleted row's id; it is still another session.
+    session::create(&hub.state.db, 1, hub.clock.now())
+        .await
+        .unwrap();
+    expect_closed(&mut gone).await;
+    expect_open(&hub, &mut kept).await;
+}
+
+#[tokio::test]
+async fn idle_session_expiry_closes_the_event_socket() {
+    let hub = quick_hub().await;
+    let addr = serve(&hub).await;
+    let mut ws = connect(&hub, addr).await;
+    hub.clock.advance(session::IDLE - Duration::from_secs(1));
+    // Checking an open socket must not count as use of the session.
+    expect_open(&hub, &mut ws).await;
+    hub.clock.advance(Duration::from_secs(1));
+    expect_closed(&mut ws).await;
+}
+
+#[tokio::test]
+async fn absolute_session_expiry_closes_the_event_socket() {
+    let hub = quick_hub().await;
+    let addr = serve(&hub).await;
+    let mut ws = connect(&hub, addr).await;
+    // Recently used, so only the absolute limit can end it.
+    sqlx::query("UPDATE sessions SET last_seen = ?")
+        .bind((T + session::ABSOLUTE.as_secs()) as i64)
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
+    hub.clock.advance(session::ABSOLUTE);
+    expect_closed(&mut ws).await;
 }
 
 #[test]

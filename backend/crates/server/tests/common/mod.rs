@@ -64,6 +64,11 @@ pub struct LogCapture {
 }
 
 pub fn capture_logs() -> LogCapture {
+    capture_logs_with("info")
+}
+
+/// [`capture_logs`] with a `RUST_LOG`-style filter.
+pub fn capture_logs_with(filter: &str) -> LogCapture {
     #[derive(Clone)]
     struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Sink {
@@ -80,6 +85,7 @@ pub fn capture_logs() -> LogCapture {
     let subscriber = tracing_subscriber::fmt()
         .with_writer(move || sink.clone())
         .with_ansi(false)
+        .with_env_filter(filter)
         .finish();
     LogCapture {
         buf,

@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::State;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade, close_code};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -21,7 +21,8 @@ use utoipa::ToSchema;
 
 use crate::agents::registry::HubEvent;
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
+use crate::auth::extract::{self, AuthUser};
+use crate::auth::session;
 use crate::error::ApiError;
 use crate::hosts::status::HostStatus;
 use crate::instances::model::InstanceSummary;
@@ -164,6 +165,7 @@ async fn events(
     let Ok(ws) = ws else {
         return Err(ApiError::NOT_WEBSOCKET);
     };
+    let token_hash = session::token_hash(extract::token(&headers)?.0);
     // Subscribe before the upgrade completes, so nothing in between is missed.
     let feed = Feed {
         hub: state.registry.subscribe(),
@@ -172,17 +174,34 @@ async fn events(
     Ok(ws
         .max_message_size(MAX_CLIENT_MESSAGE)
         .max_frame_size(MAX_CLIENT_MESSAGE)
-        .on_upgrade(move |socket| run(socket, feed))
+        .on_upgrade(move |socket| {
+            let ping_every = state.ping_every;
+            let live = move || session_live(state.clone(), token_hash.clone());
+            run(socket, feed, ping_every, live)
+        })
         .into_response())
 }
 
+/// Whether the socket's session is still good. Closed if the database can't
+/// say: the app reconnects and is authenticated again.
+async fn session_live(state: AppState, token_hash: String) -> bool {
+    session::is_live(&state.db, &token_hash, state.clock.now())
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("events: can't check the session: {e:#}");
+            false
+        })
+}
+
 /// Push events and pings until the client goes, sends something too big or
-/// does not take a message within [`SEND_TIMEOUT`].
-async fn run<S>(mut socket: S, mut feed: Feed)
+/// does not take a message within [`SEND_TIMEOUT`], or until `live` says the
+/// session is gone (asked at every ping).
+async fn run<S, F>(mut socket: S, mut feed: Feed, ping_every: Duration, live: impl Fn() -> F)
 where
     S: Stream<Item = Result<Message, axum::Error>> + Sink<Message> + Unpin,
+    F: Future<Output = bool>,
 {
-    let mut ping = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
+    let mut ping = interval_at(Instant::now() + ping_every, ping_every);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
@@ -195,6 +214,14 @@ where
             }
             _ = ping.tick() => {
                 if !send(&mut socket, Message::Ping(Vec::new().into())).await {
+                    return;
+                }
+                if !live().await {
+                    let close = CloseFrame {
+                        code: close_code::POLICY,
+                        reason: "session ended".into(),
+                    };
+                    send(&mut socket, Message::Close(Some(close))).await;
                     return;
                 }
             }
@@ -256,9 +283,12 @@ mod tests {
         changes_tx.send(AppEvent::Resync).unwrap();
         let started = Instant::now();
         // The socket is stuck on the first send; `run` must give up by itself.
-        tokio::time::timeout(SEND_TIMEOUT * 2, run(Stuck, Feed { hub, changes }))
-            .await
-            .expect("run gave up on a client that does not read");
+        tokio::time::timeout(
+            SEND_TIMEOUT * 2,
+            run(Stuck, Feed { hub, changes }, PING_EVERY, || async { true }),
+        )
+        .await
+        .expect("run gave up on a client that does not read");
         assert!(started.elapsed() >= SEND_TIMEOUT);
     }
 

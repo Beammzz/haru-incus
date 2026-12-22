@@ -4,12 +4,13 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::middleware::{Next, from_fn, map_response};
+use axum::middleware::{Next, from_fn, from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use sha2::{Digest, Sha256};
@@ -30,7 +31,7 @@ use crate::error::ApiError;
 use crate::events::{self, AppEvent};
 use crate::instances::cache::Cache;
 use crate::jobs::Jobs;
-use crate::{diag, hosts, instances, jobs};
+use crate::{access_log, diag, hosts, instances, jobs};
 
 /// State shared by all handlers.
 #[derive(Clone)]
@@ -53,6 +54,9 @@ pub struct AppState {
     /// Changes the hub makes itself (jobs, instance cache), for the event
     /// stream. Agent and host events come from `registry.subscribe()`.
     pub changes: broadcast::Sender<AppEvent>,
+    /// How often an event socket is pinged and its session checked again
+    /// ([`events::PING_EVERY`]; tests lower it).
+    pub ping_every: Duration,
 }
 
 impl AppState {
@@ -64,6 +68,7 @@ impl AppState {
             jobs: Arc::new(Jobs::new(clock.clone(), changes.clone())),
             instances: Arc::new(Cache::new(changes.clone())),
             changes,
+            ping_every: events::PING_EVERY,
             clock,
             db,
             limiter: Arc::new(Limiter::default()),
@@ -109,6 +114,8 @@ pub fn router(state: AppState) -> Router {
             let web = web.clone();
             async move { fallback(web, req).await }
         })
+        // Last, so it sees every request, unmatched ones included.
+        .layer(from_fn_with_state(state.clone(), access_log::log))
         .with_state(state)
 }
 

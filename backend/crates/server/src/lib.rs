@@ -1,5 +1,6 @@
 //! The incus-ui hub. The binary in `main.rs` is a thin wrapper around this library.
 
+pub mod access_log;
 pub mod agents;
 pub mod app;
 pub mod auth;
