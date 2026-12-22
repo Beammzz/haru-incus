@@ -208,8 +208,28 @@
           "101": {
             "description": "A WebSocket that echoes every text and binary frame (up to 1 MiB)"
           },
+          "400": {
+            "description": "Not a WebSocket upgrade, or a bad query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie without the right Origin",
             "content": {
               "application/json": {
                 "schema": {

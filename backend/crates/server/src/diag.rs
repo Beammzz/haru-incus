@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
+use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
@@ -19,7 +20,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
-use crate::auth::guard::{SessionGuard, app_socket, guarded};
+use crate::auth::guard::{SessionGuard, app_query, app_socket, guarded};
 use crate::error::{ApiError, ErrorResponse};
 
 const DIAG_PAGE: &str = include_str!("../assets/diag.html");
@@ -133,7 +134,9 @@ struct EchoQuery {
     security(("bearer" = []), ("cookie" = [])),
     responses(
         (status = 101, description = "A WebSocket that echoes every text and binary frame (up to 1 MiB)"),
+        (status = 400, description = "Not a WebSocket upgrade, or a bad query", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "Cookie without the right Origin", body = ErrorResponse),
     ),
 )]
 async fn echo(
@@ -141,9 +144,10 @@ async fn echo(
     _user: AuthUser,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
-    Query(q): Query<EchoQuery>,
+    query: Result<Query<EchoQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let ws = app_socket(&headers, ws)?;
+    let q = app_query(query)?;
     let guard = SessionGuard::new(&state, &headers)?;
     let ping = Duration::from_secs(q.ping.min(MAX_PING_SECS));
     Ok(ws

@@ -1,10 +1,13 @@
 //! One session guard for every app socket: it is checked before the upgrade
-//! ([`app_socket`], [`SessionGuard::new`]) and then ends the socket as soon as
+//! ([`app_socket`], [`app_query`],
+//! [`SessionGuard::new`]) and then ends the socket as soon as
 //! its session is gone ([`guarded`]).
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::Query;
+use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade, close_code};
 use axum::http::{HeaderMap, header};
@@ -70,13 +73,18 @@ impl SessionGuard {
                 },
                 live = async {
                     sleep_until(self.next_check).await;
-                    session::is_live(&self.db, &self.token_hash, self.clock.now()).await
+                    // A task of its own, so dropping this future (the socket
+                    // closed) never cuts a query short: the pool would lose
+                    // the connection.
+                    let (db, hash) = (self.db.clone(), self.token_hash.clone());
+                    let now = self.clock.now();
+                    tokio::spawn(async move { session::is_live(&db, &hash, now).await }).await
                 } => {
-                    match live {
+                    // The app reconnects and is authenticated again.
+                    match live.map_err(anyhow::Error::from).flatten() {
                         Ok(true) => self.next_check = Instant::now() + self.every,
                         Ok(false) => return,
                         Err(e) => {
-                            // The app reconnects and is authenticated again.
                             tracing::warn!("can't check a socket's session: {e:#}");
                             return;
                         }
@@ -101,6 +109,15 @@ pub fn app_socket(
     ws.map_err(|_| ApiError::NOT_WEBSOCKET)
 }
 
+/// The query of an app socket. The route takes it as a `Result` and calls this
+/// after [`app_socket`], so a bad query does not hide a bad `Origin` and is
+/// refused with the usual error body.
+pub fn app_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
+    query
+        .map(|Query(query)| query)
+        .map_err(|_| ApiError::BAD_QUERY)
+}
+
 /// Serve `socket` until `serve` returns or the session ends. Then `serve` is
 /// dropped wherever it is, even stuck in a send, and the client is sent Close
 /// `1008` `session ended` if it takes it within 5 s.
@@ -122,6 +139,11 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::future::{Future, poll_fn};
+    use std::pin::pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::Poll;
+
     use super::*;
     use crate::agents::identity::Identity;
     use crate::clock::SystemClock;
@@ -131,10 +153,11 @@ mod tests {
     /// A state with one signed-in session, whose checks are `every` apart, and
     /// a guard for that session.
     async fn guard_every(every: Duration) -> (AppState, SessionGuard) {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "incus-ui-guard-{}-{}.toml",
             std::process::id(),
-            every.as_millis()
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::write(
             &path,
@@ -169,6 +192,42 @@ mod tests {
         );
         let guard = SessionGuard::new(&state, &headers).unwrap();
         (state, guard)
+    }
+
+    #[tokio::test]
+    async fn a_broadcast_alone_ends_it() {
+        let (state, mut guard) = guard_every(Duration::from_secs(60)).await;
+        // Past the first check; the row stays, so no check can end it.
+        assert!(
+            timeout(Duration::from_millis(200), guard.ended())
+                .await
+                .is_err()
+        );
+        state.ended_sessions.send(guard.token_hash.clone()).unwrap();
+        timeout(Duration::from_secs(2), guard.ended())
+            .await
+            .expect("the logout was not heard");
+    }
+
+    /// A socket that closes drops `ended` wherever it is, also in the middle
+    /// of a check. That must not cost the pool its connection (the in-memory
+    /// database of the tests goes with it).
+    #[tokio::test]
+    async fn dropping_it_mid_check_leaves_the_database_alone() {
+        let (state, mut guard) = guard_every(Duration::from_secs(60)).await;
+        for round in 0..40 {
+            guard.next_check = Instant::now();
+            {
+                let mut ended = pin!(guard.ended());
+                for _ in 0..=round % 8 {
+                    let done = poll_fn(|cx| Poll::Ready(ended.as_mut().poll(cx).is_ready())).await;
+                    assert!(!done, "ended with a live session (round {round})");
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }
+            let live = session::is_live(&state.db, &guard.token_hash, state.clock.now()).await;
+            assert!(live.expect("the database is gone"), "round {round}");
+        }
     }
 
     async fn delete_sessions(state: &AppState) {
@@ -206,7 +265,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_gone_before_the_first_check_ends_at_once() {
-        let (state, mut guard) = guard_every(Duration::from_secs(61)).await;
+        let (state, mut guard) = guard_every(Duration::from_secs(60)).await;
         delete_sessions(&state).await;
         timeout(Duration::from_secs(2), guard.ended())
             .await
@@ -215,7 +274,7 @@ mod tests {
 
     #[tokio::test]
     async fn missed_logouts_make_it_check_at_once() {
-        let (state, mut guard) = guard_every(Duration::from_secs(62)).await;
+        let (state, mut guard) = guard_every(Duration::from_secs(60)).await;
         assert!(
             timeout(Duration::from_millis(200), guard.ended())
                 .await

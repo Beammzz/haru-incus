@@ -166,9 +166,16 @@ async fn logout(
     match user {
         Ok(user) => {
             let token_hash = session::token_hash(extract::token(&headers)?.0);
-            session::delete(&state.db, user.session_id).await?;
-            // Its open sockets end now; `Err` only means there are none.
-            let _ = state.ended_sessions.send(token_hash);
+            // A task of its own: the client going away drops this handler,
+            // and a deleted session must still be announced.
+            tokio::spawn(async move {
+                session::delete(&state.db, user.session_id).await?;
+                // Its open sockets end now; `Err` only means there are none.
+                let _ = state.ended_sessions.send(token_hash);
+                anyhow::Ok(())
+            })
+            .await
+            .map_err(ApiError::internal)??;
             Ok((StatusCode::NO_CONTENT, clear).into_response())
         }
         Err(e) if e.code == ApiError::UNAUTHORIZED.code => Ok((clear, e).into_response()),

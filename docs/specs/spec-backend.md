@@ -164,8 +164,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   and carries on with the newest events; the app refetches its lists.
 - Messages from the app are ignored; at most 4 KiB each, a bigger one closes the socket. The hub pings every 20 s, and closes
   a socket that does not take a message within 40 s (a client that stopped reading).
-- One guard for every app socket (`auth/guard.rs`; also `/api/v1/diag/echo`): the `Origin` and upgrade checks above, then it ends the socket
-  as soon as the session is gone. A logout ends that session's sockets at once. A deleted row or an expiry (idle or absolute, hub clock) is
+- One guard for every app socket (`auth/guard.rs`; also `/api/v1/diag/echo`): the `Origin` and upgrade checks above (then a bad query is
+  `400 bad_request`), then it ends the socket as soon as the session is gone. A logout ends that session's sockets at once. A deleted row or an expiry (idle or absolute, hub clock) is
   noticed by a check every 5 s; a failed database check ends the socket too. The check is by token hash and writes nothing: an open socket
   does not count as use, so it does not put off the idle expiry.
 - When the session ends, the socket's work is dropped wherever it is, also in the middle of a send to a client that stopped reading. The hub
@@ -271,7 +271,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   With `diag = false` (the default) none of the three routes exist: `/api/v1/diag/*` answers the JSON `404 not_found` like any unknown `/api` path
   and `/diag` follows the static-file rules (`404`, or the app's `index.html` when `web_dir` is set).
 - When on, all three need a signed-in session (`AuthUser`, so `401` without one; the page works in a browser that has the cookie).
-  The echo is behind the session guard of Events (`403 csrf`, `400 bad_request`, ends with the session), accepts messages and frames up to 1 MiB and closes the socket on a larger one; pings are 1 to 3600 s apart.
+  The echo is behind the session guard of Events (`403 csrf`, `400 bad_request` also for a bad query, ends with the session), accepts messages and frames up to 1 MiB and closes the socket on a larger one; pings are 1 to 3600 s apart.
 - Tests: `diag_routes_do_not_exist_by_default`, `diag_routes_need_a_session_when_on`, `echo_closes_on_a_message_over_1_mib`.
 
 ## Shells
