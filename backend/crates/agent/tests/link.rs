@@ -321,8 +321,9 @@ async fn enroll_reads_token_from_stdin() {
     assert!(state::load(&dir).unwrap().is_some());
 }
 
-/// The real binary with a shell open: whatever `RUST_LOG` says, neither what is
-/// typed or shown nor the secrets of the Incus sockets get into its log.
+/// The real binary with an instance's shell and a host shell open: whatever
+/// `RUST_LOG` says, neither what is typed or shown nor the secrets of the Incus
+/// sockets get into its log. The host shell ends when the agent does.
 #[tokio::test]
 async fn a_shell_never_reaches_the_log() {
     use futures_util::{SinkExt, StreamExt};
@@ -345,6 +346,12 @@ async fn a_shell_never_reaches_the_log() {
 
         let incus = FakeIncus::start(vec![]).await;
         let mut op = incus.op(OpEnd::default());
+        // A `login` that only takes `-f harumi`, and says it is there.
+        let login = dir.join("login");
+        let script = "#!/bin/sh\ntest \"$*\" = '-f harumi' && echo pid $$ && read -r line && \
+            echo host-$line && read -r line\n";
+        std::fs::write(&login, script).unwrap();
+        std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o700)).unwrap();
         let log_file = dir.join("log");
         let mut agent = std::process::Command::new(env!("CARGO_BIN_EXE_incus-ui-agent"))
             .env("RUST_LOG", level)
@@ -352,6 +359,8 @@ async fn a_shell_never_reaches_the_log() {
             .arg(&dir)
             .arg("--incus-socket")
             .arg(&incus.socket)
+            .args(["--shell-user", "harumi", "--login-program"])
+            .arg(&login)
             .stderr(std::fs::File::create(&log_file).unwrap())
             .spawn()
             .unwrap();
@@ -367,18 +376,58 @@ async fn a_shell_never_reaches_the_log() {
             while let Some(Ok(msg)) = ws.next().await {
                 if let Message::Binary(b) = msg {
                     assert!(b.ends_with(b"shown-text"));
-                    return;
+                    break;
                 }
             }
-            panic!("the link ended");
+
+            let open = |id: u32| {
+                json!({"type": "stream_open", "stream_id": id, "kind": "host.shell",
+                    "args": {"cols": 80, "rows": 24}})
+            };
+            for id in [2, 3] {
+                ws.send(Message::text(open(id).to_string())).await.unwrap();
+                let typed = protocol::frame::encode(id, b"typed-too\r");
+                ws.send(Message::binary(typed)).await.unwrap();
+            }
+            let mut shown = [String::new(), String::new()];
+            while !shown.iter().all(|s| s.contains("host-typed-too")) {
+                if let Message::Binary(b) = ws.next().await.unwrap().unwrap() {
+                    let (id, data) = protocol::frame::decode(&b).unwrap();
+                    shown[id as usize - 2] += std::str::from_utf8(data).unwrap();
+                }
+            }
+            // One ends before the agent, one with it.
+            let close = json!({"type": "stream_close", "stream_id": 2}).to_string();
+            ws.send(Message::text(close)).await.unwrap();
+            let pids = shown.map(|s| {
+                let pid = s.lines().find_map(|l| l.strip_prefix("pid ")).unwrap();
+                format!("/proc/{}", pid.trim())
+            });
+            while std::fs::exists(&pids[0]).unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(std::fs::exists(&pids[1]).unwrap());
+            pids[1].clone()
         };
         let shell = tokio::time::timeout(Duration::from_secs(20), shell).await;
-        agent.kill().unwrap();
+        // As systemd does.
+        unsafe { libc::kill(agent.id() as libc::pid_t, libc::SIGTERM) };
         agent.wait().unwrap();
-        shell.expect("the shell should work");
+        let pid = shell.expect("the shells should work");
+        for tries in 0.. {
+            // Not ours to reap, so a zombie counts as gone.
+            let stat = std::fs::read_to_string(format!("{pid}/stat")).unwrap_or_default();
+            if stat.is_empty() || stat.contains(") Z ") {
+                break;
+            }
+            assert!(tries < 500, "the host shell outlived the agent: {stat}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
 
         let log = std::fs::read_to_string(&log_file).unwrap();
         assert!(log.contains("connected to the hub"), "{log}");
+        assert!(log.contains("host shell 2 opened for harumi"), "{log}");
+        assert!(log.contains("host shell 2 closed after 0 s"), "{log}");
         if level == "trace" {
             assert!(log.contains("TRACE"), "the level isn't used");
         }
@@ -386,6 +435,7 @@ async fn a_shell_never_reaches_the_log() {
         for secret in [
             "typed-text",
             "shown-text",
+            "typed-too",
             "secret=",
             "data-0f",
             "control-0f",

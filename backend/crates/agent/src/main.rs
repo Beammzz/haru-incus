@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use agent::host_shell::HostShell;
 use agent::link::{self, Ctx};
 use agent::{enroll, incus, state};
 use clap::{Parser, Subcommand};
@@ -39,6 +40,9 @@ enum Command {
         /// User whose login shell the host shell runs.
         #[arg(long, default_value = "root")]
         shell_user: String,
+        /// The `login` that starts it.
+        #[arg(long, default_value = "login")]
+        login_program: PathBuf,
     },
 }
 
@@ -93,7 +97,15 @@ async fn main() -> ExitCode {
             state_dir,
             incus_socket,
             shell_user,
+            login_program,
         } => {
+            let host_shell = match HostShell::login(login_program, &shell_user) {
+                Ok(shell) => shell,
+                Err(e) => {
+                    tracing::error!("{e:#}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let state = match state::load(&state_dir) {
                 Ok(Some(s)) => s,
                 Ok(None) => {
@@ -115,6 +127,7 @@ async fn main() -> ExitCode {
             let ctx = Arc::new(Ctx {
                 incus: incus::Incus::new(incus_socket),
                 root: PathBuf::from("/"),
+                host_shell,
             });
             link::run(state, ctx).await;
             ExitCode::SUCCESS

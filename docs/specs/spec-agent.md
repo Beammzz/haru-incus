@@ -26,9 +26,10 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   ([guide-dev-setup](../guides/guide-dev-setup.md)). Tested by the flake's `checks.<system>.modules` VM test.
 - State in `/var/lib/incus-ui-agent/` (0700, `--state-dir`): `agent.crt`, `agent.key` (0600), `hub.toml` (`hub_urls`, `hub_fingerprint`, `host_id`).
 - CLI: `incus-ui-agent enroll <token|-> [--state-dir DIR] [--force]` and
-  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root]`.
+  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root] [--login-program login]`.
   `enroll -` reads the token from stdin (whitespace trimmed) and is the preferred form, since an argument shows in `/proc/<pid>/cmdline`;
   the token as an argument still works. `run` without a `hub.toml` logs "not enrolled; run `incus-ui-agent enroll <token>`" and exits 0, so systemd doesn't restart-loop on it.
+  `--shell-user` must match `[a-z_][a-z0-9_-]*` as a whole, else `run` exits 1 (enrolled or not): `login` could take it for an option. The module's `shellUser` has the same rule.
 - Logs go to stderr (journald); `RUST_LOG` sets the level (default `info`). The token secret and keys are never logged.
   `tungstenite` never logs at `trace`, whatever `RUST_LOG` says: there it prints every frame (what is typed and shown in a shell) and the socket URLs with their secrets.
 - Small: target < 20 MB RAM when idle.
@@ -162,14 +163,25 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
   | `systemd-run --scope ... runuser -l` | a scope in `user.slice` | no | kept |
 
   In the agent's unit everything started there, `tmux` too, dies when the agent restarts, so also on each update of the host. Hence `login -f`, and a host shell ends without an exit code.
-- The module passes the path of `login` (`services.getty.loginProgram`); the unit's own `PATH` doesn't have it.
-- When the stream ends, the PTY is closed: the shell gets `SIGHUP`. A `login` still there after 10 s is killed.
+- The module passes the path of `login` (`--login-program`, from `services.getty.loginProgram`); the unit's own `PATH` doesn't have it.
+- The program leads a new session with the PTY as its controlling terminal. Its environment is only `TERM=xterm-256color`, its signals are at their defaults, and it has no other open file of the agent
+  (`close_range`, so Linux 5.11 or newer; without it no shell opens).
+- NixOS has shadow's `login`, other systems mostly util-linux's. That one lets go of the terminal at its start and opens it again, which looks like the end (`EIO`) from outside.
+  So the agent keeps the shell's side open too, until `login` has exited.
+- The stream ends when `login` exits, after the output still in the PTY. A process left in the background doesn't hold it open.
+- When the hub closes the stream or the link is lost, the PTY is closed, which hangs up the shell. The two kinds of `login` differ (from their sources):
+  - shadow's gets the `SIGHUP` itself and ends at once; then the kernel sends one to what runs in the foreground, and the shell can't read any more.
+  - util-linux's waits for the shell, which gets the `SIGHUP`. If `login` is still there after 10 s, the agent kills it and the shell (the leader of the terminal's session), with a warning.
+  - What else ignores the hangup lives on without a terminal, as `tmux` should.
+- When the agent itself stops, the kernel closes its PTYs: the same hangup, but without the 10 s limit.
+- `error.code`: `bad_args`, and `shell_failed` when `login` can't be started or the PTY fails.
 
 ## Security
 - The agent is root, so the hub is effectively root on every host. Hub-side safeguards:
   a fresh TOTP (within 10 min) before opening a host shell, and login rate limits ([spec-backend](spec-backend.md)).
 - The agent accepts no inbound connections and only talks to the pinned hub.
-- The agent logs each `host.shell` open and close to the journal, never what is typed or shown. `login` adds its own PAM line.
+- The agent logs each `host.shell` open and close to the journal (`host shell <stream_id> opened for <user>`, `host shell <stream_id> closed after <n> s`), never what is typed or shown.
+  An agent that is stopped logs no close. `login` adds its own PAM line.
 
 ## Later (v2 ideas, not designed)
 - Samba shares, a web file browser, package/OS update status, richer stats. Each adds ops or stream kinds.

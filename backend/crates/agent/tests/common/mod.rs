@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use agent::host_shell::HostShell;
 use agent::incus::Incus;
 use agent::link::{self, Ctx};
 use axum::Router;
@@ -424,7 +425,30 @@ pub fn ctx(socket: &Path, root: &Path) -> Arc<Ctx> {
     Arc::new(Ctx {
         incus: Incus::new(socket),
         root: root.to_owned(),
+        host_shell: HostShell {
+            program: "/nonexistent".into(),
+            args: vec![],
+            user: "nobody".into(),
+        },
     })
+}
+
+/// A link context without Incus, for host shells that run `host_shell`.
+pub fn shell_ctx(host_shell: HostShell) -> Arc<Ctx> {
+    Arc::new(Ctx {
+        incus: Incus::new("/nonexistent"),
+        root: fixture_root(),
+        host_shell,
+    })
+}
+
+/// The absolute path of a program on the tests' `PATH`.
+pub fn which(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|file| file.is_file())
+        .unwrap_or_else(|| panic!("{name} is not on the PATH"))
 }
 
 pub fn test_hello() -> Hello {

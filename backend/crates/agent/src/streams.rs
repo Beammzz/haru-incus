@@ -1,5 +1,5 @@
 //! Streams over the hub link: each runs one program (an instance's shell or
-//! console) and relays its input and output. [`Streams`] is the link's side,
+//! console, or the host's shell) and relays its input and output. [`Streams`] is the link's side,
 //! [`StreamIo`] the program's.
 //!
 //! All stream frames go through one queue of their own, so output can't crowd
@@ -18,8 +18,8 @@ use serde_json::Value;
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::exec;
 use crate::link::{Ctx, text};
+use crate::{exec, host_shell};
 
 /// Frames of all streams waiting to go to the hub.
 pub const STREAM_OUTBOX: usize = 64;
@@ -91,7 +91,8 @@ impl InputRx {
     }
 
     /// The next `(cols, rows)`, for a program that is still busy with the data
-    /// it took. Never resolves once the stream is closed.
+    /// it took. Doesn't tell that the stream is closed: a size that waited then
+    /// still comes, once, and after that it never resolves.
     pub async fn resized(&mut self) -> (u16, u16) {
         next_size(&mut self.size).await
     }
@@ -118,6 +119,11 @@ pub struct Output {
 }
 
 impl Output {
+    /// The stream's id, for the log.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
     /// Tell the hub that the program runs. Goes before the first data.
     pub async fn opened(&self) -> Result<(), Closed> {
         let msg = text(&AgentMsg::StreamOpened { stream_id: self.id });
@@ -266,6 +272,9 @@ impl Streams {
                     |io| async move { exec::console(&ctx.incus, args, io).await },
                 )
             }
+            "host.shell" => self.start(id, |io| async move {
+                host_shell::host_shell(&ctx.host_shell, args, io).await
+            }),
             _ => self.refuse(id, "unknown_kind", format!("unknown stream kind {kind:?}")),
         }
     }
@@ -441,6 +450,7 @@ mod tests {
         let ctx = Arc::new(Ctx {
             incus: Incus::new("/nonexistent"),
             root: "/nonexistent".into(),
+            host_shell: host_shell::HostShell::login("/nonexistent".into(), "root").unwrap(),
         });
         let (tx, mut rx) = mpsc::channel(STREAM_OUTBOX);
         let streams = Streams::new(ctx, tx);

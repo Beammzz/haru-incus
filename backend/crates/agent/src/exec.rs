@@ -7,13 +7,12 @@ use futures_util::{SinkExt, StreamExt};
 use hyper::Method;
 use protocol::RpcError;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::incus::{Incus, err, plain_name};
+use crate::incus::{Incus, err, parse, plain_name};
 use crate::streams::{Input, StreamEnd, StreamIo};
 
 /// Saying goodbye on a socket must finish within this; then it is just dropped.
@@ -67,10 +66,6 @@ pub async fn console(incus: &Incus, args: Value, io: StreamIo) -> StreamEnd {
         "height": args.rows,
     });
     run(incus, &args.instance, Kind::Console, body, io).await
-}
-
-fn parse<T: DeserializeOwned>(args: Value) -> Result<T, RpcError> {
-    serde_json::from_value(args).map_err(|e| err("bad_args", e.to_string()))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
