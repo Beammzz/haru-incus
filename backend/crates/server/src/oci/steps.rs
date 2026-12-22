@@ -1,5 +1,7 @@
 //! The steps an OCI job takes on a host's Incus, shared by create and update.
 
+use std::collections::HashSet;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -31,6 +33,9 @@ pub const AUTOSTART: &str = "user.incusui.autostart";
 
 /// How long to wait for a host whose link is lost.
 pub const LINK_WAIT: Duration = Duration::from_secs(120);
+/// How long to wait for Incus to clean up after a container that crashed. After
+/// a power loss it looks the same for good.
+pub const HOOK_WAIT: Duration = Duration::from_secs(15);
 /// Between the first two looks whether the host is back; doubles each time, up
 /// to a second.
 const FIRST_PAUSE: Duration = Duration::from_millis(10);
@@ -89,6 +94,15 @@ impl Change {
         }
     }
 
+    /// Whether a late stop hook of the instance would harm it: under a name it
+    /// no longer has, or while it starts.
+    fn needs_clean(&self) -> bool {
+        matches!(
+            self,
+            Change::Rename { .. } | Change::Delete { .. } | Change::Start { .. }
+        )
+    }
+
     /// The instances it touches.
     fn names(&self) -> Vec<&str> {
         match self {
@@ -122,6 +136,20 @@ pub fn is_version(record: &Value, of: &str) -> bool {
         .any(|mark| config_value(record, mark) == of)
 }
 
+/// The last thing Incus did with its power. The first thing a stop hook does is
+/// to set it to `STOPPED`; a crash alone leaves `RUNNING`.
+const POWER: &str = "volatile.last_state.power";
+
+/// Whether it runs, as far as its record tells.
+fn is_up(record: &Value) -> bool {
+    record["status"] == "Running" && config_value(record, POWER) != "STOPPED"
+}
+
+/// Whether it is stopped and none of its stop hooks is still to come or at work.
+fn is_clean(record: &Value) -> bool {
+    record["status"] == "Stopped" && config_value(record, POWER) != "RUNNING"
+}
+
 /// Whether `<name>-old` or `<name>-new` may be deleted: it is stopped and its
 /// `mark` says it belongs to `of`.
 pub fn is_disposable(record: &Value, mark: &str, of: &str) -> bool {
@@ -146,12 +174,44 @@ fn is_lost(e: &IncusError) -> bool {
         )
 }
 
+/// Incus has locked the instance for something else, such as a stop hook, which
+/// no operation shows. Or it had when it was read, and it has stopped since.
+fn is_busy_error(e: &IncusError) -> bool {
+    [
+        "Instance is busy running a",
+        "The instance is already stopped",
+    ]
+    .iter()
+    .any(|text| e.message.contains(text))
+}
+
+/// For all tries of one change: when to give up, and the next pause.
+struct Patience {
+    deadline: Option<Instant>,
+    pause: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Patience {
+        Patience {
+            deadline: None,
+            pause: FIRST_PAUSE,
+        }
+    }
+}
+
+fn next_pause(pause: Duration) -> Duration {
+    (pause * 2).min(Duration::from_secs(1))
+}
+
 /// The host a job works on.
 pub struct Target {
     pub state: AppState,
     pub host: String,
     /// Env values to take out of Incus's error texts, longest first.
     secrets: Vec<String>,
+    /// The uuids of instances whose cleanup was waited for in vain.
+    unclean: Mutex<HashSet<String>>,
 }
 
 impl Target {
@@ -160,6 +220,7 @@ impl Target {
             state,
             host,
             secrets: Vec::new(),
+            unclean: Mutex::default(),
         }
     }
 
@@ -213,67 +274,137 @@ impl Target {
 
     /// The instance's record, `None` if there is none. A lost link is waited out.
     pub async fn read(&self, name: &str) -> Result<Option<Value>, String> {
-        let mut deadline = None;
+        let mut patience = Patience::default();
         loop {
             match self.find(name).await {
-                Err(e) if is_lost(&e) => self.outlast(&e, &[name], &mut deadline).await?,
+                Err(e) if is_lost(&e) => self.outlast(&e, &[name], &mut patience).await?,
                 result => return result.map_err(|e| e.to_string()),
             }
         }
     }
 
-    /// Make `change`, unless Incus shows that it is made. A lost link is waited
-    /// out: then Incus is asked again, and the change is made if it still isn't.
-    pub async fn ensure(&self, change: &Change) -> Result<(), String> {
-        let mut deadline = None;
+    /// Make `change`, unless Incus shows that it is made, and give whether it
+    /// was asked to. A lost link and a busy instance are waited out: then Incus
+    /// is asked again, and the change is made if it still isn't.
+    pub async fn ensure(&self, change: &Change) -> Result<bool, String> {
+        let mut patience = Patience::default();
+        let mut asked = false;
         loop {
-            match self.make(change).await {
-                Err(e) if is_lost(&e) => self.outlast(&e, &change.names(), &mut deadline).await?,
-                result => return result.map_err(|e| e.to_string()),
+            match self.make(change, &mut asked).await {
+                Err(e) if is_lost(&e) || is_busy_error(&e) => {
+                    self.outlast(&e, &change.names(), &mut patience).await?
+                }
+                result => return result.map(|()| asked).map_err(|e| e.to_string()),
             }
         }
     }
 
-    async fn make(&self, change: &Change) -> Result<(), IncusError> {
-        if self.is_made(change).await? {
+    /// Whether Incus shows that `change` is made. Waits as [`Target::ensure`].
+    pub async fn is_made(&self, change: &Change) -> Result<bool, String> {
+        let mut patience = Patience::default();
+        loop {
+            match self.pending(change).await {
+                Err(e) if is_lost(&e) || is_busy_error(&e) => {
+                    self.outlast(&e, &change.names(), &mut patience).await?
+                }
+                result => return result.map(|r| r.is_none()).map_err(|e| e.to_string()),
+            }
+        }
+    }
+
+    async fn make(&self, change: &Change, asked: &mut bool) -> Result<(), IncusError> {
+        let Some(record) = self.pending(change).await? else {
+            return Ok(());
+        };
+        if change.needs_clean() && !self.wait_clean(change, record).await? {
             return Ok(());
         }
+        *asked = true;
         let (method, path, body) = change.request();
         self.call(method, &path, body).await.map(drop)
     }
 
-    /// Whether `change` is made. An error if it is about someone else's instance.
-    async fn is_made(&self, change: &Change) -> Result<bool, IncusError> {
+    /// Wait until Incus has cleaned up after the instance `change` is to be made
+    /// on, whose record is `record`. False if the change is made by then.
+    ///
+    /// A crashed container's stop hooks come late, and by the name it had when
+    /// it started: they lock and clean up what has that name then.
+    async fn wait_clean(&self, change: &Change, mut record: Value) -> Result<bool, IncusError> {
+        let deadline = Instant::now() + self.state.hook_wait;
+        let mut pause = FIRST_PAUSE;
+        while !is_clean(&record) {
+            // Once is enough for one that stays like that, as after a power loss.
+            let known = self.unclean.lock().unwrap().contains(uuid(&record));
+            if known || Instant::now() >= deadline {
+                self.unclean.lock().unwrap().insert(uuid(&record).into());
+                break;
+            }
+            sleep(pause).await;
+            pause = next_pause(pause);
+            match self.pending(change).await? {
+                Some(now) => record = now,
+                None => return Ok(false),
+            }
+        }
         match change {
+            Change::Delete { name, mark, of } if !is_disposable(&record, mark, of) => {
+                return Err(IncusError::incus(in_the_way(name)));
+            }
+            // From here on its hooks can come again.
+            Change::Start { .. } => {
+                self.unclean.lock().unwrap().remove(uuid(&record));
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    /// The record of the instance `change` is still to be made on, `None` if it
+    /// is made. An error if it is about someone else's instance.
+    async fn pending(&self, change: &Change) -> Result<Option<Value>, IncusError> {
+        let (record, made) = match change {
             Change::Set { name, uuid, config } => {
                 let record = self.expect(name, |r| is_same(r, uuid)).await?;
                 let mut config = config.iter();
-                Ok(config.all(|(key, value)| config_value(&record, key) == value))
+                let made = config.all(|(key, value)| config_value(&record, key) == value);
+                (record, made)
             }
             Change::Rename { from, to, of } => {
                 let done = self.find(to).await?.is_some_and(|r| is_version(&r, of));
                 match self.find(from).await? {
-                    Some(record) if is_version(&record, of) => Ok(false),
-                    _ if done => Ok(true),
-                    Some(_) => Err(IncusError::incus(in_the_way(from))),
-                    None => Err(IncusError::incus(missing(from))),
+                    Some(record) if is_version(&record, of) => (record, false),
+                    _ if done => return Ok(None),
+                    Some(_) => return Err(IncusError::incus(in_the_way(from))),
+                    None => return Err(IncusError::incus(missing(from))),
                 }
             }
             Change::Start { name, uuid } => {
-                let record = self.expect(name, |r| is_same(r, uuid)).await?;
-                Ok(record["status"] == "Running")
+                let ours = |r: &Value| is_same(r, uuid);
+                let mut record = self.expect(name, ours).await?;
+                if is_up(&record) {
+                    // A crashed one reads `Running` too while its stop hooks
+                    // have it locked. Incus takes this, which changes nothing,
+                    // only when they are done.
+                    let path = format!("/1.0/instances/{name}");
+                    let nothing = json!({"config": {}});
+                    self.call("PATCH", &path, Some(nothing)).await?;
+                    record = self.expect(name, ours).await?;
+                }
+                let made = is_up(&record);
+                (record, made)
             }
             Change::Stop { name, of, .. } => {
                 let record = self.expect(name, |r| is_version(r, of)).await?;
-                Ok(record["status"] == "Stopped")
+                let made = record["status"] == "Stopped";
+                (record, made)
             }
             Change::Delete { name, mark, of } => match self.find(name).await? {
-                Some(record) if !is_disposable(&record, mark, of) => {
-                    Err(IncusError::incus(in_the_way(name)))
-                }
-                record => Ok(record.is_none()),
+                Some(record) if config_value(&record, mark) == of => (record, false),
+                Some(_) => return Err(IncusError::incus(in_the_way(name))),
+                None => return Ok(None),
             },
-        }
+        };
+        Ok((!made).then_some(record))
     }
 
     /// The record of `name`, which must be `ours`.
@@ -287,17 +418,18 @@ impl Target {
 
     /// After `lost`: wait until the host is online and no operation on the
     /// instances `names` still runs there, since until then their state says
-    /// nothing. The `deadline`, `link_wait` after the first loss, is for all
+    /// nothing. The `patience`, `link_wait` after the first loss, is for all
     /// losses of one change; `lost` is the error once it has passed.
     async fn outlast(
         &self,
         lost: &IncusError,
         names: &[&str],
-        deadline: &mut Option<Instant>,
+        patience: &mut Patience,
     ) -> Result<(), String> {
-        let deadline = *deadline.get_or_insert_with(|| Instant::now() + self.state.link_wait);
+        let end = || Instant::now() + self.state.link_wait;
+        let deadline = *patience.deadline.get_or_insert_with(end);
         tracing::warn!("waiting for host {}: {lost}", self.host);
-        if self.is_idle_by(names, deadline).await {
+        if self.is_idle_by(names, deadline, &mut patience.pause).await {
             return Ok(());
         }
         Err(lost.to_string())
@@ -307,17 +439,17 @@ impl Target {
     /// may have left one.
     pub async fn wait_idle(&self, names: &[&str]) -> Result<(), String> {
         let deadline = Instant::now() + self.state.link_wait;
-        if self.is_idle(names).await || self.is_idle_by(names, deadline).await {
+        let mut pause = FIRST_PAUSE;
+        if self.is_idle(names).await || self.is_idle_by(names, deadline, &mut pause).await {
             return Ok(());
         }
         Err("the host is offline or still busy with it; try again later".into())
     }
 
-    async fn is_idle_by(&self, names: &[&str], deadline: Instant) -> bool {
-        let mut pause = FIRST_PAUSE;
+    async fn is_idle_by(&self, names: &[&str], deadline: Instant, pause: &mut Duration) -> bool {
         while Instant::now() < deadline {
-            sleep(pause).await;
-            pause = (pause * 2).min(Duration::from_secs(1));
+            sleep(*pause).await;
+            *pause = next_pause(*pause);
             if self.is_idle(names).await {
                 return true;
             }

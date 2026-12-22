@@ -2,12 +2,13 @@
 //! against a fake Incus that keeps state and a fake registry.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 use server::app::router;
+use server::oci::steps::Change;
 use server::oci::swap::swap;
 use tower::ServiceExt;
 
@@ -15,9 +16,12 @@ mod common;
 
 use common::hub::{Hub, wait_until};
 use common::incus::{FakeIncus, Fault, PROFILE_SECRET, image_config};
-use common::oci::{BACK, NEW, OLD, OLDEST, mac, names, running, setup, with_a_kept_one};
+use common::oci::{
+    BACK, NEW, OLD, OLDEST, hook_timings, mac, names, running, setup, with_a_kept_one,
+};
 
 const POWER: &str = "volatile.last_state.power";
+const STOPPED: &str = "the new version stopped right after it started";
 const CHANGED: &str = "it was changed during the download; try again";
 
 /// What a repair needs of `original`, the instance that was `web` when the
@@ -193,6 +197,9 @@ async fn update_swaps_and_keeps_the_old_one() {
             "POST /1.0/instances/web web-old",
             "POST /1.0/instances/web-new web",
             "PUT /1.0/instances/web/state start",
+            // The unmark, between two empty ones for the checks that it runs.
+            "PATCH /1.0/instances/web",
+            "PATCH /1.0/instances/web",
             "PATCH /1.0/instances/web",
         ]
     );
@@ -434,6 +441,182 @@ async fn new_version_that_exits_brings_the_old_one_back() {
         t.refused().await,
         format!("the new version stopped right after it started{BACK}")
     );
+}
+
+/// The new version's hooks come by the name `web`, whenever that is: the old
+/// one must not have it by then.
+#[tokio::test]
+async fn late_hooks_of_a_failed_start_do_not_hit_the_old_one() {
+    let mut t = setup().await;
+    t.incus.never_starts(NEW);
+    for timing in hook_timings(&mut t) {
+        t.incus.set_hook_timing(Some(timing));
+        let message = t.refused().await;
+        assert_eq!(message, format!("no such runtime{BACK}"), "{timing:?}");
+    }
+}
+
+#[tokio::test]
+async fn late_hooks_of_a_crash_do_not_hit_the_old_one() {
+    let mut t = setup().await;
+    t.incus.exits_after_start(NEW);
+    for timing in hook_timings(&mut t) {
+        t.incus.set_hook_timing(Some(timing));
+        let message = t.refused().await;
+        assert_eq!(message, format!("{STOPPED}{BACK}"), "{timing:?}");
+    }
+}
+
+/// With the lock just taken, a crashed container looks like one that runs.
+#[tokio::test]
+async fn crash_that_the_settle_check_cannot_see_is_no_success() {
+    let mut t = setup().await;
+    t.incus.exits_after_start(NEW);
+    // The `wait` of the start, then the check.
+    t.incus.set_hook_timing(Some([1, 3, 3]));
+    assert_eq!(t.refused().await, format!("{STOPPED}{BACK}"));
+}
+
+/// Also between the check and the end of the job, the unmark included.
+#[tokio::test]
+async fn new_version_that_crashes_before_the_end_is_no_success() {
+    let mut t = setup().await;
+    let before = t.incus.instances();
+    let (mut undone, mut too_late) = (0, 0);
+    for n in 0.. {
+        t.incus.exits_after_start("none");
+        t.incus.set_instances(before.clone());
+        t.incus.fault_after_create(n, Fault::Crash);
+        let job = t.update().await;
+        if t.incus.take_fault() {
+            assert!(undone > 5, "{undone}");
+            // During the last three calls, the last check that it runs.
+            assert!(too_late <= 3, "{too_late}");
+            break;
+        }
+        let web = t.incus.instance("web");
+        if job["state"] != "success" {
+            assert_eq!(job["message"], format!("{STOPPED}{BACK}"), "call {n}");
+            assert_eq!(t.incus.instances(), before, "call {n}");
+            undone += 1;
+        } else if web["status"] != "Running" {
+            too_late += 1;
+        }
+    }
+}
+
+/// After a power loss nothing cleans up. That is waited for once, not before
+/// each step.
+#[tokio::test]
+async fn hooks_that_never_come_do_not_stop_the_undo() {
+    let mut t = setup().await;
+    t.env.hub.state.hook_wait = Duration::from_secs(1);
+    t.incus.never_starts(NEW);
+    t.incus.set_hook_timing(None);
+    let began = Instant::now();
+    assert_eq!(t.refused().await, format!("no such runtime{BACK}"));
+    let took = began.elapsed();
+    // Both the rename and the delete of the new version need it.
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+/// Each kind of change to `web` and what Incus says if it is busy with it.
+fn changes(web: &Value) -> Vec<(Change, &'static str, &'static str, &'static str)> {
+    let name = || "web".to_owned();
+    let uuid = || web["config"]["volatile.uuid"].as_str().unwrap().to_owned();
+    let config = json!({"user.incusui.previous_of": "web"});
+    vec![
+        (
+            Change::Set {
+                name: name(),
+                uuid: uuid(),
+                config: config.as_object().unwrap().clone(),
+            },
+            "PATCH",
+            "/1.0/instances/web",
+            "Failed to create instance update operation: Instance is busy running a \"stop\" operation",
+        ),
+        (
+            Change::Stop {
+                name: name(),
+                of: name(),
+                force: false,
+            },
+            "GET",
+            "stop:web:",
+            "Instance is busy running a \"update\" operation",
+        ),
+        (
+            Change::Start {
+                name: name(),
+                uuid: uuid(),
+            },
+            "GET",
+            "start:web:",
+            "Failed to create instance start operation: Instance is busy running a \"stop\" operation",
+        ),
+        (
+            Change::Stop {
+                name: name(),
+                of: name(),
+                force: true,
+            },
+            "GET",
+            "stop:web:",
+            "Instance is busy running a \"update\" operation",
+        ),
+        (
+            Change::Rename {
+                from: name(),
+                to: "web-old".into(),
+                of: name(),
+            },
+            "GET",
+            "rename:web:",
+            "Failed to create instance rename operation: Instance is busy running a \"stop\" operation",
+        ),
+        (
+            Change::Delete {
+                name: "web-old".into(),
+                mark: "user.incusui.previous_of",
+                of: name(),
+            },
+            "GET",
+            "delete:web-old:",
+            "Failed to create instance delete operation: Instance is busy running a \"stop\" operation",
+        ),
+    ]
+}
+
+/// Its locks are no operations, so nothing shows when they are free again.
+#[tokio::test]
+async fn busy_instance_is_waited_for() {
+    let mut t = setup().await;
+    let changes = changes(&t.incus.instance("web"));
+    for (change, method, path, text) in &changes {
+        t.env.hub.state.link_wait = Duration::from_millis(300);
+        for _ in 0..1000 {
+            t.incus.fail_next(method, path, text);
+        }
+        let asked = t.env.fake.calls().len();
+        let result = t.target().ensure(change).await;
+        assert_eq!(result.map(drop), Err((*text).to_owned()), "{change:?}");
+        // The pauses grow: it doesn't spin.
+        let calls = t.env.fake.calls().split_off(asked);
+        let tries = calls.iter().filter(|c| c.path.contains("operations?"));
+        let tries = tries.count();
+        assert!((2..10).contains(&tries), "{change:?}: {tries}");
+        t.incus.forget_failures();
+
+        t.env.hub.state.link_wait = Duration::from_secs(60);
+        for _ in 0..3 {
+            t.incus.fail_next(method, path, text);
+        }
+        let result = t.target().ensure(change).await;
+        assert_eq!(result.map(drop), Ok(()), "{change:?}");
+    }
+    assert_eq!(t.incus.instances(), BTreeMap::new());
 }
 
 #[tokio::test]

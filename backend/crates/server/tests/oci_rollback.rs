@@ -2,7 +2,7 @@
 //! a swap that a hub restart cut short, against a fake Incus that keeps state.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -11,8 +11,10 @@ use server::oci::swap::swap;
 mod common;
 
 use common::hub::{Hub, wait_until};
-use common::incus::{FakeIncus, Fault, LIST, PROFILE_SECRET};
-use common::oci::{BACK, NEW, OLD, OLDEST, Test, mac, names, running, setup, with_a_kept_one};
+use common::incus::{Call, FakeIncus, Fault, LIST, PROFILE_SECRET};
+use common::oci::{
+    BACK, NEW, OLD, OLDEST, Test, hook_timings, mac, names, running, setup, with_a_kept_one,
+};
 
 const AGAIN: &str = "; rolling back again continues it";
 const NO_KEPT: &str = "there is no kept version of web";
@@ -101,7 +103,8 @@ async fn unmark_call(t: &Test, before: &Instances, incoming: &str) -> usize {
     swap(&t.target(), "web", incoming, true).await.unwrap();
     let mut calls = t.env.fake.calls().split_off(earlier);
     calls.retain(|call| call.path != LIST);
-    calls.iter().rposition(|c| c.method == "PATCH").unwrap()
+    let is_unmark = |c: &Call| c.method == "PATCH" && c.body["config"] != json!({});
+    calls.iter().rposition(is_unmark).unwrap()
 }
 
 /// What is on the host when the hub dies after any call of a swap of `web`
@@ -238,6 +241,9 @@ async fn rollback_swaps_back() {
             "POST /1.0/instances/web web-old",
             "POST /1.0/instances/web-new web",
             "PUT /1.0/instances/web/state start",
+            // The unmark, between two empty ones for the checks that it runs.
+            "PATCH /1.0/instances/web",
+            "PATCH /1.0/instances/web",
             "PATCH /1.0/instances/web",
         ]
     );
@@ -407,6 +413,66 @@ async fn failed_rollback_is_undone() {
         format!("the new version stopped right after it started{BACK}")
     );
     assert_eq!(t.incus.instances(), before);
+}
+
+#[tokio::test]
+async fn late_hooks_of_a_failed_rollback_do_not_hit_the_other_version() {
+    let mut t = updated().await;
+    let before = t.incus.instances();
+    t.incus.never_starts(OLD);
+    for timing in hook_timings(&mut t) {
+        t.incus.set_hook_timing(Some(timing));
+        let job = roll_back(&mut t).await;
+        let want = format!("no such runtime{BACK}");
+        assert_eq!(job["message"], want, "{timing:?}");
+        assert_eq!(t.incus.instances(), before, "{timing:?}");
+    }
+}
+
+#[tokio::test]
+async fn late_hooks_do_not_disturb_a_repair() {
+    let mut t = setup().await;
+    let (before, state) = new_one_runs(&mut t).await;
+    let mut stopped = before["web"].clone();
+    stopped["status"] = "Stopped".into();
+    stopped["config"]["volatile.last_state.power"] = "STOPPED".into();
+    for timing in hook_timings(&mut t) {
+        let what = format!("{timing:?}");
+        t.incus.set_hook_timing(Some(timing));
+        // The new version crashes as the repair begins.
+        t.incus.set_instances(state.clone());
+        t.incus.crash("web");
+        rolled_back(&mut t, &what).await;
+        assert_back(&t.incus, &state, &before["web"], &what);
+
+        // The old one doesn't start.
+        t.incus.set_instances(state.clone());
+        t.incus.never_starts(OLD);
+        assert_eq!(roll_back(&mut t).await["message"], NO_START, "{what}");
+        assert_back(&t.incus, &state, &stopped, &what);
+        t.incus.never_starts("none");
+    }
+}
+
+/// Both versions look as if they were still being cleaned up.
+#[tokio::test]
+async fn repair_after_a_power_loss_waits_once_for_each_version() {
+    let mut t = setup().await;
+    let (before, mut state) = new_one_runs(&mut t).await;
+    for place in ["web", "web-old"] {
+        let instance = state.get_mut(place).unwrap();
+        instance["status"] = "Stopped".into();
+        instance["config"]["volatile.last_state.power"] = "RUNNING".into();
+    }
+    t.incus.set_instances(state.clone());
+    t.env.hub.state.hook_wait = Duration::from_secs(1);
+    let began = Instant::now();
+    rolled_back(&mut t, "").await;
+    let took = began.elapsed();
+    assert_back(&t.incus, &state, &before["web"], "");
+    // Two renames, a start and a delete.
+    assert!(took >= Duration::from_secs(2), "{took:?}");
+    assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
 #[tokio::test]

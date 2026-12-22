@@ -22,7 +22,7 @@ struct Step {
     change: Change,
     /// Made in this order.
     undo: Vec<Change>,
-    /// The instance must still run a while after it.
+    /// It is a start: if it had to be made, it must still run a while later.
     settle: bool,
 }
 
@@ -137,10 +137,10 @@ pub async fn swap_from(
 ) -> Result<(), String> {
     let steps = plan(target, name, current, incoming, start).await?;
     for (i, step) in steps.iter().enumerate() {
-        let mut result = make(target, &step.change).await;
-        if result.is_ok() && step.settle {
-            result = keeps_running(target, name).await;
-        }
+        let result = match make(target, &step.change).await {
+            Ok(true) if step.settle => keeps_running(target, &step.change).await,
+            result => result.map(drop),
+        };
         if let Err(why) = result {
             // The failed one too: it may have come halfway.
             return Err(undo(target, name, &steps[..=i], &why).await);
@@ -240,14 +240,17 @@ async fn plan(
     }
     steps.push(set(name, &arrived, unmarked(&next)));
     if start {
-        // Once more: until it was unmarked, a reboot left it stopped.
-        steps.push(Step::new(start_it(&next), Vec::new()));
+        // Once more: until it was unmarked, a reboot left it stopped. If it
+        // crashed since the check, it does so again.
+        let mut step = Step::new(start_it(&next), Vec::new());
+        step.settle = true;
+        steps.push(step);
     }
     Ok(steps)
 }
 
-/// Make `change`; a stop that fails is forced.
-pub(super) async fn make(target: &Target, change: &Change) -> Result<(), String> {
+/// Make `change`; a stop that fails is forced. Whether it had to be made.
+pub(super) async fn make(target: &Target, change: &Change) -> Result<bool, String> {
     let result = target.ensure(change).await;
     match change {
         Change::Stop {
@@ -266,10 +269,10 @@ pub(super) async fn make(target: &Target, change: &Change) -> Result<(), String>
     }
 }
 
-async fn keeps_running(target: &Target, name: &str) -> Result<(), String> {
+/// Whether what `start` started still runs a while later.
+async fn keeps_running(target: &Target, start: &Change) -> Result<(), String> {
     tokio::time::sleep(target.state.swap_settle).await;
-    let record = target.read(name).await?;
-    if record.is_none_or(|r| r["status"] != "Running") {
+    if !target.is_made(start).await? {
         return Err("the new version stopped right after it started".into());
     }
     Ok(())

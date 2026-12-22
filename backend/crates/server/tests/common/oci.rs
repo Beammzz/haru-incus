@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use server::oci::steps::Target;
 
-use super::incus::{Env, FakeIncus, env};
+use super::incus::{Env, FakeIncus, HookTiming, env};
 use super::registry::FakeRegistry;
 
 pub const OLD: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -28,6 +28,7 @@ pub async fn setup() -> Test {
     incus.add_oci("web", OLD);
     let mut env = env(incus.handler()).await;
     env.hub.state.swap_settle = Duration::from_millis(10);
+    env.hub.state.hook_wait = Duration::from_millis(300);
     let registry = FakeRegistry::new().await;
     registry.set("library/nginx", "alpine", NEW);
     registry.use_for(&env.hub, "docker.io").await;
@@ -36,6 +37,15 @@ pub async fn setup() -> Test {
         incus,
         registry,
     }
+}
+
+/// Hooks that come at each of the first requests after a crash, and are quick
+/// or slow. Waiting for them doesn't give up.
+pub fn hook_timings(t: &mut Test) -> Vec<HookTiming> {
+    t.env.hub.state.hook_wait = Duration::from_secs(60);
+    let phases = [[0, 0], [1, 3], [4, 1]];
+    let timings = (0..9).flat_map(|coming| phases.map(|[ns, stop]| [coming, ns, stop]));
+    timings.collect()
 }
 
 impl Test {
@@ -91,6 +101,7 @@ impl Test {
             }
             let (_, job) = self.env.hub.get(&format!("/api/v1/jobs/{id}")).await;
             if job["state"] != "running" {
+                self.incus.end_hooks();
                 return job;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;

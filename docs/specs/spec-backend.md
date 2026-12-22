@@ -181,6 +181,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `{id, kind, host_id, state: running|success|failure, message?}`; unknown or expired is `404 not_found`.
 - A failed or cancelled operation, an Incus error reply, a lost link or a panic is a `failure` whose `message` is Incus's text (or the error's).
 - Jobs live in memory; a finished job is kept for 1 h on the hub clock (running ones until they end).
+- A job that fails is logged as one `WARN` line: kind, host id and its message.
 - `POST /api/v1/hosts/{host}/instances/{name}/actions {action: start|stop|restart, force}` (signed in, normal CSRF rules) → `202 {job_id}`.
   It sends `PUT /1.0/instances/{name}/state {action, force, timeout: 60}`; `force` only applies to stop and restart.
   Unknown host `404 not_found`, host not `online` `409 host_offline` at once, bad name (letters, digits, `-`, up to 63) or body `400 bad_request`.
@@ -340,13 +341,18 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
      unchanged. Else `<name>-new` is deleted: "it was changed during the download; try again". Whether the new version is started goes by this read.
   5. Swap: mark `<name>` as the kept version → stop it (30 s, then force) → move the MACs → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
      `<name>-new` to `<name>` → start, if it was running → it must still run 5 s later ("the new version stopped right after it started") → unmark it, with its own
-     `boot.autostart` back. After the unmark it is started again if a host reboot stopped it before; the undo does the same for the old version.
+     `boot.autostart` back. After the unmark it is started again if a host reboot or a crash stopped it before, and must then run 5 s again; the undo starts the old version again too, without that check.
 - A failed swap is undone step by step, last one first: "…; the previous version is back", and `<name>-new` is deleted. A last `<name>-old` that was already deleted stays gone.
   If the undo fails too: "…; going back failed: …. The old version is `<name>-old`" (or `<name>`, if it has its name),
   and `<name>-new` is kept for a repair as long as `<name>` is missing or still marked.
 - Each step first reads from Incus whether it is already done. An unanswered request (`host_offline`, `timeout`, `busy`, `incus_unavailable`, or a `503` from Incus, which is starting up or shutting down) isn't a failure: the job waits
   up to 2 min for the host and for operations still running on these instances, reads again, and goes on or repeats the step. The undo does the same.
   A link lost while `<name>-new` is being created fails the job; the leftover goes with the next update.
+- Incus cleans up after a crashed container (or one whose start failed) late, by the name it had when it started, and meanwhile reads it as `Running` (see the decision). So in all steps, the undo and a repair:
+  - Before a rename, delete or start, the instance must be `Stopped` with a `volatile.last_state.power` other than `RUNNING`. That is waited for up to 15 s, then the step is tried anyway: a power loss
+    leaves the same state for good. An instance that stayed like that isn't waited for again in this job, unless the job has started it since.
+  - An instance counts as running if it is `Running`, that key isn't `STOPPED`, and both still hold after an empty `PATCH`, which Incus takes only when no stop hook has the instance locked.
+  - Incus's "Instance is busy running a …" is waited out like a lost link, up to 2 min; its locks aren't in `/1.0/operations`. The pauses between tries grow from 10 ms to 1 s.
 - Only the instance that was checked is touched: config and start go by its `volatile.uuid`, stop and rename by the marks. Someone else's that took a name meanwhile is "in the way".
 - The marks of the kept version, set in one `PATCH`: `user.incusui.previous_of = <name>`, `boot.autostart = false` (its own value in `user.incusui.autostart`; none there: it had none),
   `user.incusui.macs` (JSON object of its `volatile.<nic>.hwaddr` keys) and `user.incusui.running` (`true` if it ran). They are set first and removed last, so a repair finds all it needs on the host.

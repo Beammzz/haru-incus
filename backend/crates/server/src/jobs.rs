@@ -134,6 +134,7 @@ impl Jobs {
         }
         let this = self.clone();
         let job_id = id.clone();
+        let (kind, host_id) = (kind.to_owned(), host_id.to_owned());
         tokio::spawn(async move {
             let status = match tokio::spawn(fut).await {
                 Ok(Ok(())) => JobStatus::Success,
@@ -142,6 +143,9 @@ impl Jobs {
                     message: "the job crashed".to_owned(),
                 },
             };
+            if let JobStatus::Failure { message } = &status {
+                tracing::warn!("job {kind} on host {host_id} failed: {message}");
+            }
             let now = this.clock.now();
             if let Some(job) = this.jobs.lock().unwrap().get_mut(&job_id) {
                 job.status = status;
@@ -194,4 +198,32 @@ async fn show(
     Path(id): Path<String>,
 ) -> Result<Json<Job>, ApiError> {
     state.jobs.get(&id).map(Json).ok_or(ApiError::JOB_NOT_FOUND)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::SystemClock;
+    use crate::error::tests::Sink;
+    use crate::events;
+
+    #[tokio::test]
+    async fn failed_jobs_are_logged() {
+        let sink = Sink::default();
+        // The jobs run on this thread too.
+        let _guard = tracing::subscriber::set_default(sink.subscriber());
+        let changes = events::channel();
+        let mut updates = changes.subscribe();
+        let jobs = Arc::new(Jobs::new(Arc::new(SystemClock), changes));
+        jobs.spawn("instance.update", "h1", async { Err("no luck".into()) });
+        jobs.spawn("instance.action", "h2", async { Ok(()) });
+        for _ in 0..4 {
+            updates.recv().await.unwrap();
+        }
+        let log = sink.text();
+        assert_eq!(log.lines().count(), 1, "{log}");
+        for part in ["WARN", "instance.update", "h1", "no luck"] {
+            assert!(log.contains(part), "{log}");
+        }
+    }
 }

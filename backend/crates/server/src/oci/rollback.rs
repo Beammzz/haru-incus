@@ -164,7 +164,7 @@ async fn bring_up(target: &Target, name: &str, record: &Value) -> Result<Option<
     let started = if start {
         target.ensure(&start_it).await
     } else {
-        Ok(())
+        Ok(false)
     };
     let unmark = set_config(name, record, unmarked(record));
     target.ensure(&unmark).await.map_err(again)?;

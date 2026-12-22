@@ -61,6 +61,9 @@ pub struct AppState {
     /// How long a swapped-in container must keep running
     /// ([`swap::SETTLE`]; tests lower it).
     pub swap_settle: Duration,
+    /// How long a swap waits for the cleanup of a container that crashed
+    /// ([`steps::HOOK_WAIT`]; tests lower it).
+    pub hook_wait: Duration,
     /// How long a swap waits for a host whose link is lost
     /// ([`steps::LINK_WAIT`]; tests lower it).
     pub link_wait: Duration,
@@ -83,6 +86,7 @@ impl AppState {
             oci: Arc::default(),
             locks: Arc::default(),
             swap_settle: swap::SETTLE,
+            hook_wait: steps::HOOK_WAIT,
             link_wait: steps::LINK_WAIT,
             changes,
             ping_every: events::PING_EVERY,

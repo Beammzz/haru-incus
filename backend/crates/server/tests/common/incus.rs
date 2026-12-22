@@ -245,6 +245,7 @@ where
 
 /// What a new container gets from the profile of every [`FakeIncus`] instance.
 pub const PROFILE_SECRET: &str = "from-the-profile";
+const POWER: &str = "volatile.last_state.power";
 /// In the last write of a create, see [`FakeIncus::fault_after_create`].
 const CREATED: &str = "user.incusui.defaults";
 
@@ -261,15 +262,51 @@ pub enum Fault {
     Reboot,
     /// [`Fault::Reboot`], and Incus answers `503` to the first calls after it.
     SlowReboot,
+    /// Do it, then `web` crashes if it runs. From then on its image exits
+    /// right after it starts.
+    Crash,
 }
 
 /// How many calls find Incus still starting up after a [`Fault::SlowReboot`].
 const STARTING_CALLS: usize = 2;
 
+/// The stop hooks of a container that crashed or failed to start. They come
+/// late, and by the name it had when it started: whatever has that name then is
+/// locked and cleaned up.
+struct Hook {
+    name: String,
+    phase: Phase,
+    /// The requests left in this phase, and in the ones after it.
+    left: HookTiming,
+}
+
+/// How many requests a crashed container's hooks take to come, then from
+/// `stopns` to `stop`, then to the end of the cleanup.
+pub type HookTiming = [usize; 3];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Coming,
+    /// From here on they hold the lock, and Incus says that it is `Running`.
+    StopNs,
+    /// The last power state is `STOPPED`.
+    Stop,
+}
+
 /// An Incus that keeps state and refuses what the real one refuses. Give
 /// [`FakeIncus::handler`] to [`env`]; it can serve one link after another.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct FakeIncus(Arc<Mutex<World>>);
+
+impl Default for FakeIncus {
+    fn default() -> FakeIncus {
+        let world = World {
+            hook_timing: Some([1, 1, 1]),
+            ..World::default()
+        };
+        FakeIncus(Arc::new(Mutex::new(world)))
+    }
+}
 
 type Effect = Box<dyn FnOnce(&mut World) -> Result<(), String> + Send>;
 
@@ -293,6 +330,9 @@ struct World {
     fault_after_create: Option<(usize, Fault)>,
     exits: Option<String>,
     never_starts: Option<String>,
+    hooks: Vec<Hook>,
+    /// `None`: they never come, as after a power loss.
+    hook_timing: Option<HookTiming>,
     /// The calls Incus still answers with `503`.
     starting: usize,
     /// The config each snapshot has, by the instance's uuid and its own name.
@@ -371,8 +411,17 @@ impl FakeIncus {
         self.0.lock().unwrap().reboot();
     }
 
+    /// A new status brings its last power state along, as if Incus had
+    /// started or stopped it.
     pub fn edit(&self, name: &str, f: impl FnOnce(&mut Value)) {
-        f(self.0.lock().unwrap().instances.get_mut(name).unwrap());
+        let mut world = self.0.lock().unwrap();
+        let instance = world.instances.get_mut(name).unwrap();
+        let before = instance["status"].clone();
+        f(instance);
+        let status = instance["status"].as_str().unwrap().to_uppercase();
+        if instance["status"] != before && matches!(status.as_str(), "RUNNING" | "STOPPED") {
+            instance["config"][POWER] = status.into();
+        }
     }
 
     /// Null if there is none.
@@ -386,7 +435,27 @@ impl FakeIncus {
     }
 
     pub fn set_instances(&self, instances: BTreeMap<String, Value>) {
-        self.0.lock().unwrap().instances = instances;
+        let mut world = self.0.lock().unwrap();
+        world.instances = instances;
+        world.hooks.clear();
+    }
+
+    /// When the hooks of a container that crashes come; `None` is never.
+    pub fn set_hook_timing(&self, timing: Option<HookTiming>) {
+        self.0.lock().unwrap().hook_timing = timing;
+    }
+
+    /// The container `name` exits now.
+    pub fn crash(&self, name: &str) {
+        self.0.lock().unwrap().crash(name);
+    }
+
+    /// Let the hooks that are still to come do their work.
+    pub fn end_hooks(&self) {
+        let mut world = self.0.lock().unwrap();
+        while !world.hooks.is_empty() {
+            world.advance_hooks();
+        }
     }
 
     /// The image at `digest` has these layers, by which Incus knows images.
@@ -501,7 +570,9 @@ impl World {
             return refused(503, "Daemon is starting up");
         }
         // The instance cache's own reads.
-        if call.path == LIST {
+        if call.path != LIST {
+            self.advance_hooks();
+        } else {
             return sync(
                 self.instances
                     .keys()
@@ -547,6 +618,14 @@ impl World {
         if matches!(fault, Some(Fault::SlowReboot)) {
             self.starting = STARTING_CALLS;
         }
+        if matches!(fault, Some(Fault::Crash))
+            && let Some(web) = self.instances.get("web")
+            && web["status"] == "Running"
+        {
+            let digest = web["config"]["user.incusui.digest"].as_str();
+            self.exits = digest.map(str::to_owned);
+            self.crash("web");
+        }
         if lost {
             return (LINK_LOST, Value::Null);
         }
@@ -588,6 +667,11 @@ impl World {
             }
             ("GET", ["instances", name]) => sync(self.record(name)),
             ("PATCH", ["instances", name]) => {
+                if self.is_locked(name) {
+                    let text = "Failed to create instance update operation: \
+                                Instance is busy running a \"stop\" operation";
+                    return refused(400, text);
+                }
                 if body["config"].get(CREATED).is_some() {
                     self.fault = self.fault_after_create.take();
                 }
@@ -601,7 +685,9 @@ impl World {
             }
             ("PUT", ["instances", name, "state"]) => {
                 if let Some((id, ..)) = self.held.iter().find(|(_, of, _)| of == name) {
-                    return refused(400, &format!("Instance is busy running {id}"));
+                    let kind = id.split(':').next().unwrap();
+                    let text = format!("Instance is busy running a {kind:?} operation");
+                    return refused(400, &text);
                 }
                 let action = body["action"].as_str().unwrap().to_owned();
                 let name = name.to_string();
@@ -637,7 +723,7 @@ impl World {
             ("DELETE", ["instances", name]) => {
                 let name = name.to_string();
                 self.start_operation("delete", &name.clone(), move |w| {
-                    if w.instances[&name]["status"] != "Stopped" {
+                    if w.status(&name) != "Stopped" {
                         return Err("Instance is running".into());
                     }
                     w.instances.remove(&name);
@@ -659,7 +745,12 @@ impl World {
         let id = format!("{kind}:{name}:{}", self.next);
         let fails = |(_, part, _): &(String, String, String)| id.contains(part.as_str());
         let result = if let Some(i) = self.fail.iter().position(fails) {
-            Some(Err(self.fail.remove(i).2))
+            let text = self.fail.remove(i).2;
+            // One that is busy isn't started at all.
+            if kind == "start" && !text.contains("busy") {
+                self.crash(name);
+            }
+            Some(Err(text))
         } else if self
             .hold
             .take_if(|hold| id.contains(hold.as_str()))
@@ -676,6 +767,69 @@ impl World {
             202,
             json!({"type": "async", "operation": format!("/1.0/operations/{id}"), "metadata": {}}),
         )
+    }
+
+    /// It exits, or fails to start once its hooks are set up.
+    fn crash(&mut self, name: &str) {
+        let instance = self.instances.get_mut(name).unwrap();
+        instance["status"] = "Stopped".into();
+        instance["config"][POWER] = "RUNNING".into();
+        if let Some(left) = self.hook_timing {
+            self.hooks.push(Hook {
+                name: name.to_owned(),
+                phase: Phase::Coming,
+                left,
+            });
+        }
+    }
+
+    /// One request passes.
+    fn advance_hooks(&mut self) {
+        for mut hook in std::mem::take(&mut self.hooks) {
+            if self.advance(&mut hook) {
+                self.hooks.push(hook);
+            }
+        }
+    }
+
+    /// False if the hook is done.
+    fn advance(&mut self, hook: &mut Hook) -> bool {
+        let left = &mut hook.left[hook.phase as usize];
+        if *left > 0 {
+            *left -= 1;
+            return true;
+        }
+        let Some(instance) = self.instances.get_mut(&hook.name) else {
+            return false;
+        };
+        hook.phase = match hook.phase {
+            Phase::Coming => {
+                if instance["status"] == "Running" {
+                    // Its devices are gone from under it.
+                    instance["status"] = "Error".into();
+                }
+                Phase::StopNs
+            }
+            Phase::StopNs => {
+                instance["config"][POWER] = "STOPPED".into();
+                Phase::Stop
+            }
+            Phase::Stop => return false,
+        };
+        true
+    }
+
+    fn is_locked(&self, name: &str) -> bool {
+        let locks = |hook: &Hook| hook.name == name && hook.phase != Phase::Coming;
+        self.hooks.iter().any(locks)
+    }
+
+    /// As Incus gives it: an instance with a stop lock is `Running`.
+    fn status(&self, name: &str) -> Value {
+        if self.is_locked(name) {
+            return "Running".into();
+        }
+        self.instances[name]["status"].clone()
     }
 
     fn mac(&mut self) -> String {
@@ -712,11 +866,12 @@ impl World {
     fn reboot(&mut self) {
         self.held.clear();
         self.operations.clear();
+        self.hooks.clear();
         let mut starts = Vec::new();
         for (name, instance) in &mut self.instances {
             instance["status"] = "Stopped".into();
             let config = &instance["config"];
-            let was_running = config["volatile.last_state.power"] == "RUNNING";
+            let was_running = config[POWER] == "RUNNING";
             let start = match config["boot.autostart"].as_str() {
                 None | Some("last-state") => was_running,
                 Some(autostart) => autostart == "true",
@@ -734,6 +889,7 @@ impl World {
     /// The instance with what its profile adds.
     fn record(&self, name: &str) -> Value {
         let mut record = self.instances[name].clone();
+        record["status"] = self.status(name);
         let mut config = json!({"environment.SHARED": PROFILE_SECRET});
         merge(&mut config, &record["config"]);
         record["expanded_config"] = config;
@@ -791,7 +947,7 @@ impl World {
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
-        if self.instances[from]["status"] != "Stopped" {
+        if self.status(from) != "Stopped" {
             return Err("Renaming of running instance not allowed".into());
         }
         self.free(to)?;
@@ -802,7 +958,7 @@ impl World {
     }
 
     fn set_state(&mut self, name: &str, action: &str) -> Result<(), String> {
-        let running = self.instances[name]["status"] == "Running";
+        let running = self.status(name) == "Running";
         if action == "restart" {
             self.set_state(name, "stop")?;
             return self.set_state(name, "start");
@@ -811,9 +967,13 @@ impl World {
             if !running {
                 return Err("The instance is already stopped".into());
             }
+            // It waits for hooks that are under way.
+            while self.is_locked(name) {
+                self.advance_hooks();
+            }
             let instance = self.instances.get_mut(name).unwrap();
             instance["status"] = "Stopped".into();
-            instance["config"]["volatile.last_state.power"] = "STOPPED".into();
+            instance["config"][POWER] = "STOPPED".into();
             return Ok(());
         }
         assert_eq!(action, "start");
@@ -822,6 +982,7 @@ impl World {
         }
         let digest = self.instances[name]["config"]["user.incusui.digest"].as_str();
         if digest.is_some() && digest == self.never_starts.as_deref() {
+            self.crash(name);
             return Err("no such runtime".into());
         }
         let macs = hwaddrs(&self.instances[name]);
@@ -848,9 +1009,11 @@ impl World {
             instance["config"]["volatile.eth0.hwaddr"] = mac.into();
         }
         let exits = exits.is_some_and(|d| instance["config"]["user.incusui.digest"] == *d);
-        let status = if exits { "Stopped" } else { "Running" };
-        instance["status"] = status.into();
-        instance["config"]["volatile.last_state.power"] = status.to_uppercase().into();
+        instance["status"] = "Running".into();
+        instance["config"][POWER] = "RUNNING".into();
+        if exits {
+            self.crash(name);
+        }
         Ok(())
     }
 }
