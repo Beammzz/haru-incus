@@ -271,6 +271,34 @@ async fn host_status_change_is_pushed() {
 }
 
 #[tokio::test]
+async fn instance_changed_is_pushed() {
+    let hub = Hub::new().await;
+    let addr = serve(&hub).await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    let mut agent = hub.agent(&id, &cert).await;
+    let mut ws = connect(&hub, addr).await;
+    for (action, source) in [
+        ("network-updated", "/1.0/networks/br0"),
+        (
+            "instance-snapshot-created",
+            "/1.0/instances/web/snapshots/s1",
+        ),
+    ] {
+        agent
+            .send(&AgentMsg::Event {
+                data: json!({"type": "lifecycle", "project": "default",
+                             "metadata": {"action": action, "source": source}}),
+            })
+            .await;
+    }
+    assert_eq!(
+        next(&mut ws).await,
+        json!({"type": "instance.changed", "host_id": id, "name": "web"})
+    );
+}
+
+#[tokio::test]
 async fn instance_changes_are_pushed() {
     let hub = Hub::new().await;
     let addr = serve(&hub).await;

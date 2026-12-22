@@ -136,6 +136,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   | `host.removed` | `host_id` | the host was deleted |
   | `host.stats` | `host_id`, `data` (the agent's `host.info` data) | the agent pushed stats |
   | `instance.updated` | `instance` (an `InstanceSummary`) | an instance is new or changed, including `stale` flipping |
+  | `instance.changed` | `host_id`, `name` | Incus raised a lifecycle event for the instance or one of its snapshots (project `default`, not the `*-retrieved` reads): read its open page again |
   | `instance.removed` | `host_id`, `name` | an instance vanished, or its host was deleted |
   | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`) or ended (`success`, `failure`) |
   | `resync` | none | this client was too slow and missed events: read the lists again |

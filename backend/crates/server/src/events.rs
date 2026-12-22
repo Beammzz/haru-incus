@@ -66,6 +66,11 @@ pub enum AppEvent {
     #[schema(title = "InstanceUpdated")]
     #[serde(rename = "instance.updated")]
     InstanceUpdated { instance: InstanceSummary },
+    /// Something about an instance changed on its host (its state, config or
+    /// snapshots): read what is on screen again.
+    #[schema(title = "InstanceChanged")]
+    #[serde(rename = "instance.changed")]
+    InstanceChanged { host_id: String, name: String },
     /// An instance is gone.
     #[schema(title = "InstanceRemoved")]
     #[serde(rename = "instance.removed")]
@@ -89,6 +94,24 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/api/v1/events", get(events))
 }
 
+/// The instance (of the `default` project) a raw Incus event says something
+/// about: its own changes and those of its snapshots. Reads (`...-retrieved`)
+/// change nothing, and passing them on would make a page that reads on every
+/// change loop.
+fn changed_instance(data: &Value) -> Option<String> {
+    if data["type"] != "lifecycle" || data["project"].as_str().is_some_and(|p| p != "default") {
+        return None;
+    }
+    let event = &data["metadata"];
+    if event["action"].as_str()?.ends_with("-retrieved") {
+        return None;
+    }
+    let source = event["source"].as_str()?;
+    let path = source.split_once('?').map_or(source, |(path, _)| path);
+    let name = path.strip_prefix("/1.0/instances/")?.split('/').next()?;
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 /// The hub's own events (what the app sees), from `HubEvent`. Raw Incus
 /// events stay inside the hub.
 fn from_hub(event: HubEvent) -> Option<AppEvent> {
@@ -96,7 +119,9 @@ fn from_hub(event: HubEvent) -> Option<AppEvent> {
         HubEvent::HostStatus { host_id, status } => Some(AppEvent::HostStatus { host_id, status }),
         HubEvent::HostRemoved { host_id } => Some(AppEvent::HostRemoved { host_id }),
         HubEvent::HostStats { host_id, data } => Some(AppEvent::HostStats { host_id, data }),
-        HubEvent::IncusEvent { .. } => None,
+        HubEvent::IncusEvent { host_id, data } => {
+            changed_instance(&data).map(|name| AppEvent::InstanceChanged { host_id, name })
+        }
     }
 }
 
@@ -249,6 +274,52 @@ mod tests {
     use serde_json::json;
     use std::pin::Pin;
     use std::task::{Context, Poll};
+
+    /// A lifecycle event as the agent forwards it.
+    fn lifecycle(action: &str, source: &str) -> Value {
+        json!({
+            "type": "lifecycle",
+            "project": "default",
+            "metadata": {"action": action, "source": source},
+        })
+    }
+
+    #[test]
+    fn snapshot_event_names_its_instance() {
+        let e = lifecycle(
+            "instance-snapshot-created",
+            "/1.0/instances/web/snapshots/snap0",
+        );
+        assert_eq!(changed_instance(&e).as_deref(), Some("web"));
+    }
+
+    #[test]
+    fn instance_event_ignores_query() {
+        let e = lifecycle("instance-started", "/1.0/instances/web?project=default");
+        assert_eq!(changed_instance(&e).as_deref(), Some("web"));
+        // Older events have no project at all.
+        let mut e = lifecycle("instance-started", "/1.0/instances/web");
+        e.as_object_mut().unwrap().remove("project");
+        assert_eq!(changed_instance(&e).as_deref(), Some("web"));
+    }
+
+    #[test]
+    fn other_events_change_no_instance() {
+        let mut other_project = lifecycle("instance-started", "/1.0/instances/web");
+        other_project["project"] = json!("other");
+        let mut operation = lifecycle("instance-started", "/1.0/instances/web");
+        operation["type"] = json!("operation");
+        for e in [
+            lifecycle("network-updated", "/1.0/networks/br0"),
+            lifecycle("instance-console-retrieved", "/1.0/instances/web/console"),
+            lifecycle("instance-created", "/1.0/instances/"),
+            json!({"type": "lifecycle", "metadata": {"action": "instance-started"}}),
+            other_project,
+            operation,
+        ] {
+            assert_eq!(changed_instance(&e), None, "{e}");
+        }
+    }
 
     /// A client that never reads: nothing arrives and nothing can be sent.
     struct Stuck;

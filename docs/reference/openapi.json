@@ -1111,6 +1111,30 @@
           },
           {
             "type": "object",
+            "title": "InstanceChanged",
+            "description": "Something about an instance changed on its host (its state, config or\nsnapshots): read what is on screen again.",
+            "required": [
+              "host_id",
+              "name",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "instance.changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "title": "InstanceRemoved",
             "description": "An instance is gone.",
             "required": [

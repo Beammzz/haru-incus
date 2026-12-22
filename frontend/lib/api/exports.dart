@@ -40,6 +40,7 @@ export 'models/app_event_host_removed_type.dart';
 export 'models/app_event_host_stats_data.dart';
 export 'models/app_event_host_stats_type.dart';
 export 'models/app_event_host_status_type.dart';
+export 'models/app_event_instance_changed_type.dart';
 export 'models/app_event_instance_removed_type.dart';
 export 'models/app_event_instance_updated_type.dart';
 export 'models/app_event_job_updated_type.dart';
