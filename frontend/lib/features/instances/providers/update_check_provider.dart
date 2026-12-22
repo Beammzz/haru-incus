@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/session.dart';
-import '../data/instance_op.dart';
 import '../data/instance_view.dart';
 import 'instance_actions.dart';
 
@@ -22,8 +21,7 @@ class UpdateCheckController extends AsyncNotifier<UpdateCheck> {
       before,
       now,
     ) {
-      const swaps = {InstanceOp.update, InstanceOp.rollback};
-      if (now == null && swaps.contains(before)) refresh();
+      if (now == null && (before?.isSwap ?? false)) refresh();
     });
     return ref
         .read(apiProvider)

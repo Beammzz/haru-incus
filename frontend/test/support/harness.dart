@@ -46,6 +46,7 @@ Map<String, Object?> instance(
   List<String> ipv4 = const [],
   String? image,
   String? previousOf,
+  String? newFor,
   bool stale = false,
 }) => {
   'host_id': hostId,
@@ -56,6 +57,7 @@ Map<String, Object?> instance(
   'ipv4': ipv4,
   'image': image,
   'previous_of': previousOf,
+  'new_for': newFor,
   'stale': stale,
 };
 
@@ -70,7 +72,6 @@ Map<String, Object?> instanceDetail(
   int cpuNs = 1000000000,
   int sampledAtMs = 1000000,
   String? ociImage,
-  bool updateCutShort = false,
   List<Map<String, Object?>> config = const [],
   List<Map<String, Object?>> devices = const [],
 }) => {
@@ -88,7 +89,6 @@ Map<String, Object?> instanceDetail(
     {'name': 'root', 'used': 536870912, 'total': 1073741824},
   ],
   'oci_image': ociImage,
-  'update_cut_short': updateCutShort,
   'running': summary['status'] == 'Running'
       ? {
           'started_at': _startedAt,

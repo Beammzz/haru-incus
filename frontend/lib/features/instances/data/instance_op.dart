@@ -14,4 +14,7 @@ enum InstanceOp {
   const InstanceOp(this.label);
 
   final String label;
+
+  /// Whether it swaps versions of an OCI container, which changes their marks.
+  bool get isSwap => this == update || this == rollback;
 }

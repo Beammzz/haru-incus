@@ -2797,7 +2797,6 @@
           "addresses",
           "disks",
           "oci_image",
-          "update_cut_short",
           "running",
           "config",
           "devices"
@@ -2882,10 +2881,6 @@
           },
           "summary": {
             "$ref": "#/components/schemas/InstanceSummary"
-          },
-          "update_cut_short": {
-            "type": "boolean",
-            "description": "An update of it was cut short after the new version took its name."
           }
         }
       },
@@ -2917,6 +2912,7 @@
           "ipv4",
           "image",
           "previous_of",
+          "new_for",
           "stale"
         ],
         "properties": {
@@ -2945,6 +2941,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "new_for": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set on an update's new version until the update is done: the\ncontainer's name."
           },
           "previous_of": {
             "type": [

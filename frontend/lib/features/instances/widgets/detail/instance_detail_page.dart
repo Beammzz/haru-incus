@@ -14,7 +14,7 @@ import '../../providers/instances_provider.dart';
 import '../../providers/update_check_provider.dart';
 import '../instance_action_buttons.dart';
 import '../instance_status.dart';
-import '../previous_of.dart';
+import '../version_note.dart';
 import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
 import 'config_tab.dart';
 import 'delete_dialog.dart';
@@ -266,7 +266,7 @@ class _Header extends StatelessWidget {
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
-                    if (summary?.previousOf != null) PreviousOf(summary!),
+                    if (summary != null) VersionNote(summary),
                   ],
                 ),
               ),

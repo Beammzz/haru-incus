@@ -19,7 +19,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::incus;
 use crate::instances::model::{InstanceSummary, summary};
 use crate::instances::target;
-use crate::oci::steps::{IMAGE, NEW_FOR, config_value};
+use crate::oci::steps::IMAGE;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct InstanceDetail {
@@ -42,8 +42,6 @@ pub struct InstanceDetail {
     /// `docker.io/library/redis:7`.
     #[schema(required = true)]
     pub oci_image: Option<String>,
-    /// An update of it was cut short after the new version took its name.
-    pub update_cut_short: bool,
     /// Null unless it is running.
     #[schema(required = true)]
     pub running: Option<RunState>,
@@ -199,7 +197,6 @@ fn from_record(
         })
         .collect();
     devices.sort_by(|a, b| a.name.cmp(&b.name));
-    let update_cut_short = config_value(record, NEW_FOR) == summary.name;
     Some(InstanceDetail {
         summary,
         description: text(&record["description"]),
@@ -216,7 +213,6 @@ fn from_record(
         addresses: addresses(state),
         disks: disks(state),
         oci_image: record["config"][IMAGE].as_str().map(str::to_owned),
-        update_cut_short,
         running,
         config,
         devices,

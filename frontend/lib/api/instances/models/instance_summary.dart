@@ -15,6 +15,10 @@ class InstanceSummary {
     required this.kind,
     required this.name,
 
+    /// Set on an update's new version until the update is done: the
+    /// container's name.
+    required this.newFor,
+
     /// Set on the version of a container that an update kept: the container's name.
     required this.previousOf,
 
@@ -30,6 +34,9 @@ class InstanceSummary {
     if (!json.containsKey("image")) {
       throw ArgumentError("Missing required property: image");
     }
+    if (!json.containsKey("new_for")) {
+      throw ArgumentError("Missing required property: new_for");
+    }
     if (!json.containsKey("previous_of")) {
       throw ArgumentError("Missing required property: previous_of");
     }
@@ -42,6 +49,7 @@ class InstanceSummary {
           .toList(),
       kind: Kind.fromJson(json["kind"]),
       name: json["name"] as String,
+      newFor: json["new_for"] as String?,
       previousOf: json["previous_of"] as String?,
       stale: json["stale"] as bool,
       status: json["status"] as String,
@@ -66,6 +74,10 @@ class InstanceSummary {
 
   final String name;
 
+  /// Set on an update's new version until the update is done: the
+  /// container's name.
+  final String? newFor;
+
   /// Set on the version of a container that an update kept: the container's name.
   final String? previousOf;
 
@@ -82,6 +94,7 @@ class InstanceSummary {
     "ipv4",
     "kind",
     "name",
+    "new_for",
     "previous_of",
     "stale",
     "status",
@@ -98,6 +111,7 @@ class InstanceSummary {
     "ipv4": this.ipv4.map((item) => item).toList(),
     "kind": this.kind.toJson(),
     "name": this.name,
+    "new_for": this.newFor,
     "previous_of": this.previousOf,
     "stale": this.stale,
     "status": this.status,

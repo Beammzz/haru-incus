@@ -67,6 +67,31 @@ fn map_fixture_to_summaries() {
     assert_eq!(serde_json::to_value(container).unwrap()["kind"], "container");
 }
 
+#[test]
+fn summaries_carry_the_update_marks() {
+    let mut records = fixture();
+    records[0]["config"]["user.incusui.previous_of"] = "web".into();
+    records[1]["config"]["user.incusui.new_for"] = "web".into();
+    let all = summaries("h1", "web-1", &records);
+    let marks: Vec<_> = all
+        .iter()
+        .take(3)
+        .map(|i| {
+            let json = serde_json::to_value(i).unwrap();
+            (json["previous_of"].clone(), json["new_for"].clone())
+        })
+        .collect();
+    let (web, none) = (serde_json::json!("web"), serde_json::Value::Null);
+    assert_eq!(
+        marks,
+        [
+            (web.clone(), none.clone()),
+            (none.clone(), web),
+            (none.clone(), none),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn connecting_agent_fills_the_cache() {
     let env = env(incus(|_| panic!("unexpected request"))).await;

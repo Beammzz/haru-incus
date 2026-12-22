@@ -36,9 +36,6 @@ class InstanceDetail {
     required this.profiles,
     required this.running,
     required this.summary,
-
-    /// An update of it was cut short after the new version took its name.
-    required this.updateCutShort,
     this.additionalProperties = const {},
   });
 
@@ -87,7 +84,6 @@ class InstanceDetail {
       summary: InstanceSummary.fromJson(
         json["summary"] as Map<String, Object?>,
       ),
-      updateCutShort: json["update_cut_short"] as bool,
       additionalProperties: {
         for (final entry in json.entries)
           if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
@@ -129,9 +125,6 @@ class InstanceDetail {
 
   final InstanceSummary summary;
 
-  /// An update of it was cut short after the new version took its name.
-  final bool updateCutShort;
-
   static const _knownKeys = <String>{
     "addresses",
     "architecture",
@@ -146,7 +139,6 @@ class InstanceDetail {
     "profiles",
     "running",
     "summary",
-    "update_cut_short",
   };
 
   final Map<String, Object?> additionalProperties;
@@ -167,7 +159,6 @@ class InstanceDetail {
     "profiles": this.profiles.map((item) => item).toList(),
     "running": this.running?.toJson(),
     "summary": this.summary.toJson(),
-    "update_cut_short": this.updateCutShort,
   };
 }
 

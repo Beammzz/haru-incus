@@ -33,13 +33,17 @@ FakeReply checked({bool available = false}) => FakeReply(200, {
   'update_available': available,
 });
 
-FakeReply detail(
-  Map<String, Object?> summary, {
-  String? ociImage = image,
-  bool cutShort = false,
-}) => FakeReply(
-  200,
-  instanceDetail(summary, ociImage: ociImage, updateCutShort: cutShort),
+FakeReply detail(Map<String, Object?> summary, {String? ociImage = image}) =>
+    FakeReply(200, instanceDetail(summary, ociImage: ociImage));
+
+/// `web1` while it carries a mark.
+Map<String, Object?> marked({String? previousOf, String? newFor}) => instance(
+  'h-a',
+  'alpha',
+  'web1',
+  kind: 'oci',
+  previousOf: previousOf,
+  newFor: newFor,
 );
 
 /// `web1` was made from an image; [kept] adds the version before it.
@@ -48,8 +52,16 @@ FakeHub ociHub({
   bool kept = false,
   bool cutShort = false,
 }) => signedInHub()
-  ..reply('GET', list, FakeReply(200, [db1, web1, if (kept) web1Old]))
-  ..reply('GET', web, detail(web1, cutShort: cutShort))
+  ..reply(
+    'GET',
+    list,
+    FakeReply(200, [
+      db1,
+      cutShort ? marked(newFor: 'web1') : web1,
+      if (kept) web1Old,
+    ]),
+  )
+  ..reply('GET', web, detail(cutShort ? marked(newFor: 'web1') : web1))
   ..reply('GET', old, detail(web1Old))
   ..reply('GET', db, detail(db1, ociImage: null))
   ..reply('GET', check, checked(available: available))
@@ -169,7 +181,8 @@ void main() {
     await tap(tester, 'update');
     await tap(tester, 'confirm');
     expect(hub.sent('POST', update), hasLength(1));
-    expect(enabled(tester, 'update'), isFalse);
+    expect(find.text('Updating…'), findsOneWidget);
+    expect(key('update'), findsNothing);
     expect(key('busy:h-a/web1'), findsOneWidget);
     await jobEnds(tester, events, 'u');
     expect(enabled(tester, 'update'), isTrue);
@@ -261,7 +274,8 @@ void main() {
     );
     await tap(tester, 'confirm');
     expect(hub.sent('POST', rollback), hasLength(1));
-    expect(enabled(tester, 'rollback'), isFalse);
+    expect(find.text('Rolling back…'), findsOneWidget);
+    expect(key('rollback'), findsNothing);
     await jobEnds(tester, events, 'r');
     expect(hub.sent('GET', check), hasLength(2));
   });
@@ -289,43 +303,60 @@ void main() {
       );
       await tap(tester, 'confirm');
       expect(hub.sent('POST', rollback), hasLength(1));
-      expect(enabled(tester, 'restore'), isFalse);
+      expect(find.text('Rolling back…'), findsOneWidget);
+      expect(key('restore'), findsNothing);
       await jobEnds(tester, events, 'r');
       expect(tester.takeException(), isNull);
     });
   }
-
-  const cutShortSwap =
-      'An update or rollback of it was cut short. This version becomes web1 '
-      'again, and an unfinished new version is deleted.';
 
   testWidgets('restore_of_a_missing_one_says_what_is_deleted', (tester) async {
     final hub = ociHub()..reply('GET', list, FakeReply(200, [web1Old]));
     final events = await openPage(tester, hub, name: 'web1-old');
     await tap(tester, 'restore');
     expect(find.text('Restore web1?'), findsOneWidget);
-    expect(find.text(cutShortSwap), findsOneWidget);
+    expect(
+      find.text(
+        'It is missing. This version becomes web1 again, and an unfinished '
+        'new version is deleted.',
+      ),
+      findsOneWidget,
+    );
     await tap(tester, 'confirm');
     expect(hub.sent('POST', rollback), hasLength(1));
     await jobEnds(tester, events, 'r', 'web1 is in the way');
     expect(find.text('Roll back web1: web1 is in the way'), findsOneWidget);
   });
 
-  testWidgets('a version that kept its name can be restored', (tester) async {
-    final self = instance(
-      'h-a',
-      'alpha',
-      'web1',
-      kind: 'oci',
-      previousOf: 'web1',
+  testWidgets('restore says the unfinished new version is deleted', (
+    tester,
+  ) async {
+    final hub = ociHub()
+      ..reply('GET', list, FakeReply(200, [marked(newFor: 'web1'), web1Old]));
+    final events = await openPage(tester, hub, name: 'web1-old');
+    await tap(tester, 'restore');
+    expect(
+      find.text(
+        'This version becomes web1 again. The unfinished new version that is '
+        'web1 now is deleted, with its files outside a volume.',
+      ),
+      findsOneWidget,
     );
+    expect(find.textContaining('is kept as'), findsNothing);
+    await tap(tester, 'confirm');
+    expect(hub.sent('POST', rollback), hasLength(1));
+    await jobEnds(tester, events, 'r');
+  });
+
+  testWidgets('a version that kept its name can be restored', (tester) async {
+    final self = marked(previousOf: 'web1');
     final hub = ociHub()
       ..reply('GET', list, FakeReply(200, [self]))
       ..reply('GET', web, detail(self));
     final events = await openPage(tester, hub);
     expect(key('update'), findsNothing);
     await tap(tester, 'restore');
-    expect(find.text(cutShortSwap), findsOneWidget);
+    expect(find.textContaining('This version stays web1'), findsOneWidget);
     await tap(tester, 'confirm');
     expect(hub.sent('POST', rollback), hasLength(1));
     await jobEnds(tester, events, 'r');
@@ -334,7 +365,10 @@ void main() {
   testWidgets('cut_short_update_offers_only_roll_back', (tester) async {
     final hub = ociHub(cutShort: true);
     final events = await openPage(tester, hub);
-    expect(find.text('The last update was cut short.'), findsOneWidget);
+    expect(
+      find.text('An update is running, or was cut short.'),
+      findsOneWidget,
+    );
     for (final other in ['update', 'restore', 'check-again']) {
       expect(key(other), findsNothing, reason: other);
     }
@@ -352,11 +386,137 @@ void main() {
     expect(hub.sent('POST', rollback), hasLength(1));
     // Repaired: an ordinary container again.
     hub.reply('GET', web, detail(web1));
-    events.emit({'type': 'instance.changed', 'host_id': 'h-a', 'name': 'web1'});
+    events
+      ..emit({'type': 'instance.updated', 'instance': web1})
+      ..emit({'type': 'instance.changed', 'host_id': 'h-a', 'name': 'web1'});
     await jobEnds(tester, events, 'r');
     expect(find.text('Up to date'), findsOneWidget);
     expect(hub.sent('GET', check), hasLength(1));
   });
+
+  testWidgets('an unfinished new version has no buttons', (tester) async {
+    final unfinished = instance(
+      'h-a',
+      'alpha',
+      'web1-new',
+      kind: 'oci',
+      status: 'Stopped',
+      newFor: 'web1',
+    );
+    final hub = ociHub()
+      ..reply('GET', list, FakeReply(200, [web1, unfinished]))
+      ..reply('GET', '$web-new', detail(unfinished));
+    await pumpApp(tester, hub: hub);
+    expect(find.text('Unfinished new version of web1'), findsOneWidget);
+    await tester.tap(key('open:h-a/web1-new'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unfinished new version of web1'), findsOneWidget);
+    expect(key('image-card'), findsOneWidget);
+    for (final button in ['update', 'rollback', 'restore', 'check-again']) {
+      expect(key(button), findsNothing, reason: button);
+    }
+    expect(hub.sent('GET', '$web-new/oci/update-check'), isEmpty);
+  });
+
+  for (final (label, size) in [('wide', wide), ('narrow', narrow)]) {
+    testWidgets('the marks changing under an update stay quiet ($label)', (
+      tester,
+    ) async {
+      final hub = ociHub(available: true, kept: true);
+      final events = await openPage(tester, hub, size: size);
+      await tap(tester, 'update');
+      await tap(tester, 'confirm');
+
+      Future<void> becomes(Map<String, Object?> now) async {
+        hub.reply('GET', web, detail(now));
+        events
+          ..emit({'type': 'instance.updated', 'instance': now})
+          ..emit({
+            'type': 'instance.changed',
+            'host_id': 'h-a',
+            'name': 'web1',
+          });
+        await deliver(tester);
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+
+      // The old version is marked first, then the new one takes the name.
+      for (final now in [marked(previousOf: 'web1'), marked(newFor: 'web1')]) {
+        await becomes(now);
+        expect(find.text('Updating…'), findsOneWidget);
+        expect(find.text('Previous version of web1'), findsNothing);
+        expect(
+          find.text('An update is running, or was cut short.'),
+          findsNothing,
+        );
+        for (final button in ['update', 'rollback', 'restore', 'check-again']) {
+          expect(key(button), findsNothing, reason: button);
+        }
+      }
+
+      // The list, and the card of the other version.
+      await becomes(marked(previousOf: 'web1'));
+      await tester.tap(key('back'));
+      await tester.pump(const Duration(milliseconds: 500));
+      // Only web1-old's line.
+      expect(find.text('Previous version of web1'), findsOneWidget);
+      await tester.tap(key('open:h-a/web1-old'));
+      await tester.pumpAndSettle();
+      expect(find.text('Updating…'), findsOneWidget);
+      expect(key('restore'), findsNothing);
+
+      await jobEnds(tester, events, 'u');
+      expect(find.text('Updating…'), findsNothing);
+      expect(key('restore'), findsOneWidget);
+    });
+  }
+
+  for (final (label, fail) in [('loading', false), ('failed', true)]) {
+    testWidgets('card buttons are off while the list is $label', (
+      tester,
+    ) async {
+      final hub = ociHub(available: true, kept: true);
+      await pumpApp(tester, hub: hub);
+      final router = GoRouter.of(tester.element(key('open:h-a/web1')));
+      // Leaving the list drops it; then it is read afresh.
+      router.go('/settings');
+      await tester.pumpAndSettle();
+      if (fail) {
+        hub.reply('GET', list, FakeReply.error(500, 'internal', 'boom'));
+      } else {
+        hub.hang('GET', list);
+      }
+      router.go('/hosts/h-a/instances/web1');
+      await tester.pumpAndSettle();
+      expect(enabled(tester, 'update'), isFalse);
+      expect(enabled(tester, 'check-again'), isFalse);
+      expect(find.text("The instance list isn't loaded."), findsOneWidget);
+    });
+  }
+
+  for (final (label, digest, shown) in [
+    ('short', 'sha256:abc', 'abc'),
+    ('empty', '', null),
+  ]) {
+    testWidgets('a $label digest is shown as it is', (tester) async {
+      final hub = ociHub()
+        ..reply(
+          'GET',
+          check,
+          FakeReply(200, {
+            'image': image,
+            'running_digest': digest,
+            'latest_digest': digest,
+            'update_available': false,
+          }),
+        );
+      await openPage(tester, hub);
+      expect(tester.takeException(), isNull);
+      expect(find.text('Up to date'), findsOneWidget);
+      expect(key('digest'), shown == null ? findsNothing : findsOneWidget);
+      if (shown != null) expect(find.text(shown), findsOneWidget);
+    });
+  }
 
   testWidgets('failed_update_shows_the_message', (tester) async {
     final hub = ociHub(available: true);

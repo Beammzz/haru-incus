@@ -81,10 +81,19 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Update asks first; with a kept version it also says that one is replaced. Roll back asks first.
 - The registry limits how often it can be asked, so the update check is sent only: when Overview first shows the card while the page is open (opening the page again
   asks again), on "Check again", and after an update or roll back started here. Never on events, usage reads or tab switches.
-- `update_cut_short`: the card says "The last update was cut short.", with no check and no Update, and Roll back also without a kept version.
-- A kept version shows "Previous version of <x>" under its name (list, cards, page). Its card has only "Restore as <x>", which rolls `<x>` back, also when `<x>`
-  is missing or is this instance (a swap cut short); it then asks with that in mind.
-- The card's buttons are off, with the reason, while the host isn't online or the data is out of date, and while an operation runs on the instance.
+- `new_for` = own name: the card says "An update is running, or was cut short.", with no check and no Update, and Roll back also without a kept version.
+  `new_for` = another name: "Unfinished new version of <x>" under the name (list, cards, page); the card has no check and no buttons.
+- A kept version shows "Previous version of <x>" under its name (list, cards, page). Its card has only "Restore as <x>", which rolls `<x>` back.
+  What it asks follows what the hub's rollback does with `<x>` as it is (`lib/features/instances/data/version_question.dart`):
+  - `<x>` without marks: as Roll back on `<x>`.
+  - `<x>` has `new_for` = `<x>`: that unfinished new version is deleted, with its files outside a volume.
+  - `<x>` is another instance with `previous_of` = `<x>`: finishes the rollback; `<x>` stays and this one is kept as `<x>-old`.
+  - `<x>` is this instance: it stays `<x>`, and an unfinished new version is deleted.
+  - `<x>` is missing: this version becomes `<x>` again. But for `<x>-new` while `<x>-old` has `previous_of` = `<x>`, `<x>-old` does, and this one is kept as `<x>-old`.
+- While an update or rollback started here runs on `<x>`, the cards of `<x>` and its other version show only "Updating…" or "Rolling back…", since the marks change
+  under way, and `<x>` itself gets no "Previous version of" line.
+- The card's buttons are off, with the reason, while the host isn't online, the data is out of date or the instance list isn't loaded (without it, what gets
+  deleted is unknown), and while another operation runs on the instance.
 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, instance cards instead of table rows.

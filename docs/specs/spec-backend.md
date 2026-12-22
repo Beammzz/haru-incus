@@ -98,11 +98,12 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   on lifecycle events (any `lifecycle` `IncusEvent` of the host) and every 30 s (all online hosts). One refresh per host runs at a time;
   requests that arrive meanwhile collapse into a single further run, so an event burst is a few requests, not one per event.
 - `GET /api/v1/instances?host=` → `[InstanceSummary]` by host name, then instance name; `host` is optional (a host id); an unknown host gives `[]`.
-  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], image, previous_of, stale}`.
+  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], image, previous_of, new_for, stale}`.
   - `status`: Incus's `status` string as is (`Running`, `Stopped`, ...).
   - `ipv4`: global-scope `inet` addresses in `state.network` of every NIC but `lo`; empty when the instance has no state (stopped).
   - `image`: `config["image.description"]` or null.
   - `previous_of`: on the version an update kept, the name of its container (`user.incusui.previous_of`), else null.
+  - `new_for`: on an update's new version until the update is done, the name of its container (`user.incusui.new_for`), else null.
   - `kind`: `oci` when `config["image.type"] == "oci"` (whatever `type` says), else `vm` for `type: virtual-machine`, else `container`.
     Checked on Incus on 2026-12-21 with a throwaway `incus launch docker:hello-world` (aarch64 host): the record has
     `type: "container"`, `config["image.type"] = "oci"`, `config["image.description"] = "docker.io/library/hello-world (OCI)"` and
@@ -117,8 +118,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Instance detail
 - `GET /api/v1/hosts/{host}/instances/{name}` → `InstanceDetail`, read live from `GET /1.0/instances/{name}?recursion=1` (no cache, `Cache-Control: no-store`:
   the config can hold passwords). `summary` is the same `InstanceSummary` as in the list; the rest is `description`, `architecture`, `ephemeral`, `profiles`,
-  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null),
-  `update_cut_short` (`user.incusui.new_for` is its own name: an update stopped after the new version took it), `running`,
+  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null), `running`,
   `config` (`expanded_config` without `volatile.*`) and `devices` (`expanded_devices`). Lists are sorted by key or name.
 - `running` is null unless the status is `Running`: `started_at`, `processes`, `cpu_ns`, `cpu_allocated` (ns per second), `memory_used`, `memory_total`, `sampled_at_ms`
   (hub clock). The app works out the CPU load from two samples. Where Incus says `0` for a total, or `-1` processes, the field is null.
