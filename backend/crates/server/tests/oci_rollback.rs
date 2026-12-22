@@ -12,10 +12,15 @@ mod common;
 
 use common::hub::{Hub, wait_until};
 use common::incus::{FakeIncus, Fault, LIST, PROFILE_SECRET};
-use common::oci::{BACK, NEW, OLD, Test, mac, names, running, setup, with_a_kept_one};
+use common::oci::{BACK, NEW, OLD, OLDEST, Test, mac, names, running, setup, with_a_kept_one};
 
 const AGAIN: &str = "; rolling back again continues it";
 const NO_KEPT: &str = "there is no kept version of web";
+const FINISHED: &str = "there is no kept version of web, so its update was finished instead";
+const IN_THE_WAY: &str = "web is in the way; rename or delete it first";
+/// For a version that [`FakeIncus::never_starts`].
+const NO_START: &str = "the old version is back, but it didn't start: no such runtime";
+const TO_THE_OTHER: &str = "; roll back again to go to web-old";
 
 type Instances = BTreeMap<String, Value>;
 
@@ -114,7 +119,10 @@ async fn cut_short(
     };
     let mut target = t.target();
     target.state.link_wait = Duration::ZERO;
-    let start = before["web"]["status"] == "Running";
+    let kept_ran = before
+        .get("web-old")
+        .is_some_and(|kept| kept["config"]["user.incusui.running"] == "true");
+    let start = before["web"]["status"] == "Running" || (incoming == "web-old" && kept_ran);
     let mut states: Vec<Instances> = Vec::new();
     for n in 0.. {
         t.incus.set_instances(before.clone());
@@ -158,13 +166,27 @@ async fn cut_rollback(t: &mut Test, n: usize) -> bool {
     true
 }
 
-/// `web` is just as `before`, and nothing unfinished is left.
-fn assert_back(incus: &FakeIncus, before: &Value, what: &str) {
+/// After a repair of `state`, `web` is just as `before` and nothing unfinished
+/// is left. If the version kept before the update was still there, it still is.
+fn assert_back(incus: &FakeIncus, state: &Instances, before: &Value, what: &str) {
     assert_eq!(incus.instance("web"), *before, "{what}");
     assert_eq!(incus.instance("web-new"), Value::Null, "{what}");
-    if incus.instance("web-old") != Value::Null {
-        assert_kept(incus, what);
+    let kept = incus.instance("web-old");
+    match state.get("web-old").filter(|kept| digest(kept) == OLDEST) {
+        Some(earlier) => assert_eq!(kept, *earlier, "{what}"),
+        None if kept == Value::Null => {}
+        None => {
+            assert_kept(incus, what);
+            assert_eq!(digest(&kept), NEW, "{what}");
+        }
     }
+}
+
+fn is_marked(instance: &Value) -> bool {
+    ["previous_of", "new_for"].iter().any(|mark| {
+        let mark = format!("user.incusui.{mark}");
+        instance["config"].get(mark).is_some()
+    })
 }
 
 /// `web-old` is a kept version that doesn't get in the way of `web`.
@@ -232,11 +254,71 @@ async fn rollback_twice_returns_to_the_new_version() {
 
 #[tokio::test]
 async fn stopped_container_stays_stopped() {
-    let mut t = updated().await;
+    let mut t = setup().await;
     t.incus.edit("web", |web| web["status"] = "Stopped".into());
+    t.updated().await;
     rolled_back(&mut t, "").await;
     assert_eq!(digest(&t.incus.instance("web")), OLD);
     assert_eq!(running(&t.incus), [] as [&str; 0]);
+}
+
+/// The new version runs for a while, then crashes for good.
+async fn crashed() -> (Test, Instances) {
+    let t = updated().await;
+    t.incus.edit("web", |web| web["status"] = "Stopped".into());
+    t.incus.exits_after_start(NEW);
+    let before = t.incus.instances();
+    (t, before)
+}
+
+#[tokio::test]
+async fn crashed_version_is_rolled_back_to_a_running_one() {
+    let (mut t, before) = crashed().await;
+    rolled_back(&mut t, "").await;
+    assert_one_of_two(&t.incus, &before, "");
+    assert_eq!(digest(&t.incus.instance("web")), OLD);
+}
+
+#[tokio::test]
+async fn failed_rollback_of_a_stopped_container_leaves_it_stopped() {
+    let (mut t, before) = crashed().await;
+    t.incus.never_starts(OLD);
+    let job = roll_back(&mut t).await;
+    assert_eq!(job["message"], format!("no such runtime{BACK}"));
+    assert_eq!(t.incus.instances(), before);
+}
+
+/// Where the crashed one is still the version to bring back, it is; then an
+/// ordinary rollback goes to the old one.
+#[tokio::test]
+async fn cut_short_rollback_of_a_crashed_version_gets_to_the_old_one() {
+    let (mut t, before) = crashed().await;
+    for (i, state) in cut_short(&mut t, &before, "web-old", Fails::Nothing)
+        .await
+        .into_iter()
+        .enumerate()
+    {
+        let what = format!("state {i}");
+        // Repaired when it starts again, either of them runs.
+        t.incus.exits_after_start("none");
+        t.incus.set_instances(state.clone());
+        rolled_back(&mut t, &what).await;
+        assert_one_of_two(&t.incus, &before, &what);
+
+        t.incus.exits_after_start(NEW);
+        let web = state.get("web");
+        if web.is_some_and(|web| digest(web) == OLD && !is_marked(web)) {
+            // The swap was done: a rollback goes the other way.
+            continue;
+        }
+        t.incus.set_instances(state);
+        rolled_back(&mut t, &what).await;
+        if digest(&t.incus.instance("web")) == NEW {
+            rolled_back(&mut t, &what).await;
+        }
+        assert_one_of_two(&t.incus, &before, &what);
+        assert_eq!(digest(&t.incus.instance("web")), OLD, "{what}");
+    }
 }
 
 #[tokio::test]
@@ -360,7 +442,7 @@ async fn repair_after_an_update(fails: Fails) {
                 continue;
             }
             rolled_back(&mut t, &what).await;
-            assert_back(&t.incus, &before["web"], &what);
+            assert_back(&t.incus, &state, &before["web"], &what);
         }
     }
 }
@@ -372,9 +454,9 @@ async fn repair_leaves_a_stopped_container_stopped() {
     let before = before_the_swap(&mut t).await;
     let states = cut_short(&mut t, &before, "web-new", Fails::Nothing).await;
     for (i, state) in states.into_iter().enumerate().skip(1) {
-        t.incus.set_instances(state);
+        t.incus.set_instances(state.clone());
         rolled_back(&mut t, &format!("state {i}")).await;
-        assert_back(&t.incus, &before["web"], &format!("state {i}"));
+        assert_back(&t.incus, &state, &before["web"], &format!("state {i}"));
     }
 }
 
@@ -422,7 +504,7 @@ async fn cut_every_repair(
     t: &mut Test,
     states: Vec<Instances>,
     cut: Cut,
-    check: impl Fn(&FakeIncus, &str),
+    check: impl Fn(&FakeIncus, &Instances, &str),
 ) {
     for (i, state) in states.into_iter().enumerate() {
         for n in 0.. {
@@ -442,20 +524,25 @@ async fn cut_every_repair(
                         job["state"] == "success" || message.contains("injected failure"),
                         "{what}: {job}"
                     );
+                    if message.starts_with("the old version is back") {
+                        assert!(!is_marked(&t.incus.instance("web")), "{what}");
+                        // Done, but for a start that didn't work this once.
+                        let start = json!({"action": "start"});
+                        let (_, reply) = t.env.action("web", start).await;
+                        t.env.finished(reply["job_id"].as_str().unwrap()).await;
+                    }
                     !t.incus.take_fault()
                 }
             };
             assert!(running(&t.incus).len() <= 1, "{what}");
             if !came {
                 assert!(n > 5, "{n}");
-                check(&t.incus, &what);
+                check(&t.incus, &state, &what);
                 break;
             }
             // Until its marks are gone, `web` is not all back.
             let web = t.incus.instance("web");
-            let marked = web["config"].get("user.incusui.previous_of").is_some()
-                || web["config"].get("user.incusui.new_for").is_some();
-            if web == Value::Null || marked {
+            if web == Value::Null || is_marked(&web) {
                 rolled_back(t, &what).await;
             }
             if t.incus.instance("web-new") != Value::Null {
@@ -468,7 +555,7 @@ async fn cut_every_repair(
                 instances.remove("web-new");
                 t.incus.set_instances(instances);
             }
-            check(&t.incus, &what);
+            check(&t.incus, &state, &what);
         }
     }
 }
@@ -477,13 +564,7 @@ async fn cut_every_repair(
 async fn cut_updates(t: &mut Test) -> (Instances, Vec<Instances>) {
     let before = before_the_swap(t).await;
     let mut states = cut_short(t, &before, "web-new", Fails::Nothing).await;
-    states.retain(|state| {
-        let web = state.get("web").map(|web| &web["config"]);
-        web.is_none_or(|config| {
-            config.get("user.incusui.previous_of").is_some()
-                || config.get("user.incusui.new_for").is_some()
-        })
-    });
+    states.retain(|state| state.get("web").is_none_or(is_marked));
     assert!(states.len() > 5, "{}", states.len());
     (before, states)
 }
@@ -492,8 +573,8 @@ async fn cut_updates(t: &mut Test) -> (Instances, Vec<Instances>) {
 async fn repair_can_be_repaired() {
     let mut t = setup().await;
     let (before, states) = cut_updates(&mut t).await;
-    cut_every_repair(&mut t, states, Cut::HubDies, |incus, what| {
-        assert_back(incus, &before["web"], what);
+    cut_every_repair(&mut t, states, Cut::HubDies, |incus, state, what| {
+        assert_back(incus, state, &before["web"], what);
     })
     .await;
 }
@@ -502,8 +583,8 @@ async fn repair_can_be_repaired() {
 async fn failed_repair_can_be_continued() {
     let mut t = setup().await;
     let (before, states) = cut_updates(&mut t).await;
-    cut_every_repair(&mut t, states, Cut::Fails, |incus, what| {
-        assert_back(incus, &before["web"], what);
+    cut_every_repair(&mut t, states, Cut::Fails, |incus, state, what| {
+        assert_back(incus, state, &before["web"], what);
     })
     .await;
 }
@@ -512,8 +593,8 @@ async fn failed_repair_can_be_continued() {
 async fn reboot_in_a_repair_leaves_the_old_version_running() {
     let mut t = setup().await;
     let (before, states) = cut_updates(&mut t).await;
-    cut_every_repair(&mut t, states, Cut::HostReboots, |incus, what| {
-        assert_back(incus, &before["web"], what);
+    cut_every_repair(&mut t, states, Cut::HostReboots, |incus, state, what| {
+        assert_back(incus, state, &before["web"], what);
     })
     .await;
 }
@@ -522,7 +603,7 @@ async fn reboot_in_a_repair_leaves_the_old_version_running() {
 async fn repair_of_a_rollback_can_be_repaired() {
     let (mut t, before) = before_a_rollback(false).await;
     let states = cut_short(&mut t, &before, "web-old", Fails::Nothing).await;
-    cut_every_repair(&mut t, states, Cut::HubDies, |incus, what| {
+    cut_every_repair(&mut t, states, Cut::HubDies, |incus, _, what| {
         assert_one_of_two(incus, &before, what);
     })
     .await;
@@ -539,9 +620,103 @@ async fn failed_repair_says_how_to_go_on() {
         &format!("bad TOKEN=hush SHARED={PROFILE_SECRET}"),
     );
     let job = roll_back(&mut t).await;
-    assert_eq!(job["message"], format!("bad TOKEN=*** SHARED=***{AGAIN}"));
+    assert_eq!(
+        job["message"],
+        "the old version is back, but it didn't start: bad TOKEN=*** SHARED=***"
+    );
+
+    let state = states.last().unwrap();
+    t.incus.set_instances(state.clone());
+    t.incus
+        .fail_next("GET", "rename:web-old:", "database is locked");
+    let job = roll_back(&mut t).await;
+    assert_eq!(job["message"], format!("database is locked{AGAIN}"));
     rolled_back(&mut t, "again").await;
-    assert_back(&t.incus, &before["web"], "again");
+    assert_back(&t.incus, state, &before["web"], "again");
+
+    // Neither started nor unmarked. The first of these is stopped as `web`.
+    let state = (states.iter())
+        .find(|s| s.contains_key("web") && s["web"]["status"] == "Stopped")
+        .unwrap();
+    t.incus.set_instances(state.clone());
+    t.incus.never_starts(OLD);
+    t.incus
+        .fail_next("PATCH", "/1.0/instances/web", "database is locked");
+    let job = roll_back(&mut t).await;
+    assert_eq!(job["message"], format!("database is locked{AGAIN}"));
+    assert!(is_marked(&t.incus.instance("web")));
+    assert_eq!(roll_back(&mut t).await["message"], NO_START);
+}
+
+/// One of the two versions of a cut short rollback never starts again: it is
+/// brought back once at most, then a rollback gets to the other one.
+#[tokio::test]
+async fn cut_short_rollback_gets_past_a_version_that_never_starts() {
+    for (broken, works, fails) in [(OLD, NEW, Fails::Start), (NEW, OLD, Fails::Nothing)] {
+        let (mut t, before) = before_a_rollback(true).await;
+        t.incus.never_starts(broken);
+        let mut stuck = 0;
+        for (i, state) in cut_short(&mut t, &before, "web-old", fails)
+            .await
+            .into_iter()
+            .enumerate()
+        {
+            let what = format!("state {i}, broken: {broken}");
+            // Marked, but not stopped yet: then it just goes on running.
+            let goes_on = state.get("web").is_some_and(|web| {
+                digest(web) == broken && web["status"] == "Running" && is_marked(web)
+            });
+            t.incus.set_instances(state);
+            let job = roll_back(&mut t).await;
+            if job["message"] == format!("{NO_START}{TO_THE_OTHER}") {
+                stuck += 1;
+                let web = t.incus.instance("web");
+                assert_eq!(digest(&web), broken, "{what}");
+                assert!(!is_marked(&web), "{what}");
+                assert_eq!(web["config"]["boot.autostart"], "true", "{what}");
+                rolled_back(&mut t, &what).await;
+            } else {
+                // Also when there was nothing to repair, and it was undone.
+                let undone = job["message"] == format!("no such runtime{BACK}");
+                assert!(job["state"] == "success" || undone, "{what}: {job}");
+            }
+            assert_one_of_two(&t.incus, &before, &what);
+            let want = if goes_on { broken } else { works };
+            assert_eq!(digest(&t.incus.instance("web")), want, "{what}");
+        }
+        assert!(stuck > 0, "{broken}");
+    }
+}
+
+#[tokio::test]
+async fn repair_of_an_update_whose_old_version_never_starts_ends() {
+    for with_kept in [false, true] {
+        let mut t = setup().await;
+        if with_kept {
+            with_a_kept_one(&t.incus);
+        }
+        let (before, states) = cut_updates(&mut t).await;
+        t.incus.never_starts(OLD);
+        let mut want = before["web"].clone();
+        want["status"] = "Stopped".into();
+        want["config"]["volatile.last_state.power"] = "STOPPED".into();
+        // In the first one it still runs.
+        for (i, state) in states.into_iter().enumerate().skip(1) {
+            let what = format!("state {i}, with a kept one: {with_kept}");
+            t.incus.set_instances(state.clone());
+            let job = roll_back(&mut t).await;
+            assert_back(&t.incus, &state, &want, &what);
+            if state.get("web-old").is_some_and(|i| digest(i) == OLDEST) {
+                assert_eq!(job["message"], format!("{NO_START}{TO_THE_OTHER}"));
+                rolled_back(&mut t, &what).await;
+                assert_eq!(digest(&t.incus.instance("web")), OLDEST, "{what}");
+                assert_eq!(running(&t.incus), ["web"], "{what}");
+            } else {
+                assert_eq!(job["message"], NO_START, "{what}");
+                assert_eq!(refused(&mut t, "web").await, NO_KEPT, "{what}");
+            }
+        }
+    }
 }
 
 /// The new version runs as `web`, the old one is `web-old`: all but unmarked.
@@ -588,14 +763,105 @@ async fn repair_after_changes_by_hand() {
         edit(&mut state);
         t.incus.set_instances(state);
         rolled_back(&mut t, what).await;
-        assert_back(&t.incus, &before["web"], what);
+        assert_back(&t.incus, &Instances::new(), &before["web"], what);
+    }
+}
+
+/// Someone deleted the old version after a cut short swap: there is nothing to
+/// go back to, but the new one must not stay unfinished.
+#[tokio::test]
+async fn new_version_without_a_kept_one_is_finished() {
+    let mut t = setup().await;
+    let (before, mut state) = new_one_runs(&mut t).await;
+    state.remove("web-old");
+    let mut want = before.clone();
+    want.remove("web-new");
+    let web = want.get_mut("web").unwrap();
+    web["snapshots"] = json!([]);
+    web["config"] = before["web-new"]["config"].clone();
+    let config = web["config"].as_object_mut().unwrap();
+    config.remove("user.incusui.new_for");
+    config.remove("user.incusui.autostart");
+    config.insert("boot.autostart".into(), "true".into());
+    config.insert("volatile.eth0.hwaddr".into(), mac(&before["web"]).clone());
+    config.insert("volatile.last_state.power".into(), "RUNNING".into());
+
+    // As the hub left it, and after a reboot of the host.
+    for reboot in [false, true] {
+        t.incus.set_instances(state.clone());
+        if reboot {
+            t.incus.reboot();
+            t.env.fake.lifecycle("instance-started");
+        }
+        let job = roll_back(&mut t).await;
+        assert_eq!(job["message"], FINISHED);
+        assert_eq!(t.incus.instances(), want);
+    }
+    assert_eq!(refused(&mut t, "web").await, NO_KEPT);
+
+    // Cut short itself, it can be done again.
+    t.incus.set_instances(state.clone());
+    t.incus.reboot();
+    let stopped = t.incus.instances();
+    for n in 0.. {
+        t.incus.set_instances(stopped.clone());
+        let came = cut_rollback(&mut t, n).await;
+        if is_marked(&t.incus.instance("web")) {
+            assert_eq!(roll_back(&mut t).await["message"], FINISHED, "call {n}");
+        }
+        assert_eq!(t.incus.instances(), want, "call {n}");
+        if !came {
+            break;
+        }
     }
 
-    // Without a version to bring back, nothing happens.
-    let mut state = state.clone();
-    state.remove("web-old");
-    t.incus.set_instances(state);
-    assert_eq!(refused(&mut t, "web").await, NO_KEPT);
+    // Finished also if it doesn't start, or every rollback would try again.
+    t.incus.set_instances(stopped);
+    t.incus.never_starts(NEW);
+    assert_eq!(
+        roll_back(&mut t).await["message"],
+        format!("{FINISHED}, but it didn't start: no such runtime")
+    );
+    let web = t.incus.instance("web");
+    assert!(!is_marked(&web));
+    assert_eq!(web["config"]["boot.autostart"], "true");
+}
+
+/// `web` was deleted, and someone made another one.
+#[tokio::test]
+async fn foreign_web_beside_a_kept_version_is_in_the_way() {
+    let another_image = |web: &mut Value| {
+        web["config"]["user.incusui.image"] = "docker.io/library/redis:7".into();
+    };
+    for image in [false, true] {
+        for status in ["Stopped", "Running"] {
+            let mut web = foreign("web");
+            web["status"] = status.into();
+            if image {
+                another_image(&mut web);
+            }
+            let mut t = updated().await;
+            put(&t.incus, web.clone());
+            assert_eq!(refused(&mut t, "web").await, IN_THE_WAY);
+
+            // Between the two renames of a swap.
+            let mut t = setup().await;
+            let (_, states) = cut_updates(&mut t).await;
+            let state = states.into_iter().find(|s| !s.contains_key("web"));
+            t.incus.set_instances(state.unwrap());
+            put(&t.incus, web);
+            assert_eq!(t.incus.instances().len(), 3);
+            assert_eq!(refused(&mut t, "web").await, IN_THE_WAY);
+        }
+    }
+    // A kept version that doesn't say what it was made from proves nothing.
+    let mut t = updated().await;
+    put(&t.incus, foreign("web"));
+    t.incus.edit("web-old", |old| {
+        let config = old["config"].as_object_mut().unwrap();
+        config.remove("user.incusui.image");
+    });
+    assert_eq!(refused(&mut t, "web").await, IN_THE_WAY);
 }
 
 /// The hub died, but the stop it asked for still runs on the host.
@@ -617,7 +883,7 @@ async fn repair_waits_for_what_still_runs() {
     assert_eq!(t.writes(), writes);
     t.incus.release();
     assert_eq!(t.finished(&id).await["state"], "success");
-    assert_back(&t.incus, &before["web"], "");
+    assert_back(&t.incus, &before, &before["web"], "");
 }
 
 #[tokio::test]
@@ -665,10 +931,7 @@ async fn foreign_instance_that_turns_up_in_a_repair_is_never_touched() {
         for status in ["Stopped", "Running"] {
             let mut foreign = foreign(place);
             foreign["status"] = status.into();
-            // An unmarked `web` that is there from the start is rolled back,
-            // so here it comes after the job has read ours.
-            let first = if place == "web" { 2 } else { 0 };
-            for n in first.. {
+            for n in 0.. {
                 t.incus.set_instances(state.clone());
                 t.incus.fault_at(n, Fault::DropBefore);
                 let id = t.start("web", "rollback").await;

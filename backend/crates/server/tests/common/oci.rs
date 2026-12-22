@@ -167,6 +167,7 @@ pub fn with_a_kept_one(incus: &FakeIncus) -> BTreeMap<String, Value> {
         config.insert("boot.autostart".into(), "false".into());
         config.insert("user.incusui.autostart".into(), "true".into());
         config.insert("user.incusui.previous_of".into(), "web".into());
+        config.insert("user.incusui.running".into(), "true".into());
     });
     incus.instances()
 }

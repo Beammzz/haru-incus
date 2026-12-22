@@ -142,8 +142,9 @@ pub(super) fn unmarked(record: &Value) -> Map<String, Value> {
 
 /// Give `name` to `incoming`, and `<name>-old` to the instance that has it now;
 /// the last `<name>-old` is deleted, unless it is `incoming`. With `start`, the
-/// new `name` must start and keep running. On an error everything is as before
-/// (but a deleted `<name>-old` stays gone), or the message says what isn't.
+/// new `name` must start and keep running, also if the current one is stopped.
+/// On an error everything is as before (but a deleted `<name>-old` stays gone),
+/// or the message says what isn't.
 ///
 /// The hub may die at any point, so all that a repair needs is on the host: the
 /// marks on `name` are the first thing made and the last undone, `incoming`
@@ -203,9 +204,11 @@ async fn plan(
     let was_running = current["status"] == "Running";
     let macs = macs(current);
     let macs_json = Value::Object(macs.clone()).to_string();
+    // Whether the container is to run, which isn't what an undo goes by: that
+    // leaves the current version as it was.
     let for_a_repair = values([
         (MACS, &macs_json),
-        (RUNNING, if was_running { "true" } else { "" }),
+        (RUNNING, if start { "true" } else { "" }),
     ]);
 
     let mut steps = Vec::new();

@@ -11,7 +11,8 @@ use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::target::{self, ActionResponse};
 use crate::oci::steps::{
-    Change, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way, is_disposable, is_version, uuid,
+    Change, IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way, is_disposable,
+    is_version, uuid,
 };
 use crate::oci::swap::{
     self, Claim, MACS, RUNNING, macs, make, rename_version, set_config, swap_from, unmarked,
@@ -28,6 +29,16 @@ fn no_kept_version(name: &str) -> String {
 
 fn is_kept(record: &Value, name: &str) -> bool {
     config_value(record, PREVIOUS_OF) == name
+}
+
+/// Whether this version ran when it was replaced, or was to run after a swap.
+fn is_to_run(record: &Value) -> bool {
+    config_value(record, RUNNING) == "true"
+}
+
+/// For a failure that leaves the marks.
+fn again(why: String) -> String {
+    format!("{why}; rolling back again continues it")
 }
 
 /// The `instance.rollback` job.
@@ -64,6 +75,12 @@ async fn swap_back(
         .as_ref()
         .filter(|kept| is_kept(kept, name) && !is_other_version)
         .ok_or_else(|| no_kept_version(name))?;
+    // An update copies the image, so without the same one `current` is someone
+    // else's, made after the container was deleted.
+    let image = config_value(current, IMAGE);
+    if image.is_empty() || image != config_value(kept, IMAGE) {
+        return Err(in_the_way(name));
+    }
     if let Some(why) = refusal(name, current) {
         return Err(why);
     }
@@ -77,7 +94,9 @@ async fn swap_back(
         }
         target.ensure(&delete_new(name)).await?;
     }
-    swap_from(target, name, current, old, current["status"] == "Running").await
+    // One that crashed is a main reason to roll back.
+    let start = current["status"] == "Running" || is_to_run(kept);
+    swap_from(target, name, current, old, start).await
 }
 
 /// Finish what a swap cut short has left: the version it took out of its place
@@ -85,40 +104,75 @@ async fn swap_back(
 /// that, in an order that leaves a state it can start from again.
 async fn repair(target: &Target, places: [&str; 3], found: &Found) -> Result<(), String> {
     let name = places[0];
-    let (at, kept) = found
-        .iter()
-        .enumerate()
-        .find_map(|(i, record)| Some((i, record.as_ref().filter(|r| is_kept(r, name))?)))
-        .ok_or_else(|| no_kept_version(name))?;
-    let renames = renames(places, found, at)?;
-    let start = config_value(kept, RUNNING) == "true" || kept["status"] == "Running";
-    let start_it = Change::Start {
-        name: name.to_owned(),
-        uuid: uuid(kept).to_owned(),
+    let mut versions = (found.iter().enumerate())
+        .filter_map(|(i, record)| Some((i, record.as_ref().filter(|r| is_kept(r, name))?)));
+    let Some((at, kept)) = versions.next() else {
+        return Err(match &found[0] {
+            Some(new) if config_value(new, NEW_FOR) == name => finish(target, name, new).await,
+            _ => no_kept_version(name),
+        });
     };
+    let has_another = versions.next().is_some();
 
+    let renames = renames(places, found, at)?;
     let mut changes = make_way(places, found, at, kept);
     changes.extend(renames);
-    if start {
-        changes.push(start_it.clone());
-    }
-    changes.push(set_config(name, kept, unmarked(kept)));
     for change in &changes {
-        make(target, change)
-            .await
-            .map_err(|why| format!("{why}; rolling back again continues it"))?;
+        make(target, change).await.map_err(again)?;
     }
+    let not_started = bring_up(target, name, kept).await?;
+    // From here on it is an ordinary container: another rollback goes on to
+    // the other version.
+    clean_up_new(target, places, found).await;
+    let Some(why) = not_started else {
+        return Ok(());
+    };
+    let next = if has_another {
+        format!("; roll back again to go to {}", places[1])
+    } else {
+        String::new()
+    };
+    Err(format!(
+        "the old version is back, but it didn't start: {why}{next}"
+    ))
+}
 
-    // From here on it is an ordinary container: another rollback would go on to
-    // the version before it.
+/// Finish the update whose `new` version is `name` already, as someone deleted
+/// the old one, and give the message for the job.
+async fn finish(target: &Target, name: &str, new: &Value) -> String {
+    let done = format!(
+        "{}, so its update was finished instead",
+        no_kept_version(name)
+    );
+    match bring_up(target, name, new).await {
+        Ok(None) => done,
+        Ok(Some(why)) => format!("{done}, but it didn't start: {why}"),
+        Err(why) => why,
+    }
+}
+
+/// Start the version of `record`, which is `name` now, if it is to run, and
+/// unmark it. Also if it doesn't start, else every repair would try it again:
+/// then this gives the reason. On an error it is still marked.
+async fn bring_up(target: &Target, name: &str, record: &Value) -> Result<Option<String>, String> {
+    let start_it = Change::Start {
+        name: name.to_owned(),
+        uuid: uuid(record).to_owned(),
+    };
+    // Someone may have started it by hand, and the repair stopped it.
+    let start = is_to_run(record) || record["status"] == "Running";
     let started = if start {
-        // Once more: until it was unmarked, a reboot left it stopped.
         target.ensure(&start_it).await
     } else {
         Ok(())
     };
-    clean_up_new(target, places, found).await;
-    started.map_err(|why| format!("the old version is back, but it didn't start: {why}"))
+    let unmark = set_config(name, record, unmarked(record));
+    target.ensure(&unmark).await.map_err(again)?;
+    if start && started.is_ok() {
+        // Once more: until it was unmarked, a reboot left it stopped.
+        return Ok(target.ensure(&start_it).await.err());
+    }
+    Ok(started.err())
 }
 
 /// Stop the versions that run, and give the MACs of the container to the one

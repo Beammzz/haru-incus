@@ -287,6 +287,7 @@ struct World {
     /// Becomes `fault` when the next create ends.
     fault_after_create: Option<(usize, Fault)>,
     exits: Option<String>,
+    never_starts: Option<String>,
     /// Numbers MACs and operations.
     next: usize,
 }
@@ -405,6 +406,11 @@ impl FakeIncus {
     /// Containers of the image at `digest` stop right after they start.
     pub fn exits_after_start(&self, digest: &str) {
         self.0.lock().unwrap().exits = Some(digest.to_owned());
+    }
+
+    /// Every start of a container of the image at `digest` fails.
+    pub fn never_starts(&self, digest: &str) {
+        self.0.lock().unwrap().never_starts = Some(digest.to_owned());
     }
 
     /// Do the next such call, then drop the link instead of answering.
@@ -729,6 +735,10 @@ impl World {
         assert_eq!(action, "start");
         if running {
             return Err("The instance is already running".into());
+        }
+        let digest = self.instances[name]["config"]["user.incusui.digest"].as_str();
+        if digest.is_some() && digest == self.never_starts.as_deref() {
+            return Err("no such runtime".into());
         }
         let macs = hwaddrs(&self.instances[name]);
         for (other, instance) in self.instances.iter().filter(|(other, _)| *other != name) {
