@@ -647,6 +647,16 @@ async fn busy_instance_is_waited_for() {
     assert_eq!(t.incus.instances(), BTreeMap::new());
 }
 
+/// Other tests run beside one that captures, and may log a line first.
+#[test]
+fn a_line_first_logged_by_another_thread_is_captured() {
+    let line = || tracing::warn!("the line");
+    let logs = common::capture_logs();
+    std::thread::spawn(line).join().unwrap();
+    line();
+    assert_eq!(logs.text().matches("the line").count(), 1);
+}
+
 #[tokio::test]
 async fn a_wait_is_logged_once() {
     let logs = common::capture_logs_with("warn");

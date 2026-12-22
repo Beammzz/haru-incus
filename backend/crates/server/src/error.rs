@@ -222,7 +222,7 @@ impl IntoResponse for ApiError {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use super::*;
 
@@ -232,6 +232,11 @@ pub(crate) mod tests {
 
     impl Sink {
         pub(crate) fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
+            // While `tracing` knows only one subscriber, the first thread to log a
+            // line decides whether it is ever logged, even if that thread has none.
+            static SECOND: OnceLock<tracing::Dispatch> = OnceLock::new();
+            SECOND.get_or_init(|| tracing::Dispatch::new(tracing_subscriber::registry()));
+
             let sink = self.clone();
             tracing_subscriber::fmt()
                 .with_writer(move || sink.clone())
@@ -252,6 +257,17 @@ pub(crate) mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// Other tests run beside one that captures, and may log a line first.
+    #[test]
+    fn a_line_first_logged_by_another_thread_is_captured() {
+        let line = || tracing::warn!("the line");
+        let sink = Sink::default();
+        let _guard = tracing::subscriber::set_default(sink.subscriber());
+        std::thread::spawn(line).join().unwrap();
+        line();
+        assert_eq!(sink.text().matches("the line").count(), 1);
     }
 
     #[test]

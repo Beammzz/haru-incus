@@ -72,6 +72,11 @@ pub fn capture_logs() -> LogCapture {
 
 /// [`capture_logs`] with a `RUST_LOG`-style filter.
 pub fn capture_logs_with(filter: &str) -> LogCapture {
+    // While `tracing` knows only one subscriber, the first thread to log a line
+    // decides whether it is ever logged, even if that thread has none.
+    static SECOND: OnceLock<tracing::Dispatch> = OnceLock::new();
+    SECOND.get_or_init(|| tracing::Dispatch::new(tracing_subscriber::registry()));
+
     #[derive(Clone)]
     struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Sink {
