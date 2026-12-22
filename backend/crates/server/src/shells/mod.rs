@@ -339,7 +339,7 @@ mod tests {
         let half_a_second = Duration::from_millis(500);
         let served = serve(&mut socket, state.clone(), wanted());
         assert!(tokio::time::timeout(half_a_second, served).await.is_err());
-        let sent: Vec<_> = queued(&mut link.stream_outbox)
+        let sent: Vec<_> = queued(&link.streams, &mut link.stream_outbox)
             .into_iter()
             .map(parse)
             .collect();
@@ -357,7 +357,7 @@ mod tests {
             .unwrap();
         let served = serve(&mut socket, state.clone(), wanted());
         assert!(tokio::time::timeout(half_a_second, served).await.is_err());
-        assert_eq!(queued(&mut link.stream_outbox), []);
+        assert_eq!(queued(&link.streams, &mut link.stream_outbox), []);
     }
 
     /// Not taken for a sign-out, which drops the shell as well.

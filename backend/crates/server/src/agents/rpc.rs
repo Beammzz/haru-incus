@@ -173,7 +173,13 @@ pub async fn run_link(state: AppState, host_id: String, fingerprint: String, soc
     } = attached;
 
     let read = read_agent(&state, &host_id, conn, &pending, &streams, &mut stream);
-    let write = write_agent(&mut sink, outbox, stream_outbox, timing.ping_every);
+    let write = write_agent(
+        &mut sink,
+        &streams,
+        outbox,
+        stream_outbox,
+        timing.ping_every,
+    );
     // Side by side: if both ends stopped reading while a send waits, big
     // transfers in both directions would block each other until one gives up.
     tokio::select! {
@@ -217,6 +223,7 @@ async fn read_agent(
 /// this link (replaced, removed or silent), which ends `outbox`.
 async fn write_agent(
     sink: &mut Sink,
+    streams: &Streams,
     mut outbox: mpsc::Receiver<Message>,
     mut stream_outbox: mpsc::UnboundedReceiver<Queued>,
     ping_every: Duration,
@@ -231,7 +238,10 @@ async fn write_agent(
                 let Some(msg) = out else { return };
                 (msg, None)
             }
-            Some(Queued { msg, place }) = stream_outbox.recv() => (msg, place),
+            Some(queued) = stream_outbox.recv() => {
+                let Some(frame) = streams.to_send(queued) else { continue };
+                frame
+            }
             _ = ping.tick() => (Message::Ping(Bytes::new()), None),
         };
         if send(sink, msg).await.is_err() {

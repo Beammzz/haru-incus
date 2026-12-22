@@ -290,6 +290,7 @@ Instance shells are built; host shells are not yet: [plan-phase-4-shell](../plan
   and the hub holds at most one window (256 KiB) of output per shell; small chunks are merged, so many of them don't cost more. Reading the link never waits for a shell.
 - Stream frames to the agent have a queue of their own, so calls to the host don't become `busy`. At most 2 frames of input (32 KiB) per shell are in it: a big paste waits for its turn,
   and other shells' input, acknowledgements and every `stream_close` don't wait for the paste. At most 64 shells per link wait to be opened (`busy`).
+  Acknowledgements that wait are added up, one frame per shell. The hub counts output as acknowledged when that frame's turn comes, so an agent that ignores its window is cut off also while the link is slow.
   Nothing goes on waiting for a link that is lost: its shells get `host_offline` at once.
 - Input and output of the app's socket run side by side: while a send to the app is stuck, typing and resizes still go through.
 - Exec command: `["sh","-c","command -v bash >/dev/null && exec bash -l || exec sh -l"]` with `TERM=xterm-256color`.

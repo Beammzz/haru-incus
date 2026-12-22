@@ -8,7 +8,7 @@
 //! Frames to the agent share one queue per link, apart from the calls' queue, so
 //! pasted text can't make a call `busy`. That queue has no limit of its own, so
 //! nothing ever waits for room in it. What goes in is limited instead: opens per
-//! link, input and sizes per stream, acks by the window, and one close each.
+//! link, input and sizes per stream, and one ack and one close for each stream.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -54,10 +54,12 @@ impl From<RpcError> for StreamEvent {
     }
 }
 
-/// A frame for the agent, and the place it takes until it is sent.
-pub struct Queued {
-    pub msg: Message,
-    pub place: Option<OwnedSemaphorePermit>,
+/// Something for the agent; [`Streams::to_send`] makes the frame.
+pub enum Queued {
+    /// A frame, and the place it takes until it is sent.
+    Frame(Message, Option<OwnedSemaphorePermit>),
+    /// An ack for this stream, of all that is due when its turn comes.
+    Ack(u32),
 }
 
 /// The events of one stream that nobody has taken yet.
@@ -121,8 +123,12 @@ struct Entry {
     /// for one, also while the link's task is stuck in a send.
     places: Arc<Semaphore>,
     opened: bool,
-    /// Output the agent has not got an ack for.
+    /// Output that no ack has left the queue for. The agent's own window opens
+    /// later, when the ack arrives, so this never cuts off one that keeps to it.
     unacked: usize,
+    /// The part of `unacked` that the app has taken. Above 0: a
+    /// [`Queued::Ack`] is in the queue.
+    due: usize,
 }
 
 struct Inner {
@@ -188,6 +194,7 @@ impl Streams {
             places: places.clone(),
             opened: false,
             unacked: 0,
+            due: 0,
         };
         inner.open.insert(id, entry);
         drop(inner);
@@ -250,6 +257,24 @@ impl Streams {
         }
     }
 
+    /// The next frame for the agent, with its place, from what was queued.
+    /// `None` for the ack of a stream that has ended meanwhile.
+    pub fn to_send(&self, queued: Queued) -> Option<(Message, Option<OwnedSemaphorePermit>)> {
+        let stream_id = match queued {
+            Queued::Frame(msg, place) => return Some((msg, place)),
+            Queued::Ack(stream_id) => stream_id,
+        };
+        let mut inner = self.lock();
+        let entry = inner.open.get_mut(&stream_id)?;
+        let bytes = std::mem::take(&mut entry.due);
+        entry.unacked -= bytes;
+        let ack = HubMsg::StreamAck {
+            stream_id,
+            bytes: bytes as u32,
+        };
+        Some((text(&ack), None))
+    }
+
     /// Never waits, for the `Drop` of a stream.
     fn send_close(&self, stream_id: u32) {
         // Fails if the link is lost, and the stream with it.
@@ -258,7 +283,8 @@ impl Streams {
 
     fn send(&self, msg: Message, place: Option<OwnedSemaphorePermit>) -> Result<(), RpcError> {
         let tx = self.tx.upgrade().ok_or_else(host_offline)?;
-        tx.send(Queued { msg, place }).map_err(|_| host_offline())
+        tx.send(Queued::Frame(msg, place))
+            .map_err(|_| host_offline())
     }
 }
 
@@ -303,21 +329,21 @@ impl AgentStream {
     }
 
     /// `bytes` more of the output are dealt with: the agent may send as many.
-    /// Never waits.
+    /// Never waits. What comes due before the ack's turn goes out with it.
     pub fn ack(&self, bytes: usize) {
-        {
-            let mut inner = self.streams.lock();
-            let Some(entry) = inner.open.get_mut(&self.id) else {
-                return;
-            };
-            // Before the agent hears of it.
-            entry.unacked = entry.unacked.saturating_sub(bytes);
-        }
-        let ack = HubMsg::StreamAck {
-            stream_id: self.id,
-            bytes: bytes as u32,
+        let mut inner = self.streams.lock();
+        let Some(entry) = inner.open.get_mut(&self.id) else {
+            return;
         };
-        let _ = self.streams.send(text(&ack), None);
+        let queued = entry.due > 0;
+        entry.due = (entry.due + bytes).min(entry.unacked);
+        if !queued
+            && entry.due > 0
+            && let Some(tx) = self.streams.tx.upgrade()
+        {
+            // Fails if the link is lost; `next` says so.
+            let _ = tx.send(Queued::Ack(self.id));
+        }
     }
 
     /// Send something the app can make a lot of, once there is a place for it.
@@ -393,7 +419,7 @@ pub(crate) mod tests {
 
         /// Take what is in the queue.
         pub fn queued(&mut self) -> Vec<Message> {
-            queued(&mut self.rx)
+            queued(&self.streams, &mut self.rx)
         }
 
         /// [`Link::queued`], which must be messages.
@@ -402,9 +428,13 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn queued(rx: &mut mpsc::UnboundedReceiver<Queued>) -> Vec<Message> {
+    pub(crate) fn queued(
+        streams: &Streams,
+        rx: &mut mpsc::UnboundedReceiver<Queued>,
+    ) -> Vec<Message> {
         std::iter::from_fn(|| rx.try_recv().ok())
-            .map(|queued| queued.msg)
+            .filter_map(|queued| streams.to_send(queued))
+            .map(|(msg, _)| msg)
             .collect()
     }
 
@@ -478,6 +508,107 @@ pub(crate) mod tests {
         );
         // There is room again.
         link.open();
+    }
+
+    /// The bytes of the acks for stream 1 that are in the queue.
+    fn acked(link: &mut Link) -> usize {
+        let acks = link.messages().into_iter().filter_map(|msg| match msg {
+            HubMsg::StreamAck { stream_id, bytes } => {
+                assert_eq!(stream_id, 1);
+                Some(bytes as usize)
+            }
+            _ => None,
+        });
+        acks.sum()
+    }
+
+    #[tokio::test]
+    async fn acks_that_wait_take_one_place() {
+        let mut link = Link::new();
+        let stream = link.open();
+        link.messages();
+        for round in 1..=3 {
+            for _ in 0..10_000 {
+                link.streams.data(1, b"x");
+                stream.ack(1);
+            }
+            assert_eq!(link.rx.len(), 1, "round {round}");
+            assert_eq!(acked(&mut link), 10_000, "round {round}");
+        }
+        assert_eq!(acked(&mut link), 0);
+    }
+
+    /// The agent's own window opens when an ack reaches it, so one that sends
+    /// more before the ack has left the queue breaks the rules.
+    #[tokio::test]
+    async fn the_window_opens_when_the_ack_leaves_the_queue() {
+        let mut link = Link::new();
+        let stream = link.open();
+        let chunk = vec![b'x'; STREAM_CHUNK];
+        for _ in 0..3 {
+            for _ in 0..STREAM_WINDOW / STREAM_CHUNK {
+                link.streams.data(1, &chunk);
+                assert_eq!(stream.next().await, StreamEvent::Data(chunk.clone().into()));
+                stream.ack(STREAM_CHUNK);
+            }
+            assert_eq!(acked(&mut link), STREAM_WINDOW);
+        }
+        for _ in 0..STREAM_WINDOW / STREAM_CHUNK {
+            link.streams.data(1, &chunk);
+            stream.next().await;
+            stream.ack(STREAM_CHUNK);
+        }
+        link.streams.data(1, b"x");
+        let end = timeout(SOON, stream.next()).await.expect("not cut off");
+        assert!(
+            matches!(&end, StreamEvent::Closed { error: Some(e), .. } if e.code == PROTOCOL_ERROR),
+            "{end:?}"
+        );
+        // The ack that was still queued is for nobody now.
+        let left = link.messages();
+        assert_eq!(left, [HubMsg::StreamClose { stream_id: 1 }]);
+    }
+
+    #[tokio::test]
+    async fn no_ack_is_lost_while_the_total_is_taken() {
+        const COUNT: usize = 100_000;
+        let mut link = Link::new();
+        let stream = link.open();
+        let streams = link.streams.clone();
+        let shown = std::thread::spawn(move || {
+            for _ in 0..COUNT {
+                streams.data(1, b"x");
+                stream.ack(1);
+            }
+            stream
+        });
+        let mut total = 0;
+        while !shown.is_finished() {
+            total += acked(&mut link);
+        }
+        total += acked(&mut link);
+        assert_eq!(total, COUNT);
+        drop(shown.join().unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_ack_for_a_stream_that_has_just_closed_does_no_harm() {
+        let mut link = Link::new();
+        let (ended, dropped, other) = (link.open(), link.open(), link.open());
+        link.messages();
+        for stream in [&ended, &dropped, &other] {
+            link.streams.data(stream.id, b"shown");
+            stream.ack(5);
+        }
+        link.streams.closed(ended.id, Some(0), None);
+        ended.ack(5);
+        drop(dropped);
+        let close = HubMsg::StreamClose { stream_id: 2 };
+        let ack = HubMsg::StreamAck {
+            stream_id: 3,
+            bytes: 5,
+        };
+        assert_eq!(link.messages(), [ack, close]);
     }
 
     #[tokio::test]
@@ -554,8 +685,12 @@ pub(crate) mod tests {
         }
         let refused = link.streams.open("incus.exec", json!({}));
         assert_eq!(refused.err().unwrap(), host_offline());
-        let Link { mut rx, _tx, .. } = link;
-        queued(&mut rx);
+        let Link {
+            mut rx,
+            _tx,
+            streams,
+        } = link;
+        queued(&streams, &mut rx);
         drop(_tx);
         // The stream doesn't keep the link's queue open.
         assert!(rx.recv().await.is_none());
