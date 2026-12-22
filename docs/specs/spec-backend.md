@@ -280,14 +280,32 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   Tag: `[A-Za-z0-9_][A-Za-z0-9._-]{0,127}`.
 - Registry calls: 10 s per request, no redirects, token reply at most 64 KiB, TLS roots from the system. The token realm must be `https` or on the
   registry's own origin. The digest must be `sha256:` and 64 lowercase hex digits.
-- Registry errors: `404 image_not_found` (`404`, or `401`/`403` from the token or the retry: missing or private), `429 rate_limited`,
+- Registry errors: `404 image_not_found` (`404`, or any `401`/`403` refusal: missing or private), `429 rate_limited`,
   `502 registry_error` (unreachable, or an unexpected reply).
 - `GET /api/v1/registries` (signed in) → `[{name}]`, by name.
 - Before a pull, cached images of the same repo at another digest are deleted on the host (only `cached: true` ones), see the decision below.
-- Create (`instance.create`): digest → instance without volumes, stopped → new volumes, owned by the image's `oci.uid`/`oci.gid` (`initial.uid`, `initial.gid`)
-  → devices → start. A failure before the start removes what it made; a failed start keeps the instance and says so.
+- `GET /api/v1/hosts/{host}/options` → `{pools: [name], volumes: [{pool, name, used_by: [instance]}]}`, read live: custom filesystem volumes only.
+- `POST /api/v1/hosts/{host}/instances` (signed in, normal CSRF rules) → `202 {job_id}`, body
+  `{kind: "oci", name, registry, image, tag, env: [{key, value}], ports: [{protocol: tcp|udp, host, container}], volumes: [{kind: new|existing|path, pool?, source, path}], entrypoint?}`.
+  All lists are required, may be empty. A refusal is `400 bad_request` naming the field. Order: body and names, fresh TOTP, unknown host, offline host.
+  - `name`: 1–59 letters, digits, `-` (room for `-old`, `-new`), starts with a letter, no `-` at the end.
+  - `env`: key `[A-Za-z_][A-Za-z0-9_.-]*`, no duplicates; value without control characters but tab. Values never reach a log line or job message.
+  - `ports`: not 0, no duplicate protocol + host port.
+  - `volumes`: `source` is a volume name (`[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, `pool` needed, same rule) or for `path` an absolute host path;
+    `path` is absolute and not `/`; no `..` in either; no duplicate `path`.
+  - `entrypoint`: as typed, into `oci.entrypoint`; blank counts as none.
+- Create job (`instance.create`): digest → drop stale cached images → create stopped, with env, entrypoint and ports, profile `default`, source
+  `{type: image, mode: pull, protocol: oci, server: <registries.url>, alias}` → write `defaults` → new volumes, owned by the image's `oci.uid`/`oci.gid`
+  (`initial.uid`, `initial.gid`) → `PATCH` the volume devices in → start (`timeout: 30`, its own request). A failure before the start deletes the
+  instance, then the volumes made here, and reports the first error; a failed create itself deletes nothing (the name may be taken by another).
+  A failed start keeps everything: "created, but it didn't start: …".
   - Ports: proxy devices `port-<proto>-<host port>`, `tcp:0.0.0.0:H` → `tcp:127.0.0.1:C`. Volumes: disk devices `vol-<n>`; a host path gets `shift: "true"`.
   - Mounting a host path is as strong as a host shell, so it needs a fresh TOTP.
+  - Stale images: `cached`, type `oci`, same server and repo (short Docker names get `library/`), `id` not ending in the digest. A failure is ignored.
+- Checked on Incus 7.0.2 (btrfs, a phone kernel): a volume without `initial.*` is root:root 0711, so uid 1000 gets "Permission denied";
+  with `initial.uid`/`gid` it can write. A `shift: "true"` host path mounts and is writable; files keep the container's uid on the host.
+  - A stopped container takes devices by `PATCH`, which merges `config` and `devices` by key; a config value `""` removes the key.
+  - After a create the record has `oci.{entrypoint,cwd,uid,gid}` from the image, `image.type: oci` and `image.id`: the alias asked for (tag dropped with a digest).
 - Update (`instance.update`), a swap ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)): create `<name>-new` from the new digest with the same
   config, devices and profiles → stop `<name>` (30 s, then force) → mark it as the kept version → move the MACs → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
   `<name>-new` to `<name>` → start, if it was running → it must still run 5 s later. Any failure is undone and the old version starts again.

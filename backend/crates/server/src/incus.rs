@@ -79,6 +79,23 @@ pub async fn send(
     unwrap_reply(&reply)
 }
 
+/// [`send`], then [`wait`] if Incus started an operation (and give null).
+pub async fn call(
+    reg: &Registry,
+    host: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, IncusError> {
+    match send(reg, host, method, path, body).await? {
+        Value::String(operation) => {
+            wait(reg, host, &operation).await?;
+            Ok(Value::Null)
+        }
+        metadata => Ok(metadata),
+    }
+}
+
 /// `GET path` for an endpoint that answers plain text (a console log).
 pub async fn get_text(reg: &Registry, host: &str, path: &str) -> Result<String, IncusError> {
     let args = json!({"method": "GET", "path": path, "text": true});

@@ -439,6 +439,106 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/instances": {
+      "post": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Create an OCI container",
+        "operationId": "createInstance",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInstance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A host path without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances/{name}": {
       "get": {
         "tags": [
@@ -1288,6 +1388,86 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/options": {
+      "get": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "Storage pools and volumes a new container can use",
+        "operationId": "hostOptions",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pools and volumes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostOptions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{id}": {
       "get": {
         "tags": [
@@ -1874,6 +2054,67 @@
           }
         }
       },
+      "CreateInstance": {
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "registry",
+          "image",
+          "tag",
+          "env",
+          "ports",
+          "volumes"
+        ],
+        "properties": {
+          "entrypoint": {
+            "type": "string",
+            "description": "Replaces the image's entrypoint; blank counts as none."
+          },
+          "env": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigEntry"
+            }
+          },
+          "image": {
+            "type": "string",
+            "description": "The repository, such as `nginx` or `owner/app`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CreateKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end."
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortMap"
+            }
+          },
+          "registry": {
+            "type": "string",
+            "description": "A name from `GET /api/v1/registries`."
+          },
+          "tag": {
+            "type": "string"
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VolumeMount"
+            }
+          }
+        }
+      },
+      "CreateKind": {
+        "type": "string",
+        "enum": [
+          "oci"
+        ]
+      },
       "CreateRequest": {
         "type": "object",
         "required": [
@@ -2065,6 +2306,29 @@
           }
         ],
         "description": "A host in detail."
+      },
+      "HostOptions": {
+        "type": "object",
+        "required": [
+          "pools",
+          "volumes"
+        ],
+        "properties": {
+          "pools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Storage pools, by name."
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VolumeOption"
+            },
+            "description": "Custom filesystem volumes, by pool then name."
+          }
+        }
       },
       "HostStatus": {
         "oneOf": [
@@ -2465,6 +2729,37 @@
           }
         }
       },
+      "PortMap": {
+        "type": "object",
+        "description": "A port of the host that leads to one of the container.",
+        "required": [
+          "protocol",
+          "host",
+          "container"
+        ],
+        "properties": {
+          "container": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "host": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/PortProtocol"
+          }
+        }
+      },
+      "PortProtocol": {
+        "type": "string",
+        "enum": [
+          "tcp",
+          "udp"
+        ]
+      },
       "ReauthRequest": {
         "type": "object",
         "required": [
@@ -2611,6 +2906,62 @@
           },
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "VolumeKind": {
+        "type": "string",
+        "enum": [
+          "new",
+          "existing",
+          "path"
+        ]
+      },
+      "VolumeMount": {
+        "type": "object",
+        "required": [
+          "kind",
+          "source",
+          "path"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/VolumeKind"
+          },
+          "path": {
+            "type": "string",
+            "description": "Where it is mounted in the container."
+          },
+          "pool": {
+            "type": "string",
+            "description": "Of a `new` or `existing` volume."
+          },
+          "source": {
+            "type": "string",
+            "description": "The volume's name, or the absolute host path."
+          }
+        }
+      },
+      "VolumeOption": {
+        "type": "object",
+        "required": [
+          "pool",
+          "name",
+          "used_by"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "pool": {
+            "type": "string"
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The instances that have it."
           }
         }
       }

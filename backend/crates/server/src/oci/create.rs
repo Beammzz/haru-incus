@@ -1,0 +1,350 @@
+//! `POST /api/v1/hosts/{host}/instances`: a new OCI container, as a job.
+
+use std::collections::HashSet;
+
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use url::Url;
+use utoipa::ToSchema;
+
+use crate::app::AppState;
+use crate::auth::extract::AuthUser;
+use crate::error::{ApiError, ErrorResponse};
+use crate::instances::detail::ConfigEntry;
+use crate::instances::target::{self, ActionResponse};
+use crate::oci::image::ImageRef;
+use crate::oci::steps::Target;
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CreateKind {
+    Oci,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CreateInstance {
+    kind: CreateKind,
+    /// 1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end.
+    name: String,
+    /// A name from `GET /api/v1/registries`.
+    registry: String,
+    /// The repository, such as `nginx` or `owner/app`.
+    image: String,
+    tag: String,
+    env: Vec<ConfigEntry>,
+    ports: Vec<PortMap>,
+    volumes: Vec<VolumeMount>,
+    /// Replaces the image's entrypoint; blank counts as none.
+    #[schema(nullable = false)]
+    entrypoint: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum PortProtocol {
+    Tcp,
+    Udp,
+}
+
+/// A port of the host that leads to one of the container.
+#[derive(Deserialize, ToSchema)]
+pub struct PortMap {
+    protocol: PortProtocol,
+    host: u16,
+    container: u16,
+}
+
+#[derive(Deserialize, ToSchema, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum VolumeKind {
+    /// A volume to make.
+    New,
+    /// A volume the pool has.
+    Existing,
+    /// A directory of the host. Needs a fresh TOTP.
+    Path,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct VolumeMount {
+    kind: VolumeKind,
+    /// Of a `new` or `existing` volume.
+    #[schema(nullable = false)]
+    pool: Option<String>,
+    /// The volume's name, or the absolute host path.
+    source: String,
+    /// Where it is mounted in the container.
+    path: String,
+}
+
+/// The names of volumes and pools.
+fn valid_volume_name(name: &str) -> bool {
+    (1..=63).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Room is left for the `-old` and `-new` of an update.
+fn valid_new_name(name: &str) -> bool {
+    name.len() <= 59
+        && target::valid_instance_name(name)
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !name.ends_with('-')
+}
+
+fn valid_env_key(key: &str) -> bool {
+    key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+fn absolute(path: &str) -> bool {
+    path.starts_with('/') && !path.split('/').any(|part| part == "..")
+}
+
+impl CreateInstance {
+    /// Everything but the registry, which needs the database. The messages
+    /// never quote an env value.
+    fn check(&self) -> Result<ImageRef, String> {
+        if !valid_new_name(&self.name) {
+            return Err("name: 1 to 59 letters, digits or '-', starting with a letter and not ending with '-'".into());
+        }
+        // A tag that is always good tells a bad image from a bad tag.
+        if ImageRef::new(&self.registry, &self.image, "latest").is_none() {
+            return Err("image: not a repository name".into());
+        }
+        let image =
+            ImageRef::new(&self.registry, &self.image, &self.tag).ok_or("tag: not a tag name")?;
+        let mut keys = HashSet::new();
+        for (i, entry) in self.env.iter().enumerate() {
+            if !valid_env_key(&entry.key) {
+                return Err(format!("env[{i}].key: not a variable name"));
+            }
+            if !keys.insert(&entry.key) {
+                return Err(format!("env[{i}].key: given twice"));
+            }
+            if entry.value.chars().any(|c| c.is_control() && c != '\t') {
+                return Err(format!("env[{i}].value: has control characters"));
+            }
+        }
+        let mut ports = HashSet::new();
+        for (i, port) in self.ports.iter().enumerate() {
+            if port.host == 0 || port.container == 0 {
+                return Err(format!("ports[{i}]: port 0 isn't allowed"));
+            }
+            if !ports.insert((port.protocol, port.host)) {
+                return Err(format!("ports[{i}].host: given twice"));
+            }
+        }
+        let mut paths = HashSet::new();
+        for (i, volume) in self.volumes.iter().enumerate() {
+            if volume.kind == VolumeKind::Path {
+                if !absolute(&volume.source) {
+                    return Err(format!(
+                        "volumes[{i}].source: not an absolute path without '..'"
+                    ));
+                }
+            } else if !valid_volume_name(&volume.source) {
+                return Err(format!("volumes[{i}].source: not a volume name"));
+            } else if !volume.pool.as_deref().is_some_and(valid_volume_name) {
+                return Err(format!("volumes[{i}].pool: not a pool name"));
+            }
+            let root = volume.path.split('/').all(|part| matches!(part, "" | "."));
+            if !absolute(&volume.path) || root {
+                return Err(format!(
+                    "volumes[{i}].path: not an absolute path below '/' without '..'"
+                ));
+            }
+            if !paths.insert(&volume.path) {
+                return Err(format!("volumes[{i}].path: given twice"));
+            }
+        }
+        Ok(image)
+    }
+
+    fn config(&self) -> Map<String, Value> {
+        let mut config: Map<String, Value> = self
+            .env
+            .iter()
+            .map(|e| (format!("environment.{}", e.key), e.value.as_str().into()))
+            .collect();
+        if let Some(entrypoint) = self.entrypoint.as_deref().filter(|e| !e.trim().is_empty()) {
+            config.insert("oci.entrypoint".into(), entrypoint.into());
+        }
+        config
+    }
+
+    fn port_devices(&self) -> Value {
+        let devices = self.ports.iter().map(|port| {
+            let protocol = match port.protocol {
+                PortProtocol::Tcp => "tcp",
+                PortProtocol::Udp => "udp",
+            };
+            let device = json!({
+                "type": "proxy",
+                "listen": format!("{protocol}:0.0.0.0:{}", port.host),
+                "connect": format!("{protocol}:127.0.0.1:{}", port.container),
+            });
+            (format!("port-{protocol}-{}", port.host), device)
+        });
+        Value::Object(devices.collect())
+    }
+
+    fn volume_devices(&self) -> Value {
+        let devices = self.volumes.iter().enumerate().map(|(i, volume)| {
+            let (source, path) = (&volume.source, &volume.path);
+            let device = if volume.kind == VolumeKind::Path {
+                // Shifted, so the container's users own what they write.
+                json!({"type": "disk", "source": source, "path": path, "shift": "true"})
+            } else {
+                json!({"type": "disk", "pool": volume.pool, "source": source, "path": path})
+            };
+            (format!("vol-{i}"), device)
+        });
+        Value::Object(devices.collect())
+    }
+}
+
+/// Make the new volumes, owned by the image's user, and mount them all. Each
+/// volume made is added to `made`.
+async fn add_volumes(
+    target: &Target,
+    req: &CreateInstance,
+    record: &Value,
+    made: &mut Vec<String>,
+) -> Result<(), String> {
+    let owner: Map<String, Value> = ["uid", "gid"]
+        .into_iter()
+        .filter_map(|id| {
+            let value = record["config"].get(format!("oci.{id}"))?;
+            Some((format!("initial.{id}"), value.clone()))
+        })
+        .collect();
+    for volume in req.volumes.iter().filter(|v| v.kind == VolumeKind::New) {
+        let pool = volume.pool.as_deref().unwrap_or_default();
+        let volumes = format!("/1.0/storage-pools/{pool}/volumes/custom");
+        let body = json!({
+            "name": volume.source, "type": "custom", "content_type": "filesystem",
+            "config": owner,
+        });
+        target
+            .call("POST", &volumes, Some(body))
+            .await
+            .map_err(|e| e.to_string())?;
+        made.push(format!("{volumes}/{}", volume.source));
+    }
+    if !req.volumes.is_empty() {
+        let body = json!({"devices": req.volume_devices()});
+        target
+            .call("PATCH", &format!("/1.0/instances/{}", req.name), Some(body))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The `instance.create` job. A failure before the start removes what it made.
+async fn run(
+    target: Target,
+    req: CreateInstance,
+    image: ImageRef,
+    server: String,
+    url: Url,
+) -> Result<(), String> {
+    let digest = target
+        .state
+        .oci
+        .digest(&url, &image)
+        .await
+        .map_err(|e| e.to_string())?;
+    target.evict(&image, &server, &digest).await;
+    let record = target
+        .create_stopped(
+            &req.name,
+            req.config(),
+            req.port_devices(),
+            json!(["default"]),
+            "",
+            &image,
+            &server,
+            &digest,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let instance = format!("/1.0/instances/{}", req.name);
+    let mut made = Vec::new();
+    if let Err(e) = add_volumes(&target, &req, &record, &mut made).await {
+        // The instance first: it holds the volumes.
+        target.discard(&instance).await;
+        for volume in made {
+            target.discard(&volume).await;
+        }
+        return Err(e);
+    }
+    let start = json!({"action": "start", "timeout": 30});
+    target
+        .call("PUT", &format!("{instance}/state"), Some(start))
+        .await
+        .map_err(|e| format!("created, but it didn't start: {e}"))?;
+    Ok(())
+}
+
+/// `POST /api/v1/hosts/{host}/instances` → `202 {job_id}`. A mounted host path
+/// is as strong as a host shell, so it needs a fresh TOTP.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hosts/{host}/instances",
+    operation_id = "createInstance",
+    summary = "Create an OCI container",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(("host" = String, Path, description = "Host id")),
+    request_body = CreateInstance,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad body; the message names the field", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "A host path without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`)", body = ErrorResponse),
+    ),
+)]
+pub async fn create(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(host): Path<String>,
+    body: Result<Json<CreateInstance>, JsonRejection>,
+) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
+    // The rejection says which field it is.
+    let Json(req) = body.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    let CreateKind::Oci = req.kind;
+    let image = req.check().map_err(ApiError::bad_request)?;
+    let server: Option<String> = sqlx::query_scalar("SELECT url FROM registries WHERE name = ?")
+        .bind(&image.registry)
+        .fetch_optional(&state.db)
+        .await?;
+    let server = server.ok_or_else(|| ApiError::bad_request("registry: unknown registry"))?;
+    let url = Url::parse(&server).map_err(ApiError::internal)?;
+    if req.volumes.iter().any(|v| v.kind == VolumeKind::Path) && !user.fresh {
+        return Err(ApiError::REAUTH_REQUIRED);
+    }
+    target::check_host(&state, &host).await?;
+
+    let target = Target {
+        state: state.clone(),
+        host: host.clone(),
+    };
+    let job_id = state.jobs.spawn(
+        "instance.create",
+        &host,
+        run(target, req, image, server, url),
+    );
+    Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
+}

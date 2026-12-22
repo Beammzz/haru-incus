@@ -1,7 +1,11 @@
-//! OCI images: references, registry digests and `/api/v1/registries`.
+//! OCI containers: image references, registry digests, creating one, and
+//! `/api/v1/registries`.
 
+pub mod create;
 pub mod image;
+pub mod options;
 pub mod registry;
+pub mod steps;
 
 use axum::extract::State;
 use axum::routing::get;

@@ -52,6 +52,8 @@ impl Modify for Security {
         crate::instances::snapshots::remove,
         crate::jobs::show,
         crate::oci::list,
+        crate::oci::create::create,
+        crate::oci::options::options,
         crate::events::events,
         crate::diag::page,
         crate::diag::headers,

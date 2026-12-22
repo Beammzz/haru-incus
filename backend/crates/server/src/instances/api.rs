@@ -15,6 +15,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::instances::model::InstanceSummary;
 use crate::instances::target::{self, ActionResponse};
 use crate::instances::{detail, log, snapshots};
+use crate::oci::{create, options};
 
 /// How long Incus may take to stop or restart an instance cleanly.
 const STATE_TIMEOUT_SECS: i64 = 60;
@@ -22,6 +23,8 @@ const STATE_TIMEOUT_SECS: i64 = 60;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/instances", get(list))
+        .route("/api/v1/hosts/{host}/instances", post(create::create))
+        .route("/api/v1/hosts/{host}/options", get(options::options))
         .route(
             "/api/v1/hosts/{host}/instances/{name}",
             get(detail::detail).delete(snapshots::remove_instance),

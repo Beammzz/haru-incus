@@ -143,6 +143,15 @@ impl ApiError {
         "internal error",
     );
 
+    /// A `400 bad_request` whose message says which field is wrong.
+    pub fn bad_request(message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "bad_request",
+            message: message.into(),
+        }
+    }
+
     /// Log `err` and return a generic 500; details never reach the client.
     pub fn internal(err: impl std::fmt::Display) -> Self {
         tracing::error!("internal error: {err:#}");

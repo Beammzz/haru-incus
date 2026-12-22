@@ -15,7 +15,7 @@ use crate::incus;
 #[derive(Serialize, ToSchema)]
 pub struct ActionResponse {
     /// Follow it with `GET /api/v1/jobs/{id}` or `job.updated` events.
-    job_id: String,
+    pub job_id: String,
 }
 
 /// Incus instance names: letters, digits and `-`, at most 63 characters.
@@ -29,6 +29,11 @@ pub async fn check(state: &AppState, host: &str, name: &str) -> Result<String, A
     if !valid_instance_name(name) {
         return Err(ApiError::BAD_INSTANCE_NAME);
     }
+    check_host(state, host).await
+}
+
+/// [`check`] without an instance: the host is known and online.
+pub async fn check_host(state: &AppState, host: &str) -> Result<String, ApiError> {
     let known: Option<(String,)> = sqlx::query_as("SELECT name FROM hosts WHERE id = ?")
         .bind(host)
         .fetch_optional(&state.db)
@@ -54,15 +59,10 @@ pub fn spawn_request(
     let registry = state.registry.clone();
     let host_id = host.to_owned();
     let job_id = state.jobs.spawn(kind, host, async move {
-        let reply = incus::send(&registry, &host_id, method, &path, body)
+        incus::call(&registry, &host_id, method, &path, body)
             .await
-            .map_err(|e| e.to_string())?;
-        match reply {
-            Value::String(operation) => incus::wait(&registry, &host_id, &operation)
-                .await
-                .map_err(|e| e.to_string()),
-            _ => Ok(()),
-        }
+            .map(drop)
+            .map_err(|e| e.to_string())
     });
     (StatusCode::ACCEPTED, Json(ActionResponse { job_id }))
 }
