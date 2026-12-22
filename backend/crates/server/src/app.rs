@@ -92,6 +92,14 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
     base-uri 'self'; \
     frame-ancestors 'none'";
 
+/// `Strict-Transport-Security` for every response. TLS is terminated at the
+/// reverse proxy, but the header still reaches the browser over the proxied
+/// HTTPS connection, so the browser pins HTTPS for two years and won't make
+/// the cleartext first hop that sslstrip needs. `includeSubDomains` is safe:
+/// it scopes only to `incus.*`, which has no sub-hosts. No `preload` (that
+/// needs a separate submission to the browser preload list).
+const STRICT_TRANSPORT_SECURITY: &str = "max-age=63072000; includeSubDomains";
+
 /// Build the router for the web UI and API listener.
 ///
 /// Everything no route matches goes to [`fallback`]: unknown `/api/` paths
@@ -116,6 +124,8 @@ pub fn router(state: AppState) -> Router {
         })
         // Last, so it sees every request, unmatched ones included.
         .layer(from_fn_with_state(state.clone(), access_log::log))
+        // HSTS on every response; outermost so none can skip it.
+        .layer(map_response(hsts))
         .with_state(state)
 }
 
@@ -283,6 +293,17 @@ async fn static_headers(mut res: Response) -> Response {
         HeaderValue::from_static("no-referrer"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    res
+}
+
+/// Adds `Strict-Transport-Security` to a response. Applied to the whole
+/// router (see [`STRICT_TRANSPORT_SECURITY`]), so it covers API, static files
+/// and errors alike.
+async fn hsts(mut res: Response) -> Response {
+    res.headers_mut().insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static(STRICT_TRANSPORT_SECURITY),
+    );
     res
 }
 

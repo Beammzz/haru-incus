@@ -213,6 +213,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `Cache-Control: no-cache`.
   `no-cache` means "revalidate": the browser keeps its copy and asks with `If-None-Match`, which costs a 304.
   It is on every file, not just `index.html`: a build in the Nix store has a 1970 mtime, so without it browsers would treat `main.dart.js` as fresh for years.
+- `Strict-Transport-Security: max-age=63072000; includeSubDomains` rides on *every* response (API, static, errors — not only static), set by a router-wide layer.
+  TLS is terminated at the reverse proxy, but the header reaches the browser over the proxied HTTPS connection, so the browser pins HTTPS and skips the cleartext
+  first hop sslstrip needs. No `preload` (that needs a separate submission to the browser preload list). Reducing the first-ever-visit window further is an edge concern
+  (HSTS preload, and a canonical HTTP→HTTPS redirect at the proxy that does not echo the request `Host`).
 - Each file (and the index fallback) carries a strong `ETag`, `"<SHA-256 hex of the content>"`, hashed once at hub startup for every file under `web_dir`
   (so a changed `web_dir` needs a hub restart; on NixOS a new build is a new store path and restarts the service anyway).
   A matching `If-None-Match` (a listed tag, `W/` ignored, or `*`) turns a `200` into a `304` with the `ETag` and the headers above.

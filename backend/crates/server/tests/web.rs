@@ -345,3 +345,18 @@ async fn without_web_dir_nothing_is_served() {
     }
     assert_eq!(get(&app, "/healthz").await.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn hsts_is_on_every_response() {
+    // Connection-level, so it must ride on every response: the app, static
+    // files, the liveness check and API refusals alike.
+    let app = app().await;
+    for uri in ["/", "/main.dart.js", "/healthz", "/api/v1/hosts"] {
+        let res = get(&app, uri).await;
+        assert_eq!(
+            header_of(&res, "strict-transport-security"),
+            "max-age=63072000; includeSubDomains",
+            "{uri}"
+        );
+    }
+}
