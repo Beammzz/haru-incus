@@ -189,6 +189,46 @@ async fn oversized_or_binary_bodies_are_refused() {
     }
 }
 
+/// The data of the reply to `GET path` with `text: true`.
+async fn text_request(path: &str) -> Value {
+    let incus = FakeIncus::start(vec![]).await;
+    let mut hub = start_session(ctx(&incus.socket, &fixture_root())).await;
+    hub.send(json!({"type": "req", "id": 1, "op": "incus.request",
+        "args": {"method": "GET", "path": path, "text": true}}))
+        .await;
+    match until(&mut hub, res_of(1)).await {
+        AgentMsg::Res {
+            ok: true,
+            data: Some(data),
+            ..
+        } => data,
+        other => panic!("{path}: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn text_request_keeps_json_as_text() {
+    // The fake echoes `{"echo":true}` as JSON.
+    let data = text_request("/1.0/anything").await;
+    assert_eq!(data, json!({"status": 201, "body": "{\"echo\":true}"}));
+}
+
+#[tokio::test]
+async fn text_request_replaces_bad_utf8() {
+    let data = text_request("/1.0/binary").await;
+    assert_eq!(data["status"], 200);
+    assert_eq!(data["body"], "\u{fffd}\u{fffd}\0");
+}
+
+#[tokio::test]
+async fn text_request_still_parses_errors() {
+    let data = text_request("/1.0/missing").await;
+    assert_eq!(
+        data,
+        json!({"status": 404, "body": {"type": "error", "error": "not found"}})
+    );
+}
+
 #[tokio::test]
 async fn reply_over_16_mib_as_json_is_too_large_not_a_dropped_link() {
     let incus = FakeIncus::start(vec![]).await;

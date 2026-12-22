@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-21
+updated: 2026-12-22
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -94,11 +94,12 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 - Streams: `{type: "stream_open", stream_id, kind, args}`, `stream_resize {stream_id, cols, rows}`, `stream_close {stream_id}` from the hub, `stream_close {stream_id, code}` from the agent. Data goes in binary frames.
 - Push from the agent: `{type: "event", data}` (Incus events), `{type: "stats", data}`.
 - Ops in v1:
-  - `incus.request {method, path, body}` → `{status, body}`. A plain forward to the unix socket (30 s timeout);
+  - `incus.request {method, path, body, text?}` → `{status, body}`. A plain forward to the unix socket (30 s timeout);
     `body` is the parsed JSON reply, or a string if it isn't JSON. The typed logic stays in the backend, so the agent rarely needs updating.
     `method` is one of GET, POST, PUT, PATCH, DELETE. In `path`, the part before `?` must be `/1.0` or start with `/1.0/`,
     with no empty, `.` or `..` segment (also after percent-decoding) and no `%2f`; the query is passed as is.
     The reply body is capped at 4 MiB (`MAX_BODY`); bigger or binary transfers will go through streams.
+    With `text: true` (optional), a reply with a status under 400 is always a string, never parsed, with invalid UTF-8 replaced (console logs).
     Errors: `bad_path`, `bad_args` (malformed args or method), `too_large` (body over 4 MiB), `bad_body` (neither JSON nor UTF-8),
     `timeout`, `incus_unavailable`. Any reply that is over 16 MiB once serialised (JSON escaping can grow a 4 MiB body about 6 times) is answered `too_large` instead.
   - `host.info` → `{hostname, uptime_s, load1, mem_total, mem_used, disk_total, disk_used}` (bytes; `mem_used` = MemTotal − MemAvailable; disk of `/`).

@@ -30,6 +30,7 @@ export 'instances/models/create_snapshot_request.dart';
 export 'instances/models/device.dart';
 export 'instances/models/disk_usage.dart';
 export 'instances/models/instance_detail.dart';
+export 'instances/models/instance_log.dart';
 export 'instances/models/instance_summary.dart';
 export 'instances/models/kind.dart';
 export 'instances/models/run_state.dart';

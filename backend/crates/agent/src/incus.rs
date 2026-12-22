@@ -40,6 +40,9 @@ struct RequestArgs {
     path: String,
     #[serde(default)]
     body: Option<Value>,
+    /// Give a successful reply as a string, whatever it holds.
+    #[serde(default)]
+    text: bool,
 }
 
 fn err(code: &str, message: impl Into<String>) -> RpcError {
@@ -115,8 +118,11 @@ impl Incus {
         &self.socket
     }
 
-    /// `incus.request {method, path, body}` → `{status, body}`, where `body`
-    /// is the parsed JSON reply, or a string if it isn't JSON.
+    /// `incus.request {method, path, body, text}` → `{status, body}`, where
+    /// `body` is the parsed JSON reply, or a string if it isn't JSON. With
+    /// `text` a reply under status 400 is always a string, invalid UTF-8
+    /// replaced: a console log can start in the middle of a character, or be
+    /// one line of JSON.
     pub async fn handle_request(&self, args: Value) -> Result<Value, RpcError> {
         let args: RequestArgs = serde_json::from_value(args)
             .map_err(|e| err("bad_args", format!("incus.request: {e}")))?;
@@ -131,30 +137,34 @@ impl Incus {
         if !valid_path(&args.path) {
             return Err(err("bad_path", "path must be under /1.0"));
         }
-        let (status, body) =
-            tokio::time::timeout(REQUEST_TIMEOUT, self.send(method, &args.path, args.body))
-                .await
-                .map_err(|_| err("timeout", "Incus did not answer within 30 s"))?
-                .map_err(|e| match e {
-                    SendError::TooLarge => err(
-                        "too_large",
-                        format!("the Incus reply is over {MAX_BODY} bytes"),
-                    ),
-                    SendError::BadBody => err("bad_body", "the Incus reply is not UTF-8 text"),
-                    SendError::Unavailable(e) => err("incus_unavailable", format!("{e:#}")),
-                })?;
+        let (status, body) = tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            self.send(method, &args.path, args.body, args.text),
+        )
+        .await
+        .map_err(|_| err("timeout", "Incus did not answer within 30 s"))?
+        .map_err(|e| match e {
+            SendError::TooLarge => err(
+                "too_large",
+                format!("the Incus reply is over {MAX_BODY} bytes"),
+            ),
+            SendError::BadBody => err("bad_body", "the Incus reply is not UTF-8 text"),
+            SendError::Unavailable(e) => err("incus_unavailable", format!("{e:#}")),
+        })?;
         Ok(json!({ "status": status, "body": body }))
     }
 
     /// The Incus server version from `GET /1.0`.
     pub async fn server_version(&self) -> anyhow::Result<String> {
-        let (status, body) =
-            tokio::time::timeout(Duration::from_secs(5), self.send(Method::GET, "/1.0", None))
-                .await?
-                .map_err(|e| match e {
-                    SendError::Unavailable(e) => e,
-                    _ => anyhow::anyhow!("GET /1.0 has an unusable body"),
-                })?;
+        let (status, body) = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.send(Method::GET, "/1.0", None, false),
+        )
+        .await?
+        .map_err(|e| match e {
+            SendError::Unavailable(e) => e,
+            _ => anyhow::anyhow!("GET /1.0 has an unusable body"),
+        })?;
         anyhow::ensure!(status == 200, "GET /1.0 answered {status}");
         body["metadata"]["environment"]["server_version"]
             .as_str()
@@ -167,6 +177,7 @@ impl Incus {
         method: Method,
         path: &str,
         body: Option<Value>,
+        text: bool,
     ) -> Result<(u16, Value), SendError> {
         let uri: hyper::Uri = hyperlocal::Uri::new(&self.socket, path).into();
         let mut req = Request::builder().method(method).uri(uri);
@@ -186,6 +197,10 @@ impl Incus {
             }
             Err(e) => return Err(SendError::Unavailable(anyhow::anyhow!(e))),
         };
+        if text && status < 400 {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            return Ok((status, Value::String(text)));
+        }
         let body = match serde_json::from_slice(&bytes) {
             Ok(v) => v,
             Err(_) => {

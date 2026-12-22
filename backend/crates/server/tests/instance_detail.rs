@@ -192,3 +192,49 @@ async fn detail_incus_error_keeps_its_text() {
     assert_eq!(body["error"]["code"], "incus_error");
     assert_eq!(body["error"]["message"], "disk on fire");
 }
+
+/// `GET .../web/log` when the agent answers `body` to the console request.
+async fn log(status: u16, body: Value) -> (StatusCode, Value) {
+    let env = env(incus(move |call| {
+        assert_eq!(call.path, "/1.0/instances/web/console");
+        assert!(call.text, "a log is asked for as text");
+        (status, body.clone())
+    }))
+    .await;
+    env.hub.get(&format!("{}/log", path(&env, "web"))).await
+}
+
+#[tokio::test]
+async fn log_is_returned_as_text() {
+    let (status, body) = log(200, json!("line 1\r\nline 2\n")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({"text": "line 1\r\nline 2\n", "truncated": false})
+    );
+}
+
+#[tokio::test]
+async fn log_keeps_the_last_256_kib() {
+    // 2 bytes per character, and an odd byte so the cut lands inside one.
+    let long = format!("{}x", "é".repeat(150 * 1024));
+    let (status, body) = log(200, json!(long)).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = body["text"].as_str().unwrap();
+    assert_eq!(body["truncated"], true);
+    assert_eq!(text.len(), 256 * 1024 - 1);
+    assert!(text.starts_with('é') && text.ends_with("éx"));
+}
+
+#[tokio::test]
+async fn log_from_an_old_agent_that_parsed_it() {
+    assert_eq!(log(200, json!({"a": 1})).await.1["text"], "{\"a\":1}");
+    assert_eq!(log(200, Value::Null).await.1["text"], "");
+}
+
+#[tokio::test]
+async fn log_unknown_instance_is_404() {
+    let (status, body) = log(404, error(404, "Instance not found").1).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["message"], "no such instance or snapshot");
+}

@@ -111,6 +111,13 @@ impl FakeIncus {
                 "/1.0/ctrl",
                 get(|| async { "\u{1}".repeat(agent::incus::MAX_BODY) }),
             )
+            .route(
+                "/1.0/missing",
+                get(|| async {
+                    let body = json!({"type": "error", "error": "not found"});
+                    (StatusCode::NOT_FOUND, axum::Json(body))
+                }),
+            )
             .route("/1.0/binary", get(|| async { vec![0xffu8, 0xfe, 0x00] }))
             .route("/1.0/events", get(events_ws))
             .fallback(record)

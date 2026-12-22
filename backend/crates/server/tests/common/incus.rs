@@ -23,6 +23,8 @@ pub struct Call {
     pub method: String,
     pub path: String,
     pub body: Value,
+    /// Asked for as text, not JSON.
+    pub text: bool,
 }
 
 /// The agent end, answering every `incus.request` from `handler` (which gives
@@ -59,6 +61,7 @@ impl Fake {
                             method: args["method"].as_str().unwrap().to_owned(),
                             path: args["path"].as_str().unwrap().to_owned(),
                             body: args["body"].clone(),
+                            text: args["text"] == true,
                         };
                         let (status, body) = handler(&call);
                         // A real `wait` takes a while. Without this, a fake that

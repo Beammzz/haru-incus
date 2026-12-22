@@ -79,6 +79,21 @@ pub async fn send(
     unwrap_reply(&reply)
 }
 
+/// `GET path` for an endpoint that answers plain text (a console log).
+pub async fn get_text(reg: &Registry, host: &str, path: &str) -> Result<String, IncusError> {
+    let args = json!({"method": "GET", "path": path, "text": true});
+    let reply = reg.call(host, "incus.request", args, CALL_TIMEOUT).await?;
+    if reply["status"].as_u64().unwrap_or(0) >= 400 {
+        unwrap_reply(&reply)?;
+    }
+    Ok(match &reply["body"] {
+        Value::String(text) => text.clone(),
+        // An agent older than `text` parsed a log that happens to be JSON.
+        Value::Null => String::new(),
+        other => other.to_string(),
+    })
+}
+
 fn unwrap_reply(reply: &Value) -> Result<Value, IncusError> {
     let status = reply["status"].as_u64().unwrap_or(0);
     let body = &reply["body"];

@@ -14,7 +14,7 @@ use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::model::InstanceSummary;
 use crate::instances::target::{self, ActionResponse};
-use crate::instances::{detail, snapshots};
+use crate::instances::{detail, log, snapshots};
 
 /// How long Incus may take to stop or restart an instance cleanly.
 const STATE_TIMEOUT_SECS: i64 = 60;
@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/hosts/{host}/instances/{name}",
             get(detail::detail).delete(snapshots::remove_instance),
         )
+        .route("/api/v1/hosts/{host}/instances/{name}/log", get(log::log))
         .route(
             "/api/v1/hosts/{host}/instances/{name}/snapshots",
             get(snapshots::list).post(snapshots::create),

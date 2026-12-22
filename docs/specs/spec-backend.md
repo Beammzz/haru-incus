@@ -123,6 +123,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Every per-instance endpoint checks in this order: body, names (`400 bad_request`), known host (`404 not_found`), host online (`409 host_offline`, at once).
 - A read that Incus refuses: its `404` → `404 not_found`; the agent's `timeout` → `504 timeout`; `busy` → `503 busy`; anything else → `502 incus_error` with Incus's text.
 
+## Console log
+- `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live from `GET /1.0/instances/{name}/console`: what the console printed, for an OCI
+  instance its app's output. At most the last 256 KiB, cut at a character (`truncated: true`). Escape sequences are left in; the app strips them.
+- Asked for with the agent's `text: true` ([spec-agent](spec-agent.md)). An older agent ignores that and may parse a log that is valid JSON; the hub turns it back into text.
+
 ## Snapshots and delete
 - `GET .../{name}/snapshots` → `[{name, created_at, expires_at, stateful, size}]`, newest first, read live. `size` is null when the storage driver cannot tell.
 - Jobs (`202 {job_id}`, kind in brackets): `POST .../snapshots {name?}` (`snapshot.create`, never stateful; no name: Incus picks one),

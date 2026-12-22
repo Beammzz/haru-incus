@@ -44,6 +44,7 @@ impl Modify for Security {
         crate::instances::api::list,
         crate::instances::api::action,
         crate::instances::detail::detail,
+        crate::instances::log::log,
         crate::instances::snapshots::remove_instance,
         crate::instances::snapshots::list,
         crate::instances::snapshots::create,
