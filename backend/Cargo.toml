@@ -5,6 +5,7 @@ members = ["crates/protocol", "crates/server", "crates/agent"]
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
+license = "MIT"
 publish = false
 
 [workspace.dependencies]

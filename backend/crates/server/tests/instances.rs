@@ -64,7 +64,10 @@ fn map_fixture_to_summaries() {
     let json = serde_json::to_value(oci).unwrap();
     assert_eq!(json["kind"], "oci");
     assert_eq!(serde_json::to_value(vm).unwrap()["kind"], "vm");
-    assert_eq!(serde_json::to_value(container).unwrap()["kind"], "container");
+    assert_eq!(
+        serde_json::to_value(container).unwrap()["kind"],
+        "container"
+    );
 }
 
 #[test]

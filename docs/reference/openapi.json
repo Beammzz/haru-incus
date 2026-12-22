@@ -4,7 +4,8 @@
     "title": "incus-ui hub API",
     "description": "The API the app talks to. Cookie requests that write need the `X-Incus-UI: 1` header. Errors are `{\"error\": {\"code\", \"message\"}}`. Event messages on `/api/v1/events` are the `AppEvent` schema.",
     "license": {
-      "name": ""
+      "name": "MIT",
+      "identifier": "MIT"
     },
     "version": "0.3.0"
   },
