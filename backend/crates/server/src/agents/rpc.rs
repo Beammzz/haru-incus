@@ -234,7 +234,7 @@ fn handle(state: &AppState, host_id: &str, conn: u64, pending: &Pending, text: &
         Ok(AgentMsg::Event { data }) => registry.incus_event(host_id, conn, data),
         Ok(AgentMsg::Stats { data }) => registry.host_stats(host_id, conn, data),
         // Streams come in a later task; a second hello changes nothing.
-        Ok(AgentMsg::StreamClose { .. } | AgentMsg::Hello(_)) => {}
+        Ok(AgentMsg::StreamOpened { .. } | AgentMsg::StreamClose { .. } | AgentMsg::Hello(_)) => {}
         Err(e) => tracing::warn!("agent for host {host_id}: unreadable message: {e}"),
     }
 }

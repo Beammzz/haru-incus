@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-22
+updated: 2026-12-23
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -97,6 +97,10 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   - All streams share the one link, so each has a window: the agent sends at most 256 KiB that the hub hasn't acknowledged, then waits. The hub acknowledges what the app has taken.
   - Input isn't acknowledged. Over 1 MiB waiting for a program that doesn't read ends that stream (`input_overflow`). At most 16 streams per link (`busy`).
   - A lost link ends all its streams, and what runs in them.
+  - Stream frames have a queue of their own (64), so output can't hold up replies or events, and the agent's `stream_close` always comes after the last data.
+    The agent goes on reading from the hub while a send waits.
+  - A `stream_close` from the hub gets no answer. Messages for an unknown stream are ignored, since it may just have ended. A `stream_id` is not used twice on a link.
+  - A stream that can't start gets a `stream_close` with an `error`, also after `stream_opened` if the program fails late: `busy`, `unknown_kind`, `bad_args` and the kind's own codes.
 - Push from the agent: `{type: "event", data}` (Incus events), `{type: "stats", data}`.
 - Ops in v1:
   - `incus.request {method, path, body, text?}` → `{status, body}`. A plain forward to the unix socket (30 s timeout);
@@ -130,6 +134,19 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
 - 126 and 127 make the operation a `Failure` ("Command not found"), but `metadata.return` is still set. The same comes for a program that isn't there, with no output at all, and for a shell whose last command wasn't found.
 - Closing `control` kills the shell (`SIGKILL`, exit code 137) and what runs in its foreground; background processes live on. Closing only `0` doesn't end it. Stopping the instance gives 137 too.
 - A stopped or frozen instance is refused at once (`400`). A VM without `incus-agent` isn't: the operation starts, then fails with "VM agent isn't currently running" (from Incus's source).
+- The agent closes `0` first, waits for the operation (`wait?timeout=5`), and only then drops `control`. When the hub closes the stream or the link is lost it drops both at once.
+- `error.code` of the `stream_close`, with Incus's text as the message where there is one:
+
+  | Incus | `code` |
+  |---|---|
+  | `400` "Instance is not running" or "Instance is frozen" | `not_running` |
+  | `404` | `not_found` |
+  | `500` with "Force is required to take it over" | `console_busy` |
+  | operation error with "VM agent isn't currently running" or "Failed to connect to the agent" | `agent_unavailable` |
+  | exit code 126 or 127 without any output | `no_shell` |
+  | the socket can't be reached, or no reply within 30 s | `incus_unavailable` |
+  | anything else, an exec without an exit code included | `incus_error` |
+
 - The console (`POST .../console`, `type: "console"`) has the same two sockets and no exit code. A second one is a `500` "This console is already connected. Force is required to take it over."; `force: true` drops the first.
 
 ## Host shell
