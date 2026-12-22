@@ -137,6 +137,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `DELETE .../{name}` (`instance.delete`; snapshots go too, a running instance fails with Incus's text).
 - A new snapshot name: 1–63 letters, digits, `-`, `_`, `.`. An existing one may be anything without `/` or control characters (other tools use spaces and `:`).
   Neither may be `.` or `..`. Else `400 bad_request`.
+- A restore puts back the whole config, so a version of an updated container (see OCI) would lose its marks and get back the MAC the container has now. The job reads the instance
+  first and refuses: marked as `previous_of` another, "it is the kept version of `<x>`; restore it as `<x>` first"; as `new_for` another, "it is the unfinished new version of `<x>`";
+  marked for its own name, "its last update was cut short; roll back first".
 
 ## Events
 - Agents push Incus events up their link. The hub turns them into its own events and sends them
@@ -181,6 +184,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `POST /api/v1/hosts/{host}/instances/{name}/actions {action: start|stop|restart, force}` (signed in, normal CSRF rules) → `202 {job_id}`.
   It sends `PUT /1.0/instances/{name}/state {action, force, timeout: 60}`; `force` only applies to stop and restart.
   Unknown host `404 not_found`, host not `online` `409 host_offline` at once, bad name (letters, digits, `-`, up to 63) or body `400 bad_request`.
+- A start or restart reads the instance first. If it is marked as a version of another one that exists and has the same `user.incusui.image`, it is refused, as both would write to the same volumes:
+  "it is the kept version of `<x>`; restore it as `<x>` instead" or "it is the unfinished new version of `<x>`". A stop is never refused for that.
+- Env values are replaced with `***` in the errors of a start, a restart and a snapshot restore, as for a create (see OCI).
+- Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI).
 
 ## REST API (`/api/v1`, JSON)
 | Method | Path | Does |
@@ -304,6 +311,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   (`initial.uid`, `initial.gid`) → `PATCH` the volume devices in → start (`timeout: 30`, its own request). A failure before the start deletes the
   instance, then the volumes made here, and reports the first error; a failed create itself deletes nothing (the name may be taken by another).
   A failed start keeps everything: "created, but it didn't start: …".
+  A create cut off by a lost link can leave a stopped container of that name; the user deletes it.
   - Ports: proxy devices `port-<proto>-<host port>`, `tcp:0.0.0.0:H` → `tcp:127.0.0.1:C`. Volumes: disk devices `vol-<n>`; a host path gets `shift: "true"`.
   - Mounting a host path is as strong as a host shell, so it needs a fresh TOTP.
   - Stale images: `cached`, type `oci`, same server and repo (short Docker names get `library/`), `id` not ending in the digest. A failure is ignored.
@@ -313,7 +321,12 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - After a create the record has `oci.{entrypoint,cwd,uid,gid}` from the image, `image.type: oci` and `image.id`: the alias asked for (tag dropped with a digest).
 - `GET .../{name}/oci/update-check` → `{image, running_digest, latest_digest, update_available}` (`Cache-Control: no-store`), asked live. `running_digest` is null
   if it isn't recorded. Without a `user.incusui.image` from a known registry: `409 not_updatable`; the same for an update.
-- `POST .../{name}/oci/update` → `202 {job_id}`. One update or rollback of an instance at a time, else `409 conflict` "an update is already running".
+- `POST .../{name}/oci/update` → `202 {job_id}`.
+- Locks (`oci/lock.rs`), in memory, by host and name; a refusal is `409 conflict` and takes nothing:
+  - An update or rollback of `<name>` has `<name>`, `<name>-old` and `<name>-new` until its job ends. Another one that needs any of them: "an update or rollback of it is running".
+  - Other writes are refused with the same text on `<name>-old` and `<name>-new` from the start; on `<name>` from the start of a rollback, but in an update only once the download is done:
+    it can take many minutes, and the container can be stopped meanwhile.
+  - A write job that runs on a name the swap has to lock from the start refuses the swap: "something else is running on it; try again".
 - Update (`instance.update`), a swap ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)):
   1. Refused with nothing changed: ephemeral, neither `Running` nor `Stopped`, a name over 59 characters, "already up to date", the kept or unfinished version of another
      (`previous_of`, `new_for`), and one that carries such a mark for its own name: "its last update was cut short; roll back first".
@@ -322,7 +335,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   3. Create `<name>-new` from the new digest with the same own config, devices, profiles and description. Left out: `volatile.*`, `image.*`, `user.incusui.*`,
      and `oci.*` values equal to those in `defaults`, so the new image's apply; ones changed by hand stay. It is marked `new_for`, with `boot.autostart = false` and its own value in
      `user.incusui.autostart`: a leftover must not start at boot beside the old version, on the same volumes.
-  4. Read `<name>` again, as the download may take minutes. It must pass 1 again and be the same instance (`volatile.uuid`), with that config, devices, profiles and description
+  4. Lock `<name>`, wait up to 2 min for the write jobs on it to end (else `<name>-new` is deleted: "something else is running on it; try again"), then up to 2 min for operations
+     that still run on the three names. Then read `<name>` again, as the download may take minutes. It must pass 1 again and be the same instance (`volatile.uuid`), with that config, devices, profiles and description
      unchanged. Else `<name>-new` is deleted: "it was changed during the download; try again". Whether the new version is started goes by this read.
   5. Swap: mark `<name>` as the kept version → stop it (30 s, then force) → move the MACs → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
      `<name>-new` to `<name>` → start, if it was running → it must still run 5 s later ("the new version stopped right after it started") → unmark it, with its own
@@ -330,7 +344,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - A failed swap is undone step by step, last one first: "…; the previous version is back", and `<name>-new` is deleted. A last `<name>-old` that was already deleted stays gone.
   If the undo fails too: "…; going back failed: …. The old version is `<name>-old`" (or `<name>`, if it has its name),
   and `<name>-new` is kept for a repair as long as `<name>` is missing or still marked.
-- Each step first reads from Incus whether it is already done. An unanswered request (`host_offline`, `timeout`, `busy`, `incus_unavailable`) isn't a failure: the job waits
+- Each step first reads from Incus whether it is already done. An unanswered request (`host_offline`, `timeout`, `busy`, `incus_unavailable`, or a `503` from Incus, which is starting up or shutting down) isn't a failure: the job waits
   up to 2 min for the host and for operations still running on these instances, reads again, and goes on or repeats the step. The undo does the same.
   A link lost while `<name>-new` is being created fails the job; the leftover goes with the next update.
 - Only the instance that was checked is touched: config and start go by its `volatile.uuid`, stop and rename by the marks. Someone else's that took a name meanwhile is "in the way".

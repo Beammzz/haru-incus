@@ -519,7 +519,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`)",
+            "description": "The host is not online (`host_offline`), or an update or rollback needs that name (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -735,7 +735,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`)",
+            "description": "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -844,7 +844,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`)",
+            "description": "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1042,7 +1042,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), or an update or rollback of the container is running (`conflict`)",
+            "description": "The host is not online (`host_offline`), or an update, a rollback or another write on the container or one of its versions is running (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1141,7 +1141,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), incus-ui didn't make the container (`not_updatable`), or an update of it is running (`conflict`)",
+            "description": "The host is not online (`host_offline`), incus-ui didn't make the container (`not_updatable`), or an update or rollback of it, or another write on its kept or unfinished version, is running (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1469,7 +1469,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`)",
+            "description": "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1577,7 +1577,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`)",
+            "description": "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1685,7 +1685,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`)",
+            "description": "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {

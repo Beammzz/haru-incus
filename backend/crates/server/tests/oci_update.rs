@@ -641,16 +641,27 @@ async fn leftover_new_does_not_start_at_boot() {
 
 #[tokio::test]
 async fn reboot_in_the_swap_leaves_one_version_running() {
-    reboot_at_any_call(false).await;
+    reboot_at_any_call(false, Fault::Reboot).await;
 }
 
 #[tokio::test]
 async fn reboot_in_the_swap_or_its_undo_leaves_one_version_running() {
-    reboot_at_any_call(true).await;
+    reboot_at_any_call(true, Fault::Reboot).await;
+}
+
+/// The agent is back before Incus is.
+#[tokio::test]
+async fn incus_that_starts_up_slowly_is_waited_for() {
+    reboot_at_any_call(false, Fault::SlowReboot).await;
+}
+
+#[tokio::test]
+async fn incus_that_starts_up_slowly_is_waited_for_in_the_undo() {
+    reboot_at_any_call(true, Fault::SlowReboot).await;
 }
 
 /// `exits`: the new version doesn't keep running, so the swap is undone.
-async fn reboot_at_any_call(exits: bool) {
+async fn reboot_at_any_call(exits: bool, fault: Fault) {
     for autostart in [Some("true"), None] {
         let mut t = setup().await;
         t.incus.edit("web", |web| {
@@ -667,7 +678,7 @@ async fn reboot_at_any_call(exits: bool) {
         let before = t.incus.instances();
         for n in 0.. {
             t.incus.set_instances(before.clone());
-            t.incus.fault_after_create(n, Fault::Reboot);
+            t.incus.fault_after_create(n, fault);
             let job = t.update().await;
             assert_eq!(running(&t.incus), ["web"], "call {n}: {job}");
             let web = t.incus.instance("web");
@@ -903,7 +914,7 @@ async fn two_updates_at_once_are_409() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         body["error"],
-        json!({"code": "conflict", "message": "an update is already running"})
+        json!({"code": "conflict", "message": "an update or rollback of it is running"})
     );
     // Another container isn't held up.
     t.incus.add_oci("api", OLD);

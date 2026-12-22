@@ -331,6 +331,11 @@ async fn action_requests_are_validated() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// The record a start or restart reads first.
+fn web() -> (u16, serde_json::Value) {
+    sync(json!({"name": "web", "config": {}}))
+}
+
 fn state_path(name: &str) -> String {
     format!("/1.0/instances/{name}/state")
 }
@@ -355,6 +360,7 @@ async fn start_action_creates_job_that_succeeds() {
                     _ => operation(200, ""),
                 }
             }
+            ("GET", "/1.0/instances/web") => web(),
             other => panic!("unexpected request {other:?}"),
         }
     }))
@@ -388,6 +394,7 @@ async fn start_action_creates_job_that_succeeds() {
 async fn stop_and_restart_send_their_action_and_force() {
     let env = env(incus(|call| match call.method.as_str() {
         "PUT" => sync(json!({})),
+        "GET" if call.path == "/1.0/instances/web" => web(),
         _ => panic!("unexpected request {call:?}"),
     }))
     .await;
@@ -461,6 +468,7 @@ async fn incus_error_reply_fails_the_job_with_its_text() {
             400,
             json!({"type": "error", "error": "The instance is already running", "error_code": 400}),
         ),
+        "GET" if call.path == "/1.0/instances/web" => web(),
         _ => panic!("unexpected request {call:?}"),
     }))
     .await;

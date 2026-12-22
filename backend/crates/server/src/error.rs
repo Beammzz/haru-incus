@@ -139,10 +139,17 @@ impl ApiError {
         "not_updatable",
         "only containers made by incus-ui can be updated",
     );
-    pub const UPDATE_RUNNING: Self = Self::new(
+    /// The name is locked by an update or rollback.
+    pub const SWAP_RUNNING: Self = Self::new(
         StatusCode::CONFLICT,
         "conflict",
-        "an update is already running",
+        "an update or rollback of it is running",
+    );
+    /// A write is in the way of an update or rollback.
+    pub const WRITE_RUNNING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "something else is running on it; try again",
     );
     /// An `/api/` path no route answers.
     pub const NO_SUCH_ENDPOINT: Self =

@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::app::AppState;
@@ -15,6 +15,8 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::instances::model::InstanceSummary;
 use crate::instances::target::{self, ActionResponse};
 use crate::instances::{detail, log, snapshots};
+use crate::oci::steps::{IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value};
+use crate::oci::update::hide_env;
 use crate::oci::{create, options, rollback, update};
 
 /// How long Incus may take to stop or restart an instance cleanly.
@@ -118,10 +120,62 @@ pub struct ActionRequest {
     force: bool,
 }
 
+/// Why the instance of `record`, which is at `name`, must not start: it is a
+/// version of a container that exists, and both would write to its volumes.
+async fn beside_its_container(
+    target: &Target,
+    name: &str,
+    record: &Value,
+) -> Result<Option<String>, String> {
+    let kept_for = config_value(record, PREVIOUS_OF);
+    let new_for = config_value(record, NEW_FOR);
+    for (of, why) in [
+        (
+            kept_for,
+            format!("it is the kept version of {kept_for}; restore it as {kept_for} instead"),
+        ),
+        (
+            new_for,
+            format!("it is the unfinished new version of {new_for}"),
+        ),
+    ] {
+        if of == name || !target::valid_instance_name(of) {
+            continue;
+        }
+        let container = target.find(of).await.map_err(|e| e.to_string())?;
+        // With another image it is someone else's, made after the container
+        // was deleted.
+        let image = config_value(record, IMAGE);
+        if !image.is_empty() && container.is_some_and(|c| config_value(&c, IMAGE) == image) {
+            return Ok(Some(why));
+        }
+    }
+    Ok(None)
+}
+
+/// The job of a start or restart, whose request to Incus has this `body`.
+async fn start(mut target: Target, name: String, body: Value) -> Result<(), String> {
+    let path = format!("/1.0/instances/{name}");
+    let record = target
+        .call("GET", &path, None)
+        .await
+        .map_err(|e| e.to_string())?;
+    hide_env(&mut target, &record);
+    if let Some(why) = beside_its_container(&target, &name, &record).await? {
+        return Err(why);
+    }
+    target
+        .call("PUT", &format!("{path}/state"), Some(body))
+        .await
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 /// `POST /api/v1/hosts/{host}/instances/{name}/actions {action, force}` →
 /// `202 {job_id}`; follow it with `GET /api/v1/jobs/{id}`. Unknown host:
-/// `404 not_found`; a host that is not online: `409 host_offline` at once; a
-/// bad name or body: `400 bad_request`.
+/// `404 not_found`; a host that is not online: `409 host_offline` at once; an
+/// update or rollback in the way: `409 conflict`; a bad name or body: `400
+/// bad_request`.
 #[utoipa::path(
     post,
     path = "/api/v1/hosts/{host}/instances/{name}/actions",
@@ -140,7 +194,7 @@ pub struct ActionRequest {
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`)", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)", body = ErrorResponse),
     ),
 )]
 async fn action(
@@ -160,12 +214,12 @@ async fn action(
         "force": req.force && req.action != Action::Start,
         "timeout": STATE_TIMEOUT_SECS,
     });
-    Ok(target::spawn_request(
-        &state,
-        "instance.action",
-        &host,
-        "PUT",
-        format!("/1.0/instances/{name}/state"),
-        Some(incus_body),
-    ))
+    let kind = "instance.action";
+    if req.action == Action::Stop {
+        let path = format!("/1.0/instances/{name}/state");
+        return target::spawn_request(&state, kind, &host, &name, "PUT", path, Some(incus_body));
+    }
+    let target = Target::new(state.clone(), host.clone());
+    let job = start(target, name.clone(), incus_body);
+    target::spawn_write(&state, kind, &host, &name, job)
 }

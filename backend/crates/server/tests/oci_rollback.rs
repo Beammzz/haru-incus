@@ -599,6 +599,45 @@ async fn reboot_in_a_repair_leaves_the_old_version_running() {
     .await;
 }
 
+/// The agent is back before Incus is.
+#[tokio::test]
+async fn incus_that_starts_up_slowly_is_waited_for() {
+    let (mut t, before) = before_a_rollback(true).await;
+    for n in 0.. {
+        t.incus.set_instances(before.clone());
+        t.incus.fault_at(n, Fault::SlowReboot);
+        let job = roll_back(&mut t).await;
+        let what = format!("call {n}: {job}");
+        assert_one_of_two(&t.incus, &before, &what);
+        // Undone if it stopped while it had to keep running.
+        let undone = job["message"].as_str().is_some_and(|m| m.ends_with(BACK));
+        assert!(job["state"] == "success" || undone, "{what}");
+        let want = if undone { NEW } else { OLD };
+        assert_eq!(digest(&t.incus.instance("web")), want, "{what}");
+        if t.incus.take_fault() {
+            assert!(n > 20, "{n}");
+            break;
+        }
+    }
+
+    // And in a repair.
+    let mut t = setup().await;
+    let (before, states) = cut_updates(&mut t).await;
+    let state = states.into_iter().next_back().unwrap();
+    for n in 0.. {
+        t.incus.set_instances(state.clone());
+        t.incus.fault_at(n, Fault::SlowReboot);
+        let job = roll_back(&mut t).await;
+        let what = format!("repair, call {n}: {job}");
+        assert_eq!(job["state"], "success", "{what}");
+        assert_back(&t.incus, &state, &before["web"], &what);
+        if t.incus.take_fault() {
+            assert!(n > 5, "{n}");
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn repair_of_a_rollback_can_be_repaired() {
     let (mut t, before) = before_a_rollback(false).await;
@@ -969,7 +1008,7 @@ async fn rollback_during_an_update_is_409() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         body["error"],
-        json!({"code": "conflict", "message": "an update is already running"})
+        json!({"code": "conflict", "message": "an update or rollback of it is running"})
     );
     t.incus.release();
     assert_eq!(t.finished(&id).await["state"], "success");

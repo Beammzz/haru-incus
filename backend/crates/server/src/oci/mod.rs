@@ -3,6 +3,7 @@
 
 pub mod create;
 pub mod image;
+pub mod lock;
 pub mod options;
 pub mod registry;
 pub mod rollback;

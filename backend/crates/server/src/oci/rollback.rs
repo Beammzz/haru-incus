@@ -10,13 +10,13 @@ use crate::app::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::target::{self, ActionResponse};
+use crate::oci::lock::Claim;
 use crate::oci::steps::{
     Change, IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way, is_disposable,
     is_version, uuid,
 };
 use crate::oci::swap::{
-    self, Claim, MACS, RUNNING, macs, make, rename_version, set_config, swap_from, unmarked,
-    without,
+    MACS, RUNNING, macs, make, rename_version, set_config, swap_from, unmarked, without,
 };
 use crate::oci::update::{clean_up, delete_new, hide_env, refusal};
 
@@ -270,7 +270,7 @@ async fn clean_up_new(target: &Target, [name, ..]: [&str; 3], found: &Found) {
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), or an update or rollback of the container is running (`conflict`)", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or an update, a rollback or another write on the container or one of its versions is running (`conflict`)", body = ErrorResponse),
     ),
 )]
 pub async fn rollback(
@@ -279,7 +279,7 @@ pub async fn rollback(
     Path((host, name)): Path<(String, String)>,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     target::check(&state, &host, &name).await?;
-    let claim = swap::claim(&state, &host, &name)?;
+    let claim = state.locks.claim_rollback(&host, &name)?;
     let target = Target::new(state.clone(), host.clone());
     let job_id = state
         .jobs

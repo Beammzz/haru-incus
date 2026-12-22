@@ -335,7 +335,7 @@ async fn run(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "A host path without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`)", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or an update or rollback needs that name (`conflict`)", body = ErrorResponse),
     ),
 )]
 pub async fn create(
@@ -358,10 +358,7 @@ pub async fn create(
     target::check_host(&state, &host).await?;
 
     let target = Target::new(state.clone(), host.clone());
-    let job_id = state.jobs.spawn(
-        "instance.create",
-        &host,
-        run(target, req, image, server, url),
-    );
-    Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
+    let name = req.name.clone();
+    let job = run(target, req, image, server, url);
+    target::spawn_write(&state, "instance.create", &host, &name, job)
 }

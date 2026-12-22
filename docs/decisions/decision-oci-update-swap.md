@@ -27,6 +27,9 @@ The first design was snapshot → stop → rebuild in place → start. Incus 7.0
 - **Rebuild, no rollback:** nothing to go back to when the new image is broken. Not chosen.
 
 ## Decisions
+- 2026-12-22: While a swap runs, the hub refuses other writes on the three names, so that none hits an instance under a name it has just got. In memory is enough: a dead hub starts none.
+  In an update the container itself is locked only after the download, so that it can be stopped meanwhile.
+- 2026-12-22: A kept or unfinished version isn't started beside its container (same volumes), and its snapshots aren't restored (the old config brings back its MAC and drops the marks). Rolling back is the way.
 - 2026-12-22: The marks are written before anything else changes and removed last: the hub may die at any point, and what a repair needs (name, MACs, autostart, whether it ran) must then be on the host.
 - 2026-12-22: Swap, keeping only the latest old version, chosen by Harumi.
 

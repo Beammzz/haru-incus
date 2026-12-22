@@ -259,7 +259,12 @@ pub enum Fault {
     DropAfter,
     /// Do it, then [`FakeIncus::reboot`], which drops the link too.
     Reboot,
+    /// [`Fault::Reboot`], and Incus answers `503` to the first calls after it.
+    SlowReboot,
 }
+
+/// How many calls find Incus still starting up after a [`Fault::SlowReboot`].
+const STARTING_CALLS: usize = 2;
 
 /// An Incus that keeps state and refuses what the real one refuses. Give
 /// [`FakeIncus::handler`] to [`env`]; it can serve one link after another.
@@ -288,6 +293,10 @@ struct World {
     fault_after_create: Option<(usize, Fault)>,
     exits: Option<String>,
     never_starts: Option<String>,
+    /// The calls Incus still answers with `503`.
+    starting: usize,
+    /// The config each snapshot has, by the instance's uuid and its own name.
+    snapshots: BTreeMap<(String, String), Value>,
     /// Numbers MACs and operations.
     next: usize,
 }
@@ -351,9 +360,10 @@ impl FakeIncus {
                 "port-tcp-8080": {"type": "proxy", "listen": "tcp:0.0.0.0:8080", "connect": "tcp:127.0.0.1:80"},
                 "vol-0": {"type": "disk", "pool": "default", "source": "web-data", "path": "/data"},
             },
-            "snapshots": ["snap0"],
+            "snapshots": [],
         });
         world.instances.insert(name.to_owned(), instance);
+        world.snapshot(name, "snap0");
     }
 
     /// The host reboots: everything stops, then Incus starts what it would.
@@ -445,14 +455,28 @@ impl FakeIncus {
     }
 
     pub fn is_holding(&self) -> bool {
-        !self.0.lock().unwrap().held.is_empty()
+        self.holds("")
+    }
+
+    pub fn holds(&self, operation: &str) -> bool {
+        let world = self.0.lock().unwrap();
+        world.held.iter().any(|(id, ..)| id.contains(operation))
     }
 
     pub fn release(&self) {
+        self.release_only("");
+    }
+
+    /// Release only the held operations with this in their id.
+    pub fn release_only(&self, operation: &str) {
         let mut world = self.0.lock().unwrap();
-        for (id, _, effect) in std::mem::take(&mut world.held) {
-            let result = effect(&mut world);
-            world.operations.insert(id, Some(result));
+        for (id, name, effect) in std::mem::take(&mut world.held) {
+            if id.contains(operation) {
+                let result = effect(&mut world);
+                world.operations.insert(id, Some(result));
+            } else {
+                world.held.push((id, name, effect));
+            }
         }
     }
 }
@@ -471,6 +495,11 @@ fn merge(config: &mut Value, changes: &Value) {
 
 impl World {
     fn answer(&mut self, call: &Call) -> (u16, Value) {
+        if self.starting > 0 {
+            // The cache's reads come at any time, so they don't count.
+            self.starting -= usize::from(call.path != LIST);
+            return refused(503, "Daemon is starting up");
+        }
         // The instance cache's own reads.
         if call.path == LIST {
             return sync(
@@ -495,8 +524,10 @@ impl World {
         let is = |(method, part): (&String, &String)| {
             *method == call.method && call.path.contains(part.as_str())
         };
-        let lost = matches!(fault, Some(Fault::DropAfter | Fault::Reboot))
-            || self.drop_after.take_if(|(m, p)| is((m, p))).is_some();
+        let lost = matches!(
+            fault,
+            Some(Fault::DropAfter | Fault::Reboot | Fault::SlowReboot)
+        ) || self.drop_after.take_if(|(m, p)| is((m, p))).is_some();
         if matches!(fault, Some(Fault::DropBefore)) {
             return (LINK_LOST, Value::Null);
         }
@@ -510,8 +541,11 @@ impl World {
         } else {
             self.perform(call)
         };
-        if matches!(fault, Some(Fault::Reboot)) {
+        if matches!(fault, Some(Fault::Reboot | Fault::SlowReboot)) {
             self.reboot();
+        }
+        if matches!(fault, Some(Fault::SlowReboot)) {
+            self.starting = STARTING_CALLS;
         }
         if lost {
             return (LINK_LOST, Value::Null);
@@ -575,6 +609,31 @@ impl World {
                     w.set_state(&name, &action)
                 })
             }
+            ("PUT", ["instances", name]) => {
+                let snap = body["restore"].as_str().unwrap().to_owned();
+                let name = name.to_string();
+                self.start_operation("restore", &name.clone(), move |w| w.restore(&name, &snap))
+            }
+            ("POST", ["instances", name, "snapshots"]) => {
+                let snap = match body["name"].as_str().unwrap() {
+                    "" => "snap1".to_owned(),
+                    snap => snap.to_owned(),
+                };
+                let name = name.to_string();
+                self.start_operation("snapshot", &name.clone(), move |w| {
+                    w.snapshot(&name, &snap);
+                    Ok(())
+                })
+            }
+            ("DELETE", ["instances", name, "snapshots", snap]) => {
+                let (name, snap) = (name.to_string(), snap.to_string());
+                self.start_operation("unsnapshot", &name.clone(), move |w| {
+                    let instance = w.instances.get_mut(&name).unwrap();
+                    let snapshots = instance["snapshots"].as_array_mut().unwrap();
+                    snapshots.retain(|s| *s != *snap);
+                    Ok(())
+                })
+            }
             ("DELETE", ["instances", name]) => {
                 let name = name.to_string();
                 self.start_operation("delete", &name.clone(), move |w| {
@@ -627,6 +686,27 @@ impl World {
     fn uuid(&mut self) -> String {
         self.next += 1;
         format!("00000000-0000-0000-0000-{:012}", self.next)
+    }
+
+    fn snapshot(&mut self, name: &str, snap: &str) {
+        let instance = self.instances.get_mut(name).unwrap();
+        let snapshots = instance["snapshots"].as_array_mut().unwrap();
+        snapshots.push(snap.into());
+        let config = instance["config"].clone();
+        let uuid = config["volatile.uuid"].as_str().unwrap().to_owned();
+        self.snapshots.insert((uuid, snap.to_owned()), config);
+    }
+
+    /// The whole config becomes the snapshot's, marks and MACs included.
+    fn restore(&mut self, name: &str, snap: &str) -> Result<(), String> {
+        let instance = self.instances.get_mut(name).unwrap();
+        let uuid = instance["config"]["volatile.uuid"].as_str().unwrap();
+        let config = self
+            .snapshots
+            .get(&(uuid.to_owned(), snap.to_owned()))
+            .ok_or("Instance snapshot not found")?;
+        instance["config"] = config.clone();
+        Ok(())
     }
 
     fn reboot(&mut self) {
@@ -723,6 +803,10 @@ impl World {
 
     fn set_state(&mut self, name: &str, action: &str) -> Result<(), String> {
         let running = self.instances[name]["status"] == "Running";
+        if action == "restart" {
+            self.set_state(name, "stop")?;
+            return self.set_state(name, "start");
+        }
         if action == "stop" {
             if !running {
                 return Err("The instance is already stopped".into());

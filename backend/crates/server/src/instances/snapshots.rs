@@ -16,6 +16,8 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::incus;
 use crate::instances::detail::unix_seconds;
 use crate::instances::target::{self, ActionResponse};
+use crate::oci::steps::{NEW_FOR, PREVIOUS_OF, Target, config_value, is_version};
+use crate::oci::update::hide_env;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Snapshot {
@@ -130,7 +132,7 @@ pub async fn list(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`)", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)", body = ErrorResponse),
     ),
 )]
 pub async fn create(
@@ -148,14 +150,52 @@ pub async fn create(
     target::check(&state, &host, &name).await?;
     // Incus picks the next free name for an empty one.
     let body = json!({"name": req.name.unwrap_or_default(), "stateful": false});
-    Ok(target::spawn_request(
+    target::spawn_request(
         &state,
         "snapshot.create",
         &host,
+        &name,
         "POST",
         format!("/1.0/instances/{name}/snapshots"),
         Some(body),
-    ))
+    )
+}
+
+/// Why no snapshot of the instance of `record`, which is at `name`, may be
+/// restored: Incus puts back the whole config, so the marks of an update would
+/// go, and the MAC that the container has now would come back.
+fn is_a_version(name: &str, record: &Value) -> Option<String> {
+    let kept_for = config_value(record, PREVIOUS_OF);
+    let new_for = config_value(record, NEW_FOR);
+    if is_version(record, name) {
+        Some("its last update was cut short; roll back first".into())
+    } else if !kept_for.is_empty() {
+        Some(format!(
+            "it is the kept version of {kept_for}; restore it as {kept_for} first"
+        ))
+    } else if !new_for.is_empty() {
+        Some(format!("it is the unfinished new version of {new_for}"))
+    } else {
+        None
+    }
+}
+
+/// The `snapshot.restore` job.
+async fn run_restore(mut target: Target, name: String, snap: String) -> Result<(), String> {
+    let path = format!("/1.0/instances/{name}");
+    let record = target
+        .call("GET", &path, None)
+        .await
+        .map_err(|e| e.to_string())?;
+    hide_env(&mut target, &record);
+    if let Some(why) = is_a_version(&name, &record) {
+        return Err(why);
+    }
+    target
+        .call("PUT", &path, Some(json!({"restore": snap})))
+        .await
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 /// `POST .../{name}/snapshots/{snap}/restore` → `202 {job_id}`. Incus restarts
@@ -178,7 +218,7 @@ pub async fn create(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`)", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)", body = ErrorResponse),
     ),
 )]
 pub async fn restore(
@@ -190,14 +230,9 @@ pub async fn restore(
         return Err(ApiError::BAD_SNAPSHOT_NAME);
     }
     target::check(&state, &host, &name).await?;
-    Ok(target::spawn_request(
-        &state,
-        "snapshot.restore",
-        &host,
-        "PUT",
-        format!("/1.0/instances/{name}"),
-        Some(json!({"restore": snap})),
-    ))
+    let target = Target::new(state.clone(), host.clone());
+    let job = run_restore(target, name.clone(), snap);
+    target::spawn_write(&state, "snapshot.restore", &host, &name, job)
 }
 
 /// `DELETE .../{name}/snapshots/{snap}` → `202 {job_id}`.
@@ -219,7 +254,7 @@ pub async fn restore(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`)", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)", body = ErrorResponse),
     ),
 )]
 pub async fn remove(
@@ -232,14 +267,15 @@ pub async fn remove(
     }
     target::check(&state, &host, &name).await?;
     let snap = utf8_percent_encode(&snap, NON_ALPHANUMERIC);
-    Ok(target::spawn_request(
+    target::spawn_request(
         &state,
         "snapshot.delete",
         &host,
+        &name,
         "DELETE",
         format!("/1.0/instances/{name}/snapshots/{snap}"),
         None,
-    ))
+    )
 }
 
 /// `DELETE .../{name}` → `202 {job_id}`. Its snapshots go with it. Incus
@@ -261,7 +297,7 @@ pub async fn remove(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`)", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)", body = ErrorResponse),
     ),
 )]
 pub async fn remove_instance(
@@ -270,12 +306,13 @@ pub async fn remove_instance(
     Path((host, name)): Path<(String, String)>,
 ) -> Result<Accepted, ApiError> {
     target::check(&state, &host, &name).await?;
-    Ok(target::spawn_request(
+    target::spawn_request(
         &state,
         "instance.delete",
         &host,
+        &name,
         "DELETE",
         format!("/1.0/instances/{name}"),
         None,
-    ))
+    )
 }

@@ -1,14 +1,10 @@
 //! Swapping two versions of a container: one takes the other's name, MACs and
 //! place, and the other is kept beside it. Everything can be undone.
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use crate::app::AppState;
-use crate::error::ApiError;
 use crate::oci::steps::{
     AUTOSTART, Change, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way, is_version, missing,
     uuid,
@@ -21,30 +17,6 @@ pub const SETTLE: Duration = Duration::from_secs(5);
 /// JSON object of `volatile.<nic>.hwaddr` keys, and `true` if it is to run.
 pub(super) const MACS: &str = "user.incusui.macs";
 pub(super) const RUNNING: &str = "user.incusui.running";
-
-/// The right to swap one instance, until it is dropped.
-pub struct Claim {
-    swapping: Arc<Mutex<HashSet<(String, String)>>>,
-    instance: (String, String),
-}
-
-impl Drop for Claim {
-    fn drop(&mut self) {
-        self.swapping.lock().unwrap().remove(&self.instance);
-    }
-}
-
-/// `409 conflict` while someone else has the claim.
-pub fn claim(state: &AppState, host: &str, name: &str) -> Result<Claim, ApiError> {
-    let instance = (host.to_owned(), name.to_owned());
-    if !state.swapping.lock().unwrap().insert(instance.clone()) {
-        return Err(ApiError::UPDATE_RUNNING);
-    }
-    Ok(Claim {
-        swapping: state.swapping.clone(),
-        instance,
-    })
-}
 
 struct Step {
     change: Change,

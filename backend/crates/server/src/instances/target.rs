@@ -1,5 +1,7 @@
 //! What every per-instance endpoint shares: checking the target, and running
-//! one Incus request as a job.
+//! a write, often one Incus request, as a job.
+
+use std::future::Future;
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -46,23 +48,40 @@ pub async fn check_host(state: &AppState, host: &str) -> Result<String, ApiError
     Ok(host_name)
 }
 
-/// Send one request to the host's Incus as a job of `kind`, waiting for the
+/// Run `write`, which changes the instance `name`, as a job of `kind`. `409
+/// conflict` while an update or rollback needs that name for itself.
+pub fn spawn_write(
+    state: &AppState,
+    kind: &str,
+    host: &str,
+    name: &str,
+    write: impl Future<Output = Result<(), String>> + Send + 'static,
+) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
+    let guard = state.locks.write(host, name)?;
+    let job_id = state.jobs.spawn(kind, host, async move {
+        let _guard = guard;
+        write.await
+    });
+    Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
+}
+
+/// [`spawn_write`] of one request to the host's Incus, waiting for the
 /// operation if Incus starts one.
 pub fn spawn_request(
     state: &AppState,
     kind: &str,
     host: &str,
+    name: &str,
     method: &'static str,
     path: String,
     body: Option<Value>,
-) -> (StatusCode, Json<ActionResponse>) {
+) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     let registry = state.registry.clone();
     let host_id = host.to_owned();
-    let job_id = state.jobs.spawn(kind, host, async move {
+    spawn_write(state, kind, host, name, async move {
         incus::call(&registry, &host_id, method, &path, body)
             .await
             .map(drop)
             .map_err(|e| e.to_string())
-    });
-    (StatusCode::ACCEPTED, Json(ActionResponse { job_id }))
+    })
 }

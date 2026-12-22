@@ -1,9 +1,9 @@
 //! The hub's HTTP router and shared state.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -31,6 +31,7 @@ use crate::error::ApiError;
 use crate::events::{self, AppEvent};
 use crate::instances::cache::Cache;
 use crate::jobs::Jobs;
+use crate::oci::lock::Locks;
 use crate::oci::registry::Registries;
 use crate::oci::{steps, swap};
 use crate::{access_log, diag, hosts, instances, jobs, oci};
@@ -55,9 +56,8 @@ pub struct AppState {
     pub jobs: Arc<Jobs>,
     /// Asks the OCI registries for digests.
     pub oci: Arc<Registries>,
-    /// The `(host, instance)`s with an update or rollback running, see
-    /// [`swap::claim`].
-    pub swapping: Arc<Mutex<HashSet<(String, String)>>>,
+    /// Keeps writes on an instance and its updates and rollbacks apart.
+    pub locks: Arc<Locks>,
     /// How long a swapped-in container must keep running
     /// ([`swap::SETTLE`]; tests lower it).
     pub swap_settle: Duration,
@@ -81,7 +81,7 @@ impl AppState {
             jobs: Arc::new(Jobs::new(clock.clone(), changes.clone())),
             instances: Arc::new(Cache::new(changes.clone())),
             oci: Arc::default(),
-            swapping: Arc::default(),
+            locks: Arc::default(),
             swap_settle: swap::SETTLE,
             link_wait: steps::LINK_WAIT,
             changes,

@@ -22,6 +22,9 @@ fn writes_work(call: &Call) -> (u16, Value) {
     if call.path.starts_with(OP) {
         return operation(200, "");
     }
+    if (call.method.as_str(), call.path.as_str()) == ("GET", "/1.0/instances/web") {
+        return sync(json!({"name": "web", "config": {}}));
+    }
     assert_ne!(call.method, "GET", "unexpected GET {}", call.path);
     (
         202,
