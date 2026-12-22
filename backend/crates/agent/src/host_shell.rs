@@ -67,8 +67,8 @@ pub async fn host_shell(shell: &HostShell, args: Value, mut io: StreamIo) -> Str
         Ok(args) => args,
         Err(e) => return e.into(),
     };
-    let (mut pty, mut child) = match pty::spawn(&shell.program, &shell.args, args.cols, args.rows) {
-        Ok(spawned) => spawned,
+    let (mut pty, mut login) = match pty::spawn(&shell.program, &shell.args, args.cols, args.rows) {
+        Ok((pty, child)) => (pty, Login(Some(child))),
         Err(e) => {
             let program = shell.program.display();
             return err("shell_failed", format!("cannot start {program}: {e}")).into();
@@ -80,16 +80,16 @@ pub async fn host_shell(shell: &HostShell, args: Value, mut io: StreamIo) -> Str
         biased;
         // Wherever the relay is: a stuck write never sees the input end.
         () = io.output.closed() => Ended::Closed,
-        ended = relay(&mut pty, &mut child, &mut io) => ended,
+        ended = relay(&mut pty, &mut login, &mut io) => ended,
     };
     match ended {
         Ended::Exited => StreamEnd::default(),
         Ended::Closed => {
-            hang_up(pty, child, log).await;
+            hang_up(pty, login, log).await;
             StreamEnd::default()
         }
         Ended::Failed(e) => {
-            hang_up(pty, child, log).await;
+            hang_up(pty, login, log).await;
             err("shell_failed", format!("lost the shell: {e}")).into()
         }
     }
@@ -118,15 +118,43 @@ impl Drop for Logged {
     }
 }
 
+/// The program. Dropping it kills it, and tokio reaps it, unless somebody else
+/// has reaped it: then its pid may be another process by now.
+struct Login(Option<Child>);
+
+impl Login {
+    /// Its pid, until it is reaped.
+    fn id(&self) -> Option<pid_t> {
+        Some(self.0.as_ref()?.id()? as pid_t)
+    }
+
+    async fn wait(&mut self) -> io::Result<ExitStatus> {
+        let gone = || io::Error::from_raw_os_error(libc::ECHILD);
+        let exit = self.0.as_mut().ok_or_else(gone)?.wait().await;
+        if exit
+            .as_ref()
+            .is_err_and(|e| e.raw_os_error() == gone().raw_os_error())
+        {
+            // A drop would send a signal to the bare pid. This leaks a pidfd.
+            std::mem::forget(self.0.take());
+        }
+        exit
+    }
+
+    /// `None` if it is reaped already.
+    fn kill(&mut self) -> Option<(pid_t, io::Result<()>)> {
+        Some((self.id()?, self.0.as_mut()?.start_kill()))
+    }
+}
+
 /// Close the terminal, and see that `login` and its shell end. What the shell
 /// started is left alone: a `nohup` job or a `tmux` server is meant to stay.
 ///
 /// util-linux's `login` waits for the shell. shadow's leads the session, so it
 /// dies of the hangup at once, and the shell may outlive it.
-async fn hang_up(pty: Pty, mut child: Child, log: Logged) {
+async fn hang_up(pty: Pty, mut login: Login, log: Logged) {
     let id = log.id;
-    let login = child.id().map(|pid| pid as pid_t);
-    let ids = pty.session().zip(login);
+    let ids = pty.session().zip(login.id());
     let since = process::now();
     let mut shells = Vec::new();
     let mut none_yet = false;
@@ -146,8 +174,8 @@ async fn hang_up(pty: Pty, mut child: Child, log: Logged) {
     }
 
     let limit = Instant::now() + HANGUP_LIMIT;
-    let (login, _) = tokio::join!(
-        tokio::time::timeout_at(limit, child.wait()),
+    let (exit, _) = tokio::join!(
+        tokio::time::timeout_at(limit, login.wait()),
         tokio::time::timeout_at(limit, async {
             for (_, shell) in &shells {
                 // If this fails, `has_ended` still knows.
@@ -160,23 +188,16 @@ async fn hang_up(pty: Pty, mut child: Child, log: Logged) {
             log_kill(id, pid, shell.kill());
         }
     }
-    match login {
+    match exit {
         Ok(Ok(_)) => return,
-        Ok(Err(e)) => {
-            tracing::error!("host shell {id}: waiting for `login`: {e}");
-            if e.raw_os_error() == Some(libc::ECHILD) {
-                // It is reaped already, so its pid may be another process by now.
-                return;
-            }
-        }
+        Ok(Err(e)) => tracing::error!("host shell {id}: waiting for `login`: {e}"),
         Err(_) => {}
     }
-    log_kill(
-        id,
-        child.id().unwrap_or_default() as pid_t,
-        child.start_kill(),
-    );
-    if let Err(e) = child.wait().await {
+    let Some((pid, killed)) = login.kill() else {
+        return;
+    };
+    log_kill(id, pid, killed);
+    if let Err(e) = login.wait().await {
         tracing::error!("host shell {id}: waiting for `login`: {e}");
     }
 }
@@ -236,7 +257,7 @@ impl From<io::Result<ExitStatus>> for Ended {
     }
 }
 
-async fn relay(pty: &mut Pty, child: &mut Child, io: &mut StreamIo) -> Ended {
+async fn relay(pty: &mut Pty, login: &mut Login, io: &mut StreamIo) -> Ended {
     if io.output.opened().await.is_err() {
         return Ended::Closed;
     }
@@ -247,12 +268,12 @@ async fn relay(pty: &mut Pty, child: &mut Child, io: &mut StreamIo) -> Ended {
             let read = tokio::select! {
                 biased;
                 // First: something in the background may print for ever.
-                exit = child.wait() => return exit.into(),
+                exit = login.wait() => return exit.into(),
                 read = pty.read(&mut buf) => read,
             };
             match read {
                 // Not expected while `pty` holds the other end too.
-                Ok(0) => return child.wait().await.into(),
+                Ok(0) => return login.wait().await.into(),
                 Ok(n) if output.data(&buf[..n]).await.is_err() => return Ended::Closed,
                 Ok(_) => {}
                 Err(e) => return Ended::Failed(e),
@@ -306,6 +327,48 @@ async fn to_shell(pty: &Pty, input: &mut InputRx) {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn login() -> (Pty, Login) {
+        let args = ["-c", "trap '' HUP; while :; do :; done"].map(String::from);
+        let (pty, child) = pty::spawn("/bin/sh".as_ref(), &args, 80, 24).unwrap();
+        (pty, Login(Some(child)))
+    }
+
+    #[tokio::test]
+    async fn a_login_that_another_reaped_is_never_signalled() {
+        let (_pty, mut login) = login();
+        let pid = login.id().unwrap();
+        // SAFETY: plain calls, on our own child.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            assert_eq!(libc::waitpid(pid, std::ptr::null_mut(), 0), pid);
+        }
+        let e = login.wait().await.unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ECHILD));
+        // No `Child` is left whose drop could kill, whatever has the pid now.
+        assert!(login.0.is_none());
+        assert_eq!(login.id(), None);
+        assert!(login.wait().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_dropped_login_is_killed_and_reaped() {
+        let (pty, login) = login();
+        let proc = format!("/proc/{}", login.id().unwrap());
+        drop((login, pty));
+        for tries in 0.. {
+            if !std::fs::exists(&proc).unwrap() {
+                break;
+            }
+            assert!(tries < 500, "still there");
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 }

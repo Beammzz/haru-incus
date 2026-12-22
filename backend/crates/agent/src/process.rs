@@ -17,10 +17,19 @@ pub fn children(session: pid_t, parent: pid_t) -> io::Result<Found> {
     find(|p| p.session == session && p.parent == parent)
 }
 
-/// The processes in `session`, but for `login`, that started at `since` (see
-/// [`now`]) or later.
+/// The shell that `login` started in `session` at `since` (see [`now`]) or
+/// later, even if `login` has died since.
 pub fn born_since(session: pid_t, login: pid_t, since: u64) -> io::Result<Found> {
-    find(|p| p.session == session && p.pid != login && p.start >= since)
+    find(|p| newborn(p, session, login, since))
+}
+
+fn newborn(p: &Stat, session: pid_t, login: pid_t, since: u64) -> bool {
+    // Orphans go to the nearest subreaper above them, else to pid 1. Above
+    // `login` are only the agent, which isn't one, and systemd, pid 1 itself.
+    // An agent started by hand in a user's session has `systemd --user` there:
+    // then the orphan isn't found, so the worst is that it isn't killed.
+    let by_login = p.parent == login || p.parent == 1;
+    p.session == session && p.pid != login && by_login && p.start >= since
 }
 
 /// The time as `/proc` has it for the start of a process: clock ticks since boot.
@@ -161,6 +170,26 @@ mod tests {
         assert_eq!(Stat::parse(42, &text), Some(stat));
         assert_eq!(Stat::parse(42, b"42 (sh) S 1"), None);
         assert_eq!(Stat::parse(42, b""), None);
+    }
+
+    #[test]
+    fn only_a_shell_is_newborn() {
+        let shell = |parent, session, start| Stat {
+            pid: 50,
+            parent,
+            session,
+            start,
+        };
+        assert!(newborn(&shell(40, 40, 7), 40, 40, 7));
+        assert!(newborn(&shell(1, 40, 8), 40, 40, 7), "`login` is dead");
+        assert!(!newborn(&shell(45, 40, 8), 40, 40, 7), "a job's");
+        assert!(!newborn(&shell(1, 40, 6), 40, 40, 7), "an old job");
+        assert!(!newborn(&shell(1, 41, 8), 40, 40, 7), "another session");
+        let login = Stat {
+            pid: 40,
+            ..shell(1, 40, 8)
+        };
+        assert!(!newborn(&login, 40, 40, 7), "`login` itself");
     }
 
     #[tokio::test]
