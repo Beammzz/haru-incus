@@ -42,6 +42,25 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
     );
   });
 
+  /// Swap in a container of the tag's newest image.
+  Future<bool> update(InstanceRef instance) => _busy(
+    instance,
+    InstanceOp.update,
+    () => _follow(
+      _api.updateInstance(host: instance.hostId, name: instance.name),
+    ),
+  );
+
+  /// Back to the kept version, or finish what was cut short. There may be no
+  /// instance of this name just now.
+  Future<bool> rollback(InstanceRef instance) => _busy(
+    instance,
+    InstanceOp.rollback,
+    () => _follow(
+      _api.rollbackInstance(host: instance.hostId, name: instance.name),
+    ),
+  );
+
   /// Without a [name] Incus picks one.
   Future<bool> createSnapshot(InstanceRef instance, {String? name}) => _busy(
     instance,

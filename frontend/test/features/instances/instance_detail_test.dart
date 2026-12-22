@@ -245,6 +245,29 @@ void main() {
     expect(key('open:h-a/db1'), findsOneWidget);
   });
 
+  // During a swap the name is missing for some seconds, too short for the
+  // list to notice.
+  testWidgets('page_comes_back_after_a_swap', (tester) async {
+    final hub = detailHub();
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    hub.reply('GET', web, FakeReply.error(404, 'not_found', 'no such'));
+    events.emit(changed('web1'));
+    await deliver(tester);
+    expect(find.text('This instance no longer exists.'), findsOneWidget);
+    hub.reply('GET', web, FakeReply.error(504, 'timeout', 'too slow'));
+    events.emit(changed('web1'));
+    await deliver(tester);
+    expect(find.text('This instance no longer exists.'), findsOneWidget);
+    hub.reply('GET', web, FakeReply(200, instanceDetail(web1)));
+    events.emit(changed('web1'));
+    await tester.pumpAndSettle();
+    expect(find.text('This instance no longer exists.'), findsNothing);
+    expect(find.text('512.0 MiB of 1.0 GiB'), findsOneWidget);
+    expect(hub.sent('GET', web), hasLength(4));
+  });
+
   testWidgets('delete_needs_the_name_typed', (tester) async {
     final hub = detailHub()
       ..reply('DELETE', db, const FakeReply(202, {'job_id': 'd1'}));

@@ -117,7 +117,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Instance detail
 - `GET /api/v1/hosts/{host}/instances/{name}` → `InstanceDetail`, read live from `GET /1.0/instances/{name}?recursion=1` (no cache, `Cache-Control: no-store`:
   the config can hold passwords). `summary` is the same `InstanceSummary` as in the list; the rest is `description`, `architecture`, `ephemeral`, `profiles`,
-  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null), `running`,
+  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null),
+  `update_cut_short` (`user.incusui.new_for` is its own name: an update stopped after the new version took it), `running`,
   `config` (`expanded_config` without `volatile.*`) and `devices` (`expanded_devices`). Lists are sorted by key or name.
 - `running` is null unless the status is `Running`: `started_at`, `processes`, `cpu_ns`, `cpu_allocated` (ns per second), `memory_used`, `memory_total`, `sampled_at_ms`
   (hub clock). The app works out the CPU load from two samples. Where Incus says `0` for a total, or `-1` processes, the field is null.

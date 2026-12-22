@@ -11,8 +11,10 @@ import '../../data/instance_view.dart';
 import '../../providers/instance_actions.dart';
 import '../../providers/instance_detail_provider.dart';
 import '../../providers/instances_provider.dart';
+import '../../providers/update_check_provider.dart';
 import '../instance_action_buttons.dart';
 import '../instance_status.dart';
+import '../previous_of.dart';
 import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
 import 'config_tab.dart';
 import 'delete_dialog.dart';
@@ -62,6 +64,10 @@ class InstanceDetailPage extends ConsumerWidget {
       ),
     );
     final summary = listed ?? state.detail?.summary;
+    // Once Overview has asked for it, the update check lasts as long as the
+    // page: not asked again after another tab, or after a swap hid the card.
+    final check = updateCheckProvider(instance);
+    if (ref.read(check.exists)) ref.listen(check, (_, _) {});
     if (state.gone) return const _Gone();
     final tab = DetailTab.values.asNameMap()[this.tab] ?? DetailTab.overview;
 
@@ -260,6 +266,7 @@ class _Header extends StatelessWidget {
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
+                    if (summary?.previousOf != null) PreviousOf(summary!),
                   ],
                 ),
               ),

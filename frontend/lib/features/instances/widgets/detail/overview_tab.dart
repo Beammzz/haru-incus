@@ -9,6 +9,7 @@ import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../../data/instance_view.dart';
 import '../../providers/instance_detail_provider.dart';
 import 'detail_placeholder.dart';
+import 'image_card.dart';
 
 /// Usage and facts. While it is on screen and the instance runs, it reads the
 /// usage again every [pollEvery]: Incus has no events for that. So it does
@@ -81,19 +82,32 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
     final facts = _Section('Details', _facts(detail));
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      child: isWide(context)
-          ? Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [
+          if (detail.ociImage != null)
+            ImageCard(
+              instance: widget.instance,
+              detail: detail,
+              online: widget.online,
+              current: widget.state.error == null,
+            ),
+          if (isWide(context))
+            Row(
               crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 16,
               children: [
                 Expanded(child: usage),
-                const SizedBox(width: 16),
                 Expanded(child: facts),
               ],
             )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [usage, const SizedBox(height: 12), facts],
-            ),
+          else ...[
+            usage,
+            facts,
+          ],
+        ],
+      ),
     );
   }
 

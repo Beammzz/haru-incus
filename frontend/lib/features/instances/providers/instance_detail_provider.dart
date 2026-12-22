@@ -27,7 +27,7 @@ class DetailState {
   /// Why the last read failed.
   final Object? error;
 
-  /// The instance was deleted; nothing is read any more.
+  /// There is no instance of this name (any more).
   final bool gone;
 }
 
@@ -42,6 +42,11 @@ class InstanceDetailController extends Notifier<DetailState> {
 
   bool _reading = false;
   bool _again = false;
+
+  /// The hub said it was removed. It says so too if it comes back, so until
+  /// then nothing is read. A read that found nothing may only have hit a swap,
+  /// which the list needn't notice.
+  bool _removed = false;
 
   /// The older of the two samples the CPU load is worked out from.
   RunState? _sample;
@@ -64,11 +69,13 @@ class InstanceDetailController extends Notifier<DetailState> {
       case AppEventInstanceUpdated(instance: final updated)
           when updated.ref == instance:
         // Listed again under the same name, or just changed.
+        _removed = false;
         if (state.gone) state = const DetailState();
         // Not worth asking a host that can't answer.
         if (!updated.stale) refresh();
       case AppEventInstanceRemoved()
           when event.hostId == hostId && event.name == name:
+        _removed = true;
         state = const DetailState(gone: true);
       case AppEventHostStatus(status: HostStatusOnline())
           when event.hostId == hostId:
@@ -83,7 +90,7 @@ class InstanceDetailController extends Notifier<DetailState> {
   /// Read it again. One request at a time: calls during one make a single
   /// further one.
   Future<void> refresh() async {
-    if (!ref.mounted || state.gone) return;
+    if (!ref.mounted || _removed) return;
     if (_reading) {
       _again = true;
       return;
@@ -93,7 +100,7 @@ class InstanceDetailController extends Notifier<DetailState> {
       do {
         _again = false;
         await _read();
-      } while (_again && ref.mounted && !state.gone);
+      } while (_again && ref.mounted && !_removed);
     } finally {
       _reading = false;
     }
@@ -105,10 +112,12 @@ class InstanceDetailController extends Notifier<DetailState> {
           .read(apiProvider)
           .instances
           .getInstance(host: instance.hostId, name: instance.name);
-      if (!ref.mounted || state.gone) return;
+      if (!ref.mounted || _removed) return;
       state = DetailState(detail: detail, cpuPercent: _load(detail.running));
     } on Object catch (error) {
-      if (!ref.mounted || state.gone) return;
+      if (!ref.mounted || _removed) return;
+      // Another failure doesn't bring a gone one back.
+      if (state.gone) return;
       state = errorCode(error) == 'not_found'
           ? const DetailState(gone: true)
           : DetailState(

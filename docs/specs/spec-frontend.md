@@ -42,10 +42,12 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Log, Config (read-only in v1); Terminal comes with the shells. The tab is in the URL. |
 | `/create` | New OCI container (see the create form below). "Linux image (container / VM)" comes with phase 5. |
 | `/settings` | Registries, sessions (sign out), app info. |
-- Overview: state, CPU/memory/disk, IPs, image (digest: phase 3), buttons (start, stop, restart, force stop, delete).
-  For OCI: "Update available" badge and an Update button, and Roll back while a kept version exists.
+- Overview: state, CPU/memory/disk, IPs, image, buttons (start, stop, restart, force stop, delete).
+  An OCI container made here also has the Image card (see [OCI update and roll back](#oci-update-and-roll-back)).
 - Instance page: opened from the name in the table or the whole card. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
   offline host too; the body then shows the last detail under "Out of date", or asks for the host to be online. A deleted instance shows "This instance no longer exists."
+  - A swap (update, roll back) leaves the name missing for some seconds. After a read that found nothing, `instance.changed` makes one more, and the page comes back;
+    after `instance.removed` it waits for the list's `instance.updated`.
   - Overview shows CPU, memory and disks as bars (just the used amount when there is no known limit), then processes, uptime and facts. No history or graphs.
     Usage has no events, so it reads the detail every 5 s, only while the tab is on screen, the app in the foreground, the host online and the instance running.
   - Snapshots: create (name optional), restore and delete, both after asking. The list is read again on `instance.changed` and after every operation here.
@@ -72,6 +74,17 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - A host path asks for a fresh 6-digit code first (`lib/core/reauth.dart`); Cancel creates nothing.
 - While the job runs, Create is disabled. Success opens the instance; a failure shows its message and keeps the form.
   "created, but it didn't start" also offers to open the instance. Leaving the page doesn't stop the job.
+
+## OCI update and roll back
+- Image card, on Overview when the detail has `oci_image`: the reference, the first 12 characters of the running digest, "Up to date", an "Update available" badge
+  or why the check failed, "Check again", Update, and Roll back while the list has an instance on this host with `previous_of` equal to this name.
+- Update asks first; with a kept version it also says that one is replaced. Roll back asks first.
+- The registry limits how often it can be asked, so the update check is sent only: when Overview first shows the card while the page is open (opening the page again
+  asks again), on "Check again", and after an update or roll back started here. Never on events, usage reads or tab switches.
+- `update_cut_short`: the card says "The last update was cut short.", with no check and no Update, and Roll back also without a kept version.
+- A kept version shows "Previous version of <x>" under its name (list, cards, page). Its card has only "Restore as <x>", which rolls `<x>` back, also when `<x>`
+  is missing or is this instance (a swap cut short); it then asks with that in mind.
+- The card's buttons are off, with the reason, while the host isn't online or the data is out of date, and while an operation runs on the instance.
 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, instance cards instead of table rows.

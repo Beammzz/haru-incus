@@ -109,6 +109,33 @@ async fn detail_without_any_state_still_maps() {
     assert_eq!(d["addresses"], json!([]));
 }
 
+/// An update marks its new version with the name it is for, and unmarks it last.
+#[tokio::test]
+async fn detail_says_an_update_was_cut_short() {
+    let env = env(incus(|_: &Call| {
+        let mut web = record("App-CT");
+        web["config"]["user.incusui.new_for"] = json!("App-CT");
+        sync(web)
+    }))
+    .await;
+    let (_, cut) = env.hub.get(&path(&env, "App-CT")).await;
+    assert_eq!(cut["update_cut_short"], true);
+}
+
+#[tokio::test]
+async fn detail_of_an_unfinished_new_version_is_not_cut_short() {
+    let env = env(incus(|_: &Call| {
+        let mut new = record("App-CT");
+        new["name"] = json!("App-CT-new");
+        new["config"]["user.incusui.new_for"] = json!("App-CT");
+        sync(new)
+    }))
+    .await;
+    let (_, new) = env.hub.get(&path(&env, "App-CT-new")).await;
+    assert_eq!(new["update_cut_short"], false);
+    assert_eq!(detail("Win-VM").await["update_cut_short"], false);
+}
+
 #[tokio::test]
 async fn detail_hides_volatile_config() {
     let d = detail("App-CT").await;

@@ -2797,6 +2797,7 @@
           "addresses",
           "disks",
           "oci_image",
+          "update_cut_short",
           "running",
           "config",
           "devices"
@@ -2881,6 +2882,10 @@
           },
           "summary": {
             "$ref": "#/components/schemas/InstanceSummary"
+          },
+          "update_cut_short": {
+            "type": "boolean",
+            "description": "An update of it was cut short after the new version took its name."
           }
         }
       },

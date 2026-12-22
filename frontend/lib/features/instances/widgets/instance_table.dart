@@ -8,6 +8,7 @@ import '../data/instance_availability.dart';
 import '../data/instance_view.dart';
 import 'instance_action_buttons.dart';
 import 'instance_status.dart';
+import 'previous_of.dart';
 
 /// Wide layout: one row per instance. Rows of hosts that are not online are
 /// dimmed and their actions disabled.
@@ -68,10 +69,17 @@ class InstanceTable extends ConsumerWidget {
       cells: [
         DataCell(
           dim(
-            Text(
-              instance.name,
+            Column(
               key: ValueKey('open:${instance.key}'),
-              style: const TextStyle(fontWeight: FontWeight.w500),
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  instance.name,
+                  style: const TextStyle(fontWeight: FontWeight.w500),
+                ),
+                if (instance.previousOf != null) PreviousOf(instance),
+              ],
             ),
           ),
           onTap: open,

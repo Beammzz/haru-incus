@@ -8,6 +8,7 @@ import '../data/instance_availability.dart';
 import '../data/instance_view.dart';
 import 'instance_action_buttons.dart';
 import 'instance_status.dart';
+import 'previous_of.dart';
 
 /// Narrow layout: one card per instance instead of a table row.
 class InstanceCard extends ConsumerWidget {
@@ -41,6 +42,7 @@ class InstanceCard extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(instance.name, style: theme.textTheme.titleMedium),
+                      if (instance.previousOf != null) PreviousOf(instance),
                       const SizedBox(height: 4),
                       Text(details, style: TextStyle(color: muted)),
                       if (instance.image != null)
