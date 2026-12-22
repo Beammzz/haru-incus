@@ -195,20 +195,26 @@ An update makes a new container beside the old one and swaps their names, with a
 
 **Files:**
 - Create: `backend/crates/server/src/oci/rollback.rs`, `backend/crates/server/tests/oci_rollback.rs`
-- Modify: `backend/crates/server/src/{openapi.rs,instances/api.rs}`
+- Modify: `backend/crates/server/src/{openapi.rs,instances/api.rs,oci/swap.rs}`
 
 **Interfaces:**
 - Consumes: `swap`, `AppState.swapping`, `FakeIncus` (Task 3).
 - Produces: `POST .../{name}/oci/rollback` (`rollbackInstance`) → `202 {job_id}`, kind `instance.rollback`.
   - Normal: `name` exists without `previous_of` and `new_for`, and `<name>-old` has `previous_of == name`: `swap(name, "<name>-old", start)`, where `start` is whether `name` ran.
     The version left behind is the new `<name>-old`, so a rollback can be undone with another one.
-  - Repair, when a swap was cut short (the hub restarted): `name` is missing, or has `previous_of == name` or `new_for == name` itself. Take the first of `name`, `<name>-old`, `<name>-new` that has `previous_of == name`,
-    stop whichever version runs under another mark, take the MACs in its `user.incusui.macs` off the others and give them back to it, free the name and rename it to `name`,
-    start it if its `user.incusui.running` is `"true"`, unmark it (step 7 of `swap`), and delete `<name>-new` if its `new_for` is `name`.
+    A leftover `<name>-new` with `new_for == name` is deleted first, as in an update; any other `<name>-new` is in the way.
+  - Repair, when a swap was cut short (the hub restarted): `name` is missing, or has `previous_of == name` or `new_for == name` itself. The version to bring back is the first of `name`, `<name>-old`,
+    `<name>-new` that has `previous_of == name`; "the others" are the rest of the three that carry one of the two marks with `name`. In this order, so that a repair cut short can be repaired again:
+    1. Stop the others that run. Take the MACs in the version's `user.incusui.macs` off them, and give them to the version.
+    2. If another has the name, rename it to `<name>-new`. Rename the version to `name`.
+    3. An other that is `<name>-new` with `previous_of == name` (from a rollback cut short) becomes `<name>-old`, else it would be in the way of every later update.
+    4. Start the version if its `user.incusui.running` is `"true"`, then unmark it (step 7 of `swap`), then delete `<name>-new` if its `new_for` is `name`.
+  - In a rollback both versions have `previous_of`, and the marks on the one coming back are from the last update. So `swap` also writes the fresh `user.incusui.macs` and `user.incusui.running`
+    on `incoming`, in the `PATCH` that gives it the MACs (undo: the old values): whichever version a repair picks, it knows what ran.
   - Neither: the job fails with "there is no kept version of <name>".
 
 - [ ] **Step 1: Write failing tests:** `rollback_swaps_back` (old digest runs, same MAC, own `boot.autostart` again), `rollback_twice_returns_to_the_new_version`, `rollback_without_a_kept_version_fails`,
-  `rollback_repairs_a_cut_short_swap` (abort the job after each call of an update's swap from the mark on, then roll back: the old version runs as `name` with its MAC and `boot.autostart`), `rollback_repairs_a_cut_short_rollback` (the same: one of the two versions runs as `name`), `failed_rollback_is_undone`, `rollback_during_an_update_is_409`.
+  `rollback_repairs_a_cut_short_swap` (abort the job after each call of an update's swap from the mark on, and after each call of its undo, then roll back: the old version runs as `name` with its MAC and `boot.autostart`), `rollback_repairs_a_cut_short_rollback` (the same, also when the kept version was stopped at its update: one of the two versions runs as `name`, the other is `<name>-old` or gone, nothing is left as `<name>-new`), `repair_can_be_repaired` (abort the repair after each of its calls, then roll back again), `failed_rollback_is_undone`, `rollback_during_an_update_is_409`.
 - [ ] **Step 2:** `cargo test -p server --test oci_rollback` → FAIL. **Step 3:** Implement; regenerate `openapi.json` and the Dart client. **Step 4:** Backend gate PASS.
 - [ ] **Step 5:** Update spec-backend. Commit `feat(server): roll back an oci update`.
 
