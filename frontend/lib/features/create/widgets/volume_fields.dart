@@ -56,6 +56,9 @@ class VolumeFields extends StatelessWidget {
                     : 'Volume name',
                 errors['volumes.$i.source'],
               ),
+              // Line breaks stay, and are refused.
+              minLines: 1,
+              maxLines: null,
               autocorrect: false,
               onChanged: (text) {
                 row.source = text;
@@ -72,6 +75,8 @@ class VolumeFields extends StatelessWidget {
             'Path in the container',
             errors['volumes.$i.path'],
           ),
+          minLines: 1,
+          maxLines: null,
           autocorrect: false,
           onChanged: (text) {
             row.path = text;

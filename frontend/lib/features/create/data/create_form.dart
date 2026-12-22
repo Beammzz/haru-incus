@@ -89,6 +89,11 @@ final _volumeName = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$');
 final _control = RegExp(r'[\x00-\x1f\x7f-\x9f]');
 final _controlButTab = RegExp(r'[\x00-\x08\x0a-\x1f\x7f-\x9f]');
 
+/// Why [text] is refused for its control characters.
+String _controlWhy(String text) => text.contains(RegExp(r'[\r\n]'))
+    ? "Line breaks aren't allowed."
+    : 'Has control characters.';
+
 bool _absolute(String path) =>
     path.startsWith('/') && !path.split('/').contains('..');
 
@@ -174,11 +179,11 @@ class CreateForm {
         refuse('env.$i.key', 'Given twice.');
       }
       if (_controlButTab.hasMatch(row.value)) {
-        refuse('env.$i.value', 'Has control characters.');
+        refuse('env.$i.value', _controlWhy(row.value));
       }
     }
     if (_controlButTab.hasMatch(entrypoint)) {
-      refuse('entrypoint', 'Has control characters.');
+      refuse('entrypoint', _controlWhy(entrypoint));
     }
 
     final hostPorts = <(PortProtocol, int)>{};
@@ -199,8 +204,9 @@ class CreateForm {
       if (row.isBlank) continue;
       final source = row.source.trim();
       final path = row.path.trim();
-      if (_control.hasMatch(source)) {
-        refuse('volumes.$i.source', 'Has control characters.');
+      // As typed: trimming would drop a line break unseen.
+      if (_control.hasMatch(row.source)) {
+        refuse('volumes.$i.source', _controlWhy(row.source));
       }
       if (row.kind == VolumeKind.path) {
         if (!_absolute(source)) {
@@ -224,8 +230,8 @@ class CreateForm {
           }
         }
       }
-      if (_control.hasMatch(path)) {
-        refuse('volumes.$i.path', 'Has control characters.');
+      if (_control.hasMatch(row.path)) {
+        refuse('volumes.$i.path', _controlWhy(row.path));
       }
       final root = path.split('/').every((part) => part == '' || part == '.');
       if (!_absolute(path) || root) {

@@ -265,6 +265,9 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                           'Entrypoint (optional)',
                           errors['entrypoint'],
                         ),
+                        // As the env values: line breaks stay, and are refused.
+                        minLines: 1,
+                        maxLines: null,
                         autocorrect: false,
                         enableSuggestions: false,
                         onChanged: (text) {

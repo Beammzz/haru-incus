@@ -67,6 +67,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   Another host reads its pools and volumes again and clears the picked ones. A failed read offers a retry.
 - Under Volumes, always: data outside a volume doesn't move to the new version on update.
 - After the first Create the fields show their errors, by the hub's rules (`lib/features/create/data/create_form.dart`, [spec-backend](spec-backend.md#oci)).
+- Env values, the entrypoint and a volume's source and path keep typed or pasted line breaks, a trailing one too, so they are refused, never silently removed.
 - A host that goes offline stays picked, with everything typed; Create then shows the hub's error.
 - A host path asks for a fresh 6-digit code first (`lib/core/reauth.dart`); Cancel creates nothing.
 - While the job runs, Create is disabled. Success opens the instance; a failure shows its message and keeps the form.

@@ -184,6 +184,42 @@ void main() {
     expect(find.text('A port from 1 to 65535.'), findsOneWidget);
   });
 
+  // In the middle, and left at the end by a copy.
+  for (final (name, text) in [('inside', 'a\nb'), ('at_the_end', '/a\r\n')]) {
+    testWidgets('a_line_break_${name}_is_kept_and_refused', (tester) async {
+      final hub = createHub();
+      await openCreate(tester, hub);
+      await fillBasics(tester);
+      await tap(tester, 'env-add');
+      await type(tester, 'env.0.key', 'A');
+      await tap(tester, 'volumes-add');
+      await pick(tester, 'volumes.0.kind', 'Host path');
+      const fields = [
+        'env.0.value',
+        'volumes.0.source',
+        'volumes.0.path',
+        'entrypoint',
+      ];
+      for (final key in fields) {
+        await type(tester, key, text);
+      }
+      await tap(tester, 'submit');
+
+      for (final key in fields) {
+        expect(typed(tester, key), text, reason: key);
+        expect(
+          find.descendant(
+            of: field(key),
+            matching: find.text("Line breaks aren't allowed."),
+          ),
+          findsOneWidget,
+          reason: key,
+        );
+      }
+      expect(hub.sent('POST', createA), isEmpty);
+    });
+  }
+
   testWidgets('failure_keeps_the_form', (tester) async {
     final hub = createHub();
     final events = await openCreate(tester, hub);

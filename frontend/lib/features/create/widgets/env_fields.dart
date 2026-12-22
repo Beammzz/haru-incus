@@ -45,6 +45,9 @@ class EnvFields extends StatelessWidget {
             key: ValueKey('env.$i.value'),
             initialValue: row.value,
             decoration: fieldDecoration('Value', errors['env.$i.value']),
+            // A single-line field would drop line breaks unseen.
+            minLines: 1,
+            maxLines: null,
             // Often a secret: keep it out of the keyboard's dictionary.
             autocorrect: false,
             enableSuggestions: false,
