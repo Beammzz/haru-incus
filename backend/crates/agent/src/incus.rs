@@ -1,6 +1,7 @@
 //! The local Incus API over its unix socket: plain request forwarding for
 //! `incus.request`, the server version for `hello`, and the event stream.
 
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use hyperlocal::{UnixClientExt, UnixConnector};
 use protocol::{AgentMsg, RpcError};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -26,11 +28,17 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_BODY: usize = 4 * 1024 * 1024;
 /// Connecting to the event stream (socket + WebSocket handshake) must finish within this.
 pub const EVENTS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Where Incus keeps `<instance>/console.log`.
+pub const DEFAULT_LOG_DIR: &str = "/var/log/incus";
+/// Only the end of a longer console log file is read. More than the hub shows,
+/// so that it can tell that the start is missing.
+pub const MAX_CONSOLE_LOG: usize = 512 * 1024;
 const EVENTS_PATH: &str = "/1.0/events?type=lifecycle,operation";
 
 /// A client for the Incus socket at `socket`.
 pub struct Incus {
     socket: PathBuf,
+    log_dir: PathBuf,
     client: Client<UnixConnector, Full<Bytes>>,
 }
 
@@ -91,6 +99,26 @@ fn percent_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The instance in `/1.0/instances/{name}/console`, for a plain name in the
+/// default project. The caller has checked [`valid_path`].
+fn console_instance(path: &str) -> Option<String> {
+    let name = path
+        .strip_prefix("/1.0/instances/")?
+        .strip_suffix("/console")?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    (!name.is_empty() && name.chars().all(plain)).then(|| name.to_owned())
+}
+
+/// The last `max` bytes of `file`.
+async fn read_end(file: &Path, max: usize) -> std::io::Result<Vec<u8>> {
+    let mut f = tokio::fs::File::open(file).await?;
+    let start = f.metadata().await?.len().saturating_sub(max as u64);
+    f.seek(SeekFrom::Start(start)).await?;
+    let mut end = Vec::new();
+    f.take(max as u64).read_to_end(&mut end).await?;
+    Ok(end)
+}
+
 /// Why a forwarded request failed.
 enum SendError {
     /// The reply body is over `MAX_BODY`.
@@ -110,8 +138,15 @@ impl Incus {
     pub fn new(socket: impl Into<PathBuf>) -> Incus {
         Incus {
             socket: socket.into(),
+            log_dir: DEFAULT_LOG_DIR.into(),
             client: Client::unix(),
         }
+    }
+
+    /// Read console logs under `dir` instead of [`DEFAULT_LOG_DIR`].
+    pub fn with_log_dir(mut self, dir: impl Into<PathBuf>) -> Incus {
+        self.log_dir = dir.into();
+        self
     }
 
     pub fn socket(&self) -> &Path {
@@ -122,7 +157,8 @@ impl Incus {
     /// `body` is the parsed JSON reply, or a string if it isn't JSON. With
     /// `text` a reply under status 400 is always a string, invalid UTF-8
     /// replaced: a console log can start in the middle of a character, or be
-    /// one line of JSON.
+    /// one line of JSON. A container's console log is read from its file, see
+    /// [`Incus::container_log`].
     pub async fn handle_request(&self, args: Value) -> Result<Value, RpcError> {
         let args: RequestArgs = serde_json::from_value(args)
             .map_err(|e| err("bad_args", format!("incus.request: {e}")))?;
@@ -137,21 +173,58 @@ impl Incus {
         if !valid_path(&args.path) {
             return Err(err("bad_path", "path must be under /1.0"));
         }
-        let (status, body) = tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            self.send(method, &args.path, args.body, args.text),
-        )
-        .await
-        .map_err(|_| err("timeout", "Incus did not answer within 30 s"))?
-        .map_err(|e| match e {
-            SendError::TooLarge => err(
-                "too_large",
-                format!("the Incus reply is over {MAX_BODY} bytes"),
-            ),
-            SendError::BadBody => err("bad_body", "the Incus reply is not UTF-8 text"),
-            SendError::Unavailable(e) => err("incus_unavailable", format!("{e:#}")),
-        })?;
+        let console = (args.text && method == Method::GET)
+            .then(|| console_instance(&args.path))
+            .flatten();
+        let reply = async {
+            if let Some(name) = console
+                && let Some(reply) = self.container_log(&name).await?
+            {
+                return Ok(reply);
+            }
+            self.send(method, &args.path, args.body, args.text).await
+        };
+        let (status, body) = tokio::time::timeout(REQUEST_TIMEOUT, reply)
+            .await
+            .map_err(|_| err("timeout", "Incus did not answer within 30 s"))?
+            .map_err(|e| match e {
+                SendError::TooLarge => err(
+                    "too_large",
+                    format!("the Incus reply is over {MAX_BODY} bytes"),
+                ),
+                SendError::BadBody => err("bad_body", "the Incus reply is not UTF-8 text"),
+                SendError::Unavailable(e) => err("incus_unavailable", format!("{e:#}")),
+            })?;
         Ok(json!({ "status": status, "body": body }))
+    }
+
+    /// The console log of the container `name`, read from Incus's log file:
+    /// asking Incus for a running container's console hands the log out once
+    /// and empties it. An error reply about the instance is given as is.
+    /// `None` if Incus must be asked: a VM (its file lacks what wasn't read
+    /// yet), or no such file.
+    async fn container_log(&self, name: &str) -> Result<Option<(u16, Value)>, SendError> {
+        let path = format!("/1.0/instances/{name}");
+        let (status, info) = self.send(Method::GET, &path, None, false).await?;
+        if status >= 400 {
+            return Ok(Some((status, info)));
+        }
+        if info["metadata"]["type"] != "container" {
+            return Ok(None);
+        }
+        let file = self.log_dir.join(name).join("console.log");
+        match read_end(&file, MAX_CONSOLE_LOG).await {
+            Ok(log) => {
+                let text = String::from_utf8_lossy(&log).into_owned();
+                Ok(Some((200, Value::String(text))))
+            }
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!("{}: {e}", file.display());
+                }
+                Ok(None)
+            }
+        }
     }
 
     /// The Incus server version from `GET /1.0`.
@@ -271,6 +344,23 @@ impl Incus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_paths_name_the_instance() {
+        assert_eq!(
+            console_instance("/1.0/instances/web-1/console").as_deref(),
+            Some("web-1")
+        );
+        for other in [
+            "/1.0/instances/web-1",
+            "/1.0/instances/web-1/console?project=x",
+            "/1.0/instances/a/b/console",
+            "/1.0/instances/%2e%2e/console",
+            "/1.0/instances//console",
+        ] {
+            assert_eq!(console_instance(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn paths_must_be_under_1_0() {

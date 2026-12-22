@@ -124,7 +124,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - A read that Incus refuses: its `404` → `404 not_found`; the agent's `timeout` → `504 timeout`; `busy` → `503 busy`; anything else → `502 incus_error` with Incus's text.
 
 ## Console log
-- `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live from `GET /1.0/instances/{name}/console`: what the console printed, for an OCI
+- `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI
   instance its app's output. At most the last 256 KiB, cut at a character (`truncated: true`). Escape sequences are left in; the app strips them.
 - Asked for with the agent's `text: true` ([spec-agent](spec-agent.md)). An older agent ignores that and may parse a log that is valid JSON; the hub turns it back into text.
 

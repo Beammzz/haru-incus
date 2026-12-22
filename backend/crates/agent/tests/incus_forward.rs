@@ -229,6 +229,75 @@ async fn text_request_still_parses_errors() {
     );
 }
 
+/// A fake Incus and an agent client whose log dir holds `name`'s console log.
+async fn with_console_log(name: &str, log: &[u8]) -> (FakeIncus, agent::incus::Incus) {
+    let fake = FakeIncus::start(vec![]).await;
+    let logs = common::temp_dir("logs");
+    std::fs::create_dir(logs.join(name)).unwrap();
+    std::fs::write(logs.join(name).join("console.log"), log).unwrap();
+    let incus = agent::incus::Incus::new(&fake.socket).with_log_dir(logs);
+    (fake, incus)
+}
+
+async fn console(incus: &agent::incus::Incus, name: &str) -> Value {
+    let path = format!("/1.0/instances/{name}/console");
+    incus
+        .handle_request(json!({"method": "GET", "path": path, "text": true}))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn container_log_is_the_same_on_every_read() {
+    // Asking a running container for its console empties Incus's buffer.
+    let (fake, incus) = with_console_log("c1", b"login: \xff\r\n").await;
+    for _ in 0..2 {
+        assert_eq!(
+            console(&incus, "c1").await,
+            json!({"status": 200, "body": "login: \u{fffd}\r\n"})
+        );
+    }
+    assert_eq!(fake.seen(), vec![], "Incus's console was not asked");
+}
+
+#[tokio::test]
+async fn long_container_log_gives_its_end() {
+    let mut log = b"start".to_vec();
+    log.resize(3 * agent::incus::MAX_CONSOLE_LOG, b'x');
+    log.extend(b"end");
+    let (_fake, incus) = with_console_log("c1", &log).await;
+    let data = console(&incus, "c1").await;
+    let text = data["body"].as_str().unwrap();
+    assert_eq!(text.len(), agent::incus::MAX_CONSOLE_LOG);
+    assert!(text.ends_with("xend"));
+}
+
+#[tokio::test]
+async fn log_of_a_vm_or_without_a_file_comes_from_incus() {
+    let (fake, incus) = with_console_log("vm1", b"only a part").await;
+    for name in ["vm1", "no-file"] {
+        let data = console(&incus, name).await;
+        assert_eq!(data["body"], "{\"echo\":true}", "{name}");
+    }
+    let paths: Vec<_> = fake.seen().into_iter().map(|s| s.path).collect();
+    assert_eq!(
+        paths,
+        [
+            "/1.0/instances/vm1/console",
+            "/1.0/instances/no-file/console"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn leftover_log_of_a_deleted_instance_is_404() {
+    let (_fake, incus) = with_console_log("gone", b"old").await;
+    assert_eq!(
+        console(&incus, "gone").await,
+        json!({"status": 404, "body": {"type": "error", "error": "Instance not found"}})
+    );
+}
+
 #[tokio::test]
 async fn reply_over_16_mib_as_json_is_too_large_not_a_dropped_link() {
     let incus = FakeIncus::start(vec![]).await;

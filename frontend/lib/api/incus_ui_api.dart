@@ -13,7 +13,7 @@ final class IncusUiApi {
   static const String title = "incus-ui hub API";
 
   /// API version from info.version.
-  static const String apiVersion = "0.2.0";
+  static const String apiVersion = "0.2.1";
 
   /// Exact Swagger or OpenAPI version.
   static const String specVersion = "3.1.0";

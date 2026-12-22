@@ -100,6 +100,8 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
     with no empty, `.` or `..` segment (also after percent-decoding) and no `%2f`; the query is passed as is.
     The reply body is capped at 4 MiB (`MAX_BODY`); bigger or binary transfers will go through streams.
     With `text: true` (optional), a reply with a status under 400 is always a string, never parsed, with invalid UTF-8 replaced (console logs).
+    `GET /1.0/instances/{name}/console` with `text: true` is answered from the end (512 KiB) of `/var/log/incus/{name}/console.log` when the instance is a container:
+    for a running container Incus hands its console buffer out once and empties it (seen on 7.0.2). VMs, and containers without that file, are still asked from Incus.
     Errors: `bad_path`, `bad_args` (malformed args or method), `too_large` (body over 4 MiB), `bad_body` (neither JSON nor UTF-8),
     `timeout`, `incus_unavailable`. Any reply that is over 16 MiB once serialised (JSON escaping can grow a 4 MiB body about 6 times) is answered `too_large` instead.
   - `host.info` → `{hostname, uptime_s, load1, mem_total, mem_used, disk_total, disk_used}` (bytes; `mem_used` = MemTotal − MemAvailable; disk of `/`).
