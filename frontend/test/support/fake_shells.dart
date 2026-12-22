@@ -13,9 +13,13 @@ class FakeShells {
   /// While false, a socket opens but the hub doesn't say `opened` by itself.
   bool autoOpen = true;
 
+  /// Upgrades wait for this, when it is set.
+  Future<void>? gate;
+
   FakeShell get last => all.last;
 
   Future<HubSocket> connect(Uri uri, {String? bearer}) async {
+    if (gate case final gate?) await gate;
     if (refuse) throw StateError('upgrade refused');
     final shell = FakeShell(uri, bearer);
     all.add(shell);

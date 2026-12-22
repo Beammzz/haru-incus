@@ -49,9 +49,9 @@ Future<WidgetRef> refFor(
 }
 
 /// Why it doesn't open.
-Future<Object> _failure(WidgetRef ref) async {
+Future<Object> _failure(WidgetRef ref, [ShellOpening? opening]) async {
   try {
-    await ShellConnection.open(ref, _target, 80, 24);
+    await ShellConnection.open(ref, _target, 80, 24, opening: opening);
   } on Object catch (error) {
     return error;
   }
@@ -165,6 +165,65 @@ void main() {
     await tester.pump();
     expect(shells.last.closed, isTrue);
     expect(ref.read(openShellsProvider), 0);
+  });
+
+  testWidgets('cancelled_while_opening_closes_at_once', (tester) async {
+    final shells = FakeShells()..autoOpen = false;
+    final hub = signedInHub();
+    final ref = await refFor(tester, shells, hub: hub);
+    final opening = ShellOpening();
+    Object? error;
+    unawaited(_failure(ref, opening).then((e) => error = e));
+    await tester.pump();
+    expect(shells.last.closed, isFalse);
+    opening.cancel();
+    expect(shells.last.closed, isTrue);
+    await tester.pumpAndSettle();
+    expect(error, isA<ShellCancelled>());
+    expect(shells.last.frames, isEmpty);
+    expect(shells.last.resizes, isEmpty);
+    expect(ref.read(openShellsProvider), 0);
+    expect(hub.sent('GET', '/api/v1/auth/me'), isEmpty);
+  });
+
+  for (final refuse in [false, true]) {
+    testWidgets('cancelled_before_it_connects '
+        '(${refuse ? 'the upgrade fails' : 'it connects later'})', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      final shells = FakeShells()
+        ..gate = gate.future
+        ..refuse = refuse;
+      final hub = signedInHub();
+      final ref = await refFor(tester, shells, hub: hub);
+      final opening = ShellOpening();
+      Object? error;
+      unawaited(_failure(ref, opening).then((e) => error = e));
+      await tester.pump();
+      opening.cancel();
+      await tester.pump();
+      // The caller needn't wait for the network.
+      expect(error, isA<ShellCancelled>());
+
+      gate.complete();
+      await tester.pumpAndSettle();
+      if (!refuse) {
+        expect(shells.last.closed, isTrue);
+        expect(shells.last.frames, isEmpty);
+        expect(shells.last.resizes, isEmpty);
+      }
+      expect(ref.read(openShellsProvider), 0);
+      expect(hub.sent('GET', '/api/v1/auth/me'), isEmpty);
+    });
+  }
+
+  testWidgets('cancelled_before_it_starts_connects_nothing', (tester) async {
+    final shells = FakeShells();
+    final ref = await refFor(tester, shells);
+    final opening = ShellOpening()..cancel();
+    expect(await _failure(ref, opening), isA<ShellCancelled>());
+    expect(shells.all, isEmpty);
   });
 
   testWidgets('failed_upgrade_asks_who_is_signed_in', (tester) async {

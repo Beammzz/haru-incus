@@ -25,6 +25,25 @@ class ShellEnd {
   final bool lost;
 }
 
+/// Lets go of a shell that is still opening: see [ShellConnection.open].
+class ShellOpening {
+  bool _cancelled = false;
+  void Function()? _onCancel;
+
+  /// Closes its socket at once, or as soon as there is one. Does nothing to a
+  /// shell that is open already.
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    _onCancel?.call();
+  }
+}
+
+/// What a cancelled opening throws. Nothing went wrong: nobody need be told.
+class ShellCancelled implements Exception {
+  const ShellCancelled();
+}
+
 /// One open shell: a socket of its own, gone when either side closes it.
 class ShellConnection {
   ShellConnection._(this._socket, this._size, this._onLost) {
@@ -43,13 +62,17 @@ class ShellConnection {
   static const _maxMessage = 64 * 1024;
 
   /// Opens [target] at a size of [cols] × [rows]. Throws a [HubError] when it
-  /// doesn't get as far as `opened`.
+  /// doesn't get as far as `opened`, or [ShellCancelled] when [opening] was
+  /// cancelled before that.
   static Future<ShellConnection> open(
     WidgetRef ref,
     ShellTarget target,
     int cols,
-    int rows,
-  ) async {
+    int rows, {
+    ShellOpening? opening,
+  }) async {
+    bool cancelled() => opening?._cancelled ?? false;
+    if (cancelled()) throw const ShellCancelled();
     // All read now: the widget may be gone after the first wait.
     final session = ref.read(sessionProvider);
     final connect = ref.read(hubSocketConnectorProvider);
@@ -63,9 +86,16 @@ class ShellConnection {
     void probe() => auth.getMe().ignore();
     final size = _clamp(cols, rows);
 
+    // Settled by whatever comes first: open, refused, cancelled or too late.
+    final result = Completer<ShellConnection>();
     ShellConnection? connection;
-    var gaveUp = false;
-    Future<ShellConnection> start() async {
+    void giveUp(Object why) {
+      if (result.isCompleted) return;
+      result.completeError(why);
+      connection?.close().ignore();
+    }
+
+    Future<void> start() async {
       final HubSocket socket;
       try {
         socket = await connect(
@@ -73,23 +103,38 @@ class ShellConnection {
           bearer: bearer,
         );
       } on Object {
-        probe();
-        throw const HubError('unreachable', "Can't reach the server.");
+        if (!cancelled()) probe();
+        return giveUp(const HubError('unreachable', "Can't reach the server."));
       }
-      final opening = connection = ShellConnection._(socket, size, probe);
-      if (gaveUp) opening.close().ignore();
-      await opening._opened.future;
-      return opening;
+      if (result.isCompleted) return socket.close().ignore();
+      final started = connection = ShellConnection._(socket, size, probe);
+      try {
+        await started._opened.future;
+      } on HubError catch (error) {
+        return giveUp(error);
+      }
+      if (!result.isCompleted) result.complete(started);
     }
 
-    final opened = await start().timeout(
+    final limit = Timer(
       openLimit,
-      onTimeout: () {
-        gaveUp = true;
-        connection?.close().ignore();
-        throw const HubError('timeout', 'The shell took too long to open.');
-      },
+      () =>
+          giveUp(const HubError('timeout', 'The shell took too long to open.')),
     );
+    opening?._onCancel = () => giveUp(const ShellCancelled());
+    final ShellConnection opened;
+    try {
+      unawaited(start());
+      opened = await result.future;
+    } finally {
+      limit.cancel();
+      opening?._onCancel = null;
+    }
+    if (cancelled()) {
+      // Between the hub's `opened` and here.
+      opened.close().ignore();
+      throw const ShellCancelled();
+    }
     openShells.add();
     opened.done.then((_) => openShells.remove()).ignore();
     return opened;

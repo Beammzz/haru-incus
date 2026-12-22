@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -84,6 +86,9 @@ Future<void> _type(WidgetTester tester, String text) async {
   );
   await tester.pump();
 }
+
+/// Whether what is typed goes to the terminal.
+bool _focused() => FocusManager.instance.primaryFocus?.debugLabel == 'terminal';
 
 /// Ends the shell, so that no question is left for the next test.
 Future<void> _end(WidgetTester tester, FakeShells shells) async {
@@ -411,6 +416,112 @@ void main() {
     expect(find.text('Add host'), findsOneWidget);
     expect(shells.last.closed, isTrue);
   });
+
+  testWidgets('leaving_while_connecting_closes_the_socket', (tester) async {
+    final shells = FakeShells()..autoOpen = false;
+    final hub = _hub();
+    await _openPage(tester, shells: shells, hub: hub);
+    final probes = hub.sent('GET', '/api/v1/auth/me').length;
+    await tester.tap(_key('back'));
+    await tester.pumpAndSettle();
+    expect(find.text(_question), findsNothing);
+    expect(_key('open:h-a/web1'), findsOneWidget);
+    expect(shells.last.closed, isTrue);
+    expect(shells.last.resizes, isEmpty);
+    expect(_open(tester), 0);
+    expect(hub.sent('GET', '/api/v1/auth/me'), hasLength(probes));
+  });
+
+  testWidgets('switching_while_connecting_closes_the_socket', (tester) async {
+    final shells = FakeShells()..autoOpen = false;
+    await _openPage(tester, shells: shells);
+    for (final (i, label) in ['Console', 'Shell', 'Console'].indexed) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      expect(find.text(_question), findsNothing);
+      expect(shells.all, hasLength(i + 2));
+      // Only the newest is left.
+      expect(shells.all.where((s) => !s.closed), [shells.last]);
+    }
+    expect(find.text('Connecting\u2026'), findsOneWidget);
+    shells.last.opened();
+    await tester.pumpAndSettle();
+    expect(_open(tester), 1);
+    await _end(tester, shells);
+  });
+
+  testWidgets('leaving_before_it_connects_opens_nothing', (tester) async {
+    final gate = Completer<void>();
+    final shells = FakeShells()..gate = gate.future;
+    await _openPage(tester, shells: shells);
+    await tester.tap(_key('back'));
+    await tester.pumpAndSettle();
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(shells.last.closed, isTrue);
+    expect(shells.last.resizes, isEmpty);
+    expect(_open(tester), 0);
+  });
+
+  testWidgets('returning_to_the_tab_gives_the_focus_back', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    expect(_focused(), isTrue);
+    await _tab(tester, 'Snapshots');
+    expect(_focused(), isFalse);
+    await _tab(tester, 'Terminal');
+    expect(_focused(), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(shells.last.typed, '\r');
+    await _end(tester, shells);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('returning_to_the_tab_leaves_the_phones_keyboard_down', (
+    tester,
+  ) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells, size: narrow);
+    await _tab(tester, 'Snapshots');
+    await _tab(tester, 'Terminal');
+    expect(_focused(), isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+    await _end(tester, shells);
+  });
+
+  testWidgets('opening_behind_a_dialog_leaves_the_focus_there', (tester) async {
+    final shells = FakeShells()..autoOpen = false;
+    await _openPage(tester, shells: shells);
+    await tester.tap(find.byTooltip('Delete').first);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(AlertDialog), findsOneWidget);
+    shells.last.opened();
+    await tester.pumpAndSettle();
+    expect(_open(tester), 1);
+    expect(_focused(), isFalse);
+    tester.testTextInput.enterText('web1');
+    await tester.pump();
+    expect(shells.last.typed, '');
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(TextField, 'web1'),
+      ),
+      findsOneWidget,
+    );
+    await _end(tester, shells);
+  });
+
+  testWidgets('opening_behind_another_tab_takes_no_focus', (tester) async {
+    final shells = FakeShells()..autoOpen = false;
+    await _openPage(tester, shells: shells);
+    await _tab(tester, 'Snapshots');
+    shells.last.opened();
+    await tester.pumpAndSettle();
+    expect(_focused(), isFalse);
+    await _tab(tester, 'Terminal');
+    expect(_focused(), isTrue);
+    await _end(tester, shells);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('no_question_once_the_shell_has_ended', (tester) async {
     final shells = FakeShells();

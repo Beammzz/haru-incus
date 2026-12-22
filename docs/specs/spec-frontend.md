@@ -120,6 +120,10 @@ Built: the terminal and the instance's Terminal tab. Not yet: the host shell and
 - Host shell: opens only from a button. The hub's `reauth_required` comes as a message on the socket; then the app asks for a 6-digit code and tries again.
 - Reconnect opens a new shell under the old output. It first leaves the full screen mode and the keyboard and paste modes that a cut off program had set.
 - A shell lives as long as its page: other tabs keep it. Leaving the page (Back, the menu) or switching Shell/Console asks first while one is connected; signed out, nothing is asked.
+  One that is still connecting is dropped without a question: its socket is closed at once, or as soon as it connects.
+  - Exception: an OCI update or roll back takes the name away for some seconds, and the page then says that the instance is gone. That ends the tab with its output;
+    when the instance is back and Terminal is selected, a new shell opens by itself.
+- The terminal takes the focus when a shell opens, unless it is behind another tab or a dialog. Coming back to the tab gives the focus back, but not on a phone (Android, iOS), where that would bring up the keyboard.
 - Opening gives up after 20 s. A failed upgrade and a lost connection ask `GET /auth/me`, so an expired session goes to sign-in.
 - One paste or key sends at most 256 KiB, in messages of at most 64 KiB; a larger one is refused whole, with a snack bar.
 - Phone: an extra-keys row above the keyboard (Esc, Tab, Ctrl, Alt, ←↑↓→, `|`, `~`, `/`, `-`; Ctrl and Alt count for the next key, a double tap locks them),

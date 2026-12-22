@@ -86,8 +86,14 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
 
   _Status _status = _idle;
 
+  /// The attempt to open one, until it is open or given up.
+  ShellOpening? _opening;
+
   /// The open shell.
   ShellConnection? _connection;
+
+  /// Whether this isn't behind another tab.
+  bool _visible = false;
 
   @override
   void initState() {
@@ -102,8 +108,23 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final was = _visible;
+    _visible = Visibility.of(context);
+    if (!_visible || was || _touch) return;
+    // Back from another tab, which took the focus. On a phone that would bring
+    // up the keyboard over half the output: there, a tap does it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _status.phase == _Phase.open) _takeFocus();
+    });
+  }
+
+  @override
   void dispose() {
     _terminal.onOutput = null;
+    // Not open yet, so nobody was asked: it must not open after all.
+    _opening?.cancel();
     _connection?.close().ignore();
     _connection = null;
     _focus.dispose();
@@ -129,6 +150,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
         target,
         _terminal.viewWidth,
         _terminal.viewHeight,
+        opening: _opening = ShellOpening(),
       );
     }
 
@@ -140,6 +162,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
         await guard(open);
       }
     } on Object catch (error) {
+      // Cancelled only in [dispose], so it is never shown.
       if (mounted) setState(() => _status = _Status.failed(error));
       return;
     }
@@ -168,7 +191,29 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
       setState(() => _status = _ended(end));
     });
     setState(() => _status = const _Status(_Phase.open));
-    _focus.requestFocus();
+    _takeFocus();
+  }
+
+  static bool get _touch =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
+
+  /// Unless the user is elsewhere: behind another tab, or in a dialog, where
+  /// what is typed next would go to the shell instead.
+  void _takeFocus() {
+    if (_visible && _onTop) _focus.requestFocus();
+  }
+
+  /// Whether nothing covers the page. It is in a navigator of its own, and
+  /// dialogs are in the one around that, so every one is looked at.
+  bool get _onTop {
+    var route = ModalRoute.of(context);
+    while (route != null) {
+      if (!route.isCurrent) return false;
+      final navigator = route.navigator;
+      route = navigator == null ? null : ModalRoute.of(navigator.context);
+    }
+    return true;
   }
 
   static _Status _ended(ShellEnd end) {
