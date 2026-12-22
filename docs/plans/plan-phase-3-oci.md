@@ -150,20 +150,25 @@ An update makes a new container beside the old one and swaps their names, with a
   - `swap.rs`: `async fn swap(target: &Target, name: &str, incoming: &str, start: bool) -> Result<(), String>`: makes `incoming` the new `name` and the current one `<name>-old`. Task 4 uses it.
 - Update job, in order:
   1. Read the instance. Fail, with nothing changed, if: it's ephemeral ("an ephemeral container is deleted when it stops"); its status is neither `Running` nor `Stopped`;
-     its name is over 59 characters; it's a kept version (`previous_of`); the digest is already the newest ("already up to date").
+     its name is over 59 characters; it's a kept version (`previous_of`) or an unfinished new one (`new_for`); the digest is already the newest ("already up to date").
   2. `<name>-old` must be absent, or have `previous_of == name` and be stopped; `<name>-new` must be absent, or have `user.incusui.new_for == name` (a leftover: delete it).
      Otherwise fail: "<other> is in the way; rename or delete it first".
   3. `evict`, then `create_stopped("<name>-new", ...)` with the local (not expanded) config, devices, profiles and description. Config leaves out `volatile.*`, `image.*`,
-     `user.incusui.*`, and each `oci.*` key whose value equals the one in `defaults`. No `defaults` → every `oci.*` key is kept. Add `user.incusui.new_for: name`.
-  4. `swap`.
+     `user.incusui.*`, and each `oci.*` key whose value equals the one in `defaults`. No `defaults` → every `oci.*` key is kept. Add `user.incusui.new_for: name`,
+     `boot.autostart: "false"` and its own `boot.autostart` as `user.incusui.autostart`, so a leftover never starts at boot beside the old version, on the same volumes.
+  4. Read `name` again, since the download may take minutes. It must pass 1 again and be the same instance (`volatile.uuid`) with the same config (without `volatile.*`), devices, profiles
+     and description. Otherwise delete `<name>-new` and fail: "it was changed during the download; try again".
+  5. `swap`, with `start` = whether it runs in this second read.
 - `swap`, each step with its undo, undone in reverse on a failure. The mark comes before anything that can't be seen from outside, so Task 4 can repair a swap cut short at any point:
-  1. Stop `name` if it runs (`timeout: 30`); if that fails, once more with `force: true`. Undo: start it.
-  2. Mark `name`: `PATCH` `previous_of: name`, `user.incusui.autostart` = its own `boot.autostart` or `""`, `boot.autostart: "false"`. Undo: the old values.
+  1. Mark `name` with all a repair needs, in one `PATCH`: `previous_of: name`, `user.incusui.autostart` = its own `boot.autostart` or `""`, `boot.autostart: "false"`,
+     `user.incusui.macs` = its `volatile.<nic>.hwaddr` keys as a JSON object, `user.incusui.running` = `"true"` or `""`. Undo: the old values.
+  2. Stop `name` if it runs (`timeout: 30`); if that fails, once more with `force: true`. Undo: start it.
   3. For every `volatile.<nic>.hwaddr` of `name`: `PATCH` it to `""` there, then set it on `incoming`. Undo: the other way round.
   4. Free the name `<name>-old`: delete it (no undo), or, when it is `incoming`, rename it to `<name>-new` (undo: back).
   5. Rename `name` → `<name>-old`, then `incoming` → `name`. Undo: back.
-  6. Unmark the new `name`: `new_for`, `previous_of` and `user.incusui.autostart` to `""`, and `boot.autostart` back from its `user.incusui.autostart` if it has one. Undo: the old values.
-  7. If `start`: start it, wait 5 s (a field on `AppState`, short in tests), and it must be `Running`, else "the new version stopped right after it started". Undo: force-stop it.
+  6. If `start`: start it, wait 5 s (a field on `AppState`, short in tests), and it must be `Running`, else "the new version stopped right after it started". Undo: force-stop it.
+  7. Last, unmark the new `name`: `boot.autostart` back from its `user.incusui.autostart` (removed if that is empty), and every `user.incusui.*` mark above and `new_for` to `""`. Undo: the old values.
+  - Stop and rename only an instance with our mark: someone may replace one while the link is lost.
   - After an undo that worked: "<why>; the previous version is back". If the undo fails too: "<why>; going back failed: <text>. The old version is <name>-old".
     After an undo, an update deletes the `<name>-new` it made; a rollback deletes nothing.
   - Losing the link (`host_offline`, `timeout`) isn't a failure of the step: wait up to 2 min for the host to be online, read whether the step already happened, then go on or repeat it.
@@ -195,10 +200,11 @@ An update makes a new container beside the old one and swaps their names, with a
 **Interfaces:**
 - Consumes: `swap`, `AppState.swapping`, `FakeIncus` (Task 3).
 - Produces: `POST .../{name}/oci/rollback` (`rollbackInstance`) → `202 {job_id}`, kind `instance.rollback`.
-  - Normal: `name` exists without a `previous_of`, and `<name>-old` has `previous_of == name`: `swap(name, "<name>-old", start)`, where `start` is whether `name` ran.
+  - Normal: `name` exists without `previous_of` and `new_for`, and `<name>-old` has `previous_of == name`: `swap(name, "<name>-old", start)`, where `start` is whether `name` ran.
     The version left behind is the new `<name>-old`, so a rollback can be undone with another one.
-  - Repair, when a swap was cut short (the hub restarted): `name` is missing, or has `previous_of == name` itself. Take the first of `name`, `<name>-old`, `<name>-new` that has `previous_of == name`,
-    move the MACs that `<name>-new` or `<name>-old` holds back to it, rename it to `name`, unmark it (step 6 of `swap`), start it, and delete `<name>-new` if its `new_for` is `name`.
+  - Repair, when a swap was cut short (the hub restarted): `name` is missing, or has `previous_of == name` or `new_for == name` itself. Take the first of `name`, `<name>-old`, `<name>-new` that has `previous_of == name`,
+    stop whichever version runs under another mark, take the MACs in its `user.incusui.macs` off the others and give them back to it, free the name and rename it to `name`,
+    start it if its `user.incusui.running` is `"true"`, unmark it (step 7 of `swap`), and delete `<name>-new` if its `new_for` is `name`.
   - Neither: the job fails with "there is no kept version of <name>".
 
 - [ ] **Step 1: Write failing tests:** `rollback_swaps_back` (old digest runs, same MAC, own `boot.autostart` again), `rollback_twice_returns_to_the_new_version`, `rollback_without_a_kept_version_fails`,
