@@ -1,13 +1,13 @@
 //! The outbound link to the hub: `wss://<hub>/agent` over mTLS, `hello`
 //! first, then pings and stats every 15 s, requests from the hub handled
-//! concurrently, and Incus events pushed while the link is up.
+//! concurrently, Incus events pushed and streams relayed while the link is up.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use futures_util::{Sink, SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use protocol::{AgentMsg, Hello, HubMsg, RpcError};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -23,6 +23,7 @@ use url::Url;
 
 use crate::incus::Incus;
 use crate::state::State;
+use crate::streams::{STREAM_OUTBOX, Streams};
 use crate::{backoff, info, tls};
 
 /// Ping and stats period.
@@ -145,7 +146,7 @@ pub async fn hello(ctx: &Ctx) -> Hello {
     }
 }
 
-fn text(msg: &AgentMsg) -> Message {
+pub(crate) fn text(msg: &AgentMsg) -> Message {
     Message::text(serde_json::to_string(msg).expect("agent messages serialize"))
 }
 
@@ -158,44 +159,80 @@ where
     let (mut sink, mut stream) = ws.split();
     send(&mut sink, text(&AgentMsg::Hello(hello))).await?;
 
-    let (tx, mut rx) = mpsc::channel::<AgentMsg>(OUTBOX);
-    let mut tasks = JoinSet::new();
-    let inflight = Arc::new(Semaphore::new(MAX_INFLIGHT));
-    {
-        let (ctx, tx) = (ctx.clone(), tx.clone());
-        tasks.spawn(async move { ctx.incus.forward_events(tx).await });
+    let (tx, rx) = mpsc::channel::<AgentMsg>(OUTBOX);
+    let (stream_tx, stream_rx) = mpsc::channel::<Message>(STREAM_OUTBOX);
+    let streams = Streams::new(ctx.clone(), stream_tx);
+    // Side by side: if both ends stopped reading while a send waits, big
+    // transfers in both directions would block each other for good.
+    tokio::select! {
+        ended = read_hub(&mut stream, &ctx, &tx, &streams) => ended,
+        ended = write_hub(&mut sink, &ctx, rx, stream_rx) => ended,
     }
+}
 
-    let start = Instant::now();
-    let mut tick = tokio::time::interval_at(start + PING_EVERY, PING_EVERY);
+/// Send pings, stats and everything queued, until a send fails.
+async fn write_hub<K>(
+    sink: &mut K,
+    ctx: &Ctx,
+    mut rx: mpsc::Receiver<AgentMsg>,
+    mut stream_rx: mpsc::Receiver<Message>,
+) -> anyhow::Result<()>
+where
+    K: Sink<Message, Error = tungstenite::Error> + Unpin,
+{
+    let mut tick = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut last_heard = start;
-    let mut closing = false;
     loop {
+        // Not biased: neither queue can keep the other waiting.
         tokio::select! {
             _ = tick.tick() => {
-                anyhow::ensure!(
-                    last_heard.elapsed() < SILENCE_LIMIT,
-                    "nothing from the hub for {} s", SILENCE_LIMIT.as_secs()
-                );
-                send(&mut sink, Message::Ping(Bytes::new())).await?;
+                send(sink, Message::Ping(Bytes::new())).await?;
                 match info::host_info(&ctx.root) {
                     Ok(i) => {
                         let data = serde_json::to_value(i).expect("host info serializes");
-                        send(&mut sink, text(&AgentMsg::Stats { data })).await?;
+                        send(sink, text(&AgentMsg::Stats { data })).await?;
                     }
                     Err(e) => tracing::warn!("host stats: {e:#}"),
                 }
             }
             Some(msg) = rx.recv() => {
                 if let Some(frame) = encode(msg) {
-                    send(&mut sink, frame).await?;
+                    send(sink, frame).await?;
                 }
             }
+            Some(frame) = stream_rx.recv() => send(sink, frame).await?,
+        }
+    }
+}
+
+/// Serve what the hub sends until it closes (`Ok`), or the link fails or is
+/// silent for `SILENCE_LIMIT` (`Err`).
+async fn read_hub<R>(
+    stream: &mut R,
+    ctx: &Arc<Ctx>,
+    tx: &mpsc::Sender<AgentMsg>,
+    streams: &Streams,
+) -> anyhow::Result<()>
+where
+    R: Stream<Item = Result<Message, tungstenite::Error>> + Unpin,
+{
+    let mut tasks = JoinSet::new();
+    let inflight = Arc::new(Semaphore::new(MAX_INFLIGHT));
+    {
+        let (ctx, tx) = (ctx.clone(), tx.clone());
+        tasks.spawn(async move { ctx.incus.forward_events(tx).await });
+    }
+    let mut last_heard = Instant::now();
+    let mut closing = false;
+    loop {
+        tokio::select! {
             Some(done) = tasks.join_next(), if !tasks.is_empty() => {
                 if let Err(e) = done {
                     tracing::error!("link task failed: {e}");
                 }
+            }
+            () = tokio::time::sleep_until(last_heard + SILENCE_LIMIT) => {
+                anyhow::bail!("nothing from the hub for {} s", SILENCE_LIMIT.as_secs());
             }
             frame = stream.next() => {
                 let frame = match frame {
@@ -207,9 +244,12 @@ where
                 };
                 last_heard = Instant::now();
                 match frame {
-                    Message::Text(t) => dispatch(&t, &ctx, &tx, &inflight, &mut tasks),
+                    Message::Text(t) => dispatch(&t, ctx, tx, &inflight, &mut tasks, streams),
+                    Message::Binary(b) => match protocol::frame::decode(&b) {
+                        Ok((id, bytes)) => streams.input(id, bytes),
+                        Err(e) => tracing::warn!("unreadable frame from the hub: {e}"),
+                    },
                     Message::Close(_) => closing = true,
-                    Message::Binary(_) => tracing::debug!("ignoring a binary frame from the hub"),
                     _ => {}
                 }
             }
@@ -279,6 +319,7 @@ fn dispatch(
     tx: &mpsc::Sender<AgentMsg>,
     inflight: &Arc<Semaphore>,
     tasks: &mut JoinSet<()>,
+    streams: &Streams,
 ) {
     match serde_json::from_str::<HubMsg>(text) {
         Ok(HubMsg::Req { id, op, args }) => {
@@ -305,8 +346,18 @@ fn dispatch(
                 drop(permit);
             });
         }
-        // Streams come in a later task.
-        Ok(other) => tracing::debug!("ignoring {other:?}"),
+        Ok(HubMsg::StreamOpen {
+            stream_id,
+            kind,
+            args,
+        }) => streams.open(stream_id, &kind, args),
+        Ok(HubMsg::StreamResize {
+            stream_id,
+            cols,
+            rows,
+        }) => streams.resize(stream_id, cols, rows),
+        Ok(HubMsg::StreamAck { stream_id, bytes }) => streams.ack(stream_id, bytes),
+        Ok(HubMsg::StreamClose { stream_id }) => streams.close(stream_id),
         Err(e) => tracing::warn!("unreadable message from the hub: {e}"),
     }
 }

@@ -43,9 +43,18 @@ pub enum AgentMsg {
     Stats {
         data: Value,
     },
+    /// The program of a stream runs; its data follows.
+    StreamOpened {
+        stream_id: u32,
+    },
+    /// The stream ended, after its last data.
     StreamClose {
         stream_id: u32,
-        code: i32,
+        /// The program's exit code, if there is one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<RpcError>,
     },
 }
 
@@ -58,6 +67,8 @@ pub enum HubMsg {
         op: String,
         args: Value,
     },
+    /// `args` by `kind`: `{instance, command, cols, rows}` for `incus.exec`,
+    /// `{instance, cols, rows, force}` for `incus.console`.
     StreamOpen {
         stream_id: u32,
         kind: String,
@@ -67,6 +78,11 @@ pub enum HubMsg {
         stream_id: u32,
         cols: u16,
         rows: u16,
+    },
+    /// `bytes` more of the stream's output were taken.
+    StreamAck {
+        stream_id: u32,
+        bytes: u32,
     },
     StreamClose {
         stream_id: u32,
@@ -170,11 +186,45 @@ mod tests {
         })
         .unwrap();
         assert_eq!(v["type"], "stream_resize");
-        let v = serde_json::to_value(AgentMsg::StreamClose {
+        let v = serde_json::to_value(AgentMsg::StreamOpened { stream_id: 3 }).unwrap();
+        assert_eq!(v, json!({"type":"stream_opened","stream_id":3}));
+        let ack = HubMsg::StreamAck {
             stream_id: 3,
-            code: -1,
-        })
-        .unwrap();
-        assert_eq!(v, json!({"type":"stream_close","stream_id":3,"code":-1}));
+            bytes: 16384,
+        };
+        let v = serde_json::to_value(&ack).unwrap();
+        assert_eq!(v, json!({"type":"stream_ack","stream_id":3,"bytes":16384}));
+        assert_eq!(serde_json::from_value::<HubMsg>(v).unwrap(), ack);
+    }
+
+    #[test]
+    fn stream_close_omits_absent_fields() {
+        let close = |code, error| AgentMsg::StreamClose {
+            stream_id: 3,
+            code,
+            error,
+        };
+        let error = RpcError {
+            code: "no_shell".into(),
+            message: "none".into(),
+        };
+        for (msg, json) in [
+            (
+                close(None, None),
+                json!({"type":"stream_close","stream_id":3}),
+            ),
+            (
+                close(Some(-1), None),
+                json!({"type":"stream_close","stream_id":3,"code":-1}),
+            ),
+            (
+                close(None, Some(error)),
+                json!({"type":"stream_close","stream_id":3,
+                    "error":{"code":"no_shell","message":"none"}}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&msg).unwrap(), json);
+            assert_eq!(serde_json::from_value::<AgentMsg>(json).unwrap(), msg);
+        }
     }
 }
