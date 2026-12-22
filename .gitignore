@@ -11,6 +11,10 @@
 *.key
 *.pem
 *.crt
+*.p12
+*.jks
+*.keystore
+key.properties
 .env
 .env.*
 
@@ -22,6 +26,9 @@
 
 # Private host access notes and links (see local/README.md)
 /local/
+
+# Working notes of coding agents
+/.superpowers/
 
 # Nix
 result
