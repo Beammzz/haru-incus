@@ -10,6 +10,7 @@ import 'features/hosts/widgets/hosts_page.dart';
 import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
 import 'features/shell_layout/widgets/shell_layout.dart';
+import 'features/terminal/providers/open_shells.dart';
 
 const _home = '/instances';
 
@@ -48,6 +49,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           ),
           GoRoute(
             path: '/hosts/:h/instances/:n',
+            onExit: mayExitShellPage,
             pageBuilder: (_, state) {
               final instance = (
                 hostId: state.pathParameters['h']!,

@@ -16,7 +16,7 @@ class FakeEvents {
 
   int get connects => _sockets.length;
 
-  Future<EventSocket> connect(Uri uri, {String? bearer}) async {
+  Future<HubSocket> connect(Uri uri, {String? bearer}) async {
     if (refuse) {
       refused++;
       throw StateError('upgrade refused');
@@ -25,7 +25,7 @@ class FakeEvents {
     bearers.add(bearer);
     final controller = StreamController<String>();
     _sockets.add(controller);
-    return EventSocket(controller.stream, close: controller.close);
+    return HubSocket(controller.stream, send: (_) {}, close: controller.close);
   }
 
   /// Send one hub message on the open socket.

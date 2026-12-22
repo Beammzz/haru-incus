@@ -23,11 +23,13 @@ import 'log_tab.dart';
 import 'out_of_date.dart';
 import 'overview_tab.dart';
 import 'snapshots_tab.dart';
+import 'terminal_tab.dart';
 
 /// The tabs, by their name in the URL.
 enum DetailTab {
   overview('Overview'),
   snapshots('Snapshots'),
+  terminal('Terminal'),
   log('Log'),
   config('Config');
 
@@ -99,7 +101,30 @@ class InstanceDetailPage extends ConsumerWidget {
           selected: tab,
           onSelect: (tab) => context.go(instancePath(instance, tab: tab.name)),
         ),
-        Expanded(child: _body(ref, tab, state, summary, availability.online)),
+        Expanded(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // Behind the other tabs too: its shell lives as long as the page.
+              Visibility(
+                visible: tab == DetailTab.terminal,
+                maintainState: true,
+                child: TerminalTab(
+                  instance: instance,
+                  summary: summary,
+                  online: availability.online,
+                  shown: tab == DetailTab.terminal,
+                  error: state.error,
+                  onRetry: ref
+                      .read(instanceDetailProvider(instance).notifier)
+                      .refresh,
+                ),
+              ),
+              if (tab != DetailTab.terminal)
+                _body(ref, tab, state, summary, availability.online),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -123,6 +148,7 @@ class InstanceDetailPage extends ConsumerWidget {
         online: online,
         running: summary?.isRunning ?? false,
       ),
+      DetailTab.terminal => const SizedBox.shrink(), // kept in the page itself
       DetailTab.log => LogTab(instance: instance, online: online),
       DetailTab.config when detail != null => ConfigTab(detail: detail),
       DetailTab.config => DetailPlaceholder(

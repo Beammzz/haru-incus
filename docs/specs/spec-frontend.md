@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-22
+updated: 2026-12-23
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and OCI forms.
 ---
 
@@ -41,7 +41,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy. |
 | `/hosts/:h?tab=` | Host detail: info, stats, its instances; Shell tab (phase 4); Updates tab (phase 6: generations, update log, rollback). |
 | `/updates` | Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
-| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Log, Config (read-only in v1); Terminal comes with phase 4. The tab is in the URL. |
+| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). The tab is in the URL. |
 | `/create` | New OCI container (see the create form below). "Linux image (container / VM)" comes with phase 5. |
 | `/settings` | Registries, sessions (sign out), app info. |
 - Overview: state, CPU/memory/disk, IPs, image, buttons (start, stop, restart, force stop, delete).
@@ -109,13 +109,19 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Create form, ports: when the form is narrower than 480 px, protocol and Remove are on one line and the two ports under it, so that their labels fit.
 
 ## Terminal
-Not built yet: [plan-phase-4-shell](../plans/plan-phase-4-shell.md).
-- One terminal widget for instance shells and host shells (protocol in [spec-backend](spec-backend.md#shells)). It sends `resize` on layout change.
-- Instance page: a choice between the shell (default) and the text console. It opens when the tab is first shown. `agent_unavailable` and `no_shell` offer the console; `console_busy` offers to take it over.
-  In an OCI container the console is the app itself, so Ctrl-C stops it: the page says so.
+Built: the terminal and the instance's Terminal tab. Not yet: the host shell and the phone's extras ([plan-phase-4-shell](../plans/plan-phase-4-shell.md)).
+- One terminal widget for instance shells and host shells (`lib/features/terminal/`, protocol in [spec-backend](spec-backend.md#shells)). It sends `resize` on layout change.
+  JetBrains Mono 14, 5000 lines of scrollback, dark in both themes of the app.
+- A bar under it shows the state: "Connecting…", nothing while open, then "Shell ended (code 3)", "Shell ended" (no code), "Connection lost" or the error's message.
+  The bar is always there, so opening a shell doesn't change the terminal's size.
+- Instance page: a choice between Shell (default) and Console. It opens when the tab is first shown with the instance running. `agent_unavailable` and `no_shell` offer the console; `console_busy` offers to take it over,
+  for that one time: a later Reconnect takes it from nobody. In an OCI container the console is the app itself, so Ctrl-C stops it: the page says so.
+  - Before the first shell, a stopped instance or an offline host is said instead. After it, the tab keeps the output and the bar, also when the instance stops.
 - Host shell: opens only from a button. The hub's `reauth_required` comes as a message on the socket; then the app asks for a 6-digit code and tries again.
-- On exit it shows the code (a host shell has none) and a Reconnect button, which opens a new shell under the old output.
-- A shell lives as long as its page: other tabs keep it, and leaving the page asks first.
+- Reconnect opens a new shell under the old output. It first leaves the full screen mode and the keyboard and paste modes that a cut off program had set.
+- A shell lives as long as its page: other tabs keep it. Leaving the page (Back, the menu) or switching Shell/Console asks first while one is connected; signed out, nothing is asked.
+- Opening gives up after 20 s. A failed upgrade and a lost connection ask `GET /auth/me`, so an expired session goes to sign-in.
+- One paste or key sends at most 256 KiB, in messages of at most 64 KiB; a larger one is refused whole, with a snack bar.
 - Phone: an extra-keys row above the keyboard (Esc, Tab, Ctrl, Alt, ←↑↓→, `|`, `~`, `/`, `-`; Ctrl and Alt count for the next key, a double tap locks them),
   the whole screen for the terminal, pinch to change font size, screen stays on while a shell is open, landscape allowed.
   On wide layouts a button shows the row, since a browser keeps keys such as Ctrl-W for itself.

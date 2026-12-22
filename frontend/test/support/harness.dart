@@ -9,6 +9,7 @@ import 'package:incusui/core/session.dart';
 
 import 'fake_events.dart';
 import 'fake_hub.dart';
+import 'fake_shells.dart';
 
 // The test font is wider than real ones; at this size the whole table fits.
 const wide = Size(1600, 900);
@@ -192,11 +193,12 @@ FakeHub signedOutHub() => signedInHub()
     FakeReply.error(401, 'unauthorized', 'not signed in'),
   );
 
-/// Start the app against [hub] and [events] at [size].
+/// Start the app against [hub], [events] and [shells] at [size].
 Future<void> pumpApp(
   WidgetTester tester, {
   required FakeHub hub,
   FakeEvents? events,
+  FakeShells? shells,
   Size size = wide,
   AuthMode mode = AuthMode.cookie,
   SessionStore? store,
@@ -205,6 +207,7 @@ Future<void> pumpApp(
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   final socket = events ?? FakeEvents();
+  final shell = shells ?? FakeShells();
   await tester.pumpWidget(
     ProviderScope(
       retry: (_, _) => null,
@@ -215,7 +218,11 @@ Future<void> pumpApp(
         dioProvider.overrideWith(
           (ref) => createDio(ref)..interceptors.add(hub),
         ),
-        eventSocketConnectorProvider.overrideWithValue(socket.connect),
+        hubSocketConnectorProvider.overrideWithValue(
+          (uri, {bearer}) => uri.path.endsWith('/shell')
+              ? shell.connect(uri, bearer: bearer)
+              : socket.connect(uri, bearer: bearer),
+        ),
       ],
       child: const IncusUiApp(),
     ),
