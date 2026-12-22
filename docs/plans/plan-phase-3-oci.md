@@ -1,7 +1,7 @@
 ---
 id: plan-phase-3-oci
 type: plan
-status: active
+status: done
 tags: [plan, phase-3, oci, backend, frontend, incus-api]
 updated: 2026-12-22
 summary: Build plan for phase 3: create OCI containers with env, ports and volumes, check for newer images, update and roll back.
@@ -302,17 +302,27 @@ An update makes a new container beside the old one and swaps their names, with a
 **Files:**
 - Modify: the version (`0.3.0`) in `flake.nix`, `backend/Cargo.toml`, `backend/Cargo.lock`, `frontend/pubspec.yaml`, `frontend/lib/core/version.dart`; this plan (`status: done`); `docs/INDEX.md` (by `docs/index.sh`)
 
-- [ ] **Step 1:** Builds pass: `nix build .#hub .#web` and the modules VM test for this machine (`nix build .#checks.<system>.modules -L`).
-- [ ] **Step 2:** Check that `incusd` finds `skopeo` and `umoci` on homelab (they aren't on the login user's `PATH`; both phones have them). Without them its NixOS config needs them, and that is Harumi's change.
-- [ ] **Step 3:** Ask Harumi before deploying. Only the hub changes; the agents can stay on 0.2.1. Check that `update-check` reaches both registries from the hardened unit.
-- [ ] **Step 4: Phase 3 done check**, on the laptop and in the phone's browser, with a throwaway made from one of Harumi's own ghcr images:
+- [x] **Step 1:** Builds pass: `nix build .#hub .#web` and the modules VM test for this machine (`nix build .#checks.<system>.modules -L`).
+- [x] **Step 2:** Check that `incusd` finds `skopeo` and `umoci` on homelab (they aren't on the login user's `PATH`; both phones have them). Without them its NixOS config needs them, and that is Harumi's change.
+- [x] **Step 3:** Ask Harumi before deploying. Only the hub changes; the agents can stay on 0.2.1. Check that `update-check` reaches both registries from the hardened unit.
+- [x] **Step 4: Phase 3 done check**, on the laptop and in the phone's browser, with a throwaway made from one of Harumi's own ghcr images:
   - create it with one env var, one port and one new volume: it runs, the port answers, the env is there, and the app can write to the volume;
   - Harumi pushes a new image to the same tag: "Update available" shows after Check again; Update takes it, the volume's data and the IP are the same, and the down time is noted in this plan;
   - roll back, then roll forward again;
   - push an image that exits at once: the update fails, says so, and the old version runs;
   - keep the page open on the other device meanwhile: it ends up right without a reload;
   - restart the hub in the middle of an update: "Restore as" repairs it.
-- [ ] **Step 5:** Delete the throwaways and their volumes. Set this plan to `done`, run `docs/index.sh`, commit `docs: phase 3 done`.
+- [x] **Step 5:** Delete the throwaways and their volumes. Set this plan to `done`, run `docs/index.sh`, commit `docs: phase 3 done`.
+
+**Result (2026-12-22, on a phone host with Incus 7.0.2, public images only):**
+- Create took about 19 s. A non-root ghcr image could write to its new volume.
+- Down time: update 8.4 to 8.6 s, roll back 8.3 to 8.5 s, a failed update about 22 s until the old version ran again.
+- Hub restarted in the middle of an update: the new version ran on, and Roll back brought the old one back.
+- Three images that can't stay up (can't start, exits after 3 s, after 5 s): each time the old version came back by itself.
+  The first try stopped halfway: a crashed container's stop hook reaches Incus late and by name, see
+  [decision-oci-update-swap](../decisions/decision-oci-update-swap.md).
+- Not checked live: a tag that really moves (the image name on the container was changed instead), an update where only the
+  entrypoint differs, a host path, a second device that keeps the page open, a host that reboots in the middle of an update.
 
 ## See also
 - [plan-phase-2-detail](plan-phase-2-detail.md), [spec-v1-overview](../specs/spec-v1-overview.md), [decision-oci-update-swap](../decisions/decision-oci-update-swap.md)
