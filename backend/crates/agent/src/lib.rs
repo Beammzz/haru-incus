@@ -8,6 +8,7 @@ pub mod host_shell;
 pub mod incus;
 pub mod info;
 pub mod link;
+pub mod process;
 pub mod pty;
 pub mod state;
 pub mod streams;

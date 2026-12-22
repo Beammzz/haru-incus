@@ -170,11 +170,13 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
   So the agent keeps the shell's side open too, until `login` has exited.
 - The stream ends when `login` exits, after the output still in the PTY. A process left in the background doesn't hold it open.
 - When the hub closes the stream or the link is lost, the PTY is closed, which hangs up the shell. The two kinds of `login` differ (from their sources):
-  - shadow's gets the `SIGHUP` itself and ends at once; then the kernel sends one to what runs in the foreground, and the shell can't read any more.
-  - util-linux's waits for the shell, which gets the `SIGHUP`. If `login` is still there after 10 s, the agent kills it and the shell (the leader of the terminal's session), with a warning.
-  - What else ignores the hangup lives on without a terminal, as `tmux` should.
-- When the agent itself stops, the kernel closes its PTYs: the same hangup, but without the 10 s limit.
-- `error.code`: `bad_args`, and `shell_failed` when `login` can't be started or the PTY fails.
+  - shadow's leads the terminal's session, so it gets the `SIGHUP` itself and ends at once; then the kernel sends one to what runs in the foreground, and the shell can't read any more. The shell may outlive it.
+  - util-linux's waits for the shell, which leads the session and gets the `SIGHUP`.
+- So the agent looks up the shell in `/proc` just before the hangup (`login`'s children in the terminal's session, and one started since) and waits for both. What is still there after 10 s it kills (`SIGKILL`), with a warning.
+  If it can't watch the shell (out of file descriptors), it logs an error instead.
+- Only `login` and the shell are killed. A `nohup` job lives on without a terminal, a `tmux` server too.
+- When the agent itself stops or crashes, the kernel closes its PTYs: the same hangup, but nobody kills a shell that ignores it.
+- `error.code`: `bad_args`, and `shell_failed` when `login` can't be started, or the PTY or the wait for `login` fails.
 
 ## Security
 - The agent is root, so the hub is effectively root on every host. Hub-side safeguards:

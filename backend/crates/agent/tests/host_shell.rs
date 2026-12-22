@@ -7,13 +7,13 @@ use std::process::Command;
 use std::time::Duration;
 
 use agent::host_shell::{HANGUP_LIMIT, HostShell};
-use agent::pty;
+use agent::{process, pty};
 use protocol::{AgentMsg, RpcError};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
 mod common;
-use common::{Frame, HubEnd, shell_ctx, start_session, temp_dir, which};
+use common::{Frame, HubEnd, Log, shell_ctx, start_session, temp_dir, which};
 
 const ID: u32 = 7;
 
@@ -121,6 +121,22 @@ async fn gone(pid: &str) {
         assert!(Instant::now() < end, "still there: {stat:?}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// Wait until a process that isn't ours to reap has ended: a zombie counts.
+async fn ended(pid: &str) {
+    for tries in 0.. {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        if stat.is_empty() || stat.contains(") Z ") {
+            break;
+        }
+        assert!(tries < 500, "still there: {stat}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn kill(pid: &str) {
+    unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
 }
 
 /// What tells this terminal from a later one with the same number.
@@ -269,15 +285,7 @@ async fn closing_ends_a_shell_that_is_not_the_leader() {
         assert!(exists(pid), "{output:?}");
         tokio::time::sleep(Duration::from_millis(100)).await;
         hub.send(close()).await;
-        for tries in 0.. {
-            // Not ours to reap, so a zombie counts as gone.
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            if stat.is_empty() || stat.contains(") Z ") {
-                break;
-            }
-            assert!(tries < 500, "{then}: still there: {stat}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        ended(pid).await;
     }
 }
 
@@ -297,13 +305,15 @@ async fn a_shell_has_time_to_end() {
 
 /// Close the stream of a shell that ignores the hangup.
 async fn killed_after_the_limit(mut hub: HubEnd, pid: &str) {
-    tokio::time::pause();
     hub.send(close()).await;
+    // What ends by itself needs real time for it.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::pause();
     tokio::time::sleep(HANGUP_LIMIT - Duration::from_secs(1)).await;
     assert!(exists(pid), "killed too early");
     tokio::time::sleep(Duration::from_secs(2)).await;
     tokio::time::resume();
-    gone(pid).await;
+    ended(pid).await;
 }
 
 #[tokio::test]
@@ -312,6 +322,200 @@ async fn a_shell_that_ignores_hangup_is_killed() {
     let mut hub = open(sh(script)).await;
     let output = until(&mut hub, "\n").await;
     killed_after_the_limit(hub, word(&output, "pid ")).await;
+}
+
+/// The layout of shadow's `login`: it leads the session, dies of the hangup,
+/// and its child is the shell. Here one that ignores the hangup, after `first`.
+fn shadow(first: &str) -> HostShell {
+    sh(&format!(
+        "sh -c 'trap \"\" HUP; {first} echo pid $$; while :; do sleep 0.05; done'; exit 0"
+    ))
+}
+
+#[tokio::test]
+async fn a_shell_that_outlives_its_login_is_killed() {
+    let log = Log::start();
+    let mut hub = open(shadow("")).await;
+    let output = until(&mut hub, "\n").await;
+    let pid = word(&output, "pid ");
+    killed_after_the_limit(hub, pid).await;
+    let log = log.text();
+    assert!(
+        log.contains(&format!("killed process {pid}, 10 s after the hangup")),
+        "{log}"
+    );
+    assert_eq!(log.matches("killed").count(), 1, "{log}");
+}
+
+/// Started by a shell, in a session of its own, as a `tmux` server.
+#[test]
+#[ignore = "the program of another test, not a test"]
+fn daemon() {
+    if std::env::var_os("TERM").is_none_or(|term| term != "daemon") {
+        return;
+    }
+    assert!(unsafe { libc::setsid() } > 0);
+    println!("\ndaemon {}", std::process::id());
+    std::thread::sleep(Duration::from_secs(30));
+    std::process::exit(0);
+}
+
+#[tokio::test]
+async fn what_the_shell_left_running_survives() {
+    let exe = std::env::current_exe().unwrap();
+    let jobs = format!(
+        "sleep 30 & echo job $!; TERM=daemon {} --ignored --exact daemon --nocapture & \
+         sleep 0.5;",
+        exe.display()
+    );
+    let mut hub = open(shadow(&jobs)).await;
+    let mut output = until(&mut hub, "pid ").await;
+    while !output.ends_with('\n') {
+        output += &until(&mut hub, "").await;
+    }
+    killed_after_the_limit(hub, word(&output, "pid ")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (job, daemon) = (word(&output, "job "), word(&output, "daemon "));
+    let alive = [exists(job), exists(daemon)];
+    kill(job);
+    kill(daemon);
+    assert_eq!(alive, [true, true], "{output:?}");
+}
+
+/// `login` closes its PAM session after the shell has ended: a job left behind
+/// must not be taken for the shell then.
+#[tokio::test]
+async fn a_job_survives_a_login_without_a_shell() {
+    let mut hub = open(sh(
+        "(trap '' HUP; sleep 30 & echo job $!); sleep 0.2; echo end; read -r line",
+    ))
+    .await;
+    let output = until(&mut hub, "end\r\n").await;
+    let job = word(&output, "job ");
+    hub.send(close()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::pause();
+    tokio::time::sleep(HANGUP_LIMIT + Duration::from_secs(1)).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let alive = exists(job);
+    kill(job);
+    assert!(alive, "{output:?}");
+}
+
+#[tokio::test]
+async fn a_shell_forked_at_the_last_moment_is_found() {
+    let shell = sh("sleep 30 & read -r line; sleep 30 & read -r line");
+    let (pty, child) = pty::spawn(&shell.program, &shell.args, 80, 24).unwrap();
+    let login = child.id().unwrap() as libc::pid_t;
+    let session = pty.session().unwrap();
+    assert_eq!(session, login);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let old = process::children(session, login).unwrap();
+    assert_eq!(old.len(), 1);
+
+    let since = process::now();
+    assert!(
+        process::born_since(session, login, since)
+            .unwrap()
+            .is_empty()
+    );
+    pty.write(b"\r").await.unwrap();
+    let new = loop {
+        let found = process::born_since(session, login, since).unwrap();
+        if let Some((pid, _)) = found.first() {
+            break *pid;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_ne!(new, old[0].0);
+    kill(&new.to_string());
+    kill(&old[0].0.to_string());
+}
+
+/// Its own process, so that no other test runs out of files. Run by the next test.
+#[test]
+#[ignore = "the program of another test, not a test"]
+fn out_of_files() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let log = Log::start();
+        let mut hub = open(shadow("")).await;
+        let output = until(&mut hub, "\n").await;
+        let pid = word(&output, "pid ");
+        let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+        let none = libc::rlimit {
+            rlim_cur: 3,
+            ..limit
+        };
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &none) };
+        hub.send(close()).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::pause();
+        tokio::time::sleep(HANGUP_LIMIT + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+        let alive = exists(pid);
+        kill(pid);
+        let log = log.text();
+        assert!(alive, "{log}");
+        assert!(log.contains("cannot tell whether its shell ends"), "{log}");
+        assert!(!log.contains("killed"), "{log}");
+    });
+}
+
+#[test]
+fn a_kill_that_did_not_happen_is_not_claimed() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "out_of_files"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+}
+
+#[tokio::test]
+async fn a_failed_wait_is_no_clean_end() {
+    let log = Log::start();
+    let mut hub = open(sh("echo pid $$; read -r line")).await;
+    let output = until(&mut hub, "\n").await;
+    let pid = word(&output, "pid ").parse().unwrap();
+    // Reap it before the agent, which shares this thread, so that its wait fails.
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+        assert_eq!(libc::waitpid(pid, std::ptr::null_mut(), 0), pid);
+    }
+    let end = loop {
+        match hub.next_stream().await {
+            Frame::Data(..) => {}
+            Frame::Msg(AgentMsg::StreamClose { error, .. }) => break error,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(end.expect("not a clean end").code, "shell_failed");
+    let log = log.text();
+    assert!(log.contains("ERROR"), "{log}");
+    assert!(!log.contains("killed"), "{log}");
+}
+
+#[test]
+fn an_aborted_shell_is_logged_as_closed() {
+    let log = Log::start();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async { open(sh("sleep 100")).await });
+    assert!(!log.text().contains("closed after"));
+    // Drops the stream's task where it is, as a panic would.
+    drop(runtime);
+    let log = log.text();
+    assert!(log.contains("host shell 7 opened for tester"), "{log}");
+    assert!(log.contains("host shell 7 closed after 0 s"), "{log}");
 }
 
 #[tokio::test]

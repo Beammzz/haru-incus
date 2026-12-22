@@ -3,8 +3,10 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::process::ExitStatus;
 use std::time::Duration;
 
+use libc::pid_t;
 use protocol::STREAM_CHUNK;
 use serde::Deserialize;
 use serde_json::Value;
@@ -12,10 +14,11 @@ use tokio::process::Child;
 use tokio::time::Instant;
 
 use crate::incus::{err, parse};
+use crate::process::{self, Found, Process};
 use crate::pty::{self, Pty};
 use crate::streams::{Input, InputRx, StreamEnd, StreamIo};
 
-/// After the hangup the program must end within this, or it is killed.
+/// After the hangup the program and its shell must end within this, or they are killed.
 pub const HANGUP_LIMIT: Duration = Duration::from_secs(10);
 
 /// More than a terminal can hold (the kernel's limits are 8 KiB and 4 KiB).
@@ -71,9 +74,7 @@ pub async fn host_shell(shell: &HostShell, args: Value, mut io: StreamIo) -> Str
             return err("shell_failed", format!("cannot start {program}: {e}")).into();
         }
     };
-    let id = io.output.id();
-    let since = Instant::now();
-    tracing::info!("host shell {id} opened for {}", shell.user);
+    let log = Logged::opened(io.output.id(), &shell.user);
 
     let ended = tokio::select! {
         biased;
@@ -81,29 +82,140 @@ pub async fn host_shell(shell: &HostShell, args: Value, mut io: StreamIo) -> Str
         () = io.output.closed() => Ended::Closed,
         ended = relay(&mut pty, &mut child, &mut io) => ended,
     };
-    let leader = pty.leader();
-    drop(pty);
-    let after = since.elapsed().as_secs();
-    tracing::info!("host shell {id} closed after {after} s");
-
-    // Returns at once if it has ended before.
-    if tokio::time::timeout(HANGUP_LIMIT, child.wait())
-        .await
-        .is_err()
-    {
-        let limit = HANGUP_LIMIT.as_secs();
-        tracing::warn!("host shell {id} still runs {limit} s after the hangup: killing it");
-        // util-linux's `login` waits for the shell, so that is what ignores the hangup.
-        if let Some(leader) = leader {
-            leader.kill();
+    match ended {
+        Ended::Exited => StreamEnd::default(),
+        Ended::Closed => {
+            hang_up(pty, child, log).await;
+            StreamEnd::default()
         }
-        if let Err(e) = child.kill().await {
-            tracing::error!("host shell {id}: {e}");
+        Ended::Failed(e) => {
+            hang_up(pty, child, log).await;
+            err("shell_failed", format!("lost the shell: {e}")).into()
         }
     }
-    match ended {
-        Ended::Exited | Ended::Closed => StreamEnd::default(),
-        Ended::Failed(e) => err("shell_failed", format!("the terminal failed: {e}")).into(),
+}
+
+/// The log lines of a host shell: the second one comes however it ends.
+struct Logged {
+    id: u32,
+    since: Instant,
+}
+
+impl Logged {
+    fn opened(id: u32, user: &str) -> Logged {
+        tracing::info!("host shell {id} opened for {user}");
+        Logged {
+            id,
+            since: Instant::now(),
+        }
+    }
+}
+
+impl Drop for Logged {
+    fn drop(&mut self) {
+        let after = self.since.elapsed().as_secs();
+        tracing::info!("host shell {} closed after {after} s", self.id);
+    }
+}
+
+/// Close the terminal, and see that `login` and its shell end. What the shell
+/// started is left alone: a `nohup` job or a `tmux` server is meant to stay.
+///
+/// util-linux's `login` waits for the shell. shadow's leads the session, so it
+/// dies of the hangup at once, and the shell may outlive it.
+async fn hang_up(pty: Pty, mut child: Child, log: Logged) {
+    let id = log.id;
+    let login = child.id().map(|pid| pid as pid_t);
+    let ids = pty.session().zip(login);
+    let since = process::now();
+    let mut shells = Vec::new();
+    let mut none_yet = false;
+    if let Some((session, login)) = ids {
+        let found = search(move || process::children(session, login)).await;
+        none_yet = found.as_ref().is_ok_and(Vec::is_empty);
+        shells = watched(id, found);
+    }
+    // The kernel has sent the signals when this returns.
+    drop(pty);
+    drop(log);
+    if let (true, Some((session, login))) = (none_yet, ids) {
+        // `login` may have started the shell since the search. Only what is that
+        // new counts: if the shell has just ended, others are what it left.
+        let found = search(move || process::born_since(session, login, since)).await;
+        shells = watched(id, found);
+    }
+
+    let limit = Instant::now() + HANGUP_LIMIT;
+    let (login, _) = tokio::join!(
+        tokio::time::timeout_at(limit, child.wait()),
+        tokio::time::timeout_at(limit, async {
+            for (_, shell) in &shells {
+                // If this fails, `has_ended` still knows.
+                let _ = shell.ended().await;
+            }
+        })
+    );
+    for (pid, shell) in shells {
+        if !shell.has_ended() {
+            log_kill(id, pid, shell.kill());
+        }
+    }
+    match login {
+        Ok(Ok(_)) => return,
+        Ok(Err(e)) => {
+            tracing::error!("host shell {id}: waiting for `login`: {e}");
+            if e.raw_os_error() == Some(libc::ECHILD) {
+                // It is reaped already, so its pid may be another process by now.
+                return;
+            }
+        }
+        Err(_) => {}
+    }
+    log_kill(
+        id,
+        child.id().unwrap_or_default() as pid_t,
+        child.start_kill(),
+    );
+    if let Err(e) = child.wait().await {
+        tracing::error!("host shell {id}: waiting for `login`: {e}");
+    }
+}
+
+/// `/proc` may be long.
+async fn search(find: impl FnOnce() -> io::Result<Found> + Send + 'static) -> io::Result<Found> {
+    tokio::task::spawn_blocking(find)
+        .await
+        .unwrap_or_else(|e| Err(io::Error::other(e)))
+}
+
+/// The processes that can be watched, and killed.
+fn watched(id: u32, found: io::Result<Found>) -> Vec<(pid_t, Process)> {
+    let failed = |e: io::Error| {
+        tracing::error!("host shell {id}: cannot tell whether its shell ends, look for it: {e}");
+    };
+    let found = found.unwrap_or_else(|e| {
+        failed(e);
+        Vec::new()
+    });
+    found
+        .into_iter()
+        .filter_map(|(pid, process)| match process {
+            Ok(process) => process.map(|process| (pid, process)),
+            Err(e) => {
+                failed(e);
+                None
+            }
+        })
+        .collect()
+}
+
+fn log_kill(id: u32, pid: pid_t, killed: io::Result<()>) {
+    let limit = HANGUP_LIMIT.as_secs();
+    match killed {
+        Ok(()) => tracing::warn!(
+            "host shell {id}: killed process {pid}, {limit} s after the hangup it ignored"
+        ),
+        Err(e) => tracing::error!("host shell {id}: process {pid} still runs, can't kill it: {e}"),
     }
 }
 
@@ -113,6 +225,15 @@ enum Ended {
     /// The hub closed the stream, or the link is lost.
     Closed,
     Failed(io::Error),
+}
+
+impl From<io::Result<ExitStatus>> for Ended {
+    fn from(exit: io::Result<ExitStatus>) -> Ended {
+        match exit {
+            Ok(_) => Ended::Exited,
+            Err(e) => Ended::Failed(e),
+        }
+    }
 }
 
 async fn relay(pty: &mut Pty, child: &mut Child, io: &mut StreamIo) -> Ended {
@@ -125,17 +246,13 @@ async fn relay(pty: &mut Pty, child: &mut Child, io: &mut StreamIo) -> Ended {
         loop {
             let read = tokio::select! {
                 biased;
-                // First: something in the background may print for ever. If the
-                // wait fails, there is nothing to wait for either.
-                _ = child.wait() => return Ended::Exited,
+                // First: something in the background may print for ever.
+                exit = child.wait() => return exit.into(),
                 read = pty.read(&mut buf) => read,
             };
             match read {
                 // Not expected while `pty` holds the other end too.
-                Ok(0) => {
-                    let _ = child.wait().await;
-                    return Ended::Exited;
-                }
+                Ok(0) => return child.wait().await.into(),
                 Ok(n) if output.data(&buf[..n]).await.is_err() => return Ended::Closed,
                 Ok(_) => {}
                 Err(e) => return Ended::Failed(e),
