@@ -3,7 +3,7 @@
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -12,9 +12,9 @@ use utoipa::{IntoParams, ToSchema};
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
-use crate::instances::detail;
 use crate::instances::model::InstanceSummary;
 use crate::instances::target::{self, ActionResponse};
+use crate::instances::{detail, snapshots};
 
 /// How long Incus may take to stop or restart an instance cleanly.
 const STATE_TIMEOUT_SECS: i64 = 60;
@@ -22,7 +22,22 @@ const STATE_TIMEOUT_SECS: i64 = 60;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/instances", get(list))
-        .route("/api/v1/hosts/{host}/instances/{name}", get(detail::detail))
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}",
+            get(detail::detail).delete(snapshots::remove_instance),
+        )
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/snapshots",
+            get(snapshots::list).post(snapshots::create),
+        )
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/snapshots/{snap}",
+            delete(snapshots::remove),
+        )
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/snapshots/{snap}/restore",
+            post(snapshots::restore),
+        )
         .route(
             "/api/v1/hosts/{host}/instances/{name}/actions",
             post(action),

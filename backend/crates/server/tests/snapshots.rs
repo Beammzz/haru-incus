@@ -1,0 +1,237 @@
+//! Snapshots and deleting an instance, over the real agent listener.
+
+use axum::http::{Method, StatusCode};
+use serde_json::{Value, json};
+
+mod common;
+
+use common::hub::Hub;
+use common::incus::{Call, Env, env, incus, operation, sync};
+
+const OP: &str = "/1.0/operations/op1";
+
+fn error(status: u16, text: &str) -> (u16, Value) {
+    (
+        status,
+        json!({"type": "error", "error": text, "error_code": status}),
+    )
+}
+
+/// Any write starts an operation that succeeds.
+fn writes_work(call: &Call) -> (u16, Value) {
+    if call.path.starts_with(OP) {
+        return operation(200, "");
+    }
+    assert_ne!(call.method, "GET", "unexpected GET {}", call.path);
+    (
+        202,
+        json!({"type": "async", "operation": OP, "metadata": {}}),
+    )
+}
+
+fn base(host: &str) -> String {
+    format!("/api/v1/hosts/{host}/instances/web")
+}
+
+async fn write(env: &Env, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let path = format!("{}{path}", base(&env.host));
+    env.hub
+        .request(method, &path, Some(&env.hub.session), &[], body)
+        .await
+}
+
+/// The write is accepted and its job succeeds. Gives what reached Incus and the job's kind.
+async fn done(env: &Env, method: Method, path: &str, body: Option<Value>) -> (Call, String) {
+    let (status, reply) = write(env, method, path, body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    let job = env.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
+    let calls = env.fake.calls();
+    assert!(
+        calls.iter().any(|c| c.path.starts_with(OP)),
+        "the operation was not waited for"
+    );
+    let sent = calls.into_iter().rfind(|c| c.method != "GET").unwrap();
+    (sent, job["kind"].as_str().unwrap().to_owned())
+}
+
+fn snapshot(name: &str, created_at: &str, size: Value) -> Value {
+    json!({"name": name, "created_at": created_at, "expires_at": "0001-01-01T00:00:00Z",
+           "stateful": false, "size": size, "config": {"environment.TOKEN": "hush"}})
+}
+
+async fn list(metadata: Value) -> Value {
+    let env = env(incus(move |call| {
+        assert_eq!(call.path, "/1.0/instances/web/snapshots?recursion=1");
+        sync(metadata.clone())
+    }))
+    .await;
+    let (status, body) = env.hub.get(&format!("{}/snapshots", base(&env.host))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+#[tokio::test]
+async fn snapshots_are_listed_newest_first() {
+    // As text, "…T09…" sorts after "…T05…", but +07:00 makes it the older one.
+    let body = list(json!([
+        snapshot("older", "2026-12-20T09:00:00+07:00", json!(-1)),
+        snapshot("web/newer", "2026-12-20T05:00:00Z", json!(96_608_256)),
+    ]))
+    .await;
+    assert_eq!(
+        body,
+        json!([
+            {"name": "newer", "created_at": 1_797_742_800, "expires_at": null,
+             "stateful": false, "size": 96_608_256},
+            {"name": "older", "created_at": 1_797_732_000, "expires_at": null,
+             "stateful": false, "size": null},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn no_snapshots_is_an_empty_list() {
+    assert_eq!(list(Value::Null).await, json!([]));
+}
+
+#[tokio::test]
+async fn snapshots_of_an_unknown_instance_are_404() {
+    let env = env(incus(|_| error(404, "Instance not found"))).await;
+    let (status, body) = env.hub.get(&format!("{}/snapshots", base(&env.host))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["message"], "no such instance or snapshot");
+}
+
+#[tokio::test]
+async fn create_sends_name_and_stateful_false() {
+    let env = env(incus(writes_work)).await;
+    let body = Some(json!({"name": "pre-upgrade_1.2"}));
+    let (sent, kind) = done(&env, Method::POST, "/snapshots", body).await;
+    assert_eq!(kind, "snapshot.create");
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        ("POST", "/1.0/instances/web/snapshots")
+    );
+    assert_eq!(
+        sent.body,
+        json!({"name": "pre-upgrade_1.2", "stateful": false})
+    );
+}
+
+#[tokio::test]
+async fn create_without_a_name_lets_incus_choose() {
+    let env = env(incus(writes_work)).await;
+    let (sent, _) = done(&env, Method::POST, "/snapshots", Some(json!({}))).await;
+    assert_eq!(sent.body, json!({"name": "", "stateful": false}));
+}
+
+#[tokio::test]
+async fn restore_puts_the_snapshot_name() {
+    let env = env(incus(writes_work)).await;
+    let (sent, kind) = done(&env, Method::POST, "/snapshots/snap0/restore", None).await;
+    assert_eq!(kind, "snapshot.restore");
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        ("PUT", "/1.0/instances/web")
+    );
+    assert_eq!(sent.body, json!({"restore": "snap0"}));
+}
+
+#[tokio::test]
+async fn delete_snapshot_and_delete_instance_send_delete() {
+    let env = env(incus(writes_work)).await;
+    let (sent, kind) = done(&env, Method::DELETE, "/snapshots/snap0", None).await;
+    assert_eq!(kind, "snapshot.delete");
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        ("DELETE", "/1.0/instances/web/snapshots/snap0")
+    );
+    let (sent, kind) = done(&env, Method::DELETE, "", None).await;
+    assert_eq!(kind, "instance.delete");
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        ("DELETE", "/1.0/instances/web")
+    );
+}
+
+#[tokio::test]
+async fn odd_existing_names_work() {
+    let env = env(incus(writes_work)).await;
+    let odd = "/snapshots/before%20upgrade%2012%3A30";
+    let (sent, _) = done(&env, Method::DELETE, odd, None).await;
+    assert_eq!(
+        sent.path,
+        "/1.0/instances/web/snapshots/before%20upgrade%2012%3A30"
+    );
+    let (sent, _) = done(&env, Method::POST, &format!("{odd}/restore"), None).await;
+    assert_eq!(sent.body, json!({"restore": "before upgrade 12:30"}));
+}
+
+#[tokio::test]
+async fn bad_snapshot_names_are_400() {
+    let env = env(incus(|c| panic!("unexpected {} {}", c.method, c.path))).await;
+    let long = "a".repeat(64);
+    for name in ["", ".", "..", "a/b", "a b", long.as_str()] {
+        let body = Some(json!({"name": name}));
+        let (status, reply) = write(&env, Method::POST, "/snapshots", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
+        assert_eq!(reply["error"]["code"], "bad_request");
+    }
+    let (status, _) = write(&env, Method::POST, "/snapshots", Some(json!({"name": 5}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for name in ["%2E%2E", "a%2Fb", "a%00b"] {
+        let path = format!("/snapshots/{name}");
+        let (status, _) = write(&env, Method::DELETE, &path, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "delete {name}");
+        let (status, _) = write(&env, Method::POST, &format!("{path}/restore"), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "restore {name}");
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_running_instance_fails_with_incus_text() {
+    let env = env(incus(|_| error(400, "Instance is running"))).await;
+    let (status, reply) = write(&env, Method::DELETE, "", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let job = env.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "failure");
+    assert_eq!(job["message"], "Instance is running");
+}
+
+fn all_writes() -> [(Method, &'static str, Option<Value>); 4] {
+    [
+        (Method::DELETE, "", None),
+        (Method::POST, "/snapshots", Some(json!({}))),
+        (Method::POST, "/snapshots/s1/restore", None),
+        (Method::DELETE, "/snapshots/s1", None),
+    ]
+}
+
+#[tokio::test]
+async fn writes_on_an_offline_host_are_409_now() {
+    let hub = Hub::new().await;
+    let host = hub.host("web-1", None).await;
+    for (method, path, body) in all_writes() {
+        let path = format!("{}{path}", base(&host));
+        let (status, reply) = hub
+            .request(method.clone(), &path, Some(&hub.session), &[], body)
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {path}");
+        assert_eq!(reply["error"]["code"], "host_offline");
+    }
+}
+
+#[tokio::test]
+async fn cookie_writes_need_the_csrf_header() {
+    let hub = Hub::new().await;
+    let cookie = format!("__Host-session={}", hub.session);
+    for (method, path, body) in all_writes() {
+        let path = format!("{}{path}", base("h1"));
+        let (status, reply) = hub
+            .request(method.clone(), &path, None, &[("cookie", &cookie)], body)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        assert_eq!(reply["error"]["code"], "csrf");
+    }
+}

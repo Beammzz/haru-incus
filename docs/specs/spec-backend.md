@@ -123,6 +123,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Every per-instance endpoint checks in this order: body, names (`400 bad_request`), known host (`404 not_found`), host online (`409 host_offline`, at once).
 - A read that Incus refuses: its `404` → `404 not_found`; the agent's `timeout` → `504 timeout`; `busy` → `503 busy`; anything else → `502 incus_error` with Incus's text.
 
+## Snapshots and delete
+- `GET .../{name}/snapshots` → `[{name, created_at, expires_at, stateful, size}]`, newest first, read live. `size` is null when the storage driver cannot tell.
+- Jobs (`202 {job_id}`, kind in brackets): `POST .../snapshots {name?}` (`snapshot.create`, never stateful; no name: Incus picks one),
+  `POST .../snapshots/{snap}/restore` (`snapshot.restore`; Incus restarts a running instance), `DELETE .../snapshots/{snap}` (`snapshot.delete`),
+  `DELETE .../{name}` (`instance.delete`; snapshots go too, a running instance fails with Incus's text).
+- A new snapshot name: 1–63 letters, digits, `-`, `_`, `.`. An existing one may be anything without `/` or control characters (other tools use spaces and `:`).
+  Neither may be `.` or `..`. Else `400 bad_request`.
+
 ## Events
 - Agents push Incus events up their link. The hub turns them into its own events and sends them
   to every app client on `GET /api/v1/events` (WS). Raw Incus events are not forwarded.
@@ -180,7 +188,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | POST | `/hosts/{host}/instances` | create: `{kind: image|oci, ...}` |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
 | POST | `/hosts/{host}/instances/{name}/actions` | `{action: start|stop|restart, force}` |
-| GET, POST | `.../{name}/snapshots` | list / create `{name?, stateful: false}` |
+| GET, POST | `.../{name}/snapshots` | list / create `{name?}` |
 | POST, DELETE | `.../{name}/snapshots/{snap}[/restore]` | restore / delete |
 | GET | `.../{name}/log` | console log (OCI app output) |
 | GET | `.../{name}/oci/update-check` | `{running_digest, latest_digest, update_available}` |

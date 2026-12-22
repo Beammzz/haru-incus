@@ -118,6 +118,11 @@ impl ApiError {
         "busy",
         "the host is handling too many requests; try again",
     );
+    pub const BAD_SNAPSHOT_NAME: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "a new snapshot name must be 1 to 63 letters, digits, '-', '_' or '.'; an existing one has no '/'",
+    );
     pub const BAD_ACTION: Self = Self::new(
         StatusCode::BAD_REQUEST,
         "bad_request",
