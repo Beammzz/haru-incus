@@ -82,6 +82,8 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   static const _maxInput = 256 * 1024;
 
   final _focus = FocusNode(debugLabel: 'terminal');
+  final _viewKey = GlobalKey<TerminalViewState>();
+  final _scroll = ScrollController();
   final _sticky = StickyKeys();
   late final _terminal = StickyTerminal(
     _sticky,
@@ -148,6 +150,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     _connection = null;
     _screen.ask(this, on: false);
     _sticky.dispose();
+    _scroll.dispose();
     _focus.dispose();
     super.dispose();
   }
@@ -288,6 +291,12 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     connection.input(text);
   }
 
+  /// The view does this itself for what is typed, but not for the extra keys.
+  void _toBottom() {
+    final view = _viewKey.currentState?.laidOutRenderTerminal;
+    if (view != null && _scroll.hasClients) _scroll.jumpTo(view.followOffset);
+  }
+
   @override
   Widget build(BuildContext context) {
     final fontSize = ref.watch(terminalFontSizeProvider);
@@ -318,7 +327,8 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
               ),
             ),
             if (!covers) bar,
-            if (keysAlways || _keysAsked) ExtraKeys(_terminal),
+            if (keysAlways || _keysAsked)
+              ExtraKeys(_terminal, onSent: _toBottom),
           ],
         );
       },
@@ -327,6 +337,8 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
 
   Widget _view(double fontSize, {required double padding}) => TerminalView(
     _terminal,
+    key: _viewKey,
+    scrollController: _scroll,
     focusNode: _focus,
     // Dark in both themes of the app: that is what programs expect.
     theme: TerminalThemes.defaultTheme,

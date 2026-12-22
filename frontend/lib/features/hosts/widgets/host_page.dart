@@ -12,7 +12,6 @@ import '../../instances/widgets/detail/overview_tab.dart' show Fact;
 import '../../instances/widgets/instance_status.dart';
 import '../../instances/widgets/version_note.dart';
 import '../../shell_layout/widgets/route_tabs.dart';
-import '../../shell_layout/widgets/shell_layout.dart';
 import '../../terminal/data/shell_target.dart';
 import '../../terminal/widgets/terminal_bar.dart';
 import '../../terminal/widgets/terminal_pane.dart';
@@ -21,13 +20,17 @@ import '../providers/hosts_provider.dart';
 import 'host_status.dart';
 
 /// The tabs, by their name in the URL.
-enum HostTab {
+enum HostTab implements PageTab {
   overview('Overview'),
   shell('Shell');
 
   const HostTab(this.label);
 
+  @override
   final String label;
+
+  @override
+  bool get isTerminal => this == shell;
 }
 
 /// One host: `/hosts/:h?tab=`.
@@ -40,35 +43,34 @@ class HostPage extends ConsumerWidget {
   final String? tab;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => PopScope(
-    // Android's Back: to the list, not out of the app. From a terminal with
-    // the whole screen it does what the arrow there does.
-    canPop: false,
-    onPopInvokedWithResult: (popped, _) {
-      if (popped) return;
-      _fills(context) ? _toFirstTab(context) : context.go('/hosts');
-    },
-    child: _page(context, ref),
-  );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tab = pageTab(HostTab.values, this.tab);
+    final toFirstTab = backToFirstTab(
+      context,
+      tab,
+      first: hostPath(hostId, tab: HostTab.values.first.name),
+    );
+    return PageBack(
+      toFirstTab: toFirstTab,
+      list: '/hosts',
+      child: _page(context, ref, tab, toFirstTab),
+    );
+  }
 
-  HostTab get _tab => HostTab.values.asNameMap()[tab] ?? HostTab.values.first;
-
-  /// Whether the terminal is shown, and has the whole screen.
-  bool _fills(BuildContext context) =>
-      _tab == HostTab.shell && terminalFillsScreen(context);
-
-  void _toFirstTab(BuildContext context) =>
-      context.go(hostPath(hostId, tab: HostTab.values.first.name));
-
-  Widget _page(BuildContext context, WidgetRef ref) {
-    final fills = _fills(context);
+  /// [toFirstTab] is there while the terminal has the whole screen.
+  Widget _page(
+    BuildContext context,
+    WidgetRef ref,
+    HostTab tab,
+    VoidCallback? toFirstTab,
+  ) {
     final hosts = ref.watch(hostsProvider);
     final list = hosts.value;
     if (list == null) {
       return Column(
         children: [
-          if (fills)
-            TerminalBar(title: 'Host', onBack: () => _toFirstTab(context)),
+          if (toFirstTab != null)
+            TerminalBar(title: 'Host', onBack: toFirstTab),
           Expanded(
             child: Center(
               child: hosts.hasError
@@ -81,11 +83,10 @@ class HostPage extends ConsumerWidget {
     }
     final host = list.where((h) => h.id == hostId).firstOrNull;
     if (host == null) return const _Gone();
-    final tab = _tab;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!fills) ...[
+        if (toFirstTab == null) ...[
           _Header(host),
           RouteTabs(
             labels: [for (final tab in HostTab.values) tab.label],
@@ -107,7 +108,7 @@ class HostPage extends ConsumerWidget {
                 child: _ShellTab(
                   host: host,
                   shown: tab == HostTab.shell,
-                  onBack: fills ? () => _toFirstTab(context) : null,
+                  onBack: toFirstTab,
                 ),
               ),
               if (tab == HostTab.overview) _Overview(host),

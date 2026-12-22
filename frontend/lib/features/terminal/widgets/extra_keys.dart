@@ -9,9 +9,12 @@ import '../data/sticky_keys.dart';
 /// The keys that a phone's keyboard lacks, or that a browser keeps for itself.
 /// Tapping them leaves the focus, and so the keyboard, where it is.
 class ExtraKeys extends StatelessWidget {
-  const ExtraKeys(this.terminal, {super.key});
+  const ExtraKeys(this.terminal, {super.key, required this.onSent});
 
   final StickyTerminal terminal;
+
+  /// Called after each key but Ctrl and Alt.
+  final VoidCallback onSent;
 
   static const _size = 44.0;
 
@@ -27,12 +30,22 @@ class ExtraKeys extends StatelessWidget {
   Widget build(BuildContext context) {
     final sticky = terminal.sticky;
     _Key key(String label, TerminalKey key, {String? name, bool held = false}) {
-      void press() => terminal.keyInput(key);
+      void press() {
+        terminal.keyInput(key);
+        onSent();
+      }
+
       return _Key(label, name: name, onTap: press, onHeld: held ? press : null);
     }
 
-    _Key text(String char, String name) =>
-        _Key(char, name: name, onTap: () => terminal.textInput(char));
+    _Key text(String char, String name) => _Key(
+      char,
+      name: name,
+      onTap: () {
+        terminal.textInput(char);
+        onSent();
+      },
+    );
 
     return ExcludeFocus(
       child: Material(

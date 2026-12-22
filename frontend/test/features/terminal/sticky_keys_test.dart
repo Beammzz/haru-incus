@@ -65,6 +65,59 @@ void main() {
     expect((sticky.ctrl, sticky.alt), (StickyState.off, StickyState.off));
   });
 
+  test('arrows, Esc and Tab with Ctrl, Alt and both', () {
+    final sent = <String>[];
+    final terminal = Terminal(
+      onOutput: sent.add,
+      inputHandler: CascadeInputHandler([sticky, defaultInputHandler]),
+    );
+    // Alt with Left and Right is xterm_plus's own: a word at a time, as Ctrl.
+    for (final (key, ctrl, alt, both) in [
+      (TerminalKey.arrowUp, '\x1b[1;5A', '\x1b[1;3A', '\x1b[1;7A'),
+      (TerminalKey.arrowDown, '\x1b[1;5B', '\x1b[1;3B', '\x1b[1;7B'),
+      (TerminalKey.arrowRight, '\x1b[1;5C', '\x1b[1;5C', '\x1b[1;7C'),
+      (TerminalKey.arrowLeft, '\x1b[1;5D', '\x1b[1;5D', '\x1b[1;7D'),
+      (TerminalKey.escape, '\x1b', '\x1b', '\x1b'),
+      (TerminalKey.tab, '\t', '\t', '\t'),
+    ]) {
+      for (final (withCtrl, withAlt, expected) in [
+        (true, false, ctrl),
+        (false, true, alt),
+        (true, true, both),
+      ]) {
+        final reason = '$key, ctrl $withCtrl, alt $withAlt';
+        sent.clear();
+        if (withCtrl) sticky.tapCtrl();
+        if (withAlt) sticky.tapAlt();
+        terminal.keyInput(key);
+        expect(sent, [expected], reason: reason);
+        expect(sticky.ctrl, StickyState.off, reason: reason);
+        expect(sticky.alt, StickyState.off, reason: reason);
+        expect(sticky.applyToText('c'), 'c', reason: reason);
+      }
+    }
+  });
+
+  test('a key that sends nothing uses nothing up', () {
+    final terminal = Terminal(
+      inputHandler: CascadeInputHandler([sticky, defaultInputHandler]),
+    );
+    sticky
+      ..tapCtrl()
+      ..tapAlt();
+    for (final key in [TerminalKey.shift, TerminalKey.digit1]) {
+      expect(terminal.keyInput(key), isFalse);
+      expect(sticky.ctrl, StickyState.once);
+      expect(sticky.alt, StickyState.once);
+    }
+    // With Alt alone a letter is left to its text, which has its case.
+    sticky
+      ..reset()
+      ..tapAlt();
+    expect(terminal.keyInput(TerminalKey.keyB), isFalse);
+    expect(sticky.alt, StickyState.once);
+  });
+
   test('tells when it changes', () {
     var changes = 0;
     sticky.addListener(() => changes++);

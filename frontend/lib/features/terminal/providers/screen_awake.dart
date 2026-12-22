@@ -15,8 +15,8 @@ class ScreenAwake {
   final Future<void> Function(bool on) _keepOn;
   final _asking = <Object>{};
 
-  /// What the device was last told.
-  bool _on = false;
+  /// What the device is known to do; null after a call that failed.
+  bool? _on = false;
   bool _busy = false;
 
   /// Whether [who] needs the screen on. The last to let go turns it off.
@@ -27,8 +27,7 @@ class ScreenAwake {
 
   /// A browser lets the screen go off again once its page was hidden.
   void shownAgain() {
-    if (_busy) return;
-    _on = false;
+    if (_on == true) _on = null;
     _tell();
   }
 
@@ -37,11 +36,15 @@ class ScreenAwake {
     if (_busy) return;
     _busy = true;
     while (_on != _asking.isNotEmpty) {
-      _on = !_on;
+      final on = _asking.isNotEmpty;
       try {
-        await _keepOn(_on);
+        await _keepOn(on);
+        _on = on;
       } on Object {
         // Only a comfort: a browser may refuse, with a low battery for one.
+        // Tried again at the next change, not over and over.
+        _on = null;
+        if (on == _asking.isNotEmpty) break;
       }
     }
     _busy = false;

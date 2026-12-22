@@ -51,8 +51,8 @@ class StickyKeys extends ChangeNotifier implements TerminalInputHandler {
     super.dispose();
   }
 
-  /// Null for a key that only its text can tell: that comes next, and gets
-  /// them in [applyToText].
+  /// Null, with nothing used up, for a key that sends nothing by itself: Shift,
+  /// or one whose text comes next and gets them in [applyToText].
   @override
   String? call(TerminalKeyboardEvent event) {
     if (!_ctrl.isOn && !_alt.isOn) return null;
@@ -67,7 +67,16 @@ class StickyKeys extends ChangeNotifier implements TerminalInputHandler {
       // xterm has no keys with both; see below.
       event.copyWith(ctrl: ctrl, alt: alt && !(isLetter && ctrl)),
     );
-    if (sent == null) return null;
+    if (sent == null) {
+      final plain = defaultInputHandler(event);
+      if (plain == null) return null;
+      // xterm_plus knows every arrow with both, but for these two.
+      sent = switch (event.key) {
+        TerminalKey.arrowRight when ctrl && alt => '\x1b[1;7C',
+        TerminalKey.arrowLeft when ctrl && alt => '\x1b[1;7D',
+        _ => plain,
+      };
+    }
     if (isLetter && ctrl && alt) sent = '\x1b$sent';
     _used();
     return sent;

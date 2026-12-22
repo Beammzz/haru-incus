@@ -16,7 +16,6 @@ import '../instance_action_buttons.dart';
 import '../instance_status.dart';
 import '../version_note.dart';
 import '../../../shell_layout/widgets/route_tabs.dart';
-import '../../../shell_layout/widgets/shell_layout.dart';
 import 'config_tab.dart';
 import 'delete_dialog.dart';
 import 'detail_placeholder.dart';
@@ -27,7 +26,7 @@ import 'snapshots_tab.dart';
 import 'terminal_tab.dart';
 
 /// The tabs, by their name in the URL.
-enum DetailTab {
+enum DetailTab implements PageTab {
   overview('Overview'),
   snapshots('Snapshots'),
   terminal('Terminal'),
@@ -36,7 +35,11 @@ enum DetailTab {
 
   const DetailTab(this.label);
 
+  @override
   final String label;
+
+  @override
+  bool get isTerminal => this == terminal;
 }
 
 /// One instance: `/hosts/:h/instances/:n?tab=`.
@@ -49,28 +52,27 @@ class InstanceDetailPage extends ConsumerWidget {
   final String? tab;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => PopScope(
-    // Android's Back: to the list, not out of the app. From a terminal with
-    // the whole screen it does what the arrow there does.
-    canPop: false,
-    onPopInvokedWithResult: (popped, _) {
-      if (popped) return;
-      _fills(context) ? _toFirstTab(context) : context.go('/instances');
-    },
-    child: _page(context, ref),
-  );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tab = pageTab(DetailTab.values, this.tab);
+    final toFirstTab = backToFirstTab(
+      context,
+      tab,
+      first: instancePath(instance, tab: DetailTab.values.first.name),
+    );
+    return PageBack(
+      toFirstTab: toFirstTab,
+      list: '/instances',
+      child: _page(context, ref, tab, toFirstTab),
+    );
+  }
 
-  DetailTab get _tab =>
-      DetailTab.values.asNameMap()[tab] ?? DetailTab.values.first;
-
-  /// Whether the terminal is shown, and has the whole screen.
-  bool _fills(BuildContext context) =>
-      _tab == DetailTab.terminal && terminalFillsScreen(context);
-
-  void _toFirstTab(BuildContext context) =>
-      context.go(instancePath(instance, tab: DetailTab.values.first.name));
-
-  Widget _page(BuildContext context, WidgetRef ref) {
+  /// [toFirstTab] is there while the terminal has the whole screen.
+  Widget _page(
+    BuildContext context,
+    WidgetRef ref,
+    DetailTab tab,
+    VoidCallback? toFirstTab,
+  ) {
     final state = ref.watch(instanceDetailProvider(instance));
     // The list knows it even when its host is offline.
     final listed = ref.watch(
@@ -84,8 +86,6 @@ class InstanceDetailPage extends ConsumerWidget {
     final check = updateCheckProvider(instance);
     if (ref.read(check.exists)) ref.listen(check, (_, _) {});
     if (state.gone) return const _Gone();
-    final tab = _tab;
-    final fills = _fills(context);
 
     final availability = summary == null
         ? const Availability(online: true)
@@ -93,7 +93,7 @@ class InstanceDetailPage extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!fills) ...[
+        if (toFirstTab == null) ...[
           _Header(
             instance: instance,
             summary: summary,
@@ -135,7 +135,7 @@ class InstanceDetailPage extends ConsumerWidget {
                   summary: summary,
                   online: availability.online,
                   shown: tab == DetailTab.terminal,
-                  onBack: fills ? () => _toFirstTab(context) : null,
+                  onBack: toFirstTab,
                   error: state.error,
                   onRetry: ref
                       .read(instanceDetailProvider(instance).notifier)

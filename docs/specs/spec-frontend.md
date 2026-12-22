@@ -138,7 +138,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   One slim bar has the name, what it is (in an OCI container's console also that Ctrl-C stops the app), a menu for Shell/Console, and a back arrow.
   - The arrow goes to the page's first tab and the shell stays open. Android's Back does the same there; from the other tabs it leaves the page, which asks.
   - Rotating, or any other change between this and the normal layout, keeps the shell and its output. Landscape is allowed.
-- Extra keys, a row right above the keyboard: Esc, Tab, Ctrl, Alt, ←, ↑, ↓, →, `|`, `~`, `/`, `-`. It scrolls sideways when it doesn't fit. Arrows repeat while held. Tapping them leaves the keyboard open.
+- Extra keys, a row right above the keyboard: Esc, Tab, Ctrl, Alt, ←, ↑, ↓, →, `|`, `~`, `/`, `-`. It scrolls sideways when it doesn't fit. Arrows repeat while held. Tapping them leaves the keyboard open. Like typing, a key scrolls to the end of the output.
   - Ctrl and Alt count for the next key, a double tap locks them, one more tap frees them. A paste or a whole word isn't a key. A new shell starts without them.
   - The row is always there with the whole screen and on Android. Elsewhere a keyboard button in the bar shows it, since a browser keeps keys such as Ctrl-W for itself.
 - Two fingers change the font size from 8 to 24, in whole steps, for all terminals until the app closes. They do nothing else: `xterm_plus`'s own pinch (7 to 17) and its two-finger scrolling are off.

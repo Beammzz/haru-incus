@@ -10,6 +10,7 @@ import 'features/hosts/widgets/host_page.dart';
 import 'features/hosts/widgets/hosts_page.dart';
 import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
+import 'features/shell_layout/widgets/route_tabs.dart';
 import 'features/shell_layout/widgets/shell_layout.dart';
 import 'features/terminal/providers/open_shells.dart';
 
@@ -99,10 +100,15 @@ final routerProvider = Provider<GoRouter>((ref) {
 
 /// Whether the page is at its tab with a terminal.
 bool _hasTerminal(GoRouterState state) {
-  final tab = state.uri.queryParameters['tab'];
-  return state.pathParameters.containsKey('n')
-      ? tab == DetailTab.terminal.name
-      : state.pathParameters.containsKey('h') && tab == HostTab.shell.name;
+  final List<PageTab> tabs;
+  if (state.pathParameters.containsKey('n')) {
+    tabs = DetailTab.values;
+  } else if (state.pathParameters.containsKey('h')) {
+    tabs = HostTab.values;
+  } else {
+    return false;
+  }
+  return pageTab(tabs, state.uri.queryParameters['tab']).isTerminal;
 }
 
 String? _redirect(AsyncValue<AuthState> auth, GoRouterState state) {

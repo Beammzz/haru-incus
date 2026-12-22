@@ -272,6 +272,31 @@ void main() {
     await _end(tester, shells);
   });
 
+  testWidgets('row_scrolls_to_the_bottom_like_typing', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    shells.last.print([for (var i = 0; i < 200; i++) '$i\r\n'].join());
+    await tester.pumpAndSettle();
+    final position = tester
+        .state<ScrollableState>(
+          find.descendant(of: _view, matching: find.byType(Scrollable)),
+        )
+        .position;
+    for (final label in ['↑', 'Esc', '/']) {
+      await tester.drag(_view, const Offset(0, 200));
+      await tester.pumpAndSettle();
+      final read = position.pixels;
+      expect(read, lessThan(position.maxScrollExtent));
+      // Not a key by itself.
+      await _press(tester, 'Ctrl');
+      await _press(tester, 'Ctrl');
+      expect(position.pixels, read);
+      await _press(tester, label);
+      expect(position.pixels, position.maxScrollExtent, reason: label);
+    }
+    await _end(tester, shells);
+  });
+
   testWidgets('row_keeps_the_focus', (tester) async {
     final shells = FakeShells();
     await _openPage(tester, shells: shells);
@@ -535,6 +560,49 @@ void main() {
     await _tap(tester, _key('confirm'));
     expect(screen.last, isFalse);
   });
+
+  for (final (name, path) in [
+    ('web1', '$_web?tab=terminal'),
+    ('alpha', '/hosts/h-a?tab=shell'),
+  ]) {
+    testWidgets('crossing_840_px_keeps_the_shell ($name)', (tester) async {
+      final shells = FakeShells();
+      await _openPage(
+        tester,
+        shells: shells,
+        size: const Size(839, 900),
+        path: path,
+      );
+      if (name == 'alpha') await _tap(tester, find.text('Open shell'));
+      final terminal = _terminal(tester);
+      var output = '';
+      for (final (width, slim) in [
+        (839.0, true),
+        (840.0, false),
+        (839.0, true),
+      ]) {
+        tester.view.physicalSize = Size(width, 900);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(_key('terminal-back'), slim ? findsOneWidget : findsNothing);
+        expect(_key('back'), slim ? findsNothing : findsOneWidget);
+        expect(
+          find.byType(NavigationRail),
+          slim ? findsNothing : findsOneWidget,
+        );
+        expect(_terminal(tester), same(terminal));
+        shells.last.print('at $width ');
+        await tester.pumpAndSettle();
+        output += 'at $width ';
+        expect(terminal.mainBuffer.getText().trim(), output.trim());
+      }
+      expect(shells.all, hasLength(1));
+      expect(shells.last.closed, isFalse);
+      await _type(tester, 'x');
+      expect(shells.last.typed, 'x');
+      await _end(tester, shells);
+    });
+  }
 
   for (final size in [_landscape, _wideLandscape]) {
     testWidgets('landscape_fits (${size.width.round()})', (tester) async {
