@@ -39,7 +39,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/hosts` | Hosts with status, Incus version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy. |
 | `/hosts/:h` | Host detail: info, stats, its instances, Shell tab, Updates tab (generations, update log, rollback). |
 | `/updates` | Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
-| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal (not built), Log, Config (read-only in v1). The tab is in the URL. |
+| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Log, Config (read-only in v1); Terminal comes with the shells. The tab is in the URL. |
 | `/create` | Pick host, then "OCI image" or "Linux image (container / VM)". |
 | `/settings` | Registries, sessions (sign out), app info. |
 - Overview: state, CPU/memory/disk, IPs, image (digest: phase 3), buttons (start, stop, restart, force stop, delete).
@@ -48,6 +48,9 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   offline host too; the body then shows the last detail under "Out of date", or asks for the host to be online. A deleted instance shows "This instance no longer exists."
   - Overview shows CPU, memory and disks as bars (just the used amount when there is no known limit), then processes, uptime and facts. No history or graphs.
     Usage has no events, so it reads the detail every 5 s, only while the tab is on screen, the app in the foreground, the host online and the instance running.
+  - Snapshots: create (name optional), restore and delete, both after asking. The list is read again on `instance.changed` and after every operation here.
+  - Log: escape sequences stripped, opens at its end, Copy and Refresh. It loads when opened and on Refresh, never on events: reading a log can raise an event itself.
+  - Config: values of `environment.*`, `cloud-init.*`, `user.user-data` and `user.vendor-data` are hidden until tapped, since they often hold passwords.
   - Force stop asks first. Delete asks to type the name; a running instance is force-stopped first, and an ephemeral one is then already gone.
 - One operation at a time per instance (`instanceActionsProvider`); jobs are followed in `lib/core/jobs.dart`.
 - Write buttons show a spinner until their job's `job.updated` arrives. Failures show the message.

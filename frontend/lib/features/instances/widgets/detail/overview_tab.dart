@@ -4,11 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../api/incus_ui_api.dart' show InstanceDetail;
-import '../../../../core/api.dart';
 import '../../../../core/format.dart';
 import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../../data/instance_view.dart';
 import '../../providers/instance_detail_provider.dart';
+import 'detail_placeholder.dart';
 
 /// Usage and facts. While it is on screen and the instance runs, it reads the
 /// usage again every [pollEvery]: Incus has no events for that.
@@ -64,13 +64,13 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
   Widget build(BuildContext context) {
     final detail = widget.state.detail;
     if (detail == null) {
-      final error = widget.state.error;
-      return Center(
-        child: !widget.online
-            ? const Text('Details need the host online.')
-            : error != null
-            ? Text(errorMessage(error))
-            : const CircularProgressIndicator(),
+      return DetailPlaceholder(
+        what: 'Details',
+        online: widget.online,
+        error: widget.state.error,
+        onRetry: ref
+            .read(instanceDetailProvider(widget.instance).notifier)
+            .refresh,
       );
     }
     final usage = _Section('Usage', _usage(detail));

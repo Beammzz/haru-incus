@@ -13,16 +13,33 @@ import '../../providers/instance_detail_provider.dart';
 import '../../providers/instances_provider.dart';
 import '../instance_action_buttons.dart';
 import '../instance_status.dart';
+import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
+import 'config_tab.dart';
 import 'delete_dialog.dart';
+import 'detail_placeholder.dart';
+import 'log_tab.dart';
 import 'overview_tab.dart';
+import 'snapshots_tab.dart';
 
-/// One instance: `/hosts/:h/instances/:n`.
+/// The tabs, by their name in the URL.
+enum DetailTab {
+  overview('Overview'),
+  snapshots('Snapshots'),
+  log('Log'),
+  config('Config');
+
+  const DetailTab(this.label);
+
+  final String label;
+}
+
+/// One instance: `/hosts/:h/instances/:n?tab=`.
 class InstanceDetailPage extends ConsumerWidget {
   const InstanceDetailPage({super.key, required this.instance, this.tab});
 
   final InstanceRef instance;
 
-  /// The `tab` of the URL.
+  /// The `tab` of the URL; anything unknown is Overview.
   final String? tab;
 
   @override
@@ -36,6 +53,7 @@ class InstanceDetailPage extends ConsumerWidget {
     );
     final summary = listed ?? state.detail?.summary;
     if (state.gone) return const _Gone();
+    final tab = DetailTab.values.asNameMap()[this.tab] ?? DetailTab.overview;
 
     final availability = summary == null
         ? const Availability(online: true)
@@ -58,17 +76,43 @@ class InstanceDetailPage extends ConsumerWidget {
                 ? 'Out of date: ${errorMessage(state.error!)}'
                 : 'Out of date: the host is not online.',
           ),
-        Expanded(child: _body(state, availability)),
+        _Tabs(
+          selected: tab,
+          onSelect: (tab) => context.go(instancePath(instance, tab: tab.name)),
+        ),
+        Expanded(child: _body(ref, tab, state, summary, availability.online)),
       ],
     );
   }
 
-  Widget _body(DetailState state, Availability availability) {
-    return OverviewTab(
-      instance: instance,
-      state: state,
-      online: availability.online,
-    );
+  Widget _body(
+    WidgetRef ref,
+    DetailTab tab,
+    DetailState state,
+    InstanceSummary? summary,
+    bool online,
+  ) {
+    final detail = state.detail;
+    return switch (tab) {
+      DetailTab.overview => OverviewTab(
+        instance: instance,
+        state: state,
+        online: online,
+      ),
+      DetailTab.snapshots => SnapshotsTab(
+        instance: instance,
+        online: online,
+        running: summary?.isRunning ?? false,
+      ),
+      DetailTab.log => LogTab(instance: instance, online: online),
+      DetailTab.config when detail != null => ConfigTab(detail: detail),
+      DetailTab.config => DetailPlaceholder(
+        what: 'Details',
+        online: online,
+        error: state.error,
+        onRetry: ref.read(instanceDetailProvider(instance).notifier).refresh,
+      ),
+    };
   }
 
   Future<void> _delete(
@@ -103,6 +147,48 @@ class InstanceDetailPage extends ConsumerWidget {
     // Unless they went somewhere else meanwhile.
     if (deleted && context.mounted) router.go('/instances');
   }
+}
+
+/// The tab bar; which one is selected comes from the URL.
+class _Tabs extends StatefulWidget {
+  const _Tabs({required this.selected, required this.onSelect});
+
+  final DetailTab selected;
+  final ValueChanged<DetailTab> onSelect;
+
+  @override
+  State<_Tabs> createState() => _TabsState();
+}
+
+class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
+  late final _controller = TabController(
+    length: DetailTab.values.length,
+    initialIndex: widget.selected.index,
+    vsync: this,
+  );
+
+  @override
+  void didUpdateWidget(_Tabs old) {
+    super.didUpdateWidget(old);
+    if (_controller.index != widget.selected.index) {
+      _controller.animateTo(widget.selected.index);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TabBar(
+    controller: _controller,
+    isScrollable: true,
+    tabAlignment: isWide(context) ? TabAlignment.start : TabAlignment.center,
+    onTap: (index) => widget.onSelect(DetailTab.values[index]),
+    tabs: [for (final tab in DetailTab.values) Tab(text: tab.label)],
+  );
 }
 
 class _Header extends StatelessWidget {
