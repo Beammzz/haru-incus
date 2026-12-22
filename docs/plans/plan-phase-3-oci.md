@@ -200,7 +200,9 @@ An update makes a new container beside the old one and swaps their names, with a
 **Interfaces:**
 - Consumes: `swap`, `AppState.swapping`, `FakeIncus` (Task 3).
 - Produces: `POST .../{name}/oci/rollback` (`rollbackInstance`) → `202 {job_id}`, kind `instance.rollback`.
-  - Normal: `name` exists without `previous_of` and `new_for`, and `<name>-old` has `previous_of == name`: `swap(name, "<name>-old", start)`, where `start` is whether `name` ran.
+  - Normal: `name` exists without `previous_of` and `new_for`, and `<name>-old` has `previous_of == name`: `swap(name, "<name>-old", start)`, where `start` is whether `name` runs
+    or the kept version's `user.incusui.running` is `"true"`: a new version that crashed is a main reason to roll back, and the old one ran when it was replaced.
+    Both must have the same `user.incusui.image`. Otherwise `name` is someone else's, made after the container was deleted: "<name> is in the way; rename or delete it first".
     The version left behind is the new `<name>-old`, so a rollback can be undone with another one.
     A leftover `<name>-new` with `new_for == name` is deleted first, as in an update; any other `<name>-new` is in the way.
   - Repair, when a swap was cut short (the hub restarted): `name` is missing, or has `previous_of == name` or `new_for == name` itself. The version to bring back is the first of `name`, `<name>-old`,
@@ -209,6 +211,10 @@ An update makes a new container beside the old one and swaps their names, with a
     2. If another has the name, rename it to `<name>-new`. Rename the version to `name`.
     3. An other that is `<name>-new` with `previous_of == name` (from a rollback cut short) becomes `<name>-old`, else it would be in the way of every later update.
     4. Start the version if its `user.incusui.running` is `"true"`, then unmark it (step 7 of `swap`), then delete `<name>-new` if its `new_for` is `name`.
+       If it doesn't start, it is unmarked all the same and the job fails with "the old version is back, but it didn't start: <why>", plus "; roll back again to go to <name>-old" if there is a kept one.
+       Else every repair would pick the same broken version again.
+  - `name` has `new_for == name` and there is no kept version (deleted by hand): finish the update. Start it if its `user.incusui.running` is `"true"`, unmark it, and fail with
+    "there is no kept version of <name>, so its update was finished instead".
   - In a rollback both versions have `previous_of`, and the marks on the one coming back are from the last update. So `swap` also writes the fresh `user.incusui.macs` and `user.incusui.running`
     on `incoming`, in the `PATCH` that gives it the MACs (undo: the old values): whichever version a repair picks, it knows what ran.
   - Neither: the job fails with "there is no kept version of <name>".
