@@ -23,6 +23,12 @@ extension InstanceView on InstanceSummary {
 
   bool get isRunning => status == 'Running';
 
+  /// Anything else can be stuck, so it can be force-stopped.
+  bool get isStopped => status == 'Stopped';
+
+  /// Incus deletes neither a running nor a paused instance.
+  bool get mustStopToDelete => isRunning || status == 'Frozen';
+
   StatusTone get statusTone => switch (status) {
     'Running' => StatusTone.running,
     'Error' => StatusTone.error,

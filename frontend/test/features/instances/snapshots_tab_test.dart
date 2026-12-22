@@ -220,4 +220,20 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('a failed reload says so and can be retried', (tester) async {
+    final hub = snapshotHub();
+    final events = await openSnapshots(tester, hub);
+    hub.reply('GET', snaps, FakeReply.error(504, 'timeout', 'too slow'));
+    events.emit({'type': 'instance.changed', 'host_id': 'h-a', 'name': 'web1'});
+    await deliver(tester);
+    await deliver(tester);
+    expect(find.text('snap0'), findsOneWidget);
+    expect(find.text('Out of date: too slow'), findsOneWidget);
+    hub.reply('GET', snaps, FakeReply(200, [snapshot('new')]));
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(find.text('new'), findsOneWidget);
+    expect(find.textContaining('Out of date'), findsNothing);
+  });
 }

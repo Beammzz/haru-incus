@@ -51,6 +51,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   - Snapshots: create (name optional), restore and delete, both after asking. The list is read again on `instance.changed` and after every operation here.
   - Log: escape sequences stripped, opens at its end, Copy and Refresh. It loads when opened and on Refresh, never on events: reading a log can raise an event itself.
   - Config: values of `environment.*`, `cloud-init.*`, `user.user-data` and `user.vendor-data` are hidden until tapped, since they often hold passwords.
+  - When a read fails, the old data stays under "Out of date" with the reason and Try again. Android's Back goes to the instance list.
+  - Force stop is offered for every status but `Stopped`; a paused (`Frozen`) instance is force-stopped before a delete, like a running one.
   - Force stop asks first. Delete asks to type the name; a running instance is force-stopped first, and an ephemeral one is then already gone.
 - One operation at a time per instance (`instanceActionsProvider`); jobs are followed in `lib/core/jobs.dart`.
 - Write buttons show a spinner until their job's `job.updated` arrives. Failures show the message.

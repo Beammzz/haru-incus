@@ -9,8 +9,9 @@ import '../data/instance_op.dart';
 import '../data/instance_view.dart';
 import '../providers/instance_actions.dart';
 
-/// Start (when stopped) or stop and restart (when running). While an action
-/// runs, a spinner takes their place until its job ends.
+/// Stop and restart when running, else start. The instance's own page adds
+/// delete, and force stop unless it is stopped. While an action runs, a
+/// spinner takes their place until its job ends.
 class InstanceActionButtons extends ConsumerWidget {
   const InstanceActionButtons({
     super.key,
@@ -49,7 +50,10 @@ class InstanceActionButtons extends ConsumerWidget {
     }
     final ops = instance.isRunning
         ? [InstanceOp.stop, InstanceOp.restart, if (full) InstanceOp.forceStop]
-        : const [InstanceOp.start];
+        : [
+            InstanceOp.start,
+            if (full && !instance.isStopped) InstanceOp.forceStop,
+          ];
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [

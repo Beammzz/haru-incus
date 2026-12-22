@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../api/incus_ui_api.dart' show Snapshot;
+import '../../../../core/api.dart';
 import '../../../../core/confirm.dart';
 import '../../../../core/format.dart';
 import '../../data/instance_op.dart';
@@ -10,6 +11,7 @@ import '../../providers/instance_actions.dart';
 import '../../providers/snapshots_provider.dart';
 import '../instance_action_buttons.dart' show runOp;
 import 'detail_placeholder.dart';
+import 'out_of_date.dart';
 
 /// Lists, creates, restores and deletes snapshots.
 class SnapshotsTab extends ConsumerWidget {
@@ -42,41 +44,55 @@ class SnapshotsTab extends ConsumerWidget {
       );
     }
     final enabled = online && !busy;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+    final error = snapshots.error;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Align(
-          alignment: Alignment.centerLeft,
-          child: FilledButton.icon(
-            key: const ValueKey('create-snapshot'),
-            icon: const Icon(Icons.add),
-            label: const Text('Create snapshot'),
-            onPressed: enabled ? () => _create(context, ref) : null,
+        // The page itself says when the host is offline.
+        if (online && error != null)
+          OutOfDate(
+            errorMessage(error),
+            onRetry: () => ref.invalidate(snapshotsProvider(instance)),
+          ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.icon(
+                  key: const ValueKey('create-snapshot'),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Create snapshot'),
+                  onPressed: enabled ? () => _create(context, ref) : null,
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (list.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: Text('No snapshots yet.'),
+                )
+              else
+                Card(
+                  child: Column(
+                    children: [
+                      for (final snapshot in list)
+                        _Row(
+                          snapshot: snapshot,
+                          onRestore: enabled
+                              ? () => _restore(context, ref, snapshot.name)
+                              : null,
+                          onDelete: enabled
+                              ? () => _delete(context, ref, snapshot.name)
+                              : null,
+                        ),
+                    ],
+                  ),
+                ),
+            ],
           ),
         ),
-        const SizedBox(height: 12),
-        if (list.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(8),
-            child: Text('No snapshots yet.'),
-          )
-        else
-          Card(
-            child: Column(
-              children: [
-                for (final snapshot in list)
-                  _Row(
-                    snapshot: snapshot,
-                    onRestore: enabled
-                        ? () => _restore(context, ref, snapshot.name)
-                        : null,
-                    onDelete: enabled
-                        ? () => _delete(context, ref, snapshot.name)
-                        : null,
-                  ),
-              ],
-            ),
-          ),
       ],
     );
   }

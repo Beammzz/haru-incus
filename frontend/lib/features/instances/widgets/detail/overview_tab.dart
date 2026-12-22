@@ -11,7 +11,8 @@ import '../../providers/instance_detail_provider.dart';
 import 'detail_placeholder.dart';
 
 /// Usage and facts. While it is on screen and the instance runs, it reads the
-/// usage again every [pollEvery]: Incus has no events for that.
+/// usage again every [pollEvery]: Incus has no events for that. So it does
+/// after a failed read.
 class OverviewTab extends ConsumerStatefulWidget {
   const OverviewTab({
     super.key,
@@ -54,8 +55,11 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
     final detail = widget.state.detail;
-    // Without a detail the first read failed: try again.
-    if (widget.online && (detail == null || detail.running != null)) {
+    // After a failed read: try again.
+    if (widget.online &&
+        (detail == null ||
+            detail.running != null ||
+            widget.state.error != null)) {
       ref.read(instanceDetailProvider(widget.instance).notifier).refresh();
     }
   }

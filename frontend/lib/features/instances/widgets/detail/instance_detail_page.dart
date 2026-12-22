@@ -18,6 +18,7 @@ import 'config_tab.dart';
 import 'delete_dialog.dart';
 import 'detail_placeholder.dart';
 import 'log_tab.dart';
+import 'out_of_date.dart';
 import 'overview_tab.dart';
 import 'snapshots_tab.dart';
 
@@ -43,7 +44,16 @@ class InstanceDetailPage extends ConsumerWidget {
   final String? tab;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context, WidgetRef ref) => PopScope(
+    // Android's Back: to the list, not out of the app.
+    canPop: false,
+    onPopInvokedWithResult: (popped, _) {
+      if (!popped) context.go('/instances');
+    },
+    child: _page(context, ref),
+  );
+
+  Widget _page(BuildContext context, WidgetRef ref) {
     final state = ref.watch(instanceDetailProvider(instance));
     // The list knows it even when its host is offline.
     final listed = ref.watch(
@@ -71,10 +81,13 @@ class InstanceDetailPage extends ConsumerWidget {
         ),
         if (state.detail != null &&
             (!availability.online || state.error != null))
-          _Notice(
+          OutOfDate(
             availability.online
-                ? 'Out of date: ${errorMessage(state.error!)}'
-                : 'Out of date: the host is not online.',
+                ? errorMessage(state.error!)
+                : 'the host is not online.',
+            onRetry: availability.online
+                ? ref.read(instanceDetailProvider(instance).notifier).refresh
+                : null,
           ),
         _Tabs(
           selected: tab,
@@ -120,24 +133,30 @@ class InstanceDetailPage extends ConsumerWidget {
     WidgetRef ref,
     bool ephemeral,
   ) async {
-    bool isRunning() =>
-        ref
-            .read(instancesProvider)
-            .value
-            ?.where((i) => i.ref == instance)
-            .firstOrNull
-            ?.isRunning ??
-        ref.read(instanceDetailProvider(instance)).detail?.summary.isRunning ??
+    bool mustStop() =>
+        (ref
+                    .read(instancesProvider)
+                    .value
+                    ?.where((i) => i.ref == instance)
+                    .firstOrNull ??
+                ref.read(instanceDetailProvider(instance)).detail?.summary)
+            ?.mustStopToDelete ??
         false;
     final ops = ref.read(instanceActionsProvider.notifier);
     final router = GoRouter.of(context);
-    final running = isRunning();
+    final warned = mustStop();
     final sure = await showDialog<bool>(
       context: context,
       builder: (_) =>
-          DeleteInstanceDialog(name: instance.name, running: running),
+          DeleteInstanceDialog(name: instance.name, running: warned),
     );
     if (sure != true || !context.mounted) return;
+    // It may have stopped or gone while the name was typed. One that started
+    // meanwhile is not force-stopped: the dialog didn't say so.
+    if (ref.read(instanceDetailProvider(instance)).gone) {
+      return router.go('/instances');
+    }
+    final running = warned && mustStop();
     final deleted = await runOp(
       context,
       InstanceOp.delete,
@@ -264,22 +283,6 @@ class _Header extends StatelessWidget {
             ),
         ],
       ),
-    );
-  }
-}
-
-class _Notice extends StatelessWidget {
-  const _Notice(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      color: colors.surfaceContainerHighest,
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-      child: Text(text, style: TextStyle(color: colors.onSurfaceVariant)),
     );
   }
 }

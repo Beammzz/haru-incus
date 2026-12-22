@@ -328,4 +328,114 @@ void main() {
     await open(tester, 'h-a/web1');
     expect(find.textContaining('deleted when it stops'), findsOneWidget);
   });
+
+  testWidgets('android_back_returns_to_the_list', (tester) async {
+    await pumpApp(tester, hub: detailHub(), size: narrow);
+    await open(tester, 'h-a/web1');
+    await tester.tap(find.widgetWithText(Tab, 'Config'));
+    await tester.pumpAndSettle();
+    // Back closes an open dialog first.
+    await tester.tap(key('delete:h-a/web1'));
+    await tester.pumpAndSettle();
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(key('back'), findsOneWidget);
+
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(key('open:h-a/web1'), findsOneWidget);
+  });
+
+  for (final status in ['Frozen', 'Error']) {
+    testWidgets('$status can be force-stopped', (tester) async {
+      final odd = instance('h-a', 'alpha', 'web1', status: status);
+      final hub = detailHub()
+        ..reply('GET', '/api/v1/instances', FakeReply(200, [odd]))
+        ..reply('GET', web, FakeReply(200, instanceDetail(odd)));
+      await pumpApp(tester, hub: hub);
+      await open(tester, 'h-a/web1');
+      expect(enabled(tester, 'forceStop:h-a/web1'), isTrue);
+      await tester.tap(key('delete:h-a/web1'));
+      await tester.pumpAndSettle();
+      // Incus deletes no paused instance; one in Error may not run at all,
+      // and then a stop would fail.
+      expect(
+        find.textContaining('force-stopped first'),
+        status == 'Frozen' ? findsOneWidget : findsNothing,
+      );
+    });
+  }
+
+  testWidgets('stopped while the name is typed: only deletes', (tester) async {
+    final hub = detailHub()
+      ..reply('DELETE', web, const FakeReply(202, {'job_id': 'd'}));
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    await tester.tap(key('delete:h-a/web1'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'web1');
+    final stopped = instance('h-a', 'alpha', 'web1', status: 'Stopped');
+    hub.reply('GET', web, FakeReply(200, instanceDetail(stopped)));
+    events.emit({'type': 'instance.updated', 'instance': stopped});
+    await deliver(tester);
+    await tester.tap(key('confirm'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(hub.sent('POST', '$web/actions'), isEmpty);
+    expect(hub.sent('DELETE', web), hasLength(1));
+    events.emit(job('d', 'success'));
+    await deliver(tester);
+  });
+
+  testWidgets('gone while the name is typed: counts as deleted', (
+    tester,
+  ) async {
+    final hub = detailHub(ephemeral: true);
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    await tester.tap(key('delete:h-a/web1'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'web1');
+    events.emit({'type': 'instance.removed', 'host_id': 'h-a', 'name': 'web1'});
+    await deliver(tester);
+    await tester.tap(key('confirm'));
+    await tester.pumpAndSettle();
+    expect(hub.sent('POST', '$web/actions'), isEmpty);
+    expect(hub.sent('DELETE', web), isEmpty);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(key('open:h-a/db1'), findsOneWidget);
+  });
+
+  testWidgets('a failed reload of a stopped instance heals', (tester) async {
+    final hub = detailHub();
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/db1');
+    hub.reply('GET', db, FakeReply.error(504, 'timeout', 'too slow'));
+    events.emit(changed('db1'));
+    await deliver(tester);
+    expect(find.textContaining('Out of date: too slow'), findsOneWidget);
+    hub.reply('GET', db, FakeReply(200, instanceDetail(db1)));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Out of date'), findsNothing);
+  });
+
+  testWidgets('a failed reload can be retried on any tab', (tester) async {
+    final hub = detailHub();
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/db1');
+    await tester.tap(find.widgetWithText(Tab, 'Config'));
+    await tester.pumpAndSettle();
+    hub.reply('GET', db, FakeReply.error(504, 'timeout', 'too slow'));
+    events.emit(changed('db1'));
+    await deliver(tester);
+    hub.reply('GET', db, FakeReply(200, instanceDetail(db1)));
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Out of date'), findsNothing);
+  });
 }
