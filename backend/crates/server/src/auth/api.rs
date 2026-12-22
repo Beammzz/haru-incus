@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::{AuthUser, COOKIE};
+use crate::auth::extract::{self, AuthUser, COOKIE};
 use crate::auth::{check_totp, password, session};
 use crate::client_ip;
 use crate::error::{ApiError, ErrorResponse};
@@ -154,6 +154,7 @@ async fn login(
 )]
 async fn logout(
     State(state): State<AppState>,
+    headers: HeaderMap,
     user: Result<AuthUser, ApiError>,
 ) -> Result<Response, ApiError> {
     let clear = [(
@@ -164,7 +165,10 @@ async fn logout(
     )];
     match user {
         Ok(user) => {
+            let token_hash = session::token_hash(extract::token(&headers)?.0);
             session::delete(&state.db, user.session_id).await?;
+            // Its open sockets end now; `Err` only means there are none.
+            let _ = state.ended_sessions.send(token_hash);
             Ok((StatusCode::NO_CONTENT, clear).into_response())
         }
         Err(e) if e.code == ApiError::UNAUTHORIZED.code => Ok((clear, e).into_response()),

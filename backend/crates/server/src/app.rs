@@ -23,8 +23,8 @@ use crate::agents::enroll::EnrollLimiter;
 use crate::agents::identity::Identity;
 use crate::agents::registry::Registry;
 use crate::agents::rpc::LinkTiming;
-use crate::auth;
 use crate::auth::limiter::Limiter;
+use crate::auth::{self, guard};
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::error::ApiError;
@@ -70,9 +70,15 @@ pub struct AppState {
     /// Changes the hub makes itself (jobs, instance cache), for the event
     /// stream. Agent and host events come from `registry.subscribe()`.
     pub changes: broadcast::Sender<AppEvent>,
-    /// How often an event socket is pinged and its session checked again
-    /// ([`events::PING_EVERY`]; tests lower it).
+    /// How often an event socket is pinged ([`events::PING_EVERY`]; tests
+    /// lower it).
     pub ping_every: Duration,
+    /// Token hashes of the sessions that signed out, so their open sockets end
+    /// at once.
+    pub ended_sessions: broadcast::Sender<String>,
+    /// How often an open socket's session is checked again
+    /// ([`guard::CHECK_EVERY`]; tests lower it).
+    pub session_check: Duration,
 }
 
 impl AppState {
@@ -90,6 +96,8 @@ impl AppState {
             link_wait: steps::LINK_WAIT,
             changes,
             ping_every: events::PING_EVERY,
+            ended_sessions: broadcast::channel(guard::CAPACITY).0,
+            session_check: guard::CHECK_EVERY,
             clock,
             db,
             limiter: Arc::new(Limiter::default()),

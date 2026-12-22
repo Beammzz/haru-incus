@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod extract;
+pub mod guard;
 pub mod limiter;
 pub mod password;
 pub mod session;

@@ -2,6 +2,7 @@
 //! The app side is a real WebSocket client on a real socket.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode, header};
@@ -43,9 +44,15 @@ async fn serve(hub: &Hub) -> SocketAddr {
 }
 
 async fn try_connect(addr: SocketAddr, auth: Auth<'_>) -> Result<Ws, tungstenite::Error> {
-    let mut req = format!("ws://{addr}/api/v1/events")
-        .into_client_request()
-        .unwrap();
+    try_connect_to(addr, "/api/v1/events", auth).await
+}
+
+async fn try_connect_to(
+    addr: SocketAddr,
+    path: &str,
+    auth: Auth<'_>,
+) -> Result<Ws, tungstenite::Error> {
+    let mut req = format!("ws://{addr}{path}").into_client_request().unwrap();
     let headers = req.headers_mut();
     match auth {
         Auth::None => {}
@@ -445,9 +452,107 @@ async fn server_pings_every_20_seconds() {
     );
 }
 
-/// A hub whose event sockets re-check their session every 50 ms.
+/// The hub sends Close `1008` `session ended` within 1 s.
+async fn expect_session_ended(ws: &mut Ws) {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => {
+                    assert_eq!(u16::from(frame.code), 1008);
+                    assert_eq!(frame.reason.as_str(), "session ended");
+                    return;
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Text(_))) => {}
+                other => panic!("expected Close 1008, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("no Close within 1 s");
+}
+
+/// A hub that asks the database about open sockets only every 60 s, so only
+/// the logout itself can end one in time.
+async fn patient_hub() -> Hub {
+    let mut hub = Hub::new().await;
+    hub.state.session_check = Duration::from_secs(60);
+    hub
+}
+
+async fn logout(hub: &Hub, token: &str) {
+    let (status, _) = hub
+        .api(Method::POST, "/api/v1/auth/logout", Some(token))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+/// A round trip, so the hub has passed the opening check of an event socket.
+async fn expect_event(hub: &Hub, ws: &mut Ws) {
+    hub.state.jobs.spawn("marker", "h1", async { Ok(()) });
+    assert_eq!(next(ws).await["type"], "job.updated");
+    assert_eq!(next(ws).await["type"], "job.updated");
+}
+
+#[tokio::test]
+async fn logout_closes_the_event_socket_at_once() {
+    let hub = patient_hub().await;
+    let addr = serve(&hub).await;
+    let mut ws = connect(&hub, addr).await;
+    expect_event(&hub, &mut ws).await;
+    logout(&hub, &hub.session).await;
+    expect_session_ended(&mut ws).await;
+}
+
+#[tokio::test]
+async fn logout_leaves_other_sessions_open() {
+    let hub = patient_hub().await;
+    let addr = serve(&hub).await;
+    let other = session::create(&hub.state.db, 1, hub.clock.now())
+        .await
+        .unwrap();
+    let mut kept = connect(&hub, addr).await;
+    let mut gone = try_connect(addr, Auth::Bearer(&other)).await.unwrap();
+    expect_event(&hub, &mut kept).await;
+    logout(&hub, &other).await;
+    // `gone` also has the two marker events queued.
+    expect_session_ended(&mut gone).await;
+    expect_event(&hub, &mut kept).await;
+}
+
+#[tokio::test]
+async fn a_deleted_row_ends_the_socket_at_the_next_check() {
+    let mut hub = Hub::new().await;
+    hub.state.session_check = Duration::from_millis(50);
+    let addr = serve(&hub).await;
+    let mut ws = connect(&hub, addr).await;
+    expect_event(&hub, &mut ws).await;
+    sqlx::query("DELETE FROM sessions")
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
+    expect_session_ended(&mut ws).await;
+}
+
+#[tokio::test]
+async fn logout_closes_the_echo_socket() {
+    let mut hub = patient_hub().await;
+    let mut config = common::test_config();
+    config.diag = true;
+    hub.state.config = Arc::new(config);
+    let addr = serve(&hub).await;
+    let mut ws = try_connect_to(addr, "/api/v1/diag/echo", Auth::Bearer(&hub.session))
+        .await
+        .unwrap();
+    ws.send(Message::text("hello")).await.unwrap();
+    assert_eq!(ws.next().await.unwrap().unwrap(), Message::text("hello"));
+    logout(&hub, &hub.session).await;
+    expect_session_ended(&mut ws).await;
+}
+
+/// A hub whose app sockets re-check their session every 50 ms.
 async fn quick_hub() -> Hub {
     let mut hub = Hub::new().await;
+    hub.state.session_check = Duration::from_millis(50);
     hub.state.ping_every = Duration::from_millis(50);
     hub
 }

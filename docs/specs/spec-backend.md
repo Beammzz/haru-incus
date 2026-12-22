@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-22
+updated: 2026-12-23
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, OCI update.
 ---
 
@@ -56,7 +56,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `last_seen` is written at most once a minute. A new session is fresh for 10 min (login used a TOTP code).
 - Web: cookie `__Host-session=<token>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=7776000`.
   Android: `Authorization: Bearer <token>` (it logs in with `"bearer": true`, so the body carries the token). With an `Authorization` header the cookie is ignored.
-- `POST /api/v1/auth/logout` → `204`, deletes the session row, clears the cookie (`Max-Age=0`; also on `401`).
+- `POST /api/v1/auth/logout` → `204`, deletes the session row, ends the session's open sockets (see Events), clears the cookie (`Max-Age=0`; also on `401`).
   `GET /api/v1/auth/me` → `{user: {id, username}, fresh}`.
 - CSRF: cookie-authenticated writes (not GET/HEAD/OPTIONS) must carry `X-Incus-UI: 1`, else `403 csrf`.
   Any cookie request (so also WebSocket upgrades) with an `Origin` whose scheme, host and port differ from `public_origin` is `403 csrf`. Bearer requests skip both checks.
@@ -164,9 +164,12 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   and carries on with the newest events; the app refetches its lists.
 - Messages from the app are ignored; at most 4 KiB each, a bigger one closes the socket. The hub pings every 20 s, and closes
   a socket that does not take a message within 40 s (a client that stopped reading).
-- The session is checked again at every ping. Once it is gone (logout, row deleted) or expired (idle or absolute, hub clock), the hub
-  sends Close `1008` `session ended`, so within about 20 s; a failed database check closes it too. The check is by token hash and
-  writes nothing: an open socket does not count as use, so it does not put off the idle expiry.
+- One guard for every app socket (`auth/guard.rs`; also `/api/v1/diag/echo`): the `Origin` and upgrade checks above, then it ends the socket
+  as soon as the session is gone. A logout ends that session's sockets at once. A deleted row or an expiry (idle or absolute, hub clock) is
+  noticed by a check every 5 s; a failed database check ends the socket too. The check is by token hash and writes nothing: an open socket
+  does not count as use, so it does not put off the idle expiry.
+- When the session ends, the socket's work is dropped wherever it is, also in the middle of a send to a client that stopped reading. The hub
+  then sends Close `1008` `session ended`, giving the client 5 s to take it.
 - Inside the hub: `Registry::subscribe()` gives a broadcast (capacity 1024; a lagging receiver misses events) of
   `HostStatus` (on change only), `HostRemoved`, `IncusEvent` (raw agent `event`) and `HostStats` (raw agent `stats`).
   `AppState::changes` is a second broadcast (capacity 1024) of `AppEvent`s the hub makes itself: `Jobs` sends `job.updated` on every
@@ -268,7 +271,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   With `diag = false` (the default) none of the three routes exist: `/api/v1/diag/*` answers the JSON `404 not_found` like any unknown `/api` path
   and `/diag` follows the static-file rules (`404`, or the app's `index.html` when `web_dir` is set).
 - When on, all three need a signed-in session (`AuthUser`, so `401` without one; the page works in a browser that has the cookie).
-  The echo accepts messages and frames up to 1 MiB and closes the socket on a larger one; pings are 1 to 3600 s apart.
+  The echo is behind the session guard of Events (`403 csrf`, `400 bad_request`, ends with the session), accepts messages and frames up to 1 MiB and closes the socket on a larger one; pings are 1 to 3600 s apart.
 - Tests: `diag_routes_do_not_exist_by_default`, `diag_routes_need_a_session_when_on`, `echo_closes_on_a_message_over_1_mib`.
 
 ## Shells
