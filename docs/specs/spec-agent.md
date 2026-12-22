@@ -30,6 +30,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   `enroll -` reads the token from stdin (whitespace trimmed) and is the preferred form, since an argument shows in `/proc/<pid>/cmdline`;
   the token as an argument still works. `run` without a `hub.toml` logs "not enrolled; run `incus-ui-agent enroll <token>`" and exits 0, so systemd doesn't restart-loop on it.
 - Logs go to stderr (journald); `RUST_LOG` sets the level (default `info`). The token secret and keys are never logged.
+  `tungstenite` never logs at `trace`, whatever `RUST_LOG` says: there it prints every frame (what is typed and shown in a shell) and the socket URLs with their secrets.
 - Small: target < 20 MB RAM when idle.
 
 ## Enrollment
@@ -95,12 +96,13 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   `stream_resize {stream_id, cols, rows}`, `stream_ack {stream_id, bytes}`, `stream_close {stream_id}`; from the agent `stream_opened {stream_id}` and
   `stream_close {stream_id, code?, error?}` (`error` as in `res`). Data goes in binary frames of at most 16 KiB.
   - All streams share the one link, so each has a window: the agent sends at most 256 KiB that the hub hasn't acknowledged, then waits. The hub acknowledges what the app has taken.
-  - Input isn't acknowledged. Over 1 MiB waiting for a program that doesn't read ends that stream (`input_overflow`). At most 16 streams per link (`busy`).
+  - Input isn't acknowledged. Over 1 MiB waiting for a program that doesn't read ends that stream (`input_overflow`). A resize overtakes input that waits. At most 16 streams per link (`busy`).
   - A lost link ends all its streams, and what runs in them.
   - Stream frames have a queue of their own (64), so output can't hold up replies or events, and the agent's `stream_close` always comes after the last data.
     The agent goes on reading from the hub while a send waits.
   - A `stream_close` from the hub gets no answer. Messages for an unknown stream are ignored, since it may just have ended. A `stream_id` is not used twice on a link.
   - A stream that can't start gets a `stream_close` with an `error`, also after `stream_opened` if the program fails late: `busy`, `unknown_kind`, `bad_args` and the kind's own codes.
+    A bug in the agent that ends a stream is `internal`.
 - Push from the agent: `{type: "event", data}` (Incus events), `{type: "stats", data}`.
 - Ops in v1:
   - `incus.request {method, path, body, text?}` → `{status, body}`. A plain forward to the unix socket (30 s timeout);
@@ -133,7 +135,8 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
 - The operation stays `Running`, without an exit code, until the client closes `0` after the end mark. Then `GET .../wait` has it in `metadata.return`. A finished operation is gone after 5 s.
 - 126 and 127 make the operation a `Failure` ("Command not found"), but `metadata.return` is still set. The same comes for a program that isn't there, with no output at all, and for a shell whose last command wasn't found.
 - Closing `control` kills the shell (`SIGKILL`, exit code 137) and what runs in its foreground; background processes live on. Closing only `0` doesn't end it. Stopping the instance gives 137 too.
-- A stopped or frozen instance is refused at once (`400`). A VM without `incus-agent` isn't: the operation starts, then fails with "VM agent isn't currently running" (from Incus's source).
+- A stopped or frozen instance is refused at once (`400`). A VM without `incus-agent` isn't: the operation starts, then fails with "VM agent isn't currently running".
+  An exec that can't start has `metadata.return` -1 beside its error, so with an error a negative code doesn't count (both from Incus's source).
 - The agent closes `0` first, waits for the operation (`wait?timeout=5`), and only then drops `control`. When the hub closes the stream or the link is lost it drops both at once.
 - `error.code` of the `stream_close`, with Incus's text as the message where there is one:
 

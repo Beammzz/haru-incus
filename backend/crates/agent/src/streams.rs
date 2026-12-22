@@ -7,10 +7,12 @@
 //! at most `STREAM_WINDOW` bytes that the hub hasn't acknowledged.
 
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use futures_util::FutureExt;
 use protocol::{AgentMsg, RpcError, STREAM_CHUNK, STREAM_WINDOW, frame};
 use serde_json::Value;
 use tokio::sync::{Semaphore, mpsc, watch};
@@ -31,16 +33,6 @@ pub const MAX_WAITING_INPUT: usize = 1 << 20;
 pub enum Input {
     Data(Vec<u8>),
     Resize { cols: u16, rows: u16 },
-}
-
-impl Input {
-    /// What it counts against [`MAX_WAITING_INPUT`].
-    fn cost(&self) -> usize {
-        match self {
-            Input::Data(bytes) => bytes.len(),
-            Input::Resize { .. } => size_of::<Input>(),
-        }
-    }
 }
 
 /// How a stream ended, sent as its `stream_close`.
@@ -67,8 +59,49 @@ impl From<RpcError> for StreamEnd {
 /// aborted then: it ends by itself, after cleaning up. Its [`StreamEnd`] is not
 /// sent any more.
 pub struct StreamIo {
-    pub input: mpsc::Receiver<Input>,
+    pub input: InputRx,
     pub output: Output,
+}
+
+/// Input for a program. A resize overtakes data that waits, and only the last
+/// of several counts.
+pub struct InputRx {
+    data: mpsc::UnboundedReceiver<Vec<u8>>,
+    /// Bytes in `data`.
+    waiting: Arc<AtomicUsize>,
+    size: watch::Receiver<(u16, u16)>,
+    /// Never marked as seen, as in [`Output`].
+    stop: watch::Receiver<Stop>,
+}
+
+impl InputRx {
+    /// The next input; `None` once the stream is closed, whatever still waits.
+    pub async fn recv(&mut self) -> Option<Input> {
+        let mut stop = self.stop.clone();
+        tokio::select! {
+            biased;
+            _ = stop.changed() => None,
+            (cols, rows) = next_size(&mut self.size) => Some(Input::Resize { cols, rows }),
+            data = self.data.recv() => {
+                let bytes = data?;
+                self.waiting.fetch_sub(bytes.len(), Ordering::AcqRel);
+                Some(Input::Data(bytes))
+            }
+        }
+    }
+
+    /// The next `(cols, rows)`, for a program that is still busy with the data
+    /// it took. Never resolves once the stream is closed.
+    pub async fn resized(&mut self) -> (u16, u16) {
+        next_size(&mut self.size).await
+    }
+}
+
+async fn next_size(size: &mut watch::Receiver<(u16, u16)>) -> (u16, u16) {
+    if size.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+    *size.borrow_and_update()
 }
 
 /// The stream was closed by the hub, or the link is lost.
@@ -181,9 +214,10 @@ enum Stop {
 
 /// The link's side of one stream. Dropping it closes the stream.
 struct Entry {
-    input: mpsc::UnboundedSender<Input>,
-    /// Cost of the input that `input` holds.
+    data: mpsc::UnboundedSender<Vec<u8>>,
+    /// Bytes in `data`.
     waiting: Arc<AtomicUsize>,
+    size: watch::Sender<(u16, u16)>,
     window: Arc<Window>,
     stop: watch::Sender<Stop>,
 }
@@ -240,8 +274,8 @@ impl Streams {
     where
         F: Future<Output = StreamEnd> + Send + 'static,
     {
-        let (input, waiting_rx) = mpsc::unbounded_channel();
-        let (input_tx, input_rx) = mpsc::channel(1);
+        let (data, data_rx) = mpsc::unbounded_channel();
+        let (size, size_rx) = watch::channel((0, 0));
         let (stop, stop_rx) = watch::channel(Stop::Closed);
         let waiting = Arc::new(AtomicUsize::new(0));
         let window = Arc::new(Window::new());
@@ -258,8 +292,9 @@ impl Streams {
                 return self.refuse(id, "busy", message);
             }
             let entry = Entry {
-                input,
+                data,
                 waiting: waiting.clone(),
+                size,
                 window: window.clone(),
                 stop,
             };
@@ -271,11 +306,16 @@ impl Streams {
             window: window.clone(),
             stop: stop_rx.clone(),
         };
-        tokio::spawn(pump(waiting_rx, waiting, input_tx, output.closed()));
-        let program = kind(StreamIo {
-            input: input_rx,
-            output,
-        });
+        let input = InputRx {
+            data: data_rx,
+            waiting,
+            size: size_rx,
+            stop: stop_rx.clone(),
+        };
+        // The panic hook has logged it; the hub only gets a fixed text.
+        let program = AssertUnwindSafe(kind(StreamIo { input, output }))
+            .catch_unwind()
+            .map(|end| end.unwrap_or_else(|_| internal_error()));
         let (open, tx) = (self.open.clone(), self.tx.clone());
         tokio::spawn(run(id, program, stop_rx, window, open, tx));
     }
@@ -292,27 +332,26 @@ impl Streams {
 
     /// Input for the program.
     pub fn input(&self, id: u32, bytes: &[u8]) {
-        if !bytes.is_empty() {
-            self.push(id, Input::Data(bytes.to_vec()));
-        }
-    }
-
-    /// The new size of the terminal.
-    pub fn resize(&self, id: u32, cols: u16, rows: u16) {
-        self.push(id, Input::Resize { cols, rows });
-    }
-
-    fn push(&self, id: u32, input: Input) {
         let mut open = self.lock();
         let Some(entry) = open.get(&id) else { return };
-        let cost = input.cost();
-        if entry.waiting.fetch_add(cost, Ordering::AcqRel) + cost > MAX_WAITING_INPUT {
+        let len = bytes.len();
+        if len == 0 {
+            return;
+        }
+        if entry.waiting.fetch_add(len, Ordering::AcqRel) + len > MAX_WAITING_INPUT {
             entry.stop.send_replace(Stop::InputOverflow);
             open.remove(&id);
             return;
         }
         // Fails if the program takes no more input: it is about to end.
-        let _ = entry.input.send(input);
+        let _ = entry.data.send(bytes.to_vec());
+    }
+
+    /// The new size of the terminal.
+    pub fn resize(&self, id: u32, cols: u16, rows: u16) {
+        if let Some(entry) = self.lock().get(&id) {
+            entry.size.send_replace((cols, rows));
+        }
     }
 
     /// The hub took `bytes` more of the output.
@@ -325,29 +364,6 @@ impl Streams {
     /// End the stream. The hub gets no answer.
     pub fn close(&self, id: u32) {
         self.lock().remove(&id);
-    }
-}
-
-/// Hand input to the program as fast as it takes it, until the stream closes.
-async fn pump(
-    mut from: mpsc::UnboundedReceiver<Input>,
-    waiting: Arc<AtomicUsize>,
-    to: mpsc::Sender<Input>,
-    closed: impl Future<Output = ()>,
-) {
-    let pump = async {
-        while let Some(input) = from.recv().await {
-            let cost = input.cost();
-            if to.send(input).await.is_err() {
-                return;
-            }
-            waiting.fetch_sub(cost, Ordering::AcqRel);
-        }
-    };
-    tokio::select! {
-        biased;
-        () = closed => {}
-        () = pump => {}
     }
 }
 
@@ -400,10 +416,43 @@ async fn run(
     tokio::join!(tell, clean_up);
 }
 
+fn internal_error() -> StreamEnd {
+    StreamEnd::from(RpcError {
+        code: "internal".to_owned(),
+        message: "the agent failed; see its log".to_owned(),
+    })
+}
+
 fn close_msg(stream_id: u32, end: StreamEnd) -> Message {
     text(&AgentMsg::StreamClose {
         stream_id,
         code: end.code,
         error: end.error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::incus::Incus;
+
+    #[tokio::test]
+    async fn a_panic_ends_the_stream_and_frees_its_slot() {
+        let ctx = Arc::new(Ctx {
+            incus: Incus::new("/nonexistent"),
+            root: "/nonexistent".into(),
+        });
+        let (tx, mut rx) = mpsc::channel(STREAM_OUTBOX);
+        let streams = Streams::new(ctx, tx);
+        streams.start(1, |_io| async { panic!("something private") });
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the hub should be told");
+        let error = RpcError {
+            code: "internal".into(),
+            message: "the agent failed; see its log".into(),
+        };
+        assert_eq!(msg, Some(close_msg(1, error.into())));
+        assert!(streams.lock().is_empty());
+    }
 }

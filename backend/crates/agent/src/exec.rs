@@ -145,12 +145,25 @@ async fn relay(
     };
     let input = async {
         while let Some(input) = io.input.recv().await {
-            // Always binary: a text frame ends the shell's input. An error means
-            // that the socket is closing, which `output` sees as the end.
-            let _ = match input {
-                Input::Data(bytes) => data_tx.send(Message::binary(bytes)).await,
-                Input::Resize { cols, rows } => control_tx.send(resize(cols, rows)).await,
-            };
+            // An error means that the socket is closing, which `output` sees as the end.
+            match input {
+                Input::Resize { cols, rows } => {
+                    let _ = control_tx.send(resize(cols, rows)).await;
+                }
+                Input::Data(bytes) => {
+                    // Always binary: a text frame ends the shell's input.
+                    let mut sent = data_tx.send(Message::binary(bytes));
+                    // A program that doesn't read can still be resized.
+                    loop {
+                        tokio::select! {
+                            _ = &mut sent => break,
+                            (cols, rows) = io.input.resized() => {
+                                let _ = control_tx.send(resize(cols, rows)).await;
+                            }
+                        }
+                    }
+                }
+            }
         }
         std::future::pending::<()>().await
     };
@@ -175,11 +188,12 @@ async fn relay(
         Some(126 | 127) if !any_output => {
             Err(err("no_shell", "there is no shell in this instance"))
         }
-        Some(code) => Ok(StreamEnd {
+        // -1 with an error: Incus couldn't start it, and the error says why.
+        Some(code) if code >= 0 || ended.error.is_empty() => Ok(StreamEnd {
             code: Some(code),
             error: None,
         }),
-        None => {
+        _ => {
             ended.failure()?;
             match kind {
                 Kind::Console => Ok(StreamEnd::default()),

@@ -28,7 +28,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
 
 mod common;
-use common::{FakeIncus, ctx, fixture_root, start_session, start_session_buffered, temp_dir};
+use common::{
+    FakeIncus, OpEnd, OpSeen, ctx, fixture_root, start_session, start_session_buffered, temp_dir,
+};
 
 /// The real hub: its agent listener over TLS on 127.0.0.1, and its API
 /// router (called in-process) for adding hosts.
@@ -317,6 +319,81 @@ async fn enroll_reads_token_from_stdin() {
     let (out, dir) = out;
     assert!(out.status.success(), "{out:?}");
     assert!(state::load(&dir).unwrap().is_some());
+}
+
+/// The real binary with a shell open: whatever `RUST_LOG` says, neither what is
+/// typed or shown nor the secrets of the Incus sockets get into its log.
+#[tokio::test]
+async fn a_shell_never_reaches_the_log() {
+    use futures_util::{SinkExt, StreamExt};
+    let hub = Hub::start().await;
+    for (name, level) in [
+        ("host-a", "trace"),
+        (
+            "host-b",
+            "info,tungstenite=trace,tungstenite::protocol::frame=trace,tungstenite::handshake=trace",
+        ),
+    ] {
+        let dir = temp_dir("state");
+        enroll::enroll(&hub.add_host(name).await, &dir, false)
+            .await
+            .unwrap();
+        let (url, rx) = capture_hub(&hub.state.identity).await;
+        let mut config = loaded(&dir).hub;
+        config.hub_urls = vec![url];
+        std::fs::write(dir.join(state::HUB_FILE), toml::to_string(&config).unwrap()).unwrap();
+
+        let incus = FakeIncus::start(vec![]).await;
+        let mut op = incus.op(OpEnd::default());
+        let log_file = dir.join("log");
+        let mut agent = std::process::Command::new(env!("CARGO_BIN_EXE_incus-ui-agent"))
+            .env("RUST_LOG", level)
+            .args(["run", "--state-dir"])
+            .arg(&dir)
+            .arg("--incus-socket")
+            .arg(&incus.socket)
+            .stderr(std::fs::File::create(&log_file).unwrap())
+            .spawn()
+            .unwrap();
+        let shell = async {
+            let (_, mut ws) = rx.await.unwrap();
+            let open = json!({"type": "stream_open", "stream_id": 1, "kind": "incus.exec",
+                "args": {"instance": "web-1", "command": ["sh"], "cols": 80, "rows": 24}});
+            ws.send(Message::text(open.to_string())).await.unwrap();
+            let typed = protocol::frame::encode(1, b"typed-text");
+            ws.send(Message::binary(typed)).await.unwrap();
+            assert_eq!(op.seen().await, OpSeen::Data(b"typed-text".to_vec()));
+            op.output(b"shown-text");
+            while let Some(Ok(msg)) = ws.next().await {
+                if let Message::Binary(b) = msg {
+                    assert!(b.ends_with(b"shown-text"));
+                    return;
+                }
+            }
+            panic!("the link ended");
+        };
+        let shell = tokio::time::timeout(Duration::from_secs(20), shell).await;
+        agent.kill().unwrap();
+        agent.wait().unwrap();
+        shell.expect("the shell should work");
+
+        let log = std::fs::read_to_string(&log_file).unwrap();
+        assert!(log.contains("connected to the hub"), "{log}");
+        if level == "trace" {
+            assert!(log.contains("TRACE"), "the level isn't used");
+        }
+        let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+        for secret in [
+            "typed-text",
+            "shown-text",
+            "secret=",
+            "data-0f",
+            "control-0f",
+        ] {
+            assert!(!log.contains(secret), "{level}: {secret} is in the log");
+            assert!(!log.contains(&hex(secret)), "{level}: {secret} in hex");
+        }
+    }
 }
 
 #[test]

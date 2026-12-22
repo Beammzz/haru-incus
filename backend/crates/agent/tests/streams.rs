@@ -133,6 +133,35 @@ async fn resize_goes_to_the_control_socket() {
 }
 
 #[tokio::test]
+async fn resize_passes_input_that_waits() {
+    let (incus, mut hub) = start().await;
+    let mut op = exec(&incus, &mut hub, 1, exits(0)).await;
+    op.reads(false);
+    for _ in 0..40 {
+        hub.input(1, &[b'x'; STREAM_CHUNK]).await;
+    }
+    hub.send(json!({"type": "stream_resize", "stream_id": 1, "cols": 77, "rows": 22}))
+        .await;
+    // The fake may still take a frame it was already waiting for.
+    let mut left = 40 * STREAM_CHUNK;
+    loop {
+        match op.seen().await {
+            OpSeen::Data(data) => left -= data.len(),
+            OpSeen::Control(_) => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    // The input is still whole.
+    op.reads(true);
+    while left > 0 {
+        match op.seen().await {
+            OpSeen::Data(data) => left -= data.len(),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn exit_code_comes_after_the_last_output() {
     let (incus, mut hub) = start().await;
     // By the end mark, and by the close of socket 0.
@@ -204,13 +233,23 @@ async fn every_refusal_has_its_code() {
             assert_eq!(hub.next_stream().await, failed(id, code, text));
         }
     }
+    // An exec that can't start: Incus gives -1 as its exit code, and the reason.
     for (err, code) in [
         ("VM agent isn't currently running", "agent_unavailable"),
         ("Failed to connect to the agent", "agent_unavailable"),
         ("Something broke", "incus_error"),
     ] {
         id += 1;
-        let op = exec(&incus, &mut hub, id, OpEnd { code: None, err }).await;
+        let op = exec(
+            &incus,
+            &mut hub,
+            id,
+            OpEnd {
+                code: Some(-1),
+                err,
+            },
+        )
+        .await;
         op.close_data();
         assert_eq!(hub.next_stream().await, failed(id, code, err));
     }
