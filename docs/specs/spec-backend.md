@@ -278,7 +278,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 Instance shells are built; host shells are not yet: [plan-phase-4-shell](../plans/plan-phase-4-shell.md). Code: `shells/` (route, relay) and `agents/streams.rs`.
 - App side: WS, one per shell, `?kind=exec|console` (instances only), `force=false`, and `cols=80&rows=24` for the first size, each 1 to 1000. Binary frames are terminal bytes both ways, at most 64 KiB from the app. Text frames are JSON:
   the app sends `{"type":"resize","cols":N,"rows":N}`; the hub sends `{"type":"opened"}` first, then at the end `{"type":"exit","code":N}` (`null` when there is none)
-  or `{"type":"error","code":"...","message":"..."}`, and closes with `1000`. A resize out of range and any other text from the app are ignored; a message over 64 KiB ends the shell.
+  or `{"type":"error","code":"...","message":"..."}`, and closes with `1000`. A resize out of range and any other text from the app are ignored; a message over 64 KiB ends the shell with Close `1009`.
+  A Close from the app is answered.
 - Browsers hide the status and body of a failed upgrade. So only `401`, `403 csrf` and `400` (not an upgrade, bad query) come before it, as for `/events`. All other refusals are an `error` message after it:
   - from the hub: `reauth_required`, `bad_request` (name), `not_found`, `host_offline`, `agent_too_old` (protocol version 1), `busy`.
     Checked in this order: name, host, online, then the session once more, so no shell starts for one that has just been signed out; then the agent;
@@ -286,8 +287,10 @@ Instance shells are built; host shells are not yet: [plan-phase-4-shell](../plan
   - from the agent: `not_running`, `not_found`, `console_busy`, `agent_unavailable`, `no_shell`, `busy`, `incus_error`, ...
 - Hub side: each app shell opens one agent stream (`incus.exec`, `incus.console` or `host.shell`, see [spec-agent](spec-agent.md))
   and relays bytes and resizes. It acknowledges output to the agent once the app's socket has taken it, so a slow client slows down only its own shell
-  and the hub holds at most one window (256 KiB) per shell. Reading the link never waits for a shell. Stream frames to the agent have a queue of their own (64 per link):
-  a big paste waits for room there, and calls to the host don't become `busy`.
+  and the hub holds at most one window (256 KiB) of output per shell; small chunks are merged, so many of them don't cost more. Reading the link never waits for a shell.
+- Stream frames to the agent have a queue of their own, so calls to the host don't become `busy`. At most 2 frames of input (32 KiB) per shell are in it: a big paste waits for its turn,
+  and other shells' input, acknowledgements and every `stream_close` don't wait for the paste. At most 64 shells per link wait to be opened (`busy`).
+  Nothing goes on waiting for a link that is lost: its shells get `host_offline` at once.
 - Input and output of the app's socket run side by side: while a send to the app is stuck, typing and resizes still go through.
 - Exec command: `["sh","-c","command -v bash >/dev/null && exec bash -l || exec sh -l"]` with `TERM=xterm-256color`.
   For OCI containers (by the instance cache; an instance not in it yet counts as a normal one) without `-l`: a login shell reads `/etc/profile`, which replaces the `PATH` set by the image.
@@ -300,7 +303,7 @@ Instance shells are built; host shells are not yet: [plan-phase-4-shell](../plan
   Programs that make the terminal answer by itself, such as a repeated cursor position query, count as input.
 - Shells in privileged containers, or ones with a host path, ask for no code, although they can reach the host (Harumi, 2026-12-22).
 - The hub logs each open and close (kind, host, instance, session id, duration, exit or error code; for host shells the client IP too), never the content.
-  Besides the codes above, `error` can be `client_closed`, `client_silent` or `session_ended`. An instance shell refused before the agent is asked is only in the access log.
+  Besides the codes above, `error` can be `client_closed`, `client_silent`, `session_ended`, `too_large` (a message over 64 KiB) or `internal` (a panic). An instance shell refused before the agent is asked is only in the access log.
   `RUST_LOG` can't turn on `tungstenite` at `trace`: it logs whole frames and handshakes.
 
 ## OCI

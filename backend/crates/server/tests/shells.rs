@@ -503,6 +503,9 @@ async fn app_disconnect_closes_the_stream() {
     let (mut app, id) = s.shell().await;
     app.close(None).await.unwrap();
     expect_stream_close(&mut s.agent, id, Duration::from_secs(1)).await;
+    // Its Close is answered: a clean end, not a lost connection.
+    assert!(matches!(frame(&mut app).await, Message::Close(_)));
+    assert!(app.next().await.is_none());
     let (app, id) = s.shell().await;
     drop(app);
     expect_stream_close(&mut s.agent, id, Duration::from_secs(1)).await;
@@ -510,6 +513,7 @@ async fn app_disconnect_closes_the_stream() {
 
 #[tokio::test]
 async fn a_message_over_64_kib_ends_the_shell() {
+    let log = common::capture_logs_with("info,access=off");
     let mut s = setup().await;
     let (mut app, id) = s.shell().await;
     app.send(Message::binary(vec![b'a'; 64 << 10]))
@@ -520,6 +524,15 @@ async fn a_message_over_64_kib_ends_the_shell() {
     }
     let _ = app.send(Message::binary(vec![b'a'; (64 << 10) + 1])).await;
     expect_stream_close(&mut s.agent, id, Duration::from_secs(1)).await;
+    match frame(&mut app).await {
+        Message::Close(Some(close)) => {
+            assert_eq!(u16::from(close.code), 1009);
+            assert_eq!(close.reason.as_str(), "message over 64 KiB");
+        }
+        other => panic!("expected Close 1009, got {other:?}"),
+    }
+    common::hub::wait_until(|| log.text().contains("shell closed")).await;
+    assert!(log.text().contains("error=\"too_large\""), "{}", log.text());
 }
 
 #[tokio::test]
@@ -531,8 +544,15 @@ async fn link_loss_ends_the_shell() {
     expect_error(&mut app, "host_offline").await;
     assert!(lost.elapsed() < Duration::from_secs(1));
 
-    // Removed by hand: the same.
+    // Replaced by a new link of the same agent: the same.
     s.agent = s.hub.agent(&s.host, &s.cert).await;
+    let (mut app, _) = s.shell().await;
+    let _old = std::mem::replace(&mut s.agent, s.hub.agent_v(&s.cert, 2).await);
+    let replaced = Instant::now();
+    expect_error(&mut app, "host_offline").await;
+    assert!(replaced.elapsed() < Duration::from_secs(1));
+
+    // Removed by hand: the same.
     let (mut app, _) = s.shell().await;
     s.hub.state.registry.remove(&s.host);
     expect_error(&mut app, "host_offline").await;

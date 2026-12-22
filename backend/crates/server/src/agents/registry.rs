@@ -17,7 +17,7 @@ use crate::agents::rpc::{
     self, BUSY, LinkTiming, MAX_MESSAGE, OFFLINE_AFTER, OUTBOX, Pending, TIMEOUT, TOO_LARGE,
     host_offline,
 };
-use crate::agents::streams::{AgentStream, STREAM_OUTBOX, Streams};
+use crate::agents::streams::{AgentStream, Queued, Streams};
 use crate::clock::Clock;
 use crate::hosts::status::HostStatus;
 
@@ -69,7 +69,7 @@ pub struct Attached {
     pub conn: u64,
     pub outbox: mpsc::Receiver<Message>,
     /// Frames of the streams, apart from the calls.
-    pub stream_outbox: mpsc::Receiver<Message>,
+    pub stream_outbox: mpsc::UnboundedReceiver<Queued>,
     pub pending: Arc<Pending>,
     pub streams: Arc<Streams>,
 }
@@ -78,7 +78,7 @@ struct Link {
     conn: u64,
     tx: mpsc::Sender<Message>,
     /// Keeps the queue open; the streams only hold it weakly.
-    _stream_tx: mpsc::Sender<Message>,
+    _stream_tx: mpsc::UnboundedSender<Queued>,
     pending: Arc<Pending>,
     streams: Arc<Streams>,
 }
@@ -212,7 +212,7 @@ impl Registry {
     }
 
     /// Open a stream of `kind` on the host's agent. Errors: `host_offline`,
-    /// `busy` when the link's queue is full, `agent_too_old` for an agent that
+    /// `busy` when too many wait to be opened, `agent_too_old` for an agent that
     /// doesn't know streams. What the agent says about it comes as events.
     pub fn open_stream(
         &self,
@@ -245,7 +245,7 @@ impl Registry {
         }
         let conn = self.next_conn.fetch_add(1, Ordering::Relaxed);
         let (tx, outbox) = mpsc::channel(OUTBOX);
-        let (stream_tx, stream_outbox) = mpsc::channel(STREAM_OUTBOX);
+        let (stream_tx, stream_outbox) = mpsc::unbounded_channel();
         let pending = Arc::new(Pending::default());
         let streams = Streams::new(&stream_tx);
         let entry = inner

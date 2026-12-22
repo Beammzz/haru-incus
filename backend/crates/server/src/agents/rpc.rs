@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, timeout};
 
 use crate::agents::registry::Attached;
-use crate::agents::streams::Streams;
+use crate::agents::streams::{Queued, Streams};
 use crate::app::AppState;
 use crate::auth::session::unix;
 
@@ -218,20 +218,21 @@ async fn read_agent(
 async fn write_agent(
     sink: &mut Sink,
     mut outbox: mpsc::Receiver<Message>,
-    mut stream_outbox: mpsc::Receiver<Message>,
+    mut stream_outbox: mpsc::UnboundedReceiver<Queued>,
     ping_every: Duration,
 ) {
     let mut ping = tokio::time::interval_at(Instant::now() + ping_every, ping_every);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         // Not biased: no queue can keep the others waiting.
-        let msg = tokio::select! {
+        // The place is free again after the send.
+        let (msg, _place) = tokio::select! {
             out = outbox.recv() => {
                 let Some(msg) = out else { return };
-                msg
+                (msg, None)
             }
-            Some(frame) = stream_outbox.recv() => frame,
-            _ = ping.tick() => Message::Ping(Bytes::new()),
+            Some(Queued { msg, place }) = stream_outbox.recv() => (msg, place),
+            _ = ping.tick() => (Message::Ping(Bytes::new()), None),
         };
         if send(sink, msg).await.is_err() {
             return;

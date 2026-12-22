@@ -26,14 +26,11 @@ use crate::auth::guard::{SessionCheck, SessionGuard, app_query, app_socket, guar
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::model::Kind;
 use crate::instances::target;
-use crate::shells::relay::{Ended, Limits, SIZES, refuse, relay};
+use crate::shells::relay::{Ended, Limits, MAX_CLIENT_MESSAGE, SIZES, refuse, relay};
 
 /// How long a shell is kept for a client that is silent, pongs included, or
 /// doesn't read: a phone that shows another app.
 pub const SILENCE: Duration = Duration::from_secs(5 * 60);
-
-/// The largest message an app may send.
-const MAX_CLIENT_MESSAGE: usize = 64 << 10;
 
 const LOGIN_SHELL: &str = "command -v bash >/dev/null && exec bash -l || exec sh -l";
 /// For OCI containers: a login shell reads `/etc/profile`, which replaces the
@@ -278,6 +275,8 @@ impl Drop for ShellLog {
             Some(Ended::Idle) => (None, Some("idle")),
             Some(Ended::ClientSilent) => (None, Some("client_silent")),
             Some(Ended::ClientClosed) => (None, Some("client_closed")),
+            Some(Ended::TooLarge) => (None, Some(rpc::TOO_LARGE)),
+            None if std::thread::panicking() => (None, Some("internal")),
             None => (None, Some("session_ended")),
         };
         tracing::info!(
@@ -298,8 +297,9 @@ mod tests {
     use protocol::{Hello, HubMsg, PROTOCOL_VERSION};
 
     use super::*;
-    use crate::agents::streams::tests::queued;
+    use crate::agents::streams::tests::{parse, queued};
     use crate::auth::guard::tests::guard_every;
+    use crate::error::tests::Sink as Log;
     use crate::events::tests::Stuck;
 
     /// The guard's own check runs beside `serve`, so it can't be what keeps a
@@ -339,7 +339,10 @@ mod tests {
         let half_a_second = Duration::from_millis(500);
         let served = serve(&mut socket, state.clone(), wanted());
         assert!(tokio::time::timeout(half_a_second, served).await.is_err());
-        let sent = queued(&mut link.stream_outbox);
+        let sent: Vec<_> = queued(&mut link.stream_outbox)
+            .into_iter()
+            .map(parse)
+            .collect();
         assert!(
             matches!(
                 sent[..],
@@ -355,5 +358,29 @@ mod tests {
         let served = serve(&mut socket, state.clone(), wanted());
         assert!(tokio::time::timeout(half_a_second, served).await.is_err());
         assert_eq!(queued(&mut link.stream_outbox), []);
+    }
+
+    /// Not taken for a sign-out, which drops the shell as well.
+    #[tokio::test]
+    async fn a_panic_is_logged_as_one() {
+        let log = Log::default();
+        let _guard = tracing::subscriber::set_default(log.subscriber());
+        let shell = |fail: bool| async move {
+            let shell = ShellLog::open(ShellKind::Exec, "homelab".into(), "web".into(), 1);
+            let relayed = async {
+                tokio::task::yield_now().await;
+                assert!(!fail, "on purpose");
+                std::future::pending::<Ended>().await
+            };
+            shell.close(relayed.await);
+        };
+        assert!(tokio::spawn(shell(true)).await.unwrap_err().is_panic());
+        let dropped = tokio::time::timeout(Duration::from_millis(50), shell(false)).await;
+        assert!(dropped.is_err());
+        let log = log.text();
+        let closed: Vec<_> = log.lines().filter(|l| l.contains("shell closed")).collect();
+        assert_eq!(closed.len(), 2, "{log}");
+        assert!(closed[0].contains("error=\"internal\""), "{log}");
+        assert!(closed[1].contains("error=\"session_ended\""), "{log}");
     }
 }
