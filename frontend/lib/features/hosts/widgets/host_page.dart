@@ -97,25 +97,32 @@ class _Header extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(8, 12, 16, 8),
-    child: Row(
-      children: [
-        IconButton(
-          key: const ValueKey('back'),
-          tooltip: 'All hosts',
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => context.go('/hosts'),
-        ),
-        const SizedBox(width: 4),
-        Flexible(
-          child: Text(
-            host.name,
-            style: Theme.of(context).textTheme.headlineSmall,
-            overflow: TextOverflow.ellipsis,
+    child: LayoutBuilder(
+      builder: (context, box) => Row(
+        children: [
+          IconButton(
+            key: const ValueKey('back'),
+            tooltip: 'All hosts',
+            icon: const Icon(Icons.arrow_back),
+            onPressed: () => context.go('/hosts'),
           ),
-        ),
-        const SizedBox(width: 20),
-        Flexible(child: HostStatusLabel(host)),
-      ],
+          const SizedBox(width: 4),
+          // Gets all that the status leaves.
+          Flexible(
+            child: Text(
+              host.name,
+              style: Theme.of(context).textTheme.headlineSmall,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: 20),
+          ConstrainedBox(
+            // An error's reason can be long.
+            constraints: BoxConstraints(maxWidth: box.maxWidth / 2),
+            child: HostStatusLabel(host),
+          ),
+        ],
+      ),
     ),
   );
 }
@@ -229,11 +236,12 @@ class _ShellTabState extends ConsumerState<_ShellTab> {
   }
 
   /// Runs [open], after asking for a code if the hub wants a fresh one.
-  Future<bool> _guard(Future<void> Function() open) =>
-      withFreshCode(context, ref, () async {
-        await open();
-        _opened = true;
-      }, reason: 'A host shell gives full control of ${widget.host.name}.');
+  Future<bool> _guard(Future<void> Function() open) => withFreshCode(
+    context,
+    ref,
+    open,
+    reason: 'A host shell gives full control of ${widget.host.name}.',
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -258,6 +266,7 @@ class _ShellTabState extends ConsumerState<_ShellTab> {
             target: ShellTarget.host(widget.host.id),
             autoStart: false,
             guard: _guard,
+            onOpened: () => _opened = true,
           ),
         ),
       ],

@@ -32,6 +32,7 @@ class TerminalPane extends ConsumerStatefulWidget {
     required this.target,
     required this.autoStart,
     this.guard,
+    this.onOpened,
     this.actions = const [],
   });
 
@@ -42,6 +43,9 @@ class TerminalPane extends ConsumerStatefulWidget {
 
   /// Runs what opens the shell, and says whether it did: `withFreshCode`.
   final Future<bool> Function(Future<void> Function() open)? guard;
+
+  /// Called each time a shell has opened.
+  final VoidCallback? onOpened;
   final List<ShellAction> actions;
 
   @override
@@ -191,6 +195,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
       setState(() => _status = _ended(end));
     });
     setState(() => _status = const _Status(_Phase.open));
+    widget.onOpened?.call();
     _takeFocus();
   }
 

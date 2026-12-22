@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:incusui/features/hosts/widgets/host_status.dart';
 import 'package:incusui/features/terminal/providers/open_shells.dart';
 import 'package:incusui/router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,6 +16,7 @@ const _reason = 'A host shell gives full control of alpha.';
 const _about = 'A shell on alpha itself, as its shell user.';
 const _question = 'Close the shell?';
 const _gone = 'This host no longer exists.';
+const _longName = 'a-host-with-a-rather-long-name-for-a-phone';
 const _idle = 'closed after 1 hour without typing';
 
 FakeHub _hub() => signedInHub()
@@ -52,6 +54,20 @@ Future<void> _openPage(
   );
   _router(tester).go('/hosts/$id?tab=$tab');
   await tester.pumpAndSettle();
+}
+
+/// The app on a phone, with [hosts] from the next page on: the Instances page,
+/// where it starts, is too narrow for their long names.
+Future<void> _openPhone(
+  WidgetTester tester, {
+  required List<Map<String, Object?>> hosts,
+  FakeShells? shells,
+}) async {
+  final hub = _hub();
+  await pumpApp(tester, hub: hub, shells: shells, size: narrow);
+  _router(tester).go('/settings');
+  await tester.pumpAndSettle();
+  hub.reply('GET', '/api/v1/hosts', FakeReply(200, hosts));
 }
 
 Terminal _terminal(WidgetTester tester) => tester
@@ -262,6 +278,27 @@ void main() {
     expect(_screen(tester), 'still here');
   });
 
+  testWidgets('host_goes_offline_while_the_code_is_asked', (tester) async {
+    final shells = FakeShells()..autoOpen = false;
+    final events = FakeEvents();
+    await _openPage(tester, shells: shells, events: events);
+    await _tap(tester, find.text('Open shell'));
+    await _stale(tester, shells);
+    events.emit({
+      'type': 'host.status',
+      'host_id': 'h-a',
+      'status': {'state': 'offline', 'last_seen': fiveMinutesAgo()},
+    });
+    await deliver(tester);
+    await _enterCode(tester);
+    // No shell has opened, so there is no output to keep.
+    expect(shells.all, hasLength(1));
+    await _tap(tester, find.widgetWithText(Tab, 'Overview'));
+    await _tap(tester, find.widgetWithText(Tab, 'Shell'));
+    expect(find.text('The host is offline.'), findsOneWidget);
+    expect(find.text('Open shell'), findsNothing);
+  });
+
   testWidgets('leaving_asks_with_an_open_shell', (tester) async {
     final shells = FakeShells();
     await _openPage(tester, shells: shells);
@@ -316,27 +353,33 @@ void main() {
     expect(find.text(_question), findsNothing);
   });
 
+  testWidgets('the_name_gets_what_the_status_leaves', (tester) async {
+    await _openPhone(tester, hosts: [host('h-a', _longName)]);
+    _router(tester).go('/hosts/h-a');
+    await tester.pumpAndSettle();
+    final status = tester.getRect(find.byType(HostStatusLabel));
+    expect(status.right, narrow.width - 16);
+    expect(tester.getRect(find.text(_longName)).right, status.left - 20);
+    expect(status.width, lessThan(narrow.width / 3));
+  });
+
   testWidgets('fits_a_phone', (tester) async {
-    const name = 'a-host-with-a-rather-long-name-for-a-phone';
     final shells = FakeShells();
-    final hub = _hub()
-      ..reply(
-        'GET',
-        '/api/v1/hosts',
-        FakeReply(200, [
-          host(
-            'h-a',
-            name,
-            status: {
-              'state': 'error',
-              'message': 'a long reason why this host is not well at all',
-            },
-          ),
-          host('h-c', name),
-        ]),
-      );
-    await pumpApp(tester, hub: hub, shells: shells, size: narrow);
-    tester.takeException(); // the first page, not this one
+    await _openPhone(
+      tester,
+      shells: shells,
+      hosts: [
+        host(
+          'h-a',
+          _longName,
+          status: {
+            'state': 'error',
+            'message': 'a long reason why this host is not well at all',
+          },
+        ),
+        host('h-c', _longName),
+      ],
+    );
     _router(tester).go('/hosts/h-a?tab=shell');
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);

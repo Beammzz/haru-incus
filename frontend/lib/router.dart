@@ -16,8 +16,8 @@ import 'features/terminal/providers/open_shells.dart';
 const _home = '/instances';
 
 /// `/login`, `/instances`, `/create`, `/hosts`, `/hosts/:h`,
-/// `/hosts/:h/instances/:n`, `/settings`. Signed out, everything goes to `/login` (remembering where it
-/// was going); `/splash` while auth loads.
+/// `/hosts/:h/instances/:n`, `/settings`. Signed out, everything goes to
+/// `/login` (remembering where it was going); `/splash` while auth loads.
 final routerProvider = Provider<GoRouter>((ref) {
   final authChanged = ValueNotifier<int>(0);
   ref.listen(authProvider, (_, _) => authChanged.value++);
