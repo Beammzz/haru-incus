@@ -188,16 +188,16 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET, POST | `/hosts` | list hosts with status / add a host `{name}` → enrollment token + install command |
 | GET, DELETE | `/hosts/{host}` | host detail with cached `host.info` / forget host (fresh TOTP; drops its pinned agent cert) |
 | POST | `/auth/reauth` | fresh TOTP for 10 min |
-| GET | `/hosts/{host}/options` | storage pools, profiles, networks (for create forms) |
+| GET | `/hosts/{host}/options` | storage pools and custom volumes (for the create form; profiles and networks come with phase 5) |
 | GET | `/instances?host=` | instances across all hosts (or one host) |
-| POST | `/hosts/{host}/instances` | create: `{kind: image|oci, ...}` |
+| POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (`image` comes with phase 5) |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
 | POST | `/hosts/{host}/instances/{name}/actions` | `{action: start|stop|restart, force}` |
 | GET, POST | `.../{name}/snapshots` | list / create `{name?}` |
 | POST, DELETE | `.../{name}/snapshots/{snap}[/restore]` | restore / delete |
 | GET | `.../{name}/log` | console log (OCI app output) |
 | GET | `.../{name}/oci/update-check` | `{running_digest, latest_digest, update_available}` |
-| POST | `.../{name}/oci/update` | update in place (see OCI) |
+| POST | `.../{name}/oci/update`, `.../{name}/oci/rollback` | swap to the newest image / back to the kept version (see OCI) |
 | GET | `/registries` | configured OCI registries |
 | GET, POST | `/updates`, `/updates/rollout` | update status per host / update all ([spec-updates](spec-updates.md)) |
 | POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | per-host update actions (fresh TOTP) |
@@ -271,21 +271,23 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - VMs need `incus-agent` running for exec. Without it, return `code: agent_unavailable` and the UI offers the console.
 
 ## OCI
-- Registries: seeded with `docker.io` and `ghcr.io` (anonymous). The UI can add more.
-- Create: `incus.request POST /1.0/instances` with `source: {type: image, protocol: oci, server, alias: "repo:tag"}`.
-  The form gives env vars (`environment.KEY`), ports (proxy devices `tcp:0.0.0.0:H` → `tcp:127.0.0.1:C`),
-  volumes (disk devices backed by custom storage volumes, or host paths), and an optional entrypoint (`oci.entrypoint`).
-- The backend stores `user.incusui.image` (full ref) and `user.incusui.digest` in the instance config.
-- Update check: anonymous registry token → `HEAD /v2/<repo>/manifests/<tag>` (index and manifest Accept types)
-  → `Docker-Content-Digest`, compared with `user.incusui.digest`.
-- Update (one job): snapshot `pre-update-YYYYMMDD-HHMM` → stop → `POST /1.0/instances/{n}/rebuild` with the same source
-  → start → save the new digest. Keep the last 3 `pre-update-*` snapshots. On failure, leave it stopped and report.
-- Rebuild replaces only the root disk. Config, env, devices and custom volumes stay. Data kept in the root disk
-  is lost, and the create form must say so.
+- Only containers made by incus-ui can be updated: they carry `user.incusui.image` (`docker.io/library/redis:7`), `user.incusui.digest` and
+  `user.incusui.defaults` (JSON: the `oci.*` values Incus copied from the image, so a later update knows which ones were changed by hand).
+- Registries: `docker.io` and `ghcr.io`, anonymous. `docker.io` is asked at `registry-1.docker.io`; a one-part name gets `library/`.
+- Digest: `HEAD /v2/<repo>/manifests/<tag>` (index and manifest Accept types) → `Docker-Content-Digest`, with an anonymous token from the
+  `WWW-Authenticate` realm. The hub asks, not the host. Images are always created from `repo:tag@digest`, so a tag push in between can't mix versions.
+- Before a pull, cached images of the same repo at another digest are deleted on the host (only `cached: true` ones), see the decision below.
+- Create (`instance.create`): digest → instance without volumes, stopped → new volumes, owned by the image's `oci.uid`/`oci.gid` (`initial.uid`, `initial.gid`)
+  → devices → start. A failure before the start removes what it made; a failed start keeps the instance and says so.
+  - Ports: proxy devices `port-<proto>-<host port>`, `tcp:0.0.0.0:H` → `tcp:127.0.0.1:C`. Volumes: disk devices `vol-<n>`; a host path gets `shift: "true"`.
+  - Mounting a host path is as strong as a host shell, so it needs a fresh TOTP.
+- Update (`instance.update`), a swap ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)): create `<name>-new` from the new digest with the same
+  config, devices and profiles → stop `<name>` (30 s, then force) → mark it as the kept version → move the MACs → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
+  `<name>-new` to `<name>` → start, if it was running → it must still run 5 s later. Any failure is undone and the old version starts again.
+- The kept version has `user.incusui.previous_of = <name>` and `boot.autostart = false` (its own value waits in `user.incusui.autostart`).
+- Rollback (`instance.rollback`): the same swap with `<name>-old`. It also repairs a swap cut short by a hub restart: the marked version gets its name, MAC and autostart back.
+- Data in the root disk stays behind in `<name>-old`; only volumes move on. The create form says so.
 - Private images (if ever): needs a registry credential on each host (an agent op could set it). Out of v1 until Harumi needs it.
-
-## Open
-- Whether Incus OCI accepts `repo@sha256:...` as the alias. If it does, update by digest to avoid a race with a tag push.
 
 ## See also
 - [spec-agent](spec-agent.md), [spec-frontend](spec-frontend.md), [decision-typed-backend-api](../decisions/decision-typed-backend-api.md)

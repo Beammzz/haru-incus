@@ -43,7 +43,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/create` | Pick host, then "OCI image" or "Linux image (container / VM)". |
 | `/settings` | Registries, sessions (sign out), app info. |
 - Overview: state, CPU/memory/disk, IPs, image (digest: phase 3), buttons (start, stop, restart, force stop, delete).
-  For OCI: "Update available" badge and an Update button.
+  For OCI: "Update available" badge and an Update button, and Roll back while a kept version exists.
 - Instance page: opened from the name in the table or the whole card. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
   offline host too; the body then shows the last detail under "Out of date", or asks for the host to be online. A deleted instance shows "This instance no longer exists."
   - Overview shows CPU, memory and disks as bars (just the used amount when there is no known limit), then processes, uptime and facts. No history or graphs.
@@ -62,7 +62,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Registry (dropdown) + image + tag (default `latest`), name, host.
 - Env vars (key/value list), ports (host port → container port, TCP/UDP), volumes
   (new or existing custom volume, or host path → container path), optional entrypoint.
-- A warning: data not on a volume is lost on update.
+- A warning: data not on a volume doesn't move to the new version on update.
 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, instance cards instead of table rows.

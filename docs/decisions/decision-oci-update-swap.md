@@ -1,0 +1,33 @@
+---
+id: decision-oci-update-swap
+type: decision
+status: active
+tags: [oci, incus-api, architecture, updates]
+updated: 2026-12-22
+summary: An OCI update makes a new container beside the old one and swaps their names; the old one is kept as rollback.
+---
+
+# OCI update: swap, not rebuild
+
+## Context
+The first design was snapshot → stop → rebuild in place → start. Incus 7.0.2 can't do that. From its source, and tried on a host with throwaway containers:
+- Rebuild deletes the root volume and refuses while the instance has any snapshot, so never right after a snapshot.
+- Creating from a tag may use a cached image, up to `images.auto_update_interval` (6 h) old. A pinned alias (`repo:tag@sha256:...`) avoids that.
+- An image's fingerprint is a hash of its layer list, not the registry digest. A new image with the same layers but another entrypoint or env
+  is taken for the cached one, unless that one is deleted first.
+- `oci.entrypoint`, `oci.cwd`, `oci.uid` and `oci.gid` are copied from the image into the instance config at create, and a rebuild fills in only missing ones.
+  So a rebuild would run the new image with the old entrypoint. The image's env isn't copied; it's read at every start.
+- An instance can't start while another one, even stopped, has the same MAC. A running instance can't be renamed.
+
+## Options
+- **Swap (chosen):** create the new container beside the running one, stop the old one, move the MAC, swap names, start.
+  Snapshots stay with the old one. The download happens while the old one runs: about 8 s down on the slowest host. Any failure can be undone.
+  Cost: the last version stays as a stopped `<name>-old` instance.
+- **Copy, then rebuild:** the copy is the backup and the original loses its snapshots. Down during the download. Not chosen.
+- **Rebuild, no rollback:** nothing to go back to when the new image is broken. Not chosen.
+
+## Decisions
+- 2026-12-22: Swap, keeping only the latest old version, chosen by Harumi.
+
+## See also
+- [spec-backend](../specs/spec-backend.md), [plan-phase-3-oci](../plans/plan-phase-3-oci.md)

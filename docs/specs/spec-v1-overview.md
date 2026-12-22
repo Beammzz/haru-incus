@@ -3,7 +3,7 @@ id: spec-v1-overview
 type: spec
 status: active
 tags: [overview, scope, roadmap, oci, auth, agent]
-updated: 2026-12-20
+updated: 2026-12-22
 summary: v1 design: what incus-ui is for, goals and non-goals, chosen architecture, v1 scope and phases.
 ---
 
@@ -20,7 +20,7 @@ summary: v1 design: what incus-ui is for, goals and non-goals, chosen architectu
 ## Goals
 - Every host and every instance (container, VM, OCI) in one view, with host online/offline status.
 - Day-to-day actions: start, stop, restart, snapshots, inspect state.
-- OCI: launch from `ghcr.io` or `docker.io`, and update to a newer image in one tap (pull, then rebuild in place).
+- OCI: launch from `ghcr.io` or `docker.io`, and update to a newer image in one tap (pull, then swap containers, keeping the old one).
 - Shell into instances and into the hosts themselves (like Proxmox's node shell), in the browser and on the phone.
 - Sign in from any device with a password and a TOTP code. No client certificates on devices.
 - One host offline never breaks the rest of the UI.
@@ -73,7 +73,7 @@ browser / Android app ──HTTPS──▶ incus.example.com  (NetBird Reverse P
 2. Hosts: add by enrolling an agent (token + one command on the host), remove, live status and basic stats.
 3. Instances: list across hosts, detail, start/stop/restart/force-stop, delete.
 4. Snapshots: list, create, restore, delete.
-5. OCI: create (image, tag, env, ports, volumes), check for a newer digest, update in place.
+5. OCI: create (image, tag, env, ports, volumes), check for a newer digest, update by swapping containers.
 6. Shell: instance exec and text console, and host shell (needs a fresh TOTP), in web and Android.
 7. Live updates: merged event stream from all hosts.
 8. Create LXC containers and VMs from the `images:` server (basic form).
@@ -98,6 +98,7 @@ OCI comes before the shell because it's Harumi's main pain with the current UI.
 - 2026-12-20: OCI is pull-only. Images come from `ghcr.io` (assumed public).
 - 2026-12-20: Typed backend API (B), chosen by Harumi over pass-through (A).
 - 2026-12-20: Every host runs an agent that dials out to the hub; all access goes through it (Harumi, like Beszel).
+- 2026-12-22: OCI updates swap containers instead of rebuilding ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)).
 - 2026-12-20: Updates go through a button in the UI (Harumi). Hosts switch to prebuilt systems from a cache.
 - 2026-12-20: The repo is public and separate. Real addresses, domains and host logins stay in gitignored `local/`.
 - 2026-12-20: The UI's layout follows `incus-ui-canonical` (Harumi likes it), with an all-hosts view and an OCI path added.
