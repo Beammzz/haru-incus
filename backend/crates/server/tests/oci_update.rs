@@ -21,6 +21,8 @@ use common::registry::FakeRegistry;
 const OLD: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const NEW: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OLDEST: &str = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+const POWER: &str = "volatile.last_state.power";
+const CHANGED: &str = "it was changed during the download; try again";
 const BACK: &str = "; the previous version is back";
 
 struct Test {
@@ -80,8 +82,14 @@ impl Test {
 
     /// Wait for the job, connecting the agent again whenever its link is lost.
     async fn finished(&mut self, id: &str) -> Value {
+        self.finished_with(id, |_| {}).await
+    }
+
+    /// [`Test::finished`], doing something on the host while the link is lost.
+    async fn finished_with(&mut self, id: &str, mut offline: impl FnMut(&FakeIncus)) -> Value {
         for _ in 0..2000 {
             if self.env.is_offline() {
+                offline(&self.incus);
                 self.env.reconnect(self.incus.handler()).await;
             }
             let (_, job) = self.env.hub.get(&format!("/api/v1/jobs/{id}")).await;
@@ -142,6 +150,41 @@ fn mac(instance: &Value) -> &Value {
     &instance["config"]["volatile.eth0.hwaddr"]
 }
 
+/// The instances that `keep`.
+fn names(incus: &FakeIncus, keep: impl Fn(&Value) -> bool) -> Vec<String> {
+    let instances = incus.instances().into_iter();
+    instances.filter(|(_, i)| keep(i)).map(|(n, _)| n).collect()
+}
+
+fn running(incus: &FakeIncus) -> Vec<String> {
+    names(incus, |i| i["status"] == "Running")
+}
+
+/// What a repair needs of `original`, the instance that was `web` when the
+/// swap began: its marks, unless nothing has changed yet.
+fn assert_repairable(incus: &FakeIncus, original: &Value, at: usize) {
+    let digest = &original["config"]["user.incusui.digest"];
+    let marked = names(incus, |i| {
+        i["config"]["user.incusui.previous_of"] == "web"
+            && i["config"]["user.incusui.digest"] == *digest
+    });
+    let [marked] = marked.as_slice() else {
+        assert_eq!(marked.len(), 0, "call {at}");
+        assert_eq!(incus.instance("web"), *original, "call {at}");
+        return;
+    };
+    let config = &incus.instance(marked)["config"];
+    let macs = json!({"volatile.eth0.hwaddr": mac(original)}).to_string();
+    for (key, want) in [
+        ("user.incusui.macs", macs.as_str()),
+        ("user.incusui.autostart", "true"),
+        ("user.incusui.running", "true"),
+        ("boot.autostart", "false"),
+    ] {
+        assert_eq!(config[key], want, "call {at}: {key} of {marked}");
+    }
+}
+
 /// `web` as it was, but at [`NEW`], and `before` kept as `web-old`.
 fn assert_swapped(incus: &FakeIncus, before: &Value) {
     let web = incus.instance("web");
@@ -153,10 +196,17 @@ fn assert_swapped(incus: &FakeIncus, before: &Value) {
     config["user.incusui.digest"] = NEW.into();
     config["user.incusui.defaults"] = web["config"]["user.incusui.defaults"].clone();
     config["oci.entrypoint"] = image_config(NEW)["oci.entrypoint"].clone();
-    for key in ["image.description", "volatile.base_image"] {
+    let mut got = web["config"].clone();
+    for key in [
+        "image.description",
+        "volatile.base_image",
+        "volatile.uuid",
+        POWER,
+    ] {
         config.as_object_mut().unwrap().remove(key);
+        got.as_object_mut().unwrap().remove(key);
     }
-    assert_eq!(web["config"], config);
+    assert_eq!(got, config);
 
     let mut kept = before.clone();
     kept["name"] = "web-old".into();
@@ -168,6 +218,12 @@ fn assert_swapped(incus: &FakeIncus, before: &Value) {
         config.insert("user.incusui.autostart".into(), own);
     }
     config.insert("user.incusui.previous_of".into(), "web".into());
+    let macs = json!({"volatile.eth0.hwaddr": mac(before)}).to_string();
+    config.insert("user.incusui.macs".into(), macs.into());
+    if before["status"] == "Running" {
+        config.insert("user.incusui.running".into(), "true".into());
+        config.insert(POWER.into(), "STOPPED".into());
+    }
     assert_eq!(incus.instance("web-old"), kept);
     assert_eq!(incus.instance("web-new"), Value::Null);
 }
@@ -270,14 +326,14 @@ async fn update_swaps_and_keeps_the_old_one() {
         [
             "POST /1.0/instances web-new",
             "PATCH /1.0/instances/web-new",
-            "PUT /1.0/instances/web/state stop",
             "PATCH /1.0/instances/web",
+            "PUT /1.0/instances/web/state stop",
             "PATCH /1.0/instances/web",
             "PATCH /1.0/instances/web-new",
             "POST /1.0/instances/web web-old",
             "POST /1.0/instances/web-new web",
-            "PATCH /1.0/instances/web",
             "PUT /1.0/instances/web/state start",
+            "PATCH /1.0/instances/web",
         ]
     );
 
@@ -603,7 +659,9 @@ async fn failed_undo_says_where_the_old_one_is() {
         "the new version stopped right after it started; going back failed: no cgroups left. \
          The old version is web"
     );
-    assert_eq!(t.incus.instance("web-new"), Value::Null);
+    let marks = |name: &str| t.incus.instance(name)["config"].clone();
+    assert_eq!(marks("web")["user.incusui.previous_of"], "web");
+    assert_eq!(marks("web-new")["user.incusui.new_for"], "web");
 }
 
 #[tokio::test]
@@ -655,6 +713,231 @@ async fn link_drop_at_any_call_of_the_undo_is_waited_out() {
                 assert!(n > 25, "{n}");
                 break;
             }
+        }
+    }
+}
+
+/// The hub dies after any call of the swap: what a repair needs is on the host.
+#[tokio::test]
+async fn cut_short_swap_can_be_repaired() {
+    let mut t = setup().await;
+    let before = t.incus.instances();
+    // The job can't reach the host again, so nothing more happens there.
+    t.env.hub.state.link_wait = Duration::ZERO;
+    for n in 0.. {
+        t.incus.set_instances(before.clone());
+        t.incus.fault_after_create(n, Fault::DropAfter);
+        let id = t.start_update("web").await;
+        let job = t.env.finished(&id).await;
+        assert_repairable(&t.incus, &before["web"], n);
+        if t.incus.take_fault() {
+            assert_eq!(job["state"], "success");
+            assert!(n > 20, "{n}");
+            break;
+        }
+        t.incus.reboot();
+        assert!(running(&t.incus).len() <= 1, "call {n}");
+        t.env.reconnect(t.incus.handler()).await;
+    }
+
+    // And in the direction of a rollback, where both can be marked.
+    let before = t.incus.instances();
+    let target = t.target();
+    for n in 0.. {
+        t.incus.set_instances(before.clone());
+        t.incus.fault_at(n, Fault::DropAfter);
+        let result = swap(&target, "web", "web-old", true).await;
+        assert_repairable(&t.incus, &before["web"], n);
+        if t.incus.take_fault() {
+            assert_eq!(result, Ok(()));
+            break;
+        }
+        let kept = |i: &Value| i["config"]["user.incusui.digest"] == OLD;
+        let [kept] = names(&t.incus, kept).try_into().unwrap();
+        let kept = t.incus.instance(&kept);
+        if kept["config"]["user.incusui.previous_of"] == "web" {
+            for mark in ["macs", "autostart", "running"] {
+                let key = format!("user.incusui.{mark}");
+                assert_eq!(kept["config"][&key], before["web-old"]["config"][&key]);
+            }
+        }
+        t.incus.reboot();
+        assert!(running(&t.incus).len() <= 1, "call {n}");
+        t.env.reconnect(t.incus.handler()).await;
+    }
+}
+
+#[tokio::test]
+async fn leftover_new_does_not_start_at_boot() {
+    let t = setup().await;
+    // Without ports nothing but its autostart keeps it from starting.
+    t.incus.edit("web", |web| web["devices"] = json!({}));
+    t.incus.drop_link_after("POST", "/1.0/instances");
+    let id = t.start_update("web").await;
+    assert_eq!(t.env.finished(&id).await["state"], "failure");
+    t.incus.reboot();
+    assert_ne!(t.incus.instance("web-new"), Value::Null);
+    assert_eq!(running(&t.incus), ["web"]);
+}
+
+#[tokio::test]
+async fn reboot_in_the_swap_leaves_one_version_running() {
+    reboot_at_any_call(false).await;
+}
+
+#[tokio::test]
+async fn reboot_in_the_swap_or_its_undo_leaves_one_version_running() {
+    reboot_at_any_call(true).await;
+}
+
+/// `exits`: the new version doesn't keep running, so the swap is undone.
+async fn reboot_at_any_call(exits: bool) {
+    for autostart in [Some("true"), None] {
+        let mut t = setup().await;
+        t.incus.edit("web", |web| {
+            web["devices"] = json!({});
+            let config = web["config"].as_object_mut().unwrap();
+            config.remove("boot.autostart");
+            if let Some(own) = autostart {
+                config.insert("boot.autostart".into(), own.into());
+            }
+        });
+        if exits {
+            t.incus.exits_after_start(NEW);
+        }
+        let before = t.incus.instances();
+        for n in 0.. {
+            t.incus.set_instances(before.clone());
+            t.incus.fault_after_create(n, Fault::Reboot);
+            let job = t.update().await;
+            assert_eq!(running(&t.incus), ["web"], "call {n}: {job}");
+            let web = t.incus.instance("web");
+            let success = job["state"] == "success";
+            let digest = if success { NEW } else { OLD };
+            assert_eq!(web["config"]["user.incusui.digest"], digest, "call {n}");
+            assert_eq!(
+                web["config"]["boot.autostart"], before["web"]["config"]["boot.autostart"],
+                "call {n}"
+            );
+            if t.incus.take_fault() {
+                assert_eq!(success, !exits);
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn state_changes_during_the_download_count() {
+    for (before, after) in [("Running", "Stopped"), ("Stopped", "Running")] {
+        let mut t = setup().await;
+        t.incus.edit("web", |web| web["status"] = before.into());
+        t.incus.hold_next("create:web-new:");
+        let id = t.start_update("web").await;
+        wait_until(|| t.incus.is_holding()).await;
+        t.incus.edit("web", |web| web["status"] = after.into());
+        let web = t.incus.instance("web");
+        t.incus.release();
+        assert_eq!(t.finished(&id).await["state"], "success");
+        assert_swapped(&t.incus, &web);
+        let started = t.writes().iter().any(|w| w.ends_with("start"));
+        assert_eq!(started, after == "Running");
+    }
+}
+
+#[tokio::test]
+async fn other_changes_during_the_download_stop_the_update() {
+    let edits: [fn(&mut Value); 7] = [
+        |web| web["config"]["environment.TOKEN"] = "other".into(),
+        |web| web["devices"]["vol-0"]["path"] = "/elsewhere".into(),
+        |web| web["profiles"] = json!(["default", "other"]),
+        |web| web["description"] = "other".into(),
+        |web| web["status"] = "Frozen".into(),
+        |web| web["ephemeral"] = true.into(),
+        // Deleted and made again just the same.
+        |web| web["config"]["volatile.uuid"] = "other".into(),
+    ];
+    for (i, edit) in edits.into_iter().enumerate() {
+        let mut t = setup().await;
+        t.incus.hold_next("create:web-new:");
+        let id = t.start_update("web").await;
+        wait_until(|| t.incus.is_holding()).await;
+        t.incus.edit("web", edit);
+        // What Incus itself changes doesn't matter.
+        t.incus.edit("web", |web| {
+            web["config"]["volatile.eth0.host_name"] = "veth1".into()
+        });
+        let want = t.incus.instances();
+        t.incus.release();
+        assert_eq!(t.finished(&id).await["message"], CHANGED, "edit {i}");
+        assert_eq!(t.incus.instances(), want, "edit {i}");
+        assert!(!t.writes().contains(&"PATCH /1.0/instances/web".to_owned()));
+    }
+
+    let mut t = setup().await;
+    t.incus.hold_next("create:web-new:");
+    let id = t.start_update("web").await;
+    wait_until(|| t.incus.is_holding()).await;
+    t.incus.set_instances(BTreeMap::new());
+    t.incus.release();
+    assert_eq!(t.finished(&id).await["message"], CHANGED);
+    assert_eq!(t.incus.instances(), BTreeMap::new());
+}
+
+#[tokio::test]
+async fn foreign_instance_as_the_container_is_never_touched() {
+    foreign_at_any_call("web").await;
+}
+
+#[tokio::test]
+async fn foreign_instance_as_the_kept_one_is_never_touched() {
+    foreign_at_any_call("web-old").await;
+}
+
+/// While the link is lost, someone moves what is at `place` away and puts an
+/// instance of their own there.
+async fn foreign_at_any_call(place: &str) {
+    let foreign = |name: &str| {
+        json!({
+            "name": name, "description": "", "type": "container", "status": "Stopped",
+            "ephemeral": false, "profiles": ["default"], "devices": {}, "snapshots": [],
+            "config": {"volatile.uuid": "foreign", "boot.autostart": "true"},
+        })
+    };
+    let mut t = setup().await;
+    let before = with_a_kept_one(&t.incus);
+    for status in ["Stopped", "Running"] {
+        let mut foreign = foreign(place);
+        foreign["status"] = status.into();
+        for n in 0.. {
+            t.incus.set_instances(before.clone());
+            t.incus.fault_after_create(n, Fault::DropBefore);
+            let id = t.start_update("web").await;
+            let mut came = false;
+            let job = t
+                .finished_with(&id, |incus| {
+                    let mut instances = incus.instances();
+                    if let Some(mut ours) = instances.remove(place) {
+                        ours["name"] = "moved".into();
+                        instances.insert("moved".into(), ours);
+                    }
+                    instances.insert(place.into(), foreign.clone());
+                    incus.set_instances(instances);
+                    came = true;
+                })
+                .await;
+            if t.incus.take_fault() {
+                assert_eq!(job["state"], "success", "{job}");
+                break;
+            }
+            assert!(came);
+            assert_eq!(
+                t.incus.instance(place),
+                foreign,
+                "{place} at call {n}: {job}"
+            );
+            let old = names(&t.incus, |i| i["config"]["user.incusui.digest"] == OLD);
+            assert_eq!(old.len(), 1, "{place} at call {n}: {job}");
         }
     }
 }
@@ -794,6 +1077,31 @@ async fn containers_that_cannot_be_swapped_are_refused() {
         web["config"]["user.incusui.previous_of"] = "site".into()
     });
     assert_eq!(t.refused().await, "it is the kept version of site");
+
+    for (mark, of, why) in [
+        (
+            "new_for",
+            "web",
+            "its last update was cut short; roll back first",
+        ),
+        (
+            "previous_of",
+            "web",
+            "its last update was cut short; roll back first",
+        ),
+        (
+            "new_for",
+            "site",
+            "it is the unfinished new version of site",
+        ),
+    ] {
+        let mut t = setup().await;
+        t.incus.edit("web", |web| {
+            web["config"][format!("user.incusui.{mark}")] = of.into()
+        });
+        assert_eq!(t.refused().await, why);
+        assert_eq!(t.writes(), [] as [&str; 0]);
+    }
 
     let t = setup().await;
     let name = "a".repeat(60);

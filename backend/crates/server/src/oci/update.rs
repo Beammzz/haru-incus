@@ -18,10 +18,10 @@ use crate::instances::target::{self, ActionResponse};
 use crate::oci;
 use crate::oci::image::ImageRef;
 use crate::oci::steps::{
-    Change, DEFAULTS, DIGEST, IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way,
-    is_disposable,
+    AUTOSTART, Change, DEFAULTS, DIGEST, IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value,
+    in_the_way, is_disposable, is_same, is_version, missing, uuid,
 };
-use crate::oci::swap::{self, Claim, swap};
+use crate::oci::swap::{self, Claim, swap_from};
 
 #[derive(Serialize, ToSchema)]
 pub struct UpdateCheck {
@@ -102,14 +102,19 @@ pub async fn check(
 fn refusal(name: &str, record: &Value) -> Option<String> {
     let status = record["status"].as_str().unwrap_or_default();
     let kept_for = config_value(record, PREVIOUS_OF);
+    let new_for = config_value(record, NEW_FOR);
     if record["ephemeral"] == true {
         Some("an ephemeral container is deleted when it stops".into())
     } else if !matches!(status, "Running" | "Stopped") {
         Some(format!("it is {status}; start or stop it first"))
     } else if name.len() > 59 {
         Some("its name is over 59 characters".into())
+    } else if is_version(record, name) {
+        Some("its last update was cut short; roll back first".into())
     } else if !kept_for.is_empty() {
         Some(format!("it is the kept version of {kept_for}"))
+    } else if !new_for.is_empty() {
+        Some(format!("it is the unfinished new version of {new_for}"))
     } else {
         None
     }
@@ -117,12 +122,13 @@ fn refusal(name: &str, record: &Value) -> Option<String> {
 
 /// The config for the next version: without what belongs to this one
 /// instance, and without what Incus copied from the image, so that the new
-/// image's values apply.
-fn next_config(record: &Value) -> Map<String, Value> {
+/// image's values apply. It is marked as unfinished and doesn't start at boot:
+/// a leftover would run beside this one, on the same volumes.
+fn next_config(name: &str, record: &Value) -> Map<String, Value> {
     let defaults: Map<String, Value> =
         serde_json::from_str(config_value(record, DEFAULTS)).unwrap_or_default();
     let config = record["config"].as_object().into_iter().flatten();
-    config
+    let mut next: Map<String, Value> = config
         .filter(|(key, value)| {
             let own = ["volatile.", "image.", "user.incusui."]
                 .iter()
@@ -131,7 +137,48 @@ fn next_config(record: &Value) -> Map<String, Value> {
             !own && !from_image
         })
         .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
+        .collect();
+    next.insert(NEW_FOR.into(), name.into());
+    if let Some(own) = next.insert("boot.autostart".into(), "false".into()) {
+        next.insert(AUTOSTART.into(), own);
+    }
+    next
+}
+
+/// Whether `now` is the instance `before` with nothing changed that the new
+/// version was made from.
+fn is_unchanged(before: &Value, now: &Value) -> bool {
+    let config = |record: &Value| {
+        let mut config = record["config"].as_object().cloned().unwrap_or_default();
+        config.retain(|key, _| !key.starts_with("volatile."));
+        config
+    };
+    is_same(now, uuid(before))
+        && config(before) == config(now)
+        && ["devices", "profiles", "description"]
+            .iter()
+            .all(|key| before[key] == now[key])
+}
+
+/// Read `name` again, as the download may have taken minutes: the new version
+/// was made from the record `before`.
+async fn read_again(target: &Target, name: &str, before: &Value) -> Result<Value, String> {
+    let now = target.read(name).await?;
+    now.filter(|now| refusal(name, now).is_none() && is_unchanged(before, now))
+        .ok_or_else(|| "it was changed during the download; try again".into())
+}
+
+/// Delete something of this job's own; a failure is only logged.
+async fn clean_up(target: &Target, delete: &Change) {
+    if let Err(e) = target.ensure(delete).await {
+        tracing::warn!("cleaning up on host {}: {delete:?}: {e}", target.host);
+    }
+}
+
+fn hide_env(target: &mut Target, record: &Value) {
+    if let Some(config) = record["expanded_config"].as_object() {
+        target.hide_env(config);
+    }
 }
 
 /// The `instance.update` job.
@@ -141,10 +188,7 @@ async fn run(
     source: Source,
     _claim: Claim,
 ) -> Result<(), String> {
-    let record = target
-        .read(&name)
-        .await?
-        .ok_or_else(|| format!("there is no {name}"))?;
+    let record = target.read(&name).await?.ok_or_else(|| missing(&name))?;
     if let Some(why) = refusal(&name, &record) {
         return Err(why);
     }
@@ -165,9 +209,7 @@ async fn run(
         }
     }
 
-    if let Some(config) = record["expanded_config"].as_object() {
-        target.hide_env(config);
-    }
+    hide_env(&mut target, &record);
     let delete_new = Change::Delete {
         name: new.clone(),
         mark: NEW_FOR,
@@ -175,12 +217,10 @@ async fn run(
     };
     target.ensure(&delete_new).await?;
     target.evict(&source.image, &source.server, &digest).await;
-    let mut config = next_config(&record);
-    config.insert(NEW_FOR.into(), name.as_str().into());
     target
         .create_stopped(
             &new,
-            config,
+            next_config(&name, &record),
             record["devices"].clone(),
             record["profiles"].clone(),
             record["description"].as_str().unwrap_or_default(),
@@ -191,15 +231,23 @@ async fn run(
         .await
         .map_err(|e| e.to_string())?;
 
-    let swapped = swap(&target, &name, &new, record["status"] == "Running").await;
+    let record = match read_again(&target, &name, &record).await {
+        Ok(record) => record,
+        Err(why) => {
+            clean_up(&target, &delete_new).await;
+            return Err(why);
+        }
+    };
+    hide_env(&mut target, &record);
+
+    let start = record["status"] == "Running";
+    let swapped = swap_from(&target, &name, &record, &new, start).await;
     if swapped.is_err() {
-        // Until `name` is unmarked again, the new one may still have its MACs,
-        // which a repair needs.
+        // Only once the old version is `name` again and unmarked: until then
+        // the swap is half undone, and what is left of it is for a repair.
         let current = target.read(&name).await;
-        if matches!(current, Ok(Some(r)) if config_value(&r, PREVIOUS_OF).is_empty())
-            && let Err(e) = target.ensure(&delete_new).await
-        {
-            tracing::warn!("cleaning up {new} on host {}: {e}", target.host);
+        if matches!(current, Ok(Some(r)) if is_same(&r, uuid(&record)) && !is_version(&r, &name)) {
+            clean_up(&target, &delete_new).await;
         }
     }
     swapped

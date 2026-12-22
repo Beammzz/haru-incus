@@ -19,10 +19,15 @@ pub const IMAGE: &str = "user.incusui.image";
 pub const DIGEST: &str = "user.incusui.digest";
 /// What Incus copied from the image, as a JSON object.
 pub const DEFAULTS: &str = "user.incusui.defaults";
+/// Incus gives every instance its own, for good.
+const UUID: &str = "volatile.uuid";
 /// On the kept version of a container: the name of that container.
 pub const PREVIOUS_OF: &str = "user.incusui.previous_of";
 /// On a container made to take the place of another: the name of that one.
 pub const NEW_FOR: &str = "user.incusui.new_for";
+
+/// On both, while their `boot.autostart` is off: their own value.
+pub const AUTOSTART: &str = "user.incusui.autostart";
 
 /// How long to wait for a host whose link is lost.
 pub const LINK_WAIT: Duration = Duration::from_secs(120);
@@ -31,16 +36,17 @@ pub const LINK_WAIT: Duration = Duration::from_secs(120);
 const FIRST_PAUSE: Duration = Duration::from_millis(10);
 
 /// A change to an instance. Whether it is already made can be read from Incus,
-/// so [`Target::ensure`] can repeat it.
+/// so [`Target::ensure`] can repeat it. Someone may have put another instance
+/// under the name meanwhile: that one is refused, going by its `uuid` or by
+/// the marks that say it is a version of `of`.
 #[derive(Debug, Clone)]
 pub enum Change {
     /// Config keys and their values; an empty one removes the key.
     Set {
         name: String,
+        uuid: String,
         config: Map<String, Value>,
     },
-    /// Only for an instance marked as one of `of`'s two versions: the marks
-    /// tell it from someone else's instance of that name.
     Rename {
         from: String,
         to: String,
@@ -48,9 +54,11 @@ pub enum Change {
     },
     Start {
         name: String,
+        uuid: String,
     },
     Stop {
         name: String,
+        of: String,
         force: bool,
     },
     /// Refused unless it is stopped and its config has `mark` = `of`.
@@ -65,15 +73,15 @@ impl Change {
     fn request(&self) -> (&'static str, String, Option<Value>) {
         let path = |name: &str| format!("/1.0/instances/{name}");
         match self {
-            Change::Set { name, config } => {
+            Change::Set { name, config, .. } => {
                 ("PATCH", path(name), Some(json!({ "config": config })))
             }
             Change::Rename { from, to, .. } => ("POST", path(from), Some(json!({ "name": to }))),
-            Change::Start { name } => {
+            Change::Start { name, .. } => {
                 let body = json!({"action": "start", "timeout": 30});
                 ("PUT", path(name) + "/state", Some(body))
             }
-            Change::Stop { name, force } => {
+            Change::Stop { name, force, .. } => {
                 let body = json!({"action": "stop", "timeout": 30, "force": force});
                 ("PUT", path(name) + "/state", Some(body))
             }
@@ -86,7 +94,7 @@ impl Change {
         match self {
             Change::Rename { from, to, .. } => vec![from, to],
             Change::Set { name, .. }
-            | Change::Start { name }
+            | Change::Start { name, .. }
             | Change::Stop { name, .. }
             | Change::Delete { name, .. } => vec![name],
         }
@@ -98,10 +106,30 @@ pub fn config_value<'a>(record: &'a Value, key: &str) -> &'a str {
     record["config"][key].as_str().unwrap_or_default()
 }
 
+pub fn uuid(record: &Value) -> &str {
+    config_value(record, UUID)
+}
+
+/// Whether it is the instance with that uuid, as far as the uuid is known.
+pub fn is_same(record: &Value, wanted: &str) -> bool {
+    wanted.is_empty() || uuid(record) == wanted
+}
+
+/// Whether it is marked as one of `of`'s two versions.
+pub fn is_version(record: &Value, of: &str) -> bool {
+    [PREVIOUS_OF, NEW_FOR]
+        .iter()
+        .any(|mark| config_value(record, mark) == of)
+}
+
 /// Whether `<name>-old` or `<name>-new` may be deleted: it is stopped and its
 /// `mark` says it belongs to `of`.
 pub fn is_disposable(record: &Value, mark: &str, of: &str) -> bool {
     record["status"] == "Stopped" && config_value(record, mark) == of
+}
+
+pub fn missing(name: &str) -> String {
+    format!("there is no {name}")
 }
 
 pub fn in_the_way(name: &str) -> String {
@@ -212,33 +240,47 @@ impl Target {
         self.call(method, &path, body).await.map(drop)
     }
 
+    /// Whether `change` is made. An error if it is about someone else's instance.
     async fn is_made(&self, change: &Change) -> Result<bool, IncusError> {
-        let has_status =
-            |record: Option<Value>, status| record.is_some_and(|r| r["status"] == status);
-        Ok(match change {
-            Change::Set { name, config } => self.find(name).await?.is_some_and(|record| {
+        match change {
+            Change::Set { name, uuid, config } => {
+                let record = self.expect(name, |r| is_same(r, uuid)).await?;
                 let mut config = config.iter();
-                config.all(|(key, value)| config_value(&record, key) == value)
-            }),
-            Change::Rename { from, to, of } => {
-                let is_ours = |record: Option<Value>| {
-                    record.is_some_and(|r| {
-                        [PREVIOUS_OF, NEW_FOR]
-                            .iter()
-                            .any(|mark| config_value(&r, mark) == of)
-                    })
-                };
-                is_ours(self.find(to).await?) && !is_ours(self.find(from).await?)
+                Ok(config.all(|(key, value)| config_value(&record, key) == value))
             }
-            Change::Start { name } => has_status(self.find(name).await?, "Running"),
-            Change::Stop { name, .. } => has_status(self.find(name).await?, "Stopped"),
+            Change::Rename { from, to, of } => {
+                let done = self.find(to).await?.is_some_and(|r| is_version(&r, of));
+                match self.find(from).await? {
+                    Some(record) if is_version(&record, of) => Ok(false),
+                    _ if done => Ok(true),
+                    Some(_) => Err(IncusError::incus(in_the_way(from))),
+                    None => Err(IncusError::incus(missing(from))),
+                }
+            }
+            Change::Start { name, uuid } => {
+                let record = self.expect(name, |r| is_same(r, uuid)).await?;
+                Ok(record["status"] == "Running")
+            }
+            Change::Stop { name, of, .. } => {
+                let record = self.expect(name, |r| is_version(r, of)).await?;
+                Ok(record["status"] == "Stopped")
+            }
             Change::Delete { name, mark, of } => match self.find(name).await? {
                 Some(record) if !is_disposable(&record, mark, of) => {
-                    return Err(IncusError::incus(in_the_way(name)));
+                    Err(IncusError::incus(in_the_way(name)))
                 }
-                record => record.is_none(),
+                record => Ok(record.is_none()),
             },
-        })
+        }
+    }
+
+    /// The record of `name`, which must be `ours`.
+    async fn expect(&self, name: &str, ours: impl Fn(&Value) -> bool) -> Result<Value, IncusError> {
+        match self.find(name).await? {
+            Some(record) if ours(&record) => Ok(record),
+            Some(_) => Err(IncusError::incus(in_the_way(name))),
+            None => Err(IncusError::incus(missing(name))),
+        }
     }
 
     /// After `lost`: wait until the host is online and no operation on the

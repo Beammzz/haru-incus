@@ -314,20 +314,27 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   if it isn't recorded. Without a `user.incusui.image` from a known registry: `409 not_updatable`; the same for an update.
 - `POST .../{name}/oci/update` → `202 {job_id}`. One update or rollback of an instance at a time, else `409 conflict` "an update is already running".
 - Update (`instance.update`), a swap ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)):
-  1. Refused with nothing changed: ephemeral, neither `Running` nor `Stopped`, a name over 59 characters, a kept version, "already up to date".
+  1. Refused with nothing changed: ephemeral, neither `Running` nor `Stopped`, a name over 59 characters, "already up to date", the kept or unfinished version of another
+     (`previous_of`, `new_for`), and one that carries such a mark for its own name: "its last update was cut short; roll back first".
   2. `<name>-old` must be absent, or stopped with `user.incusui.previous_of = <name>`; `<name>-new` absent, or a stopped leftover with `user.incusui.new_for = <name>`
-     (deleted). Else "… is in the way; rename or delete it first". These marks are read again right before every delete.
-  3. Create `<name>-new` from the new digest, marked `new_for`, with the same own config, devices, profiles and description. Left out: `volatile.*`, `image.*`, `user.incusui.*`,
-     and `oci.*` values equal to those in `defaults`, so the new image's apply; ones changed by hand stay.
-  4. Swap: stop `<name>` (30 s, then force) → mark it as the kept version → move the MACs → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
-     `<name>-new` to `<name>` → unmark the new one → start, if it was running → it must still run 5 s later ("the new version stopped right after it started").
+     (deleted). Else "… is in the way; rename or delete it first". These marks are read again right before each of these deletes.
+  3. Create `<name>-new` from the new digest with the same own config, devices, profiles and description. Left out: `volatile.*`, `image.*`, `user.incusui.*`,
+     and `oci.*` values equal to those in `defaults`, so the new image's apply; ones changed by hand stay. It is marked `new_for`, with `boot.autostart = false` and its own value in
+     `user.incusui.autostart`: a leftover must not start at boot beside the old version, on the same volumes.
+  4. Read `<name>` again, as the download may take minutes. It must pass 1 again and be the same instance (`volatile.uuid`), with that config, devices, profiles and description
+     unchanged. Else `<name>-new` is deleted: "it was changed during the download; try again". Whether the new version is started goes by this read.
+  5. Swap: mark `<name>` as the kept version → stop it (30 s, then force) → move the MACs → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
+     `<name>-new` to `<name>` → start, if it was running → it must still run 5 s later ("the new version stopped right after it started") → unmark it, with its own
+     `boot.autostart` back. After the unmark it is started again if a host reboot stopped it before; the undo does the same for the old version.
 - A failed swap is undone step by step, last one first: "…; the previous version is back", and `<name>-new` is deleted. A last `<name>-old` that was already deleted stays gone.
   If the undo fails too: "…; going back failed: …. The old version is `<name>-old`" (or `<name>`, if it has its name),
   and `<name>-new` is kept for a repair as long as `<name>` is missing or still marked.
 - Each step first reads from Incus whether it is already done. An unanswered request (`host_offline`, `timeout`, `busy`, `incus_unavailable`) isn't a failure: the job waits
   up to 2 min for the host and for operations still running on these instances, reads again, and goes on or repeats the step. The undo does the same.
   A link lost while `<name>-new` is being created fails the job; the leftover goes with the next update.
-- The kept version has `user.incusui.previous_of = <name>` and `boot.autostart = false` (its own value waits in `user.incusui.autostart`; none there: it had none).
+- Only the instance that was checked is touched: config and start go by its `volatile.uuid`, stop and rename by the marks. Someone else's that took a name meanwhile is "in the way".
+- The marks of the kept version, set in one `PATCH`: `user.incusui.previous_of = <name>`, `boot.autostart = false` (its own value in `user.incusui.autostart`; none there: it had none),
+  `user.incusui.macs` (JSON object of its `volatile.<nic>.hwaddr` keys) and `user.incusui.running` (`true` if it ran). They are set first and removed last, so a repair finds all it needs on the host.
 - Rollback (`instance.rollback`): the same swap with `<name>-old`. It also repairs a swap cut short by a hub restart: the marked version gets its name, MAC and autostart back.
 - Data in the root disk stays behind in `<name>-old`; only volumes move on. The create form says so.
 - Private images (if ever): needs a registry credential on each host (an agent op could set it). Out of v1 until Harumi needs it.

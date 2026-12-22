@@ -9,13 +9,18 @@ use serde_json::{Map, Value};
 
 use crate::app::AppState;
 use crate::error::ApiError;
-use crate::oci::steps::{Change, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way};
+use crate::oci::steps::{
+    AUTOSTART, Change, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way, is_version, missing,
+    uuid,
+};
 
 /// How long the swapped-in container must keep running.
 pub const SETTLE: Duration = Duration::from_secs(5);
 
-/// The kept version's own `boot.autostart`, while that is off.
-const AUTOSTART: &str = "user.incusui.autostart";
+/// On the kept version, for a repair: its MACs as a JSON object of its
+/// `volatile.<nic>.hwaddr` keys, and `true` if it ran.
+const MACS: &str = "user.incusui.macs";
+const RUNNING: &str = "user.incusui.running";
 
 /// The right to swap one instance, until it is dropped.
 pub struct Claim {
@@ -43,7 +48,20 @@ pub fn claim(state: &AppState, host: &str, name: &str) -> Result<Claim, ApiError
 
 struct Step {
     change: Change,
-    undo: Option<Change>,
+    /// Made in this order.
+    undo: Vec<Change>,
+    /// The instance must still run a while after it.
+    settle: bool,
+}
+
+impl Step {
+    fn new(change: Change, undo: Vec<Change>) -> Step {
+        Step {
+            change,
+            undo,
+            settle: false,
+        }
+    }
 }
 
 /// Set config keys on the instance `name`; undone, they are as in `record`.
@@ -54,12 +72,10 @@ fn set(name: &str, record: &Value, config: Map<String, Value>) -> Step {
         .collect();
     let change = |config| Change::Set {
         name: name.to_owned(),
+        uuid: uuid(record).to_owned(),
         config,
     };
-    Step {
-        change: change(config),
-        undo: Some(change(old)),
-    }
+    Step::new(change(config), vec![change(old)])
 }
 
 /// Rename a version of `of`.
@@ -69,10 +85,7 @@ fn rename(from: &str, to: &str, of: &str) -> Step {
         to: to.to_owned(),
         of: of.to_owned(),
     };
-    Step {
-        change: change(from, to),
-        undo: Some(change(to, from)),
-    }
+    Step::new(change(from, to), vec![change(to, from)])
 }
 
 fn values<const N: usize>(config: [(&str, &str); N]) -> Map<String, Value> {
@@ -101,18 +114,33 @@ fn macs(record: &Value) -> Map<String, Value> {
 /// new `name` must start and keep running. On an error everything is as before
 /// (but a deleted `<name>-old` stays gone), or the message says what isn't.
 ///
-/// The marks tell where a swap was cut short: `name` is marked before anything
-/// that can't be seen from outside changes, and `incoming` is unmarked last.
+/// The hub may die at any point, so all that a repair needs is on the host: the
+/// marks on `name` are the first thing made and the last undone, and `incoming`
+/// is unmarked last.
 pub async fn swap(target: &Target, name: &str, incoming: &str, start: bool) -> Result<(), String> {
-    let steps = plan(target, name, incoming, start).await?;
+    let current = target.read(name).await?.ok_or_else(|| missing(name))?;
+    swap_from(target, name, &current, incoming, start).await
+}
+
+/// [`swap`] for a caller that has checked the record `current` of `name`: an
+/// instance that took its place since is refused.
+pub async fn swap_from(
+    target: &Target,
+    name: &str,
+    current: &Value,
+    incoming: &str,
+    start: bool,
+) -> Result<(), String> {
+    let steps = plan(target, name, current, incoming, start).await?;
     for (i, step) in steps.iter().enumerate() {
-        if let Err(why) = make(target, &step.change).await {
+        let mut result = make(target, &step.change).await;
+        if result.is_ok() && step.settle {
+            result = keeps_running(target, name).await;
+        }
+        if let Err(why) = result {
             // The failed one too: it may have come halfway.
             return Err(undo(target, name, &steps[..=i], &why).await);
         }
-    }
-    if start && let Err(why) = keeps_running(target, name).await {
-        return Err(undo(target, name, &steps, &why).await);
     }
     Ok(())
 }
@@ -120,44 +148,57 @@ pub async fn swap(target: &Target, name: &str, incoming: &str, start: bool) -> R
 async fn plan(
     target: &Target,
     name: &str,
+    current: &Value,
     incoming: &str,
     start: bool,
 ) -> Result<Vec<Step>, String> {
     let (old, new) = (format!("{name}-old"), format!("{name}-new"));
-    let missing = |name: &str| format!("there is no {name}");
-    let current = target.read(name).await?.ok_or_else(|| missing(name))?;
     let next = target
         .read(incoming)
         .await?
         .ok_or_else(|| missing(incoming))?;
-    let start_it = || Change::Start {
+    if !is_version(&next, name) {
+        return Err(in_the_way(incoming));
+    }
+    let start_it = |record: &Value| Change::Start {
         name: name.to_owned(),
+        uuid: uuid(record).to_owned(),
     };
     let stop_it = |force| Change::Stop {
         name: name.to_owned(),
+        of: name.to_owned(),
         force,
     };
+    let was_running = current["status"] == "Running";
+    let macs = macs(current);
+    let macs_json = Value::Object(macs.clone()).to_string();
 
     let mut steps = Vec::new();
-    if current["status"] != "Stopped" {
-        steps.push(Step {
-            change: stop_it(false),
-            undo: (current["status"] == "Running").then(start_it),
-        });
+    let mut mark = set(
+        name,
+        current,
+        values([
+            (PREVIOUS_OF, name),
+            (AUTOSTART, config_value(current, "boot.autostart")),
+            ("boot.autostart", "false"),
+            (MACS, &macs_json),
+            (RUNNING, if was_running { "true" } else { "" }),
+        ]),
+    );
+    if was_running {
+        // Once more: until it was unmarked, a reboot left it stopped.
+        mark.undo.push(start_it(current));
     }
-    let autostart = config_value(&current, "boot.autostart");
-    let marks = [
-        (PREVIOUS_OF, name),
-        (AUTOSTART, autostart),
-        ("boot.autostart", "false"),
-    ];
-    steps.push(set(name, &current, values(marks)));
+    steps.push(mark);
+    if current["status"] != "Stopped" {
+        let undo = was_running.then(|| start_it(current));
+        steps.push(Step::new(stop_it(false), undo.into_iter().collect()));
+    }
 
     // An instance doesn't start while another one, even stopped, has its MAC.
-    let macs = macs(&current);
     if !macs.is_empty() {
         let none = macs.keys().map(|key| (key.clone(), "".into())).collect();
-        steps.push(set(name, &current, none));
+        steps.push(set(name, current, none));
         steps.push(set(incoming, &next, macs));
     }
 
@@ -169,30 +210,33 @@ async fn plan(
         steps.push(rename(&old, &new, name));
         incoming = &new;
     } else {
-        steps.push(Step {
-            change: Change::Delete {
-                name: old.clone(),
-                mark: PREVIOUS_OF,
-                of: name.to_owned(),
-            },
-            undo: None,
-        });
+        let delete = Change::Delete {
+            name: old.clone(),
+            mark: PREVIOUS_OF,
+            of: name.to_owned(),
+        };
+        steps.push(Step::new(delete, Vec::new()));
     }
     steps.push(rename(name, &old, name));
     steps.push(rename(incoming, name, name));
 
-    let mut unmarked = values([(NEW_FOR, ""), (PREVIOUS_OF, ""), (AUTOSTART, "")]);
-    // A kept version has its autostart off; it may have had none of its own.
-    if !config_value(&next, PREVIOUS_OF).is_empty() {
-        let own = config_value(&next, AUTOSTART);
-        unmarked.insert("boot.autostart".into(), own.into());
+    if start {
+        let mut step = Step::new(start_it(&next), vec![stop_it(true)]);
+        step.settle = true;
+        steps.push(step);
     }
+    let unmarked = values([
+        ("boot.autostart", config_value(&next, AUTOSTART)),
+        (AUTOSTART, ""),
+        (NEW_FOR, ""),
+        (PREVIOUS_OF, ""),
+        (MACS, ""),
+        (RUNNING, ""),
+    ]);
     steps.push(set(name, &next, unmarked));
     if start {
-        steps.push(Step {
-            change: start_it(),
-            undo: Some(stop_it(true)),
-        });
+        // Once more: until it was unmarked, a reboot left it stopped.
+        steps.push(Step::new(start_it(&next), Vec::new()));
     }
     Ok(steps)
 }
@@ -200,9 +244,14 @@ async fn plan(
 async fn make(target: &Target, change: &Change) -> Result<(), String> {
     let result = target.ensure(change).await;
     match change {
-        Change::Stop { name, force: false } if result.is_err() => {
+        Change::Stop {
+            name,
+            of,
+            force: false,
+        } if result.is_err() => {
             let forced = Change::Stop {
                 name: name.clone(),
+                of: of.clone(),
                 force: true,
             };
             target.ensure(&forced).await
@@ -223,9 +272,10 @@ async fn keeps_running(target: &Target, name: &str) -> Result<(), String> {
 /// Undo `steps`, last one first, and give the message for the job.
 async fn undo(target: &Target, name: &str, steps: &[Step], why: &str) -> String {
     for (i, step) in steps.iter().enumerate().rev() {
-        if let Some(undo) = &step.undo
-            && let Err(text) = target.ensure(undo).await
-        {
+        for undo in &step.undo {
+            let Err(text) = target.ensure(undo).await else {
+                continue;
+            };
             let renamed = steps[..=i]
                 .iter()
                 .any(|s| matches!(&s.change, Change::Rename { from, .. } if from == name));

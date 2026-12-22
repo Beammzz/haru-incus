@@ -257,6 +257,8 @@ pub enum Fault {
     DropBefore,
     /// Do it, then drop the link instead of answering.
     DropAfter,
+    /// Do it, then [`FakeIncus::reboot`], which drops the link too.
+    Reboot,
 }
 
 /// An Incus that keeps state and refuses what the real one refuses. Give
@@ -333,10 +335,12 @@ impl FakeIncus {
             "user.incusui.digest": digest,
             "user.incusui.defaults": image.to_string(),
             "volatile.base_image": "abc",
+            "volatile.last_state.power": "RUNNING",
         });
         merge(&mut config, &image);
         let mut world = self.0.lock().unwrap();
         config["volatile.eth0.hwaddr"] = world.mac().into();
+        config["volatile.uuid"] = world.uuid().into();
         let instance = json!({
             "name": name, "description": "my site", "type": "container", "status": "Running",
             "ephemeral": false, "profiles": ["default"], "config": config,
@@ -347,6 +351,11 @@ impl FakeIncus {
             "snapshots": ["snap0"],
         });
         world.instances.insert(name.to_owned(), instance);
+    }
+
+    /// The host reboots: everything stops, then Incus starts what it would.
+    pub fn reboot(&self) {
+        self.0.lock().unwrap().reboot();
     }
 
     pub fn edit(&self, name: &str, f: impl FnOnce(&mut Value)) {
@@ -468,7 +477,7 @@ impl World {
         let is = |(method, part): (&String, &String)| {
             *method == call.method && call.path.contains(part.as_str())
         };
-        let lost = matches!(fault, Some(Fault::DropAfter))
+        let lost = matches!(fault, Some(Fault::DropAfter | Fault::Reboot))
             || self.drop_after.take_if(|(m, p)| is((m, p))).is_some();
         if matches!(fault, Some(Fault::DropBefore)) {
             return (LINK_LOST, Value::Null);
@@ -483,6 +492,9 @@ impl World {
         } else {
             self.perform(call)
         };
+        if matches!(fault, Some(Fault::Reboot)) {
+            self.reboot();
+        }
         if lost {
             return (LINK_LOST, Value::Null);
         }
@@ -594,6 +606,33 @@ impl World {
         format!("00:16:3e:00:00:{:02x}", self.next)
     }
 
+    fn uuid(&mut self) -> String {
+        self.next += 1;
+        format!("00000000-0000-0000-0000-{:012}", self.next)
+    }
+
+    fn reboot(&mut self) {
+        self.held.clear();
+        self.operations.clear();
+        let mut starts = Vec::new();
+        for (name, instance) in &mut self.instances {
+            instance["status"] = "Stopped".into();
+            let config = &instance["config"];
+            let was_running = config["volatile.last_state.power"] == "RUNNING";
+            let start = match config["boot.autostart"].as_str() {
+                None | Some("last-state") => was_running,
+                Some(autostart) => autostart == "true",
+            };
+            if start {
+                starts.push(name.clone());
+            }
+        }
+        for name in starts {
+            // One that can't start stays stopped.
+            let _ = self.set_state(&name, "start");
+        }
+    }
+
     /// The instance with what its profile adds.
     fn record(&self, name: &str) -> Value {
         let mut record = self.instances[name].clone();
@@ -643,6 +682,7 @@ impl World {
         merge(&mut config, &body["config"]);
         config["image.type"] = "oci".into();
         config["volatile.eth0.hwaddr"] = self.mac().into();
+        config["volatile.uuid"] = self.uuid().into();
         let instance = json!({
             "name": name, "description": body["description"], "type": "container",
             "status": "Stopped", "ephemeral": false, "profiles": body["profiles"],
@@ -669,7 +709,9 @@ impl World {
             if !running {
                 return Err("The instance is already stopped".into());
             }
-            self.instances.get_mut(name).unwrap()["status"] = "Stopped".into();
+            let instance = self.instances.get_mut(name).unwrap();
+            instance["status"] = "Stopped".into();
+            instance["config"]["volatile.last_state.power"] = "STOPPED".into();
             return Ok(());
         }
         assert_eq!(action, "start");
@@ -700,7 +742,9 @@ impl World {
             instance["config"]["volatile.eth0.hwaddr"] = mac.into();
         }
         let exits = exits.is_some_and(|d| instance["config"]["user.incusui.digest"] == *d);
-        instance["status"] = if exits { "Stopped" } else { "Running" }.into();
+        let status = if exits { "Stopped" } else { "Running" };
+        instance["status"] = status.into();
+        instance["config"]["volatile.last_state.power"] = status.to_uppercase().into();
         Ok(())
     }
 }

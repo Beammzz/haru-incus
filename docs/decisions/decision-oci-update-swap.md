@@ -27,6 +27,7 @@ The first design was snapshot → stop → rebuild in place → start. Incus 7.0
 - **Rebuild, no rollback:** nothing to go back to when the new image is broken. Not chosen.
 
 ## Decisions
+- 2026-12-22: The marks are written before anything else changes and removed last: the hub may die at any point, and what a repair needs (name, MACs, autostart, whether it ran) must then be on the host.
 - 2026-12-22: Swap, keeping only the latest old version, chosen by Harumi.
 
 ## See also
