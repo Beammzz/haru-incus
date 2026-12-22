@@ -21,6 +21,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Bytes, Message};
 use url::Url;
 
+use crate::host_shell::HostShell;
 use crate::incus::Incus;
 use crate::state::State;
 use crate::streams::{STREAM_OUTBOX, Streams};
@@ -44,6 +45,7 @@ pub struct Ctx {
     pub incus: Incus,
     /// Root for the host facts (`/` in production).
     pub root: PathBuf,
+    pub host_shell: HostShell,
 }
 
 pub type HubSocket = WebSocketStream<TlsStream<TcpStream>>;

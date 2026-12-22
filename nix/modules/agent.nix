@@ -25,7 +25,8 @@ in
     };
 
     shellUser = lib.mkOption {
-      type = lib.types.str;
+      # The agent's own rule: `login` must not take it for an option.
+      type = lib.types.strMatching "[a-z_][a-z0-9_-]*";
       default = "root";
       description = "User whose login shell the host shell runs.";
     };
@@ -61,6 +62,9 @@ in
           stateDir
           "--shell-user"
           cfg.shellUser
+          "--login-program"
+          # Not on the unit's PATH.
+          config.services.getty.loginProgram
         ];
         StateDirectory = "incus-ui-agent";
         StateDirectoryMode = "0700";

@@ -62,6 +62,11 @@ pub(crate) fn err(code: &str, message: impl Into<String>) -> RpcError {
     }
 }
 
+/// The arguments of a stream.
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, RpcError> {
+    serde_json::from_value(args).map_err(|e| err("bad_args", e.to_string()))
+}
+
 /// Whether `path` is under the Incus `/1.0` API: the part before `?` is
 /// `/1.0` or starts with `/1.0/`, has no empty, `.` or `..` segment (also
 /// after percent-decoding) and no percent-encoded `/`.

@@ -7,13 +7,12 @@ use futures_util::{SinkExt, StreamExt};
 use hyper::Method;
 use protocol::RpcError;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::incus::{Incus, err, plain_name};
+use crate::incus::{Incus, err, parse, plain_name};
 use crate::streams::{Input, StreamEnd, StreamIo};
 
 /// Saying goodbye on a socket must finish within this; then it is just dropped.
@@ -67,10 +66,6 @@ pub async fn console(incus: &Incus, args: Value, io: StreamIo) -> StreamEnd {
         "height": args.rows,
     });
     run(incus, &args.instance, Kind::Console, body, io).await
-}
-
-fn parse<T: DeserializeOwned>(args: Value) -> Result<T, RpcError> {
-    serde_json::from_value(args).map_err(|e| err("bad_args", e.to_string()))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,12 +140,25 @@ async fn relay(
     };
     let input = async {
         while let Some(input) = io.input.recv().await {
-            // Always binary: a text frame ends the shell's input. An error means
-            // that the socket is closing, which `output` sees as the end.
-            let _ = match input {
-                Input::Data(bytes) => data_tx.send(Message::binary(bytes)).await,
-                Input::Resize { cols, rows } => control_tx.send(resize(cols, rows)).await,
-            };
+            // An error means that the socket is closing, which `output` sees as the end.
+            match input {
+                Input::Resize { cols, rows } => {
+                    let _ = control_tx.send(resize(cols, rows)).await;
+                }
+                Input::Data(bytes) => {
+                    // Always binary: a text frame ends the shell's input.
+                    let mut sent = data_tx.send(Message::binary(bytes));
+                    // A program that doesn't read can still be resized.
+                    loop {
+                        tokio::select! {
+                            _ = &mut sent => break,
+                            (cols, rows) = io.input.resized() => {
+                                let _ = control_tx.send(resize(cols, rows)).await;
+                            }
+                        }
+                    }
+                }
+            }
         }
         std::future::pending::<()>().await
     };
@@ -175,11 +183,12 @@ async fn relay(
         Some(126 | 127) if !any_output => {
             Err(err("no_shell", "there is no shell in this instance"))
         }
-        Some(code) => Ok(StreamEnd {
+        // -1 with an error: Incus couldn't start it, and the error says why.
+        Some(code) if code >= 0 || ended.error.is_empty() => Ok(StreamEnd {
             code: Some(code),
             error: None,
         }),
-        None => {
+        _ => {
             ended.failure()?;
             match kind {
                 Kind::Console => Ok(StreamEnd::default()),

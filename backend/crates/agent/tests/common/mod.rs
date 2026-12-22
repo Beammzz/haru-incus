@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use agent::host_shell::HostShell;
 use agent::incus::Incus;
 use agent::link::{self, Ctx};
 use axum::Router;
@@ -424,7 +425,30 @@ pub fn ctx(socket: &Path, root: &Path) -> Arc<Ctx> {
     Arc::new(Ctx {
         incus: Incus::new(socket),
         root: root.to_owned(),
+        host_shell: HostShell {
+            program: "/nonexistent".into(),
+            args: vec![],
+            user: "nobody".into(),
+        },
     })
+}
+
+/// A link context without Incus, for host shells that run `host_shell`.
+pub fn shell_ctx(host_shell: HostShell) -> Arc<Ctx> {
+    Arc::new(Ctx {
+        incus: Incus::new("/nonexistent"),
+        root: fixture_root(),
+        host_shell,
+    })
+}
+
+/// The absolute path of a program on the tests' `PATH`.
+pub fn which(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|file| file.is_file())
+        .unwrap_or_else(|| panic!("{name} is not on the PATH"))
 }
 
 pub fn test_hello() -> Hello {
@@ -522,5 +546,43 @@ pub async fn until<F: FnMut(&AgentMsg) -> bool>(hub: &mut HubEnd, mut pred: F) -
         if pred(&m) {
             return m;
         }
+    }
+}
+
+/// What this thread logs, while it lives.
+pub struct Log {
+    text: Arc<Mutex<Vec<u8>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+struct LogWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    pub fn start() -> Log {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let writer = text.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || LogWriter(writer.clone()))
+            .finish();
+        Log {
+            text,
+            _guard: tracing::subscriber::set_default(subscriber),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8(self.text.lock().unwrap().clone()).unwrap()
     }
 }
