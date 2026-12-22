@@ -25,6 +25,7 @@ Map<String, Object?> host(
   String name, {
   Map<String, Object?> status = const {'state': 'online'},
   int? lastSeen,
+  String? agentVersion = '0.2.0',
 }) => {
   'id': id,
   'name': name,
@@ -33,7 +34,7 @@ Map<String, Object?> host(
   'arch': 'aarch64',
   'os': 'NixOS',
   'incus_version': '6.20',
-  'agent_version': '0.1.0',
+  'agent_version': agentVersion,
 };
 
 Map<String, Object?> instance(

@@ -26,7 +26,8 @@ void main() {
       'Name',
       'Status',
       'Arch',
-      'Incus version',
+      'Incus',
+      'Agent',
       'Last seen',
     ]) {
       expect(find.text(column), findsOneWidget, reason: column);
@@ -38,6 +39,37 @@ void main() {
     expect(find.text('6.20'), findsNWidgets(2));
     expect(find.text('5 min ago'), findsOneWidget);
   });
+
+  for (final (label, size, updated, old) in [
+    ('table', wide, '0.2.0', '0.1.0'),
+    ('cards', narrow, 'Agent 0.2.0', 'Agent 0.1.0'),
+  ]) {
+    testWidgets('hosts $label show the agent version of each host', (
+      tester,
+    ) async {
+      final hub = signedInHub()
+        ..reply(
+          'GET',
+          '/api/v1/hosts',
+          FakeReply(200, [
+            host('h-a', 'alpha'),
+            host('h-b', 'beta', agentVersion: '0.1.0'),
+            host('h-c', 'gamma', agentVersion: null),
+          ]),
+        );
+      await pumpApp(tester, hub: hub, size: size);
+      await tester.tap(find.text('Hosts').first);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining(updated), findsOneWidget);
+      expect(find.textContaining(old), findsOneWidget);
+      if (size == wide) {
+        expect(find.text('—'), findsWidgets);
+      } else {
+        expect(find.textContaining('Agent —'), findsOneWidget);
+      }
+    });
+  }
 
   testWidgets('add_host_shows_install_command', (tester) async {
     String? copied;

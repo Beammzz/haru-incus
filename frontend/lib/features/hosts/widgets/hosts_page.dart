@@ -11,7 +11,8 @@ import '../data/host_view.dart';
 import '../providers/hosts_provider.dart';
 import 'add_host_dialog.dart';
 
-/// Every host with its status, arch, Incus version and last contact.
+/// Every host with its status, arch, Incus and agent version, and last
+/// contact.
 class HostsPage extends ConsumerWidget {
   const HostsPage({super.key});
 
@@ -79,11 +80,14 @@ class _HostTable extends StatelessWidget {
         child: SizedBox(
           width: double.infinity,
           child: DataTable(
+            // Fits the narrowest wide layout.
+            columnSpacing: 32,
             columns: const [
               DataColumn(label: Text('Name')),
               DataColumn(label: Text('Status')),
               DataColumn(label: Text('Arch')),
-              DataColumn(label: Text('Incus version')),
+              DataColumn(label: Text('Incus')),
+              DataColumn(label: Text('Agent')),
               DataColumn(label: Text('Last seen')),
             ],
             rows: [
@@ -94,6 +98,7 @@ class _HostTable extends StatelessWidget {
                     DataCell(_status(host)),
                     DataCell(Text(host.arch ?? '—')),
                     DataCell(Text(host.incusVersion ?? '—')),
+                    DataCell(Text(host.agentVersion ?? '—')),
                     DataCell(Text(_lastSeen(host))),
                   ],
                 ),
@@ -141,6 +146,7 @@ class _HostCards extends StatelessWidget {
                   [
                     host.arch ?? '—',
                     'Incus ${host.incusVersion ?? '—'}',
+                    'Agent ${host.agentVersion ?? '—'}',
                     'last seen ${_lastSeen(host)}',
                   ].join(' · '),
                   style: TextStyle(color: muted),

@@ -36,7 +36,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | Route | Screen |
 |---|---|
 | `/instances` | All instances. Columns: name, host, type (container / VM / OCI), status, IPv4, image. Filters: host, status, type. Search. |
-| `/hosts` | Hosts with status, Incus version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy. |
+| `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy. |
 | `/hosts/:h` | Host detail: info, stats, its instances, Shell tab, Updates tab (generations, update log, rollback). |
 | `/updates` | Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Log, Config (read-only in v1); Terminal comes with the shells. The tab is in the URL. |
