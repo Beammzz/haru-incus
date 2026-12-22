@@ -91,7 +91,12 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 - Request/response: `{type: "req", id, op, args}` → `{type: "res", id, ok, data | error}` (`error` is `{code, message}`; absent fields are omitted). Timeout 30 s by default.
   `id` is a `u64` from one hub-wide counter. Hub-side errors besides the agent's own: `host_offline` (no link, at once; or the link dropped
   while waiting, at once), `timeout` (a late `res` is ignored), `busy` (the link's queue is full), `too_large` (the request is over 16 MiB).
-- Streams: `{type: "stream_open", stream_id, kind, args}`, `stream_resize {stream_id, cols, rows}`, `stream_close {stream_id}` from the hub, `stream_close {stream_id, code}` from the agent. Data goes in binary frames.
+- Streams (phase 4, protocol version 2; a version 1 agent ignores them, so the hub refuses to open one there): from the hub `{type: "stream_open", stream_id, kind, args}`,
+  `stream_resize {stream_id, cols, rows}`, `stream_ack {stream_id, bytes}`, `stream_close {stream_id}`; from the agent `stream_opened {stream_id}` and
+  `stream_close {stream_id, code?, error?}` (`error` as in `res`). Data goes in binary frames of at most 16 KiB.
+  - All streams share the one link, so each has a window: the agent sends at most 256 KiB that the hub hasn't acknowledged, then waits. The hub acknowledges what the app has taken.
+  - Input isn't acknowledged. Over 1 MiB waiting for a program that doesn't read ends that stream (`input_overflow`). At most 16 streams per link (`busy`).
+  - A lost link ends all its streams, and what runs in them.
 - Push from the agent: `{type: "event", data}` (Incus events), `{type: "stats", data}`.
 - Ops in v1:
   - `incus.request {method, path, body, text?}` → `{status, body}`. A plain forward to the unix socket (30 s timeout);
@@ -109,17 +114,42 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
     An unknown op is `ok: false` with `error.code` `unknown_op`.
   - `host.update`, `host.rollback`, `host.reboot`, `host.generations`: see [spec-updates](spec-updates.md).
 - Stream kinds in v1:
-  - `incus.exec {instance, command, cols, rows}` and `incus.console {instance, cols, rows}`:
-    the agent starts the Incus operation and relays its `0` and `control` websockets.
-  - `host.shell {cols, rows}`: a PTY running the login shell of `shell_user` (default `root`, set in agent config).
+  - `incus.exec {instance, command, cols, rows}` and `incus.console {instance, cols, rows, force}`:
+    the agent starts the Incus operation and relays its `0` and `control` websockets (see [Incus exec and console](#incus-exec-and-console)).
+  - `host.shell {cols, rows}`: `login -f <shell_user>` (default `root`) on a PTY (see [Host shell](#host-shell)).
 - Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation` and forwards each message as `event`.
   Connecting (socket + WebSocket handshake) times out after 10 s. It resubscribes with the same backoff if Incus restarts or the connect fails. Events only flow while the hub link is up: they are dropped, never buffered.
+
+## Incus exec and console
+Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
+- `POST /1.0/instances/{name}/exec` with `wait-for-websocket` and `interactive` gives an operation of class `websocket` with the secrets of two sockets, `0` (data) and `control`.
+  Both must be connected within 10 s, else the operation fails.
+- Data is binary frames. An empty text frame from Incus marks the end of the output; a text frame sent to `0` ends the shell's input, so never send one.
+- Resize is a text message on `control`: `{"command":"window-resize","args":{"width":"77","height":"22"}}`, numbers as strings.
+- The operation stays `Running`, without an exit code, until the client closes `0` after the end mark. Then `GET .../wait` has it in `metadata.return`. A finished operation is gone after 5 s.
+- 126 and 127 make the operation a `Failure` ("Command not found"), but `metadata.return` is still set. The same comes for a program that isn't there, with no output at all, and for a shell whose last command wasn't found.
+- Closing `control` kills the shell (`SIGKILL`, exit code 137) and what runs in its foreground; background processes live on. Closing only `0` doesn't end it. Stopping the instance gives 137 too.
+- A stopped or frozen instance is refused at once (`400`). A VM without `incus-agent` isn't: the operation starts, then fails with "VM agent isn't currently running" (from Incus's source).
+- The console (`POST .../console`, `type: "console"`) has the same two sockets and no exit code. A second one is a `500` "This console is already connected. Force is required to take it over."; `force: true` drops the first.
+
+## Host shell
+- `login -f` and not a shell started by the agent itself. Compared in a NixOS VM (2026-12-22):
+
+  | Started with | Runs in | Login session | Exit code |
+  |---|---|---|---|
+  | `login -f <user>` | its own session scope in `user.slice` | yes (`loginctl`, `XDG_RUNTIME_DIR`, PAM log line) | always 0 |
+  | `runuser -l <user>` | the agent's own unit | no | kept |
+  | `systemd-run --scope ... runuser -l` | a scope in `user.slice` | no | kept |
+
+  In the agent's unit everything started there, `tmux` too, dies when the agent restarts, so also on each update of the host. Hence `login -f`, and a host shell ends without an exit code.
+- The module passes the path of `login` (`services.getty.loginProgram`); the unit's own `PATH` doesn't have it.
+- When the stream ends, the PTY is closed: the shell gets `SIGHUP`. A `login` still there after 10 s is killed.
 
 ## Security
 - The agent is root, so the hub is effectively root on every host. Hub-side safeguards:
   a fresh TOTP (within 10 min) before opening a host shell, and login rate limits ([spec-backend](spec-backend.md)).
 - The agent accepts no inbound connections and only talks to the pinned hub.
-- The agent logs each `host.shell` open and close to the journal.
+- The agent logs each `host.shell` open and close to the journal, never what is typed or shown. `login` adds its own PAM line.
 
 ## Later (v2 ideas, not designed)
 - Samba shares, a web file browser, package/OS update status, richer stats. Each adds ops or stream kinds.

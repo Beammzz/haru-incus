@@ -213,8 +213,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | per-host update actions (fresh TOTP) |
 | GET | `/jobs/{id}` | job status |
 | WS | `/events` | event stream |
-| WS | `.../{name}/shell?kind=exec|console` | instance terminal |
-| WS | `/hosts/{host}/shell` | host terminal (needs a fresh TOTP) |
+| WS | `.../{name}/shell?kind=exec|console&force=&cols=&rows=` | instance terminal (phase 4) |
+| WS | `/hosts/{host}/shell?cols=&rows=` | host terminal (needs a fresh TOTP; phase 4) |
 - OpenAPI (`utoipa`, annotations next to the handlers, list in `server/src/openapi.rs`): `incus-ui openapi` prints it. The committed copy is
   `docs/reference/openapi.json` and the Dart client is generated from it. After changing a route or a type run
   `cargo run -p server --bin incus-ui -- openapi > ../docs/reference/openapi.json` in `backend/`; the test `openapi_file_is_current` fails otherwise.
@@ -272,13 +272,26 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Tests: `diag_routes_do_not_exist_by_default`, `diag_routes_need_a_session_when_on`, `echo_closes_on_a_message_over_1_mib`.
 
 ## Shells
-- App side: WS. Binary frames are terminal bytes both ways. Text frames are JSON control:
-  client sends `{"type":"resize","cols":N,"rows":N}`, server sends `{"type":"exit","code":N}`.
-- Hub side: each app shell opens one agent stream (`incus.exec`, `incus.console` or `host.shell`, see spec-agent)
-  and relays bytes and resizes.
+Not built yet: [plan-phase-4-shell](../plans/plan-phase-4-shell.md).
+- App side: WS, one per shell, `?cols=&rows=` for the first size. Binary frames are terminal bytes both ways, at most 64 KiB from the app. Text frames are JSON:
+  the app sends `{"type":"resize","cols":N,"rows":N}`; the hub sends `{"type":"opened"}` first, then at the end `{"type":"exit","code":N}` (`null` when there is none)
+  or `{"type":"error","code":"...","message":"..."}`, and closes.
+- Browsers hide the status and body of a failed upgrade. So only `401`, `403 csrf` and `400` (not an upgrade, bad query) come before it, as for `/events`. All other refusals are an `error` message after it:
+  - from the hub: `reauth_required`, `bad_request` (name), `not_found`, `host_offline`, `agent_too_old`;
+  - from the agent: `not_running`, `not_found`, `console_busy`, `agent_unavailable`, `no_shell`, `busy`, `incus_error`, ...
+- Hub side: each app shell opens one agent stream (`incus.exec`, `incus.console` or `host.shell`, see [spec-agent](spec-agent.md))
+  and relays bytes and resizes. It acknowledges output to the agent once the app has taken it, so a slow client slows down only its own shell.
 - Exec command: `["sh","-c","command -v bash >/dev/null && exec bash -l || exec sh -l"]` with `TERM=xterm-256color`.
-- The hub pings app sockets every 20 s so idle proxies don't cut them.
-- VMs need `incus-agent` running for exec. Without it, return `code: agent_unavailable` and the UI offers the console.
+  For OCI containers without `-l`: a login shell reads `/etc/profile`, which replaces the `PATH` set by the image.
+- A VM without `incus-agent` gives `agent_unavailable`, and the UI offers the console. It comes after the opening, see spec-agent.
+- `console_busy`: someone else has the console open; `force=true` takes it over.
+- A shell ends at once when its session is signed out, and within 5 s when the session's row is deleted or expires, also when the client has stopped reading.
+- The hub pings every 20 s, so idle proxies don't cut the socket. A client that is silent, pongs included, or doesn't read keeps its shell for 5 minutes (a phone showing another app).
+  A closed socket ends it at once. There is no reattach (Harumi, 2026-12-22).
+- Host shells need a fresh TOTP, checked at the opening only and before the host is looked up, and close after 1 hour without input from the app (`idle`).
+  Programs that make the terminal answer by itself, such as a repeated cursor position query, count as input.
+- Shells in privileged containers, or ones with a host path, ask for no code, although they can reach the host (Harumi, 2026-12-22).
+- The hub logs each open and close (kind, host, instance, session id, duration, exit or error code; for host shells the client IP too), never the content.
 
 ## OCI
 - Only containers made by incus-ui can be updated: they carry `user.incusui.image` (`docker.io/library/redis:7`), `user.incusui.digest` and
