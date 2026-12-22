@@ -273,10 +273,20 @@ An update makes a new container beside the old one and swaps their names, with a
   - Update asks: "Update <name>? The new image is downloaded first, then it's down for a few seconds. Its volumes, env and ports stay. Files outside a volume, and its snapshots, stay in <name>-old."
     With a kept version already there, add: "This replaces the current <name>-old and its snapshots."
   - Roll back asks: "Roll <name> back? The version running now is kept as <name>-old."
-  - Hub: `InstanceDetail.update_cut_short: bool`, true when `user.incusui.new_for` is the instance's own name. Then the card says "The last update was cut short.", has no Update, and has Roll back
-    also without a kept version (the hub finishes the update then). It asks: "Finish or undo the update of <name>? If the version before it is still there, it comes back and the new one is deleted."
+  - Hub: `InstanceSummary.new_for: Option<String>` (from `user.incusui.new_for`), always present, next to `previous_of`: the list must know it, since the texts below depend on another instance's marks.
+  - `<name>` with `newFor == <name>`: the card says "An update is running, or was cut short.", has no check and no Update, and has Roll back also without a kept version (the hub finishes the update then).
+    It asks: "Finish or undo the update of <name>? If the version before it is still there, it comes back and the new one is deleted."
+  - An instance with `newFor` naming another shows "Unfinished new version of <x>" where a kept one shows "Previous version of <x>"; its card has no check and no buttons.
+  - While an update or rollback started here runs on `<x>`, the cards of `<x>` and of its other version show only "Updating…" or "Rolling back…": the marks change under way.
+  - The buttons are off until the instance list is loaded: without it the card can't say what is deleted.
   - An instance with `previousOf` shows "Previous version of <x>" under its name in the list, the cards and on its page, and its Image card has only "Restore as <x>", which calls `rollback` on `<x>`. It works when `<x>` is missing, and when `<x>` is this instance itself (a swap cut short).
-    With another `<x>` there it asks what Roll back asks for `<x>`. Otherwise: "Restore <x>? An update or rollback of it was cut short. This version becomes <x> again, and an unfinished new version is deleted."
+    What it asks depends on what the hub will do. One pure function of the list and the instance decides it:
+    - `<x>` is there without marks: what Roll back asks for `<x>`.
+    - `<x>` has `newFor == <x>`: "Restore <x>? This version becomes <x> again. The unfinished new version that is <x> now is deleted, with its files outside a volume."
+    - `<x>` is another instance with `previousOf == <x>`: "Finish the rollback of <x>? It was cut short. The version that is <x> now stays, and this one is kept as <x>-old."
+    - `<x>` is this instance: "Restore <x>? An update or rollback of it was cut short. This version stays <x>, and an unfinished new version is deleted."
+    - `<x>` is missing: "Restore <x>? It is missing. This version becomes <x> again, and an unfinished new version is deleted." But for `<x>-new` while `<x>-old` has `previousOf == <x>`:
+      "Restore <x>? It is missing. <x>-old becomes <x> again, and this version is kept as <x>-old."
   - `instance_detail_provider`: `instance.changed` for a gone instance makes one read; if it's there again, so is the page.
 
 - [ ] **Step 1: Write failing tests:** `image_card_only_for_oci_made_here`, `shows_up_to_date` / `shows_update_available` / `shows_why_the_check_failed`, `update_asks_then_sends`, `update_warns_about_the_old_version`,
