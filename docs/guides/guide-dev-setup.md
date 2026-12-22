@@ -54,6 +54,7 @@ The commands below run where `incus` reaches it, in a checkout of this repo (fro
    incus file pull incus-ui-build/home/build/out/app-release.apk .
    ```
    It builds for arm64, checks the signature with `apksigner verify` and leaves the APK and its SHA-256 in `/home/build/out/`.
+   The APK holds arm64 libraries only (checked, like the version code), so a 32-bit phone refuses it instead of installing an app that can't start.
 3. After a build that was killed, look at `oom_kill` in the container's `/sys/fs/cgroup/memory.events`: not 0 means it needs more memory.
 
 - The APK is signed with the debug keystore of the container (`/home/build/.android/debug.keystore`), so each one installs over the last.
