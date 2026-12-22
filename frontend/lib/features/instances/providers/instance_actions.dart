@@ -1,132 +1,123 @@
-import 'dart:async';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../api/incus_ui_api.dart' as api;
+import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
-import '../../../core/events.dart';
+import '../../../core/jobs.dart';
 import '../../../core/session.dart';
+import '../data/instance_op.dart';
 import '../data/instance_view.dart';
 
-/// A job that ended in `failure`, with the hub's message.
-class ActionFailed implements Exception {
-  const ActionFailed(this.message);
-
-  final String message;
-
+/// Everything the app does to instances, one operation at a time for each.
+/// State: the instances (by [InstanceView.key]) with one running.
+///
+/// Each method completes when its job ends: `true` when it worked, `false` if
+/// the instance was already busy. It throws [ActionFailed] for a failed job,
+/// or the call's error if the hub refused.
+class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
   @override
-  String toString() => message;
-}
-
-/// The job ended but its result is unknown (the hub no longer has it).
-class ActionOutcomeUnknown implements Exception {
-  const ActionOutcomeUnknown();
-
-  @override
-  String toString() => 'finished, result unknown';
-}
-
-/// Start/stop/restart, each followed until its job's `job.updated` says it
-/// ended. State: the instances (by [InstanceView.key]) with an action running.
-class InstanceActionsController extends Notifier<Map<String, api.Action>> {
-  /// Jobs we wait for, by job id.
-  final _waiting = <String, Completer<void>>{};
-
-  /// Jobs that ended before their `202` reached us (or someone else's).
-  final _ended = <String, api.Job>{}; // insertion-ordered
-  static const _endedKept = 64;
-
-  @override
-  Map<String, api.Action> build() {
+  Map<String, InstanceOp> build() {
     ref.watch(sessionEpochProvider);
-    final events = ref.watch(appEventsProvider).listen(_onEvent);
-    ref.onDispose(() {
-      events.cancel();
-      // A new session: nobody can tell us how these ended.
-      for (final done in _waiting.values) {
-        done.completeError(const ActionOutcomeUnknown());
-      }
-      _waiting.clear();
-      _ended.clear();
-    });
+    // Alive before the first call, so no `job.updated` is missed.
+    ref.listen(jobsProvider, (_, _) {});
     return const {};
   }
 
-  /// Run [action] on [instance]; completes when its job ends. Throws
-  /// [ActionFailed] for a failed job, or the call's error if the hub refused.
-  Future<void> run(api.InstanceSummary instance, api.Action action) async {
+  InstancesClient get _api => ref.read(apiProvider).instances;
+
+  /// [op] is start, stop, force stop or restart.
+  Future<bool> run(InstanceRef instance, InstanceOp op) =>
+      _busy(instance, op, () => _action(instance, op));
+
+  /// A running instance is force-stopped first. An ephemeral one is then gone
+  /// already: Incus deletes it when it stops.
+  Future<bool> delete(
+    InstanceRef instance, {
+    required bool running,
+    required bool ephemeral,
+  }) => _busy(instance, InstanceOp.delete, () async {
+    if (running) await _action(instance, InstanceOp.forceStop);
+    if (running && ephemeral) return;
+    await _follow(
+      _api.deleteInstance(host: instance.hostId, name: instance.name),
+    );
+  });
+
+  /// Without a [name] Incus picks one.
+  Future<bool> createSnapshot(InstanceRef instance, {String? name}) => _busy(
+    instance,
+    InstanceOp.createSnapshot,
+    () => _follow(
+      _api.createSnapshot(
+        host: instance.hostId,
+        name: instance.name,
+        body: CreateSnapshotRequest(name: name),
+      ),
+    ),
+  );
+
+  Future<bool> restoreSnapshot(InstanceRef instance, String snapshot) => _busy(
+    instance,
+    InstanceOp.restoreSnapshot,
+    () => _follow(
+      _api.restoreSnapshot(
+        host: instance.hostId,
+        name: instance.name,
+        snap: snapshot,
+      ),
+    ),
+  );
+
+  Future<bool> deleteSnapshot(InstanceRef instance, String snapshot) => _busy(
+    instance,
+    InstanceOp.deleteSnapshot,
+    () => _follow(
+      _api.deleteSnapshot(
+        host: instance.hostId,
+        name: instance.name,
+        snap: snapshot,
+      ),
+    ),
+  );
+
+  Future<void> _action(InstanceRef instance, InstanceOp op) => _follow(
+    _api.instanceAction(
+      host: instance.hostId,
+      name: instance.name,
+      body: ActionRequest(
+        action: switch (op) {
+          InstanceOp.start => Action.start,
+          InstanceOp.stop || InstanceOp.forceStop => Action.stop,
+          InstanceOp.restart => Action.restart,
+          _ => throw ArgumentError.value(op, 'op', 'not a state change'),
+        },
+        force: op == InstanceOp.forceStop,
+      ),
+    ),
+  );
+
+  Future<void> _follow(Future<ActionResponse> call) async {
+    final reply = await call;
+    await ref.read(jobsProvider.notifier).follow(reply.jobId);
+  }
+
+  Future<bool> _busy(
+    InstanceRef instance,
+    InstanceOp op,
+    Future<void> Function() body,
+  ) async {
     final key = instance.key;
-    if (state.containsKey(key)) return;
-    state = {...state, key: action};
+    if (state.containsKey(key)) return false;
+    state = {...state, key: op};
     try {
-      final reply = await ref
-          .read(apiProvider)
-          .instances
-          .instanceAction(
-            host: instance.hostId,
-            name: instance.name,
-            body: api.ActionRequest(action: action, force: false),
-          );
-      final done = Completer<void>();
-      final ended = _ended.remove(reply.jobId);
-      if (ended != null) {
-        _finish(done, ended);
-      } else {
-        _waiting[reply.jobId] = done;
-      }
-      await done.future;
+      await body();
+      return true;
     } finally {
       if (ref.mounted) state = {...state}..remove(key);
-    }
-  }
-
-  void _onEvent(api.AppEvent event) {
-    switch (event) {
-      case api.AppEventJobUpdated(:final job):
-        _jobEnded(job);
-      case api.AppEventResync():
-        unawaited(_recheck());
-      default:
-        break;
-    }
-  }
-
-  void _jobEnded(api.Job job) {
-    if (job.state == api.JobState.running) return;
-    final done = _waiting.remove(job.id);
-    if (done != null) {
-      _finish(done, job);
-      return;
-    }
-    _ended[job.id] = job;
-    if (_ended.length > _endedKept) _ended.remove(_ended.keys.first);
-  }
-
-  /// After missed events, ask the hub about the jobs still waited for.
-  Future<void> _recheck() async {
-    for (final id in _waiting.keys.toList()) {
-      try {
-        _jobEnded(await ref.read(apiProvider).jobs.getJob(id: id));
-      } on Object catch (error) {
-        // Gone (expired): it ended, but how is unknown. Unreachable: keep waiting.
-        final done = errorCode(error) == 'not_found'
-            ? _waiting.remove(id)
-            : null;
-        done?.completeError(const ActionOutcomeUnknown());
-      }
-    }
-  }
-
-  static void _finish(Completer<void> done, api.Job job) {
-    if (job.state == api.JobState.success) {
-      done.complete();
-    } else {
-      done.completeError(ActionFailed(job.message ?? 'The action failed.'));
     }
   }
 }
 
 final instanceActionsProvider =
-    NotifierProvider<InstanceActionsController, Map<String, api.Action>>(
+    NotifierProvider<InstanceActionsController, Map<String, InstanceOp>>(
       InstanceActionsController.new,
     );

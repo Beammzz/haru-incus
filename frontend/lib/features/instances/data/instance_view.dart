@@ -1,9 +1,19 @@
 import '../../../api/incus_ui_api.dart';
 import '../../../core/status_label.dart';
 
-extension InstanceView on InstanceSummary {
+/// Which instance: names are only unique on their host.
+typedef InstanceRef = ({String hostId, String name});
+
+extension InstanceRefKey on InstanceRef {
   /// Unique across hosts: `<host id>/<name>`.
   String get key => '$hostId/$name';
+}
+
+extension InstanceView on InstanceSummary {
+  InstanceRef get ref => (hostId: hostId, name: name);
+
+  /// Unique across hosts: `<host id>/<name>`.
+  String get key => ref.key;
 
   bool get isRunning => status == 'Running';
 

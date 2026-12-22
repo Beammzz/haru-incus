@@ -1,8 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../api/incus_ui_api.dart' as api;
+import '../../../api/incus_ui_api.dart' show InstanceSummary;
 import '../../../core/api.dart';
+import '../../../core/jobs.dart';
+import '../data/instance_op.dart';
 import '../data/instance_view.dart';
 import '../providers/instance_actions.dart';
 
@@ -15,7 +17,7 @@ class InstanceActionButtons extends ConsumerWidget {
     required this.enabled,
   });
 
-  final api.InstanceSummary instance;
+  final InstanceSummary instance;
 
   /// False when the host is not online.
   final bool enabled;
@@ -36,52 +38,56 @@ class InstanceActionButtons extends ConsumerWidget {
         ),
       );
     }
-    final actions = instance.isRunning
-        ? const [api.Action.stop, api.Action.restart]
-        : const [api.Action.start];
+    final ops = instance.isRunning
+        ? const [InstanceOp.stop, InstanceOp.restart]
+        : const [InstanceOp.start];
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (final action in actions)
+        for (final op in ops)
           IconButton(
-            key: ValueKey('${action.value}:$key'),
-            tooltip: _label(action),
-            icon: Icon(_icon(action)),
-            onPressed: enabled ? () => _run(context, ref, action) : null,
+            key: ValueKey('${op.name}:$key'),
+            tooltip: op.label,
+            icon: Icon(_icon(op)),
+            onPressed: enabled
+                ? () => runOp(
+                    context,
+                    op,
+                    instance.name,
+                    () => ref
+                        .read(instanceActionsProvider.notifier)
+                        .run(instance.ref, op),
+                  )
+                : null,
           ),
       ],
     );
   }
 
-  Future<void> _run(
-    BuildContext context,
-    WidgetRef ref,
-    api.Action action,
-  ) async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await ref.read(instanceActionsProvider.notifier).run(instance, action);
-    } on Object catch (error) {
-      final why = switch (error) {
-        ActionFailed(:final message) => message,
-        ActionOutcomeUnknown() => error.toString(),
-        _ => errorMessage(error),
-      };
-      messenger.showSnackBar(
-        SnackBar(content: Text('${_label(action)} ${instance.name}: $why')),
-      );
-    }
+  static IconData _icon(InstanceOp op) => switch (op) {
+    InstanceOp.start => Icons.play_arrow,
+    InstanceOp.restart => Icons.restart_alt,
+    _ => Icons.stop,
+  };
+}
+
+/// Runs [body], says why in a snack bar if it fails, and returns whether it
+/// was done.
+Future<bool> runOp(
+  BuildContext context,
+  InstanceOp op,
+  String name,
+  Future<bool> Function() body,
+) async {
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    return await body();
+  } on Object catch (error) {
+    final why = switch (error) {
+      ActionFailed() || ActionOutcomeUnknown() => error.toString(),
+      _ => errorMessage(error),
+    };
+    messenger.showSnackBar(SnackBar(content: Text('${op.label} $name: $why')));
+    return false;
   }
-
-  static String _label(api.Action action) => switch (action) {
-    api.Action.start => 'Start',
-    api.Action.stop => 'Stop',
-    api.Action.restart => 'Restart',
-  };
-
-  static IconData _icon(api.Action action) => switch (action) {
-    api.Action.start => Icons.play_arrow,
-    api.Action.stop => Icons.stop,
-    api.Action.restart => Icons.restart_alt,
-  };
 }
