@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # The dev shell, so the tools are the ones pinned in flake.lock.
+    shell: nix develop --command bash -euo pipefail {0}
+
+jobs:
+  backend:
+    name: Hub and agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # Its keys come from the Rust version, so the dev shell's must be on PATH.
+      - name: Put the dev shell's tools on PATH
+        run: echo "$(dirname "$(command -v cargo)")" >> "$GITHUB_PATH"; echo "$(dirname "$(command -v rustc)")" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: backend
+      - run: cd backend && cargo fmt --all --check
+      - run: cd backend && cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cd backend && cargo test --locked --workspace --no-fail-fast
+
+  app:
+    name: App
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: cd frontend && flutter config --no-analytics && dart --disable-analytics && flutter pub get --enforce-lockfile
+      - run: cd frontend && dart format --output=none --set-exit-if-changed lib/core lib/features test
+      - run: cd frontend && flutter analyze
+      - name: The API client is current
+        run: cd frontend && dart run swagger_parser --check
+      - run: cd frontend && flutter test
+      - run: cd frontend && flutter build web --no-web-resources-cdn

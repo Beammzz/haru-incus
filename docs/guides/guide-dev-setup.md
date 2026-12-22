@@ -3,7 +3,7 @@ id: guide-dev-setup
 type: guide
 status: active
 tags: [backend, frontend, flutter, nix, build]
-updated: 2026-12-21
+updated: 2026-12-22
 summary: Nix dev shell, backend tests and cross builds, the Flutter app (tests, web build, API client), and the NixOS modules on a host.
 ---
 
@@ -21,6 +21,8 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
 - After `frontend/pubspec.lock` changes, regenerate the JSON copy Nix reads and commit it: `cd frontend && nix shell nixpkgs#yq -c yq . pubspec.lock > pubspec.lock.json`
 - VM test of the NixOS modules (hub + agent + Incus on one node, enroll, host `online`): `nix build .#checks.aarch64-linux.modules -L`
   (needs KVM; on an x86_64 machine use `checks.x86_64-linux.modules`). `nix flake check --no-build` evaluates everything.
+- GitHub Actions (`.github/workflows/ci.yml`) runs the format, lint and test gates of both parts and the web build on each push to `main` and each pull request.
+  It doesn't run the VM test and deploys nothing. Actions are pinned by commit.
 - Cross builds, no emulation needed: `nix build .#hub-aarch64 .#agent-aarch64` and `.#hub-x86_64 .#agent-x86_64`
 - Check the target: `nix shell nixpkgs#file -c file result*/bin/*` must say `ARM aarch64` or `x86-64`
 - Flake outputs exist for `x86_64-linux` and `aarch64-linux` dev machines. The target arch of the machine itself builds natively.
@@ -33,9 +35,9 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
 
 ## Deploy with the NixOS modules
 - The flake has `nixosModules.hub` (`services.incus-ui-hub`) and `nixosModules.agent` (`services.incus-ui-agent`); their packages default to this flake's
-  `hub`, `agent` and `web` for the host's system. In the host's flake, add the input (a local checkout for now; a github URL later):
+  `hub`, `agent` and `web` for the host's system. In the host's flake, add the input (a local checkout or the GitHub repo):
   ```nix
-  inputs.incus-ui.url = "git+file:///home/me/src/incus-ui?ref=main";   # later: github:<owner>/incus-ui
+  inputs.incus-ui.url = "git+file:///home/me/src/incus-ui?ref=main";   # or github:Beammzz/haru-incus
   # in the host's nixosSystem: modules = [ incus-ui.nixosModules.hub incus-ui.nixosModules.agent ./configuration.nix ];
   ```
   `git+file:` sees only committed files of that ref. Then `nix flake update incus-ui` and rebuild after each change.
