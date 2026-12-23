@@ -199,6 +199,42 @@ void main() {
     }
   });
 
+  testWidgets('a_long_yaml_scrolls_to_the_example', (tester) async {
+    final text = '${header}write_files:\n${'  - path: /a\n' * 60}';
+    for (final width in [wide, phone]) {
+      await open(tester, text, width: width);
+      await add(tester, 'ntp');
+      final state = tester.state<EditableTextState>(
+        find.descendant(
+          of: field('ci-yaml'),
+          matching: find.byType(EditableText),
+        ),
+      );
+      final selection = state.textEditingValue.selection;
+      for (final offset in [selection.start, selection.end]) {
+        final box = state.renderEditable;
+        final caret = box.getLocalRectForCaret(TextPosition(offset: offset));
+        final y = box.localToGlobal(caret.center).dy;
+        expect(y, inInclusiveRange(0, 900), reason: '$width');
+      }
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('undo_takes_an_example_out', (tester) async {
+    const text = '${header}timezone: UTC\n';
+    final page = await open(tester, text);
+    await tester.pump(pause);
+    await add(tester, 'ntp');
+    await tester.pump(pause);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+    await tester.pumpAndSettle();
+    expect(page.text, text);
+    expect(yaml(tester), text);
+  });
+
   testWidgets('an_example_that_does_not_fit_is_refused', (tester) async {
     const text = '#cloud-config\n{timezone: UTC}\n';
     final page = await open(tester, text, width: phone);
@@ -290,14 +326,19 @@ write_files:
 
   testWidgets('apt_is_hidden_for_alpine', (tester) async {
     for (final (os, has, hasNot) in [
-      ('Alpine', 'apk_repos', 'apt'),
-      ('Debian', 'apt', 'apk_repos'),
-      ('Fedora', 'yum_repos', 'ubuntu_pro'),
+      ('Alpine', ['apk_repos', 'resolv_conf'], ['apt', 'wireguard']),
+      (
+        'Debian',
+        ['apt', 'ssh_import_id'],
+        ['apk_repos', 'snap', 'wireguard', 'ansible'],
+      ),
+      ('Ubuntu', ['apt', 'snap', 'wireguard'], ['resolv_conf']),
+      ('Fedora', ['yum_repos'], ['ubuntu_pro', 'ssh_import_id']),
     ]) {
       await open(tester, header, target: image(os));
       await openList(tester);
-      expect(listed(tester), contains(has));
-      expect(listed(tester), isNot(contains(hasNot)));
+      expect(listed(tester), containsAll(has), reason: os);
+      expect(listed(tester).toSet().intersection({...hasNot}), isEmpty);
       expect(find.textContaining('Only for'), findsNothing);
       await tester.pumpWidget(const SizedBox());
     }
@@ -309,10 +350,81 @@ write_files:
     expect(listed(tester), [for (final setting in settings) setting.key]);
     Finder named(String key, String systems) => find.descendant(
       of: field('setting-$key'),
-      matching: find.textContaining('Only for $systems.'),
+      matching: find.textContaining(' $systems.'),
     );
-    expect(named('apt', 'Debian, Ubuntu, Devuan, Kali, Mint'), findsOneWidget);
-    expect(named('apk_repos', 'Alpine'), findsOneWidget);
+    expect(
+      named('apt', 'Only for Debian, Devuan, Kali, Mint, Ubuntu'),
+      findsOneWidget,
+    );
+    expect(named('apk_repos', 'Only for Alpine'), findsOneWidget);
+    // The shorter way to say it.
+    expect(named('ntp', 'Not for Archlinux, Cachyos'), findsOneWidget);
+  });
+
+  testWidgets('a_system_the_app_does_not_know_is_like_no_image', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      '${header}manage_resolv_conf: true\n',
+      target: image('Newlinux'),
+    );
+    expect(find.text('Only for Alpine.'), findsOneWidget);
+    await openList(tester);
+    expect(listed(tester), [for (final setting in settings) setting.key]);
+    expect(find.textContaining('Cloud-init skips this'), findsNothing);
+  });
+
+  testWidgets('a_key_without_a_field_says_it_above_the_yaml', (tester) async {
+    const text =
+        '${header}wireguard: {}\nansible: {}\nswap: {}\n'
+        'manage_resolv_conf: true\n';
+    Finder above(String line) => find.descendant(
+      of: find.byKey(const ValueKey('ci-skipped')),
+      matching: find.text(line),
+    );
+    await open(tester, text, target: image('Debian'));
+    // The last one has a field, which says it.
+    expect(
+      above(
+        '`wireguard`: Cloud-init skips this on Debian.\n'
+        '`ansible`: Cloud-init skips this on Debian.',
+      ),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+
+    await open(tester, '${header}wireguard: {}\n');
+    expect(above('`wireguard`: Only for Mint, Ubuntu.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+
+    await open(tester, text, target: image('Ubuntu'));
+    expect(field('ci-skipped'), findsNothing);
+  });
+
+  testWidgets('a_field_says_where_cloud_init_skips_it', (tester) async {
+    const text =
+        '${header}ssh_import_id: ["gh:a"]\nmanage_resolv_conf: true\n'
+        'timezone: UTC\n';
+    for (final (target, notes) in [
+      (image('Debian'), ['Cloud-init skips this on Debian.']),
+      (image('Alpine'), <String>[]),
+      (
+        null,
+        [
+          'Only for Debian, Devuan, Kali, Mint, Ubuntu, Alpine.',
+          'Only for Alpine.',
+        ],
+      ),
+    ]) {
+      await open(tester, text, target: target);
+      expect(onOff(tester, 'manage_resolv_conf').onChanged, isNotNull);
+      final shown = find.textContaining(RegExp('^(Cloud-init skips|Only for)'));
+      expect([
+        for (final note in tester.widgetList<Text>(shown)) note.data,
+      ], notes);
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 
   testWidgets('used_settings_cannot_be_added_twice', (tester) async {
@@ -482,6 +594,39 @@ write_files:
     expect(page.text, text);
     await press(tester, 'ci-write_files.2.remove');
     expect(page.text, text.replaceFirst('  - /c\n', ''));
+  });
+
+  testWidgets('spaces_around_a_content_count', (tester) async {
+    const text = '${header}write_files:\n  - path: /a\n    content: x\n';
+    final page = await open(tester, text);
+    await type(tester, 'ci-yaml', text.replaceFirst('x', '"  x "'));
+    expect(shown(tester, 'ci-write_files.0.content'), '  x ');
+    await type(tester, 'ci-write_files.0.content', '  xy ');
+    expect(page.text, text.replaceFirst('x', '"  xy "'));
+  });
+
+  testWidgets('a_screen_reader_tells_rows_apart', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await open(tester, '''
+#cloud-config
+runcmd: [ls, df]
+write_files:
+  - path: /a
+  - path: /b
+''');
+    for (final label in [
+      'Command 2',
+      'Path, file 1',
+      'Path, file 2',
+      'Content, file 2',
+      'Permissions, file 2',
+    ]) {
+      expect(find.bySemanticsLabel(RegExp('^$label')), findsOneWidget);
+    }
+    for (final what in ['Command 1', 'Command 2', 'File 1', 'File 2']) {
+      expect(find.byTooltip('Remove $what'), findsOneWidget);
+    }
+    semantics.dispose();
   });
 
   testWidgets('an_unknown_key_warns_and_can_be_sent', (tester) async {

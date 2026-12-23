@@ -78,12 +78,15 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   | Often used, more than one value: `runcmd`, `bootcmd`, `write_files` | adds a form made for it (one command per line; path, content, permissions) |
   | The rest (`apt`, `mounts`, `ntp`, `wireguard`, ...) | puts a short working example with comments into the YAML and selects it |
   - A key that has a field and is in the YAML shows its field by itself. The x removes field and key, and asks first if there is more than one value. A setting that is already there can't be added twice.
-  - Settings for another system are left out: no `apt` for an Alpine image. Without an image, as on the snippets page, all are listed with the systems they are for.
+  - Settings that cloud-init skips on the picked system are left out: no `apt` for an Alpine image, `wireguard` only for Ubuntu. Cloud-init only logs that it skips one, so the list follows
+    what its modules say they run on and what the system's `cloud.cfg` lists. Systems made from another count as that one: Devuan and Kali as Debian, whose package has a `cloud.cfg` of its own (without `ansible`), Mint as Ubuntu.
+    If the releases of a system differ, the setting counts as skipped. Without an image, as on the snippets page, all are listed, and say on which systems they work. So they do for a system that the app doesn't know.
+  - A key that is already in the YAML shows its field on any system. If cloud-init skips it there, a line below says so ("Cloud-init skips this on Debian."). For a key without a field the line is above the YAML.
   - Left out of the list, but fine in the YAML: what is deprecated or has no use in an Incus instance (`disable_ec2_metadata`, `spacewalk`, `rpi`, `cloud_init_modules`, ...).
   - An unknown key at the top level gets a warning ("`pakages` isn't a cloud-init setting"), since cloud-init skips it. It doesn't stop Create.
   - The list is a file in the app (key, kind, group, systems, text, example), written by us. Checked on 2026-12-23 against cloud-init's own
     [schema](https://github.com/canonical/cloud-init/blob/main/cloudinit/config/schemas/schema-cloud-config-v1.json): 91 current settings, about 30 of them with one value.
-    A script (`frontend/tool/`) compares the list with the schema, for a look after a new cloud-init release.
+    A script (`frontend/tool/check_cloud_init.py`) compares the list with the schema and the systems of the modules, and checks the examples also with the versions of Debian 12 and 13. Run it after a new cloud-init release.
 - The images have no SSH server. When there is an SSH key and no such package, Fields offers "Add openssh-server"
   (`openssh` on Alpine, Arch and openSUSE). It only adds a line to Packages.
 - If the text can't be shown as fields (not valid YAML, a script starting with `#!`, or a key with a field in another form than the field knows), that field, or the whole view if nothing can be read, says why and points to YAML. It never rewrites such a text.

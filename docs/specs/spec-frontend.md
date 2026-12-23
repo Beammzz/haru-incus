@@ -119,9 +119,10 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
     `CloudConfig.insert` refuses it where it would change or break the text.
   - The x of such a field removes its key and asks first if it has more than one value.
   - A command that is a list in the YAML is locked. A command pasted with several lines stays one command. In a file, each field changes only its own key, an encoded content is locked, and empty permissions aren't written (cloud-init takes `0644`).
+  - `Setting.limit` says on which systems a setting works: a line under its field, or above the YAML for a key without one, and in the list without an image or with a system that isn't in `imageSystems`. Else the list leaves out those that don't work there.
   - Above the YAML a line names the keys that aren't in `knownKeys`.
-  - After a change of the list, or a new cloud-init release: `tool/check_cloud_init.py` compares it with cloud-init's schema (how to run it is in the file).
-  - Several lines pasted into a row of SSH keys or packages become a row each. Spaces around a value aren't written.
+  - After a change of the list, or a new cloud-init release: `tool/check_cloud_init.py` compares it with cloud-init's schema and modules (how to run it is in the file).
+  - Several lines pasted into a row of SSH keys or packages become a row each. Spaces around a value aren't written, except in a file's content.
   - In the YAML, Tab puts in two spaces, or indents the selected lines. Shift + Tab leaves the box.
   - Package marks (`providers/package_check_provider.dart`): under each package's row, or for a list that the fields can't show, under the YAML with the names. When marks come in above the field
     that has the focus, the page is scrolled by as much, so the field stays under the cursor.

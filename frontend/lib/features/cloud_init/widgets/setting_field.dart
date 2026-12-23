@@ -158,6 +158,7 @@ class FileFields extends StatelessWidget {
   const FileFields({
     super.key,
     required this.name,
+    required this.number,
     required this.file,
     required this.locked,
     required this.takesFocus,
@@ -166,6 +167,9 @@ class FileFields extends StatelessWidget {
 
   /// Starts the keys of its text fields.
   final String name;
+
+  /// Which one of the files it is.
+  final int number;
 
   /// As the text has it: a map, or null for none yet.
   final Object? file;
@@ -194,12 +198,14 @@ class FileFields extends StatelessWidget {
       return FollowingField(
         name: '$name.$key',
         label: label,
+        spoken: '$label, file $number',
         value: value is String ? value : '',
         helper: canEdit ? helper : otherForm,
         enabled: canEdit && !locked,
         minLines: isContent ? 3 : 1,
         maxLines: isContent ? null : 1,
         takesEnter: isContent,
+        isExact: isContent,
         style: isContent ? codeStyle : null,
         takesFocus: takesFocus && key == 'path',
         onChanged: (text) => onChanged(key, text),
@@ -225,8 +231,10 @@ class FileFields extends StatelessWidget {
 InputDecoration _decoration(
   BuildContext context,
   String label,
-  String? helper,
-) => fieldDecoration(label, null).copyWith(
+  String? helper, {
+  String? spoken,
+}) => InputDecoration(
+  label: Text(label, semanticsLabel: spoken, overflow: TextOverflow.ellipsis),
   helperText: helper,
   helperMaxLines: 4,
   // It can say why the field is off, so it isn't greyed out with it.
@@ -243,10 +251,12 @@ class FollowingField extends StatefulWidget {
     required this.value,
     required this.enabled,
     required this.onChanged,
+    this.spoken,
     this.helper,
     this.minLines = 1,
     this.maxLines = 1,
     this.takesEnter = false,
+    this.isExact = false,
     this.style,
     this.takesFocus = false,
   });
@@ -258,12 +268,18 @@ class FollowingField extends StatefulWidget {
   final String value;
   final bool enabled;
   final ValueChanged<String> onChanged;
+
+  /// What a screen reader says for [label], if it isn't clear alone.
+  final String? spoken;
   final String? helper;
   final int minLines;
   final int? maxLines;
 
   /// Whether Enter starts a new line.
   final bool takesEnter;
+
+  /// Whether spaces around the text count.
+  final bool isExact;
   final TextStyle? style;
 
   /// Whether it has the focus from the start.
@@ -291,8 +307,9 @@ class _FollowingFieldState extends State<FollowingField> {
     super.didUpdateWidget(old);
     final (typed, value) = (_controller.text, widget.value);
     // With several lines, each space and line break counts.
-    final isLong = typed.contains('\n') || value.contains('\n');
-    if (isLong ? typed != value : typed.trim() != value.trim()) {
+    final isExact =
+        widget.isExact || typed.contains('\n') || value.contains('\n');
+    if (isExact ? typed != value : typed.trim() != value.trim()) {
       _controller.rewrite(value);
     }
   }
@@ -316,6 +333,7 @@ class _FollowingFieldState extends State<FollowingField> {
         context,
         widget.label,
         widget.helper,
+        spoken: widget.spoken,
       ).copyWith(alignLabelWithHint: widget.minLines > 1),
       style: widget.style,
       minLines: widget.minLines,

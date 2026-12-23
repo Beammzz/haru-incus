@@ -56,6 +56,11 @@ void main() {
     jsonEncode({
       'known': [...knownKeys],
       'texts': texts,
+      'image_systems': imageSystems,
+      'systems': {
+        for (final setting in settings)
+          setting.key: imageSystems.where(setting.fits).toList(),
+      },
     }),
   );
 }
