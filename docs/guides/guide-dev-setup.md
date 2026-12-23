@@ -79,7 +79,8 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   ```sh
   (umask 077; f=~/incus-ui-keys.tar
   ssh homelab 'incus exec incus-ui-build -- tar -C /home/build -cf - keys' >"$f.new" &&
-    tar -tf "$f.new" keys/release.p12 keys/key.properties && mv "$f.new" "$f")
+    tar -tf "$f.new" keys/release.p12 keys/key.properties && mv "$f.new" "$f" ||
+    { rm -f "$f.new"; echo 'No backup made' >&2; false; })
   ```
   It must list `keys/release.p12` and `keys/key.properties`; if it fails, an earlier `~/incus-ui-keys.tar` is left as it was.
   The tar holds the key and its password in the clear: store it like a password, never in this repo.

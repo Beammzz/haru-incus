@@ -171,7 +171,7 @@ pub fn in_the_way(name: &str) -> String {
 
 /// Incus itself didn't answer, so what was asked may or may not have happened.
 /// Nor does it with a `503`: it is starting up or shutting down.
-fn is_lost(e: &IncusError) -> bool {
+pub fn is_lost(e: &IncusError) -> bool {
     e.http == Some(503)
         || matches!(
             e.code.as_str(),
