@@ -2,6 +2,10 @@ import 'package:flutter/foundation.dart' show UniqueKey;
 
 import '../../../api/incus_ui_api.dart';
 
+/// What `/create` makes: an OCI container, or a Linux one or a VM from an image
+/// of the image server.
+enum CreateMode { oci, container, vm }
+
 /// One row of a list in the form. [id] stays with it when others are removed.
 sealed class FormRow {
   final id = UniqueKey();
@@ -104,7 +108,16 @@ int? _port(String text) {
   return port != null && port >= 1 && port <= 65535 ? port : null;
 }
 
-/// The create form, as typed.
+/// Why the hub would refuse [name] for a new instance.
+String? nameError(String name) {
+  final trimmed = name.trim();
+  if (trimmed.length <= 59 && _name.hasMatch(trimmed)) return null;
+  return "1 to 59 letters, digits or '-', starting with a letter and not "
+      "ending with '-'.";
+}
+
+/// The form of an OCI container, as typed. Its host and name are also those of
+/// the other modes.
 class CreateForm {
   CreateForm({
     this.hostId,
@@ -143,6 +156,16 @@ class CreateForm {
     }
   }
 
+  /// If Image has a whole reference with one of [registries], move its registry
+  /// and tag to their fields. Without a tag, that becomes [noTag].
+  void splitImage(Iterable<String> registries, {String noTag = 'latest'}) {
+    final parts = splitReference(image, registries, noTag: noTag);
+    if (parts == null) return;
+    registry = parts.registry;
+    image = parts.image;
+    tag = parts.tag;
+  }
+
   /// What the hub would refuse, by field, such as `name` or `ports.0.host`.
   Map<String, String> errors() {
     final errors = <String, String>{};
@@ -150,14 +173,7 @@ class CreateForm {
         errors.putIfAbsent(field, () => why);
 
     if (hostId == null) refuse('host', 'Pick a host.');
-    final name = this.name.trim();
-    if (name.length > 59 || !_name.hasMatch(name)) {
-      refuse(
-        'name',
-        "1 to 59 letters, digits or '-', starting with a letter and not "
-            "ending with '-'.",
-      );
-    }
+    if (nameError(name) case final why?) refuse('name', why);
     if (registry == null) refuse('registry', 'Pick a registry.');
     var repo = image.trim();
     if (repo.contains('@')) {

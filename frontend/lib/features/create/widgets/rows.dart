@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/api.dart';
 import '../data/create_form.dart';
 
 InputDecoration fieldDecoration(String label, String? error) =>
@@ -86,5 +87,41 @@ class RowList<T extends FormRow> extends StatelessWidget {
         ),
       ),
     ],
+  );
+}
+
+/// Something the form needs couldn't be read, with a button to try again.
+class LoadFailed extends StatelessWidget {
+  const LoadFailed(
+    this.what,
+    this.error, {
+    super.key,
+    required this.retryKey,
+    required this.onRetry,
+  });
+
+  final String what;
+  final Object error;
+  final String retryKey;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            '$what: ${errorMessage(error)}',
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+        TextButton(
+          key: ValueKey(retryKey),
+          onPressed: onRetry,
+          child: const Text('Try again'),
+        ),
+      ],
+    ),
   );
 }

@@ -1,0 +1,221 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../api/incus_ui_api.dart';
+import '../data/create_form.dart';
+import '../data/linux_form.dart';
+import '../providers/create_provider.dart';
+import 'image_picker.dart';
+import 'rows.dart';
+
+/// From this width on, the limits fit in one line with their hints.
+const _oneLineWidth = 560.0;
+
+/// The fields of a Linux container or VM. [images] and [options] are null
+/// without a host.
+class LinuxFields extends ConsumerWidget {
+  const LinuxFields({
+    super.key,
+    required this.form,
+    required this.mode,
+    required this.hostId,
+    required this.images,
+    required this.options,
+    required this.errors,
+    required this.onChanged,
+  });
+
+  final LinuxForm form;
+  final CreateMode mode;
+  final String? hostId;
+  final AsyncValue<List<LinuxImage>>? images;
+  final AsyncValue<HostOptions>? options;
+  final Map<String, String> errors;
+  final VoidCallback onChanged;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    const gap = SizedBox(height: 16);
+    final reading = images?.isLoading ?? false;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Not while it is tried again, which can take 20 s.
+        if (images?.error case final error? when !reading)
+          LoadFailed(
+            "Couldn't read the image list",
+            error,
+            retryKey: 'retry-images',
+            onRetry: () => ref.invalidate(linuxImagesProvider(hostId!)),
+          ),
+        ImagePicker(
+          key: const ValueKey('linux-image'),
+          images: images?.value,
+          mode: mode,
+          selected: form.image,
+          hint: hostId == null
+              ? 'Pick a host first.'
+              : reading
+              ? 'Reading the image list…'
+              : null,
+          error: errors['image'],
+          onPicked: (image) {
+            form.image = image;
+            onChanged();
+          },
+        ),
+        gap,
+        _limits(),
+        gap,
+        if (options?.error case final error? when !options!.isLoading)
+          LoadFailed(
+            "Couldn't read the host's profiles and networks",
+            error,
+            retryKey: 'retry-options',
+            onRetry: () => ref.invalidate(hostOptionsProvider(hostId!)),
+          ),
+        _profile(),
+        gap,
+        _network(),
+      ],
+    );
+  }
+
+  Widget _limits() {
+    final vm = mode == CreateMode.vm;
+    // What Incus gives a VM without a limit.
+    String hint(String ofVm) => 'Empty: ${vm ? ofVm : 'no limit'}';
+    final cpus = _number(
+      'cpus',
+      'CPUs',
+      form.cpus,
+      hint('1 CPU'),
+      (text) => form.cpus = text,
+    );
+    final memory = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: _number(
+            'memory',
+            'Memory',
+            form.memory,
+            hint('1 GiB'),
+            (text) => form.memory = text,
+          ),
+        ),
+        const SizedBox(width: 8),
+        SizedBox(width: 112, child: _unit()),
+      ],
+    );
+    final disk = _number(
+      'disk',
+      'Disk (GiB)',
+      form.disk,
+      hint('10 GiB'),
+      (text) => form.disk = text,
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) => constraints.maxWidth < _oneLineWidth
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 16,
+              children: [cpus, memory, disk],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 8,
+              children: [
+                Expanded(flex: 3, child: cpus),
+                Expanded(flex: 5, child: memory),
+                Expanded(flex: 3, child: disk),
+              ],
+            ),
+    );
+  }
+
+  Widget _number(
+    String field,
+    String label,
+    String value,
+    String hint,
+    ValueChanged<String> set,
+  ) => TextFormField(
+    key: ValueKey(field),
+    initialValue: value,
+    decoration: fieldDecoration(
+      label,
+      errors[field],
+    ).copyWith(helperText: hint, helperMaxLines: 2),
+    // Not only digits: 1.5 would become 15.
+    keyboardType: TextInputType.number,
+    autocorrect: false,
+    onChanged: (text) {
+      set(text);
+      onChanged();
+    },
+  );
+
+  Widget _unit() => DropdownButtonFormField<MemoryUnit>(
+    key: const ValueKey('memory-unit'),
+    initialValue: form.unit,
+    isExpanded: true,
+    decoration: fieldDecoration('Unit', null),
+    items: const [
+      DropdownMenuItem(value: MemoryUnit.mib, child: Text('MiB')),
+      DropdownMenuItem(value: MemoryUnit.gib, child: Text('GiB')),
+    ],
+    onChanged: (unit) {
+      form.unit = unit!;
+      onChanged();
+    },
+  );
+
+  /// Until the host's are known, only the picked one, and off.
+  Widget _profile() {
+    final known = options?.value?.profiles;
+    return DropdownButtonFormField<String>(
+      key: const ValueKey('profile'),
+      initialValue: form.profile,
+      isExpanded: true,
+      decoration: fieldDecoration('Profile', null),
+      items: [
+        for (final profile in known ?? [form.profile])
+          DropdownMenuItem(
+            value: profile,
+            child: Text(profile, overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      onChanged: known == null
+          ? null
+          : (profile) {
+              form.profile = profile!;
+              onChanged();
+            },
+    );
+  }
+
+  Widget _network() {
+    final known = options?.value?.networks;
+    return DropdownButtonFormField<String?>(
+      key: const ValueKey('network'),
+      initialValue: form.network,
+      isExpanded: true,
+      decoration: fieldDecoration('Network', null),
+      items: [
+        const DropdownMenuItem(child: Text('As in the profile')),
+        for (final network in known ?? [?form.network])
+          DropdownMenuItem(
+            value: network,
+            child: Text(network, overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      onChanged: known == null
+          ? null
+          : (network) {
+              form.network = network;
+              onChanged();
+            },
+    );
+  }
+}
