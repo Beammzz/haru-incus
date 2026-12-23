@@ -89,7 +89,7 @@ class HostsClient {
     );
   }
 
-  /// Storage pools and volumes a new container can use
+  /// What a new instance on the host can use
   Future<models.HostOptions> hostOptions({
     Map<String, Object?> extra = const {
       "openapi.security": [

@@ -4,8 +4,20 @@ import 'volume_option.dart';
 
 class HostOptions {
   const HostOptions({
+    /// Networks that Incus manages, by name.
+    required this.networks,
+
+    /// Why it can't; only with `vms: false`.
+    this.noVmsReason,
+
     /// Storage pools, by name.
     required this.pools,
+
+    /// Profiles, `default` first, then by name.
+    required this.profiles,
+
+    /// Whether the host can run VMs.
+    required this.vms,
 
     /// Custom filesystem volumes, by pool then name.
     required this.volumes,
@@ -13,9 +25,19 @@ class HostOptions {
   });
 
   factory HostOptions.fromJson(Map<String, Object?> json) => HostOptions(
+    networks: (json["networks"] as List<Object?>)
+        .map((item) => item as String)
+        .toList(),
+    noVmsReason: json.containsKey("no_vms_reason")
+        ? json["no_vms_reason"] as String
+        : null,
     pools: (json["pools"] as List<Object?>)
         .map((item) => item as String)
         .toList(),
+    profiles: (json["profiles"] as List<Object?>)
+        .map((item) => item as String)
+        .toList(),
+    vms: json["vms"] as bool,
     volumes: (json["volumes"] as List<Object?>)
         .map((item) => VolumeOption.fromJson(item as Map<String, Object?>))
         .toList(),
@@ -25,20 +47,43 @@ class HostOptions {
     },
   );
 
+  /// Networks that Incus manages, by name.
+  final List<String> networks;
+
+  /// Why it can't; only with `vms: false`.
+  final String? noVmsReason;
+
   /// Storage pools, by name.
   final List<String> pools;
+
+  /// Profiles, `default` first, then by name.
+  final List<String> profiles;
+
+  /// Whether the host can run VMs.
+  final bool vms;
 
   /// Custom filesystem volumes, by pool then name.
   final List<VolumeOption> volumes;
 
-  static const _knownKeys = <String>{"pools", "volumes"};
+  static const _knownKeys = <String>{
+    "networks",
+    "no_vms_reason",
+    "pools",
+    "profiles",
+    "vms",
+    "volumes",
+  };
 
   final Map<String, Object?> additionalProperties;
 
   Map<String, Object?> toJson() => {
     for (final entry in additionalProperties.entries)
       if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+    "networks": this.networks.map((item) => item).toList(),
+    if (this.noVmsReason != null) "no_vms_reason": this.noVmsReason,
     "pools": this.pools.map((item) => item).toList(),
+    "profiles": this.profiles.map((item) => item).toList(),
+    "vms": this.vms,
     "volumes": this.volumes.map((item) => item.toJson()).toList(),
   };
 }

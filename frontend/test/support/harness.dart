@@ -153,6 +153,9 @@ FakeHub signedInHub() {
             'used_by': ['web1'],
           },
         ],
+        'vms': true,
+        'profiles': ['default'],
+        'networks': ['incusbr0'],
       }),
     )
     ..reply(

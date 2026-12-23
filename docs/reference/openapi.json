@@ -1846,7 +1846,7 @@
         "tags": [
           "hosts"
         ],
-        "summary": "Storage pools and volumes a new container can use",
+        "summary": "What a new instance on the host can use",
         "operationId": "hostOptions",
         "parameters": [
           {
@@ -1861,7 +1861,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The pools and volumes",
+            "description": "What there is to pick",
             "content": {
               "application/json": {
                 "schema": {
@@ -2853,15 +2853,40 @@
         "type": "object",
         "required": [
           "pools",
-          "volumes"
+          "volumes",
+          "vms",
+          "profiles",
+          "networks"
         ],
         "properties": {
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Networks that Incus manages, by name."
+          },
+          "no_vms_reason": {
+            "type": "string",
+            "description": "Why it can't; only with `vms: false`."
+          },
           "pools": {
             "type": "array",
             "items": {
               "type": "string"
             },
             "description": "Storage pools, by name."
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Profiles, `default` first, then by name."
+          },
+          "vms": {
+            "type": "boolean",
+            "description": "Whether the host can run VMs."
           },
           "volumes": {
             "type": "array",

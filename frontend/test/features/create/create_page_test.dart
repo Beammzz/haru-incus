@@ -112,6 +112,9 @@ void twoOnlineHosts(FakeHub hub) {
       const FakeReply(200, {
         'pools': ['fast', 'slow'],
         'volumes': <Object>[],
+        'vms': true,
+        'profiles': ['default'],
+        'networks': <Object>[],
       }),
     );
 }
@@ -499,6 +502,9 @@ void main() {
       const FakeReply(200, {
         'pools': ['default'],
         'volumes': <Object>[],
+        'vms': true,
+        'profiles': ['default'],
+        'networks': <Object>[],
       }),
     );
     await tap(tester, 'retry-options');
