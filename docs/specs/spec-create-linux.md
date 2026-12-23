@@ -79,9 +79,9 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   | The rest (`apt`, `mounts`, `ntp`, `wireguard`, ...) | puts a short working example with comments into the YAML and selects it |
   - A key that has a field and is in the YAML shows its field by itself. The x removes field and key, and asks first if there is more than one value. A setting that is already there can't be added twice.
   - Settings that cloud-init skips on the picked system are left out: no `apt` for an Alpine image, `wireguard` only for Ubuntu. Cloud-init only logs that it skips one, so the list follows
-    what its modules say they run on and what the system's `cloud.cfg` lists. Systems made from another count as that one: Devuan and Kali as Debian, Mint as Ubuntu.
-    If the releases of a system differ, the setting counts as skipped. Without an image, as on the snippets page, all are listed, and say on which systems they work.
-  - A key that is already in the YAML shows its field on any system. If cloud-init skips it there, a line below says so ("Cloud-init skips this on Debian.").
+    what its modules say they run on and what the system's `cloud.cfg` lists. Systems made from another count as that one: Devuan and Kali as Debian, whose package has a `cloud.cfg` of its own (without `ansible`), Mint as Ubuntu.
+    If the releases of a system differ, the setting counts as skipped. Without an image, as on the snippets page, all are listed, and say on which systems they work. So they do for a system that the app doesn't know.
+  - A key that is already in the YAML shows its field on any system. If cloud-init skips it there, a line below says so ("Cloud-init skips this on Debian."). For a key without a field the line is above the YAML.
   - Left out of the list, but fine in the YAML: what is deprecated or has no use in an Incus instance (`disable_ec2_metadata`, `spacewalk`, `rpi`, `cloud_init_modules`, ...).
   - An unknown key at the top level gets a warning ("`pakages` isn't a cloud-init setting"), since cloud-init skips it. It doesn't stop Create.
   - The list is a file in the app (key, kind, group, systems, text, example), written by us. Checked on 2026-12-23 against cloud-init's own

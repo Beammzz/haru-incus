@@ -79,12 +79,14 @@ class Setting {
   /// At most 12 lines, 13 for WireGuard. The first is a comment on what to change.
   final String? example;
 
-  bool fits(String os) => systems.isEmpty || systems.contains(os);
+  /// Also for a system that isn't in [imageSystems]: nothing is known of it.
+  bool fits(String? os) =>
+      systems.isEmpty || systems.contains(os) || !imageSystems.contains(os);
 
-  /// Where it works, for an image with [os] or without an image. Null: there.
+  /// A line on where it works, unless it does on [os] or everywhere.
   String? limit(String? os) {
-    if (os != null) return fits(os) ? null : 'Cloud-init skips this on $os.';
-    if (systems.isEmpty) return null;
+    if (!fits(os)) return 'Cloud-init skips this on $os.';
+    if (systems.isEmpty || systems.contains(os)) return null;
     final others = imageSystems.where((system) => !fits(system));
     return others.length < systems.length
         ? 'Not for ${others.join(', ')}.'
@@ -633,6 +635,17 @@ rsyslog:
     'Ansible',
     'Installs Ansible and runs a playbook from a Git repository.',
     group: SettingGroup.other,
+    systems: [
+      ..._redHat,
+      ..._ubuntu,
+      'Alpine',
+      'Archlinux',
+      'Cachyos',
+      'Fedora',
+      'Freebsd',
+      'Openeuler',
+      'Opensuse',
+    ],
     example: '''
 # Change the repository and the playbook.
 ansible:

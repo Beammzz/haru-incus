@@ -7,13 +7,14 @@ cloud-init release, in frontend/:
         -p 'python3.withPackages (p: [ p.jinja2 p.jsonschema p.pyyaml ])' \
         --run 'python3 tool/check_cloud_init.py'
 
-It reads the schema, the modules and the template of cloud.cfg from GitHub. The
-modules are only parsed, never run.
+It reads the schema, the modules and the template of cloud.cfg from GitHub, and
+Debian's own cloud.cfg from its package. The modules are only parsed, never run.
 """
 
 import ast
 import json
 import sys
+import urllib.parse
 import urllib.request
 
 import jinja2
@@ -23,38 +24,46 @@ import yaml
 SOURCE = "https://raw.githubusercontent.com/canonical/cloud-init/"
 SCHEMA = "cloudinit/config/schemas/schema-cloud-config-v1.json"
 
-# Those of Debian 12 and 13. They take what is deprecated now.
-OLDER = ["22.4.2", "25.1.4"]
+# The packages of Debian 12 and 13, which have a cloud.cfg of their own.
+PACKAGED = "https://salsa.debian.org/cloud-team/cloud-init/-/raw/debian/"
+DEBIAN = ["22.4.2-1+deb12u4", "25.1.4-1+deb13u1"]
+
+# They take what is deprecated now.
+OLDER = [version.split("-")[0] for version in DEBIAN]
 
 # Texts in an old form on purpose, and the settings that an older one lacks.
 OLD_FORMS = {"ansible"}  # `pull` as a list is refused before 25.2.
 NOT_IN = {"22.4.2": {"ubuntu_pro"}}
 
-# What each system's package makes its cloud.cfg for: the variant of the
-# template, and the name of the distro in it if the package changes that.
-RED_HAT = [("fedora", None), ("rhel", None)]  # Release 9, and 10.
+# Where each system's cloud.cfg comes from: a variant of the template, or a
+# version of Debian's package.
+RED_HAT = ["fedora", "rhel"]  # Release 9, and 10.
 SYSTEMS = {
     "Almalinux": RED_HAT,
-    "Alpine": [("alpine", None)],
-    "Archlinux": [("arch", None)],
-    "Cachyos": [("arch", None)],
+    "Alpine": ["alpine"],
+    "Archlinux": ["arch"],
+    "Cachyos": ["arch"],
     "Centos": RED_HAT,
-    "Debian": [("debian", None)],
-    "Devuan": [("debian", None)],
-    "Fedora": [("fedora", None)],
-    "Freebsd": [("freebsd", None)],
-    "Kali": [("debian", None)],
-    "Mint": [("ubuntu", None)],
-    "Openeuler": [("openeuler", None)],
-    "Opensuse": [("suse", "opensuse")],
+    "Debian": DEBIAN,
+    "Devuan": DEBIAN,
+    "Fedora": ["fedora"],
+    "Freebsd": ["freebsd"],
+    "Kali": DEBIAN,
+    "Mint": ["ubuntu"],
+    "Openeuler": ["openeuler"],
+    "Opensuse": ["suse"],
     "Oracle": RED_HAT,
     "Rockylinux": RED_HAT,
-    "Ubuntu": [("ubuntu", None)],
+    "Ubuntu": ["ubuntu"],
 }
 
+# openSUSE's package changes the name of the distro in it.
+RENAMED = {"suse": "opensuse"}
 
-def fetch(path, version="main"):
-    with urllib.request.urlopen(f"{SOURCE}{version}/{path}", timeout=60) as reply:
+
+def fetch(path, version="main", source=SOURCE):
+    url = source + urllib.parse.quote(f"{version}/{path}")
+    with urllib.request.urlopen(url, timeout=60) as reply:
         return reply.read().decode()
 
 
@@ -141,15 +150,20 @@ def distros_of(module, names):
     raise ValueError(f"{module}: no distros")
 
 
-def config_of(variant, distro, template):
+def config_of(origin, template):
     """The distro and the modules in the cloud.cfg of a system."""
-    config = yaml.safe_load(jinja2.Template(template).render(variant=variant))
+    if origin in DEBIAN:
+        text = fetch("debian/cloud.cfg", origin, PACKAGED)
+    else:
+        text = jinja2.Template(template).render(variant=origin)
+    config = yaml.safe_load(text)
     modules = {
-        f"cc_{name}"
+        "cc_" + name.replace("-", "_")
         for stage in ("init", "config", "final")
         for name in config[f"cloud_{stage}_modules"]
     }
-    return distro or config["system_info"]["distro"], modules
+    distro = config["system_info"]["distro"]
+    return RENAMED.get(distro, distro), modules
 
 
 def skipped(schema, dump):
@@ -157,10 +171,8 @@ def skipped(schema, dump):
     families, _ = assigned(fetch("cloudinit/distros/__init__.py"), {})
     names = {"ALL_DISTROS": "all", "OSFAMILIES": families["OSFAMILIES"]}
     template = fetch("config/cloud.cfg.tmpl").split("\n", 1)[1]
-    configs = {
-        system: [config_of(*variant, template) for variant in variants]
-        for system, variants in SYSTEMS.items()
-    }
+    origins = {origin for all_of in SYSTEMS.values() for origin in all_of}
+    configs = {origin: config_of(origin, template) for origin in origins}
     if set(dump["image_systems"]) != set(SYSTEMS):
         yield "imageSystems and SYSTEMS differ"
         return
@@ -182,7 +194,7 @@ def skipped(schema, dump):
                     and ("all" in distros[module] or distro in distros[module])
                     for module in modules
                 )
-                for distro, listed in configs[system]
+                for distro, listed in map(configs.get, SYSTEMS[system])
             )
             if works != (system in offered):
                 yield f"{key}: {'runs' if works else 'is skipped'} on {system}"

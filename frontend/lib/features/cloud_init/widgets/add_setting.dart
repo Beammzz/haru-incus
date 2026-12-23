@@ -7,8 +7,8 @@ import '../data/settings.dart';
 class AddSettingDialog extends StatefulWidget {
   const AddSettingDialog({super.key, required this.os, required this.used});
 
-  /// Of the image: settings for others are left out. Without an image they say
-  /// what they are for.
+  /// Of the image: settings that don't work there are left out. Without an
+  /// image, or with one of an unknown system, they say where they work.
   final String? os;
 
   /// The keys that can't be added again.
@@ -32,7 +32,7 @@ class _AddSettingDialogState extends State<AddSettingDialog> {
 
   bool _isFound(Setting setting) {
     final Setting(:key, :label) = setting;
-    if (widget.os case final os? when !setting.fits(os)) return false;
+    if (!setting.fits(widget.os)) return false;
     final text = '$label $key'.toLowerCase();
     return _query.toLowerCase().split(RegExp(r'\s+')).every(text.contains);
   }

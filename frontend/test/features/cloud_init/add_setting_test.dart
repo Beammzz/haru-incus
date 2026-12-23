@@ -326,7 +326,11 @@ write_files:
   testWidgets('apt_is_hidden_for_alpine', (tester) async {
     for (final (os, has, hasNot) in [
       ('Alpine', ['apk_repos', 'resolv_conf'], ['apt', 'wireguard']),
-      ('Debian', ['apt', 'ssh_import_id'], ['apk_repos', 'snap', 'wireguard']),
+      (
+        'Debian',
+        ['apt', 'ssh_import_id'],
+        ['apk_repos', 'snap', 'wireguard', 'ansible'],
+      ),
       ('Ubuntu', ['apt', 'snap', 'wireguard'], ['resolv_conf']),
       ('Fedora', ['yum_repos'], ['ubuntu_pro', 'ssh_import_id']),
     ]) {
@@ -354,6 +358,47 @@ write_files:
     expect(named('apk_repos', 'Only for Alpine'), findsOneWidget);
     // The shorter way to say it.
     expect(named('ntp', 'Not for Archlinux, Cachyos'), findsOneWidget);
+  });
+
+  testWidgets('a_system_the_app_does_not_know_is_like_no_image', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      '${header}manage_resolv_conf: true\n',
+      target: image('Newlinux'),
+    );
+    expect(find.text('Only for Alpine.'), findsOneWidget);
+    await openList(tester);
+    expect(listed(tester), [for (final setting in settings) setting.key]);
+    expect(find.textContaining('Cloud-init skips this'), findsNothing);
+  });
+
+  testWidgets('a_key_without_a_field_says_it_above_the_yaml', (tester) async {
+    const text =
+        '${header}wireguard: {}\nansible: {}\nswap: {}\n'
+        'manage_resolv_conf: true\n';
+    Finder above(String line) => find.descendant(
+      of: find.byKey(const ValueKey('ci-skipped')),
+      matching: find.text(line),
+    );
+    await open(tester, text, target: image('Debian'));
+    // The last one has a field, which says it.
+    expect(
+      above(
+        '`wireguard`: Cloud-init skips this on Debian.\n'
+        '`ansible`: Cloud-init skips this on Debian.',
+      ),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+
+    await open(tester, '${header}wireguard: {}\n');
+    expect(above('`wireguard`: Only for Mint, Ubuntu.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+
+    await open(tester, text, target: image('Ubuntu'));
+    expect(field('ci-skipped'), findsNothing);
   });
 
   testWidgets('a_field_says_where_cloud_init_skips_it', (tester) async {

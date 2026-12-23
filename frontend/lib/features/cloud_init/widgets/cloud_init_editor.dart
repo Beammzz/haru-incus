@@ -198,7 +198,7 @@ class _CloudInitEditorState extends State<CloudInitEditor>
       _yamlKey,
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [?_unknownKeys(theme), _yamlBox()],
+        children: [?_unknownKeys(theme), ?_skippedKeys(theme), _yamlBox()],
       ),
     );
     Widget tab(int index, Widget child) => Visibility(
@@ -297,6 +297,26 @@ class _CloudInitEditorState extends State<CloudInitEditor>
               : "$names aren't cloud-init settings.",
           style: TextStyle(color: theme.colorScheme.error),
         ),
+      ),
+    );
+  }
+
+  /// Those without a field. A field says it itself.
+  Widget? _skippedKeys(ThemeData theme) {
+    final keys = {...?_readable?.keys};
+    final lines = [
+      for (final setting in settings)
+        if (setting.kind == SettingKind.example && keys.contains(setting.key))
+          if (setting.limit(widget.target?.os) case final limit?)
+            '`${setting.key}`: $limit',
+    ];
+    if (lines.isEmpty) return null;
+    return Padding(
+      key: const ValueKey('ci-skipped'),
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Semantics(
+        liveRegion: true,
+        child: Text(lines.join('\n'), style: theme.textTheme.bodySmall),
       ),
     );
   }
