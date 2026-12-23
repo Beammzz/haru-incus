@@ -895,9 +895,12 @@ mounts: []
 
     final page = await open(tester, '#cloud-config\nuser:\nname: a\n');
     await cursorAt(tester, 'ci-yaml', '#cloud-config\nuser:\n'.length);
+    await type(tester, 'ci-yaml', '#cloud-config\nuser:\nname: b\n');
+    await tester.pump(pause);
+    await cursorAt(tester, 'ci-yaml', '#cloud-config\nuser:\n'.length);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pump(pause);
-    expect(page.text, '#cloud-config\nuser:\n  name: a\n');
+    expect(page.text, '#cloud-config\nuser:\n  name: b\n');
 
     await type(tester, 'ci-user', 'harumi');
     await tester.pump(pause);
@@ -906,12 +909,29 @@ mounts: []
     await tester.showKeyboard(field('ci-yaml'));
     await tester.pump();
     await undo(tester);
-    expect(page.text, '#cloud-config\nuser:\n  name: a\n');
+    expect(page.text, '#cloud-config\nuser:\n  name: b\n');
+    await undo(tester);
+    expect(page.text, '#cloud-config\nuser:\nname: b\n');
     await undo(tester);
     expect(page.text, '#cloud-config\nuser:\nname: a\n');
     await redo(tester);
-    expect(page.text, '#cloud-config\nuser:\n  name: a\n');
+    expect(page.text, '#cloud-config\nuser:\nname: b\n');
+    await redo(tester);
+    expect(page.text, '#cloud-config\nuser:\n  name: b\n');
     await redo(tester);
     expect(page.text, '#cloud-config\nuser:\n  name: harumi\n');
+  });
+
+  testWidgets('external_load_after_refused_edit_does_not_throw', (
+    tester,
+  ) async {
+    final page = await open(tester, '#cloud-config\na: &x [1]\nb: *x\n');
+    await type(tester, 'ci-user', 'harumi');
+    await tester.pump();
+    expect(find.byType(SnackBar), findsOneWidget);
+    page.load('#cloud-config\npackages: [git]\n');
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('alias'), findsNothing);
   });
 }

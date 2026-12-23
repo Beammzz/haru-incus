@@ -121,7 +121,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
           _linux.memory.isNotEmpty ||
           _linux.disk.isNotEmpty ||
           _linux.cloudInit ||
-          _linux.userData != emptyCloudConfig;
+          (_linux.userData.isNotEmpty && _linux.userData != emptyCloudConfig);
       if (!_accepted && signedOut && hasInput) {
         _drafts[key] = (form: _form, linux: _linux, mode: _mode);
       } else {
@@ -347,8 +347,9 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                           options: options,
                           errors: errors,
                           onChanged: _changed,
-                          onSnippetBusy: (busy) =>
-                              setState(() => _snippetBusy = busy),
+                          onSnippetBusy: (busy) {
+                            if (mounted) setState(() => _snippetBusy = busy);
+                          },
                         ),
                       const SizedBox(height: 24),
                       if (errors.isNotEmpty) ...[

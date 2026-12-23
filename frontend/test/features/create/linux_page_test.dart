@@ -984,6 +984,45 @@ void main() {
     expect(tester.widget<FilledButton>(field('submit')).onPressed, isNotNull);
   });
 
+  testWidgets('leaving_create_during_snippet_load_does_not_throw', (
+    tester,
+  ) async {
+    final load = Completer<void>();
+    final hub = createHub()
+      ..reply(
+        'GET',
+        '/api/v1/cloud-init/snippets',
+        const FakeReply(200, [
+          {'id': 1, 'name': 'base', 'updated_at': 100},
+        ]),
+      )
+      ..reply(
+        'GET',
+        '/api/v1/cloud-init/snippets/1',
+        const FakeReply(200, {
+          'id': 1,
+          'name': 'base',
+          'text': '#cloud-config\npackages: [git]\n',
+          'updated_at': 100,
+        }),
+      )
+      ..hold('GET', '/api/v1/cloud-init/snippets/1', load.future);
+    await openCreate(tester, hub);
+    await mode(tester, 'Linux container');
+    await pickImage(tester, 'Debian 13 (trixie)');
+    await tap(tester, 'cloud-init');
+    await tap(tester, 'snippet-load');
+    await tester.tap(find.text('base'));
+    await tester.pump();
+
+    // Navigate away while the snippet fetch is still in flight.
+    await tester.tap(find.text('Instances'));
+    await tester.pumpAndSettle();
+    load.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('oci_profile_reauth_reason_mentions_profile', (tester) async {
     final hub = createHub()
       ..reply(

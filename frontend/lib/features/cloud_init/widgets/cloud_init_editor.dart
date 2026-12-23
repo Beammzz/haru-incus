@@ -73,6 +73,7 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
 
   /// Why the last change of a field wasn't made.
   String? _refused;
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _refusedBar;
 
   /// True while the user is editing in the YAML box (clicked, typed, or
   /// inserted an example). False when focus arrived by Tab or after Esc, so
@@ -127,7 +128,12 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
     final before = _lastYaml;
     _readable = null;
     _emptied = null;
-    _use(CloudConfig.parse(widget.text));
+    _use(CloudConfig.parse(widget.text), dismissSnackBar: false);
+    if (_refusedBar != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _clearRefusedBar();
+      });
+    }
     _yaml.rewrite(widget.text);
     _recordUndo(before, coalesce: false);
   }
@@ -176,19 +182,29 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
     widget.onChanged(snapshot.text);
   }
 
-  void _showRefused(String message) {
-    setState(() => _refused = message);
-    ScaffoldMessenger.maybeOf(context)
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+  void _clearRefusedBar() {
+    if (_refusedBar == null) return;
+    _refusedBar = null;
+    ScaffoldMessenger.maybeOf(context)?.removeCurrentSnackBar();
   }
 
-  void _use(CloudConfig config) {
+  void _showRefused(String message) {
+    setState(() => _refused = message);
+    _clearRefusedBar();
+    final bar = ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(message)));
+    _refusedBar = bar;
+    bar?.closed.then((_) {
+      if (_refusedBar == bar) _refusedBar = null;
+    });
+  }
+
+  void _use(CloudConfig config, {bool dismissSnackBar = true}) {
     _config = config;
     if (config.problem == null) _readable = config;
     if (_refused != null) {
       _refused = null;
-      ScaffoldMessenger.maybeOf(context)?.removeCurrentSnackBar();
+      if (dismissSnackBar) _clearRefusedBar();
     }
   }
 
@@ -301,13 +317,11 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
     if (_yaml.value.composing.isValid) {
       return KeyEventResult.skipRemainingHandlers;
     }
-    final beforeYaml = _lastYaml;
-    // As if it was typed.
+    // As if it was typed (which fires onChanged -> _typeYaml -> _recordUndo).
     _yamlText.userUpdateTextEditingValue(
       _indented(_yaml.value),
       SelectionChangedCause.keyboard,
     );
-    _recordUndo(beforeYaml, coalesce: false);
     return KeyEventResult.handled;
   }
 
