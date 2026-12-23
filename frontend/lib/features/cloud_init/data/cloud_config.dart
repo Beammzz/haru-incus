@@ -88,7 +88,7 @@ class CloudConfig {
     final names = <String>[];
     void add(Object? item) {
       if (item is List && item.isNotEmpty) item = item.first;
-      if (item is String) names.add(item.split('=').first.trim());
+      if (item is String) names.add(packageName(item));
     }
 
     final packages = read(['packages']);
@@ -98,6 +98,9 @@ class CloudConfig {
     }
     return names..removeWhere((name) => name.isEmpty);
   }
+
+  /// The name in an entry of `packages`, without a version behind `=`.
+  static String packageName(String item) => item.split('=').first.trim();
 
   /// The value at [path], or null: a string, bool, number, list or map, as
   /// cloud-init (YAML 1.1) reads it, so a bare `yes` is true. A bare number that

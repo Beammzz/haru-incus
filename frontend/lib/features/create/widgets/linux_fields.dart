@@ -104,7 +104,12 @@ class LinuxFields extends ConsumerWidget {
     if (image == null) return null;
     final hosts = ref.watch(hostsProvider).value ?? const <HostSummary>[];
     final host = hosts.where((host) => host.id == hostId).firstOrNull;
-    return (os: image.os, release: image.release, arch: host?.arch ?? '');
+    return (
+      os: image.os,
+      release: image.release,
+      version: image.version,
+      arch: host?.arch ?? '',
+    );
   }
 
   Widget _cloudInit() {

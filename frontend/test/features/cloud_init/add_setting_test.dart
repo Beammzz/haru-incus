@@ -8,7 +8,8 @@ import 'cloud_init_editor_test.dart' hide main, press;
 
 const header = '#cloud-config\n';
 
-CloudTarget image(String os) => (os: os, release: '1', arch: 'x86_64');
+CloudTarget image(String os) =>
+    (os: os, release: '1', version: null, arch: 'x86_64');
 
 /// Also where the page has to be scrolled for it.
 Future<void> press(WidgetTester tester, String key) async {

@@ -121,6 +121,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   - After a change of the list, or a new cloud-init release: `tool/check_cloud_init.py` compares it with cloud-init's schema (how to run it is in the file).
   - Several lines pasted into a row of SSH keys or packages become a row each. Spaces around a value aren't written.
   - In the YAML, Tab puts in two spaces, or indents the selected lines. Shift + Tab leaves the box.
+  - Package marks (`providers/package_check_provider.dart`): under each package's row, or for a list that the fields can't show, under the YAML with the names. When marks come in above the field
+    that has the focus, the page is scrolled by as much, so the field stays under the cursor.
 - Create checks the text by the hub's rules (`userDataError` in `lib/features/cloud_init/data/user_data.dart`). The header alone isn't sent. After success a snack bar says that setup goes on.
 - A profile with access to the host asks for a fresh code, as a host path does. Host, errors after the first Create, progress and failures are as in the OCI form.
 
