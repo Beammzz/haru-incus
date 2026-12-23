@@ -7,7 +7,7 @@ pub mod runner;
 use std::ffi::OsString;
 use std::fs::DirBuilder;
 use std::io::ErrorKind;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,8 +26,8 @@ pub use flake::{FlakeInputStatus, UpdatePreviewResult, UpdateScope};
 pub use generations::Generation;
 pub use runner::{ApplyArgs, RunKind, RunState, RunStatus, StatusReply, ToolBins};
 
-/// Timeout for `host.update.check`.
-pub const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+/// Timeout for `host.update.check`: a phone with many inputs needs minutes.
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Combined timeout for `host.update.preview` (flake update + dry-run build).
 pub const PREVIEW_TIMEOUT: Duration = Duration::from_secs(180);
 /// Maximum tail bytes included from failed `nix` stderr in RPC error messages.
@@ -159,7 +159,7 @@ impl Updates {
             .map_err(|e| rpc_err("check_failed", format!("creating temp lock dir: {e}")))?;
         let deadline = Instant::now() + CHECK_TIMEOUT;
         let args = flake_update_args(&cfg.flake, &tmp.lock_path, None);
-        let out = run_nix(&self.tools.nix, &args, deadline, "60 s")
+        let out = run_nix(&self.tools.nix, &cfg.flake, &args, deadline, "5 min")
             .await
             .map_err(|msg| rpc_err("check_failed", msg))?;
         if !out.status.success() {
@@ -251,7 +251,7 @@ impl Updates {
             UpdateScope::All => None,
         };
         let update_args = flake_update_args(&cfg.flake, &tmp.lock_path, only_input);
-        let update_out = run_nix(&self.tools.nix, &update_args, deadline, "180 s")
+        let update_out = run_nix(&self.tools.nix, &cfg.flake, &update_args, deadline, "180 s")
             .await
             .map_err(|msg| rpc_err("preview_failed", msg))?;
         if !update_out.status.success() {
@@ -286,7 +286,7 @@ impl Updates {
             .map_err(|e| rpc_err("preview_failed", format!("diffing flake.lock: {e:#}")))?;
 
         let build_args = dry_run_build_args(&cfg.flake, &cfg.target, &tmp.lock_path);
-        let build_out = run_nix(&self.tools.nix, &build_args, deadline, "180 s")
+        let build_out = run_nix(&self.tools.nix, &cfg.flake, &build_args, deadline, "180 s")
             .await
             .map_err(|msg| rpc_err("preview_failed", msg))?;
         if !build_out.status.success() {
@@ -433,14 +433,22 @@ impl Updates {
             ));
         }
 
-        {
+        let run = {
+            // Held until the run is settled, so that one just starting isn't
+            // taken for one that nothing runs.
             let _run_guard = self.run_lock.lock().await;
-            let _ = runner::reconcile_active(state_dir, &self.tools.systemctl).await;
-        }
-
-        let run = match run_id {
-            Some(id) => runner::load_run(state_dir, &id),
-            None => runner::newest_run(state_dir),
+            let systemctl = &self.tools.systemctl;
+            let active = runner::reconcile_active(state_dir, systemctl).await;
+            let run = match run_id {
+                Some(id) => runner::load_run(state_dir, &id),
+                None => runner::newest_run(state_dir),
+            };
+            match run {
+                Some(run) if active.as_deref() != Some(run.run_id.as_str()) => {
+                    Some(runner::settle_inactive(state_dir, systemctl, run).await)
+                }
+                run => run,
+            }
         };
         let max_bytes = max_bytes
             .unwrap_or(runner::DEFAULT_LOG_BYTES)
@@ -534,6 +542,13 @@ pub(crate) fn flake_update_args(
         OsString::from("--output-lock-file"),
         output_lock.as_os_str().to_os_string(),
     ];
+    // Nix doesn't see a lock that git doesn't track, and would then lock every
+    // input anew, also when asked to update only one.
+    let current = flake.join("flake.lock");
+    if current.exists() {
+        args.push(OsString::from("--reference-lock-file"));
+        args.push(current.into_os_string());
+    }
     if let Some(name) = input {
         args.push(OsString::from("--"));
         args.push(OsString::from(name));
@@ -565,13 +580,30 @@ pub(crate) fn nix_command(nix_bin: &Path) -> Command {
     cmd
 }
 
+/// A `nix` command that reads `flake`. Run as root, nix (libgit2) and git refuse
+/// a repository of another user, except of the one `SUDO_UID` names. A service
+/// has none, so name the flake's owner: the trust `sudo nixos-rebuild` gives.
+pub(crate) fn flake_command(nix_bin: &Path, flake: &Path) -> Command {
+    let mut cmd = nix_command(nix_bin);
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    if euid == 0
+        && let Ok(meta) = std::fs::metadata(flake)
+        && meta.uid() != euid
+    {
+        cmd.env("SUDO_UID", meta.uid().to_string());
+    }
+    cmd
+}
+
 async fn run_nix(
     nix_bin: &Path,
+    flake: &Path,
     args: &[OsString],
     deadline: Instant,
     timeout_label: &str,
 ) -> Result<std::process::Output, String> {
-    let mut cmd = nix_command(nix_bin);
+    let mut cmd = flake_command(nix_bin, flake);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -606,10 +638,14 @@ pub(crate) fn format_nix_failure(
     }
 }
 
-/// Private 0700 temp directory holding a scratch `flake.lock`, removed on drop.
+/// Private 0700 temp directory holding a scratch `flake.lock` and the link to
+/// what was built with it, removed on drop.
 pub(crate) struct TempLockDir {
     dir: PathBuf,
     pub(crate) lock_path: PathBuf,
+    /// For `nix build --out-link`: no garbage collection takes the result
+    /// while this exists.
+    pub(crate) out_link: PathBuf,
 }
 
 impl TempLockDir {
@@ -622,8 +658,11 @@ impl TempLockDir {
             let dir = base.join(format!("incus-ui-lock-{pid}-{seq}"));
             match DirBuilder::new().mode(0o700).create(&dir) {
                 Ok(()) => {
-                    let lock_path = dir.join("flake.lock");
-                    return Ok(Self { dir, lock_path });
+                    return Ok(Self {
+                        lock_path: dir.join("flake.lock"),
+                        out_link: dir.join("system"),
+                        dir,
+                    });
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),

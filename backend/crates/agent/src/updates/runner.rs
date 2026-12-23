@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::fs::{DirBuilder, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +17,9 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use super::flake::UpdateScope;
-use super::{TempLockDir, flake_update_args, generations, nix_command, now_unix, rpc_err};
+use super::{
+    TempLockDir, flake_command, flake_update_args, generations, nix_command, now_unix, rpc_err,
+};
 use crate::info;
 use crate::link::UpdateConfig;
 
@@ -155,7 +157,14 @@ fn ensure_updates_dir(dir: &Path) -> std::io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+/// Replace `path` in one step by a file with `bytes`, `mode` and, if given, the
+/// `owner` (uid and gid).
+fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    owner: Option<(u32, u32)>,
+) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = path
         .parent()
@@ -169,10 +178,14 @@ fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
         let mut f = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(mode)
+            .mode(0o600)
             .open(&tmp)?;
-        f.set_permissions(Permissions::from_mode(mode))?;
         f.write_all(bytes)?;
+        if let Some((uid, gid)) = owner {
+            fchown(&f, Some(uid), Some(gid))?;
+        }
+        // Last: until it has its owner, `mode` could let the wrong ones read it.
+        f.set_permissions(Permissions::from_mode(mode))?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)?;
         Ok(())
@@ -206,7 +219,99 @@ fn clear_active_if(dir: &Path, run_id: &str) {
 
 fn write_status(dir: &Path, status: &RunStatus) -> std::io::Result<()> {
     let json = serde_json::to_vec_pretty(status).expect("RunStatus serializes");
-    write_atomic(&status_path(dir, &status.run_id), &json, 0o600)
+    write_atomic(&status_path(dir, &status.run_id), &json, 0o600, None)
+}
+
+/// Store how a run ended. If that fails, as on a full disk, it stays `active`:
+/// the agent then settles it once its unit is gone.
+fn write_final_status(dir: &Path, status: &RunStatus) -> std::io::Result<()> {
+    write_status(dir, status)?;
+    clear_active_if(dir, &status.run_id);
+    Ok(())
+}
+
+/// What systemd says about the unit of a run.
+enum UnitState {
+    Running,
+    /// With the state it told, such as `inactive`, also for an unknown unit.
+    Stopped(String),
+    /// systemd could not be asked.
+    Unknown,
+}
+
+async fn unit_state(systemctl: &Path, run_id: &str) -> UnitState {
+    let unit = unit_name(run_id);
+    let mut cmd = Command::new(systemctl);
+    cmd.args(["is-active", "--", &unit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = match tokio::time::timeout(SYSTEMCTL_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => {
+            tracing::warn!("failed to invoke {} for {unit}: {e}", systemctl.display());
+            return UnitState::Unknown;
+        }
+        Err(_) => {
+            tracing::warn!("{} is-active {unit} timed out", systemctl.display());
+            return UnitState::Unknown;
+        }
+    };
+    let state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    match state.as_str() {
+        "active" | "activating" => UnitState::Running,
+        // Even an unknown unit has a state.
+        "" => {
+            tracing::warn!(
+                "{} is-active {unit} told no state: {}",
+                systemctl.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            UnitState::Unknown
+        }
+        _ => UnitState::Stopped(state),
+    }
+}
+
+/// End a run whose unit has stopped (`unit_state`) but whose status may still
+/// say `running`. Returns how it ended, also if that can't be stored.
+fn settle_stopped(dir: &Path, run_id: &str, unit_state: &str) -> Option<RunStatus> {
+    // Read only now: it may have finished while systemd was asked.
+    let Some(mut status) = read_status(dir, run_id) else {
+        clear_active_if(dir, run_id);
+        return None;
+    };
+    if status.state != RunState::Running {
+        clear_active_if(dir, run_id);
+        return Some(status);
+    }
+    let unit = unit_name(run_id);
+    status.state = RunState::Failed;
+    status.finished_at = Some(now_unix());
+    status.error = Some(format!("unit {unit} is no longer active ({unit_state})"));
+    if let Err(e) = write_final_status(dir, &status) {
+        tracing::warn!("failed to store the end of run {run_id}: {e}");
+    }
+    Some(status)
+}
+
+/// `run` as it really is, if it isn't the active one: `failed` where the status
+/// says `running` but nothing runs it.
+pub(crate) async fn settle_inactive(
+    state_dir: &Path,
+    systemctl: &Path,
+    run: RunStatus,
+) -> RunStatus {
+    if run.state != RunState::Running {
+        return run;
+    }
+    match unit_state(systemctl, &run.run_id).await {
+        UnitState::Stopped(state) => {
+            settle_stopped(&updates_dir(state_dir), &run.run_id, &state).unwrap_or(run)
+        }
+        UnitState::Running | UnitState::Unknown => run,
+    }
 }
 
 /// Reconcile the `active` marker against `systemctl is-active`.
@@ -227,46 +332,13 @@ pub(crate) async fn reconcile_active(state_dir: &Path, systemctl: &Path) -> Opti
         return None;
     }
 
-    let unit = unit_name(&run_id);
-    let mut cmd = Command::new(systemctl);
-    cmd.args(["is-active", "--", &unit])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let output = match tokio::time::timeout(SYSTEMCTL_TIMEOUT, cmd.output()).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => {
-            tracing::warn!("failed to invoke {} for {unit}: {e}", systemctl.display());
-            return Some(run_id);
+    match unit_state(systemctl, &run_id).await {
+        UnitState::Stopped(state) => {
+            settle_stopped(&dir, &run_id, &state);
+            None
         }
-        Err(_) => {
-            tracing::warn!("{} is-active {unit} timed out", systemctl.display());
-            return Some(run_id);
-        }
-    };
-
-    let state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if matches!(state.as_str(), "active" | "activating") {
-        return Some(run_id);
+        UnitState::Running | UnitState::Unknown => Some(run_id),
     }
-
-    // Re-read status to avoid clobbering a run that finished while `systemctl` ran.
-    if let Some(mut status) = read_status(&dir, &run_id)
-        && status.state == RunState::Running
-    {
-        let label = if state.is_empty() {
-            "inactive".to_owned()
-        } else {
-            state
-        };
-        status.state = RunState::Failed;
-        status.finished_at = Some(now_unix());
-        status.error = Some(format!("unit {unit} is no longer active ({label})"));
-        let _ = write_status(&dir, &status);
-    }
-    clear_active_if(&dir, &run_id);
-    None
 }
 
 fn file_mtime(path: &Path) -> SystemTime {
@@ -545,7 +617,7 @@ async fn launch_detached(
         let _ = std::fs::remove_file(status_path(&dir, &status.run_id));
         return Err(rpc_err(fail_code, format!("creating log file: {e}")));
     }
-    if let Err(e) = write_atomic(&active_path(&dir), status.run_id.as_bytes(), 0o600) {
+    if let Err(e) = write_atomic(&active_path(&dir), status.run_id.as_bytes(), 0o600, None) {
         let _ = std::fs::remove_file(status_path(&dir, &status.run_id));
         let _ = std::fs::remove_file(log_path(&dir, &status.run_id));
         return Err(rpc_err(fail_code, format!("writing active marker: {e}")));
@@ -579,19 +651,27 @@ async fn launch_detached(
             None,
             format!("running {}: {e}", tools.systemd_run.display()),
         ),
-        Err(_) => (None, "systemd-run timed out after 15 s".to_owned()),
+        // systemd may have the unit queued all the same. If not, the run is
+        // failed as soon as systemd says that there is no such unit.
+        Err(_) => {
+            tracing::warn!(
+                "{} timed out for run {}",
+                tools.systemd_run.display(),
+                status.run_id
+            );
+            return Ok(());
+        }
     };
 
     status.state = RunState::Failed;
     status.finished_at = Some(now_unix());
     status.exit_code = launch_err.0;
     status.error = Some(launch_err.1.clone());
-    let _ = write_status(&dir, &status);
+    let _ = write_final_status(&dir, &status);
     let _ = append_log_line(
         &log_path(&dir, &status.run_id),
         &format!("==> Failed: {}", launch_err.1),
     );
-    clear_active_if(&dir, &status.run_id);
     Err(rpc_err(fail_code, launch_err.1))
 }
 
@@ -643,7 +723,7 @@ pub async fn apply(args: ApplyArgs, tools: &ToolBins) -> anyhow::Result<()> {
     status.exit_code = None;
     status.error = None;
     let _ = write_status(&dir, &status);
-    let _ = write_atomic(&active_path(&dir), args.run_id.as_bytes(), 0o600);
+    let _ = write_atomic(&active_path(&dir), args.run_id.as_bytes(), 0o600, None);
 
     let outcome = match args.kind {
         RunKind::Update => run_update(&args, tools, &mut status, &mut log_file).await,
@@ -659,9 +739,8 @@ pub async fn apply(args: ApplyArgs, tools: &ToolBins) -> anyhow::Result<()> {
             status.error = None;
             let _ = writeln!(log_file, "==> Succeeded: {target_system}");
             let _ = log_file.flush();
-            let write_res = write_status(&dir, &status);
-            clear_active_if(&dir, &args.run_id);
-            write_res.with_context(|| format!("writing final status for {}", args.run_id))?;
+            write_final_status(&dir, &status)
+                .with_context(|| format!("writing final status for {}", args.run_id))?;
             Ok(())
         }
         Err(fail) => {
@@ -671,8 +750,9 @@ pub async fn apply(args: ApplyArgs, tools: &ToolBins) -> anyhow::Result<()> {
             status.error = Some(fail.message.clone());
             let _ = writeln!(log_file, "==> Failed: {}", fail.message);
             let _ = log_file.flush();
-            let _ = write_status(&dir, &status);
-            clear_active_if(&dir, &args.run_id);
+            if let Err(e) = write_final_status(&dir, &status) {
+                tracing::error!("writing final status for {}: {e}", args.run_id);
+            }
             anyhow::bail!("{}", fail.message)
         }
     }
@@ -715,9 +795,8 @@ async fn run_update(
     let lock_path = flake.join("flake.lock");
     let old_lock = std::fs::read(&lock_path)
         .map_err(|e| RunFailure::msg(format!("reading {}: {e}", lock_path.display())))?;
-    let lock_mode = std::fs::metadata(&lock_path)
-        .map(|m| m.permissions().mode() & 0o777)
-        .unwrap_or(0o644);
+    let (lock_mode, lock_owner) = lock_mode_and_owner(flake, &lock_path)
+        .map_err(|e| RunFailure::msg(format!("reading {}: {e}", lock_path.display())))?;
 
     let tmp = TempLockDir::create()
         .map_err(|e| RunFailure::msg(format!("creating temp lock dir: {e}")))?;
@@ -728,7 +807,8 @@ async fn run_update(
 
     write_line(log, "==> Updating flake lock (temporary copy)");
     let update_args = flake_update_args(flake, &tmp.lock_path, only_input);
-    let update_exit = run_logged_cmd(nix_command(&tools.nix), &update_args, log, None).await?;
+    let update_exit =
+        run_logged_cmd(flake_command(&tools.nix, flake), &update_args, log, None).await?;
     if !update_exit.success() {
         return Err(RunFailure {
             message: format!("nix flake update exited with {update_exit}"),
@@ -754,10 +834,10 @@ async fn run_update(
     };
 
     write_line(log, "==> Building system configuration");
-    let build_args = real_build_args(flake, target, &tmp.lock_path);
+    let build_args = real_build_args(flake, target, &tmp);
     let mut build_stdout = Vec::new();
     let build_exit = run_logged_cmd(
-        nix_command(&tools.nix),
+        flake_command(&tools.nix, flake),
         &build_args,
         log,
         Some(&mut build_stdout),
@@ -796,7 +876,7 @@ async fn run_update(
 
     if new_lock != old_lock {
         write_line(log, "==> Updating flake.lock");
-        write_atomic(&lock_path, &new_lock, lock_mode)
+        write_atomic(&lock_path, &new_lock, lock_mode, Some(lock_owner))
             .map_err(|e| RunFailure::msg(format!("replacing {}: {e}", lock_path.display())))?;
     } else {
         write_line(log, "==> flake.lock unchanged");
@@ -818,17 +898,7 @@ async fn run_update(
         });
     }
 
-    write_line(log, "==> Switching system configuration");
-    let switch_bin = Path::new(&store_path).join("bin/switch-to-configuration");
-    let switch_args = vec![OsString::from("switch")];
-    let switch_exit = run_logged_cmd(Command::new(&switch_bin), &switch_args, log, None).await?;
-    if !switch_exit.success() {
-        return Err(RunFailure {
-            message: format!("switch-to-configuration exited with {switch_exit}"),
-            exit_code: switch_exit.code(),
-        });
-    }
-
+    switch(args, Path::new(&store_path), &store_path, status, log).await?;
     Ok(store_path)
 }
 
@@ -867,26 +937,65 @@ async fn run_rollback(
         });
     }
 
-    write_line(log, "==> Switching system configuration");
     let resolved_target = if Path::new(&target_system).is_relative() {
         profiles_dir.join(&target_system)
     } else {
         PathBuf::from(&target_system)
     };
-    let switch_bin = resolved_target.join("bin/switch-to-configuration");
-    let switch_args = vec![OsString::from("switch")];
-    let switch_exit = run_logged_cmd(Command::new(&switch_bin), &switch_args, log, None).await?;
-    if !switch_exit.success() {
-        return Err(RunFailure {
-            message: format!("switch-to-configuration exited with {switch_exit}"),
-            exit_code: switch_exit.code(),
-        });
-    }
-
+    switch(args, &resolved_target, &target_system, status, log).await?;
     Ok(target_system)
 }
 
-fn real_build_args(flake: &Path, target: &str, reference_lock: &Path) -> Vec<OsString> {
+/// Switch to `target_system`, found at `path`, which the profile has by now.
+async fn switch(
+    args: &ApplyArgs,
+    path: &Path,
+    target_system: &str,
+    status: &mut RunStatus,
+    log: &mut std::fs::File,
+) -> Result<(), RunFailure> {
+    write_line(log, "==> Switching system configuration");
+    // Stored already now: the switch may restart or replace the agent.
+    status.target_system = Some(target_system.to_owned());
+    let _ = write_status(&updates_dir(&args.state_dir), status);
+
+    let bin = path.join("bin/switch-to-configuration");
+    let exit = run_logged_cmd(Command::new(&bin), &["switch".into()], log, None).await?;
+    if exit.success() {
+        return Ok(());
+    }
+    // Its exit codes for what failed after the system was switched.
+    let live = info::link_target(&args.root, "run/current-system");
+    let failed = match exit.code() {
+        _ if live.as_deref() != Some(target_system) => None,
+        Some(2) => Some("part of its activation failed"),
+        Some(4) => Some("some units failed to start or restart"),
+        _ => None,
+    };
+    Err(RunFailure {
+        message: match failed {
+            Some(what) => {
+                format!("the new system is active, but {what}; the log has the details")
+            }
+            None => format!("switch-to-configuration exited with {exit}"),
+        },
+        exit_code: exit.code(),
+    })
+}
+
+/// The mode and the owner (uid and gid) for the new `flake.lock`: those of the
+/// old one, or else of the flake's directory, so that who could change it by
+/// hand still can.
+fn lock_mode_and_owner(flake: &Path, lock: &Path) -> std::io::Result<(u32, (u32, u32))> {
+    let (mode, meta) = match std::fs::metadata(lock) {
+        Ok(meta) => (meta.permissions().mode() & 0o777, meta),
+        Err(e) if e.kind() == ErrorKind::NotFound => (0o644, std::fs::metadata(flake)?),
+        Err(e) => return Err(e),
+    };
+    Ok((mode, (meta.uid(), meta.gid())))
+}
+
+fn real_build_args(flake: &Path, target: &str, tmp: &TempLockDir) -> Vec<OsString> {
     let mut installable = flake.as_os_str().to_os_string();
     installable.push(format!(
         "#nixosConfigurations.{target}.config.system.build.toplevel"
@@ -894,9 +1003,10 @@ fn real_build_args(flake: &Path, target: &str, reference_lock: &Path) -> Vec<OsS
     vec![
         OsString::from("build"),
         OsString::from("--reference-lock-file"),
-        reference_lock.as_os_str().to_os_string(),
+        tmp.lock_path.as_os_str().to_os_string(),
         OsString::from("--no-write-lock-file"),
-        OsString::from("--no-link"),
+        OsString::from("--out-link"),
+        tmp.out_link.as_os_str().to_os_string(),
         OsString::from("--print-out-paths"),
         OsString::from("--"),
         installable,

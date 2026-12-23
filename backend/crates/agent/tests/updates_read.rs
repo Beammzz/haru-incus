@@ -244,6 +244,39 @@ cp "{new_lock}" "$out"
     }
 }
 
+/// A phone may need minutes for it.
+#[tokio::test]
+async fn a_check_may_take_five_minutes() {
+    let root = fixture_root();
+    let flake = setup_flake_dir("flake-slow-check");
+    let bin_dir = temp_dir("fake-nix-slow-check");
+    let nix = bin_dir.join("nix");
+    write_fake_nix(&nix, "exec sleep 600\n");
+    let cfg = UpdateConfig {
+        flake: flake.clone(),
+        target: "phone-1".into(),
+        incus_ui_input: "incus-ui".into(),
+        allow_reboot: false,
+        reboot_note: None,
+    };
+    let ctx = update_ctx(root.clone(), Some(cfg), nix);
+
+    // With nothing else to do, the paused clock jumps to the timeout.
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    let reply = link::handle(&ctx, 1, "host.update.check", json!({})).await;
+    let waited = started.elapsed().as_secs();
+    let AgentMsg::Res { error: Some(e), .. } = reply else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(waited, 300);
+    assert_eq!(e.message, "nix timed out after 5 min");
+
+    for d in [root, flake, bin_dir] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
 #[tokio::test]
 async fn check_unconfigured_returns_configured_false() {
     let root = fixture_root();

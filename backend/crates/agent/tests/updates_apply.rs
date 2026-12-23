@@ -1,7 +1,7 @@
 //! Integration tests for detached `apply-update`, `host.update.start`,
 //! `host.update.status`, `host.rollback`, `host.reboot`, and active-run gating.
 
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -530,7 +530,7 @@ exit 1
         "{nix_calls}"
     );
     assert!(nix_calls.contains("--no-write-lock-file"), "{nix_calls}");
-    assert!(nix_calls.contains("--no-link"), "{nix_calls}");
+    assert!(!nix_calls.contains("--no-link"), "{nix_calls}");
     assert!(nix_calls.contains("--print-out-paths"), "{nix_calls}");
 
     // Verify flake.lock was replaced with new_lock_json and kept readable mode.
@@ -1227,4 +1227,405 @@ exit 1
     for d in [root, state_dir, flake, bin_dir, store_dir] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+/// The fake tools of one host, and what an update of its flake does there.
+struct FakeHost {
+    root: PathBuf,
+    state_dir: PathBuf,
+    flake: PathBuf,
+    bin: PathBuf,
+    store: PathBuf,
+}
+
+impl FakeHost {
+    fn new(tag: &str) -> Self {
+        let host = Self {
+            root: fixture_root(),
+            state_dir: temp_dir(&format!("state-{tag}")),
+            flake: setup_flake_dir(&format!("flake-{tag}")),
+            bin: temp_dir(&format!("bin-{tag}")),
+            store: temp_dir(&format!("store-{tag}")),
+        };
+        write_fake_systemd_run(&host.bin, &host.bin.join("systemd-run.log"));
+        write_fake_systemctl(&host.bin, &host.unit_state(), &host.bin.join("reboot.log"));
+        write_executable(&host.bin.join("nix-env"), "#!/bin/sh\nexit 0\n");
+        host
+    }
+
+    /// What `systemctl is-active` says, once this file exists.
+    fn unit_state(&self) -> PathBuf {
+        self.bin.join("unit-state")
+    }
+
+    fn updates_dir(&self) -> PathBuf {
+        self.state_dir.join("updates")
+    }
+
+    /// `nix` that locks `new_lock_json` and builds `system`. `on_call` runs
+    /// first, with `$1` the subcommand.
+    fn fake_nix(&self, system: &Path, on_call: &str) {
+        let new_lock = self.bin.join("new.lock");
+        std::fs::write(&new_lock, new_lock_json()).unwrap();
+        write_fake_nix(
+            &self.bin.join("nix"),
+            &format!(
+                r#"{on_call}
+opt() {{
+    want="$1"
+    shift
+    while [ "$#" -gt 1 ]; do
+        if [ "$1" = "$want" ]; then printf '%s' "$2"; return; fi
+        shift
+    done
+}}
+case "$1" in
+    flake) cat "{new_lock}" > "$(opt --output-lock-file "$@")" ;;
+    build)
+        link="$(opt --out-link "$@")"
+        if [ -n "$link" ]; then ln -s "{system}" "$link"; fi
+        echo "{system}"
+        ;;
+    store) ;;
+    *) exit 1 ;;
+esac
+"#,
+                new_lock = new_lock.display(),
+                system = system.display(),
+            ),
+        );
+    }
+
+    /// A system whose switch ends with `code`, after going live if `live`.
+    fn system(&self, name: &str, live: bool, code: u8) -> PathBuf {
+        let system = make_store_system(&self.store, name, &self.bin.join("switch.log"), &self.root);
+        let go_live = if live {
+            format!(
+                "ln -sfn \"{}\" \"{}/run/current-system\"",
+                system.display(),
+                self.root.display()
+            )
+        } else {
+            String::new()
+        };
+        write_executable(
+            &system.join("bin/switch-to-configuration"),
+            &format!("#!/bin/sh\n{go_live}\nexit {code}\n"),
+        );
+        system
+    }
+
+    fn ctx(&self) -> Arc<Ctx> {
+        let cfg = UpdateConfig {
+            flake: self.flake.clone(),
+            target: "homelab".into(),
+            incus_ui_input: "incus-ui".into(),
+            allow_reboot: false,
+            reboot_note: None,
+        };
+        apply_ctx(
+            self.root.clone(),
+            self.state_dir.clone(),
+            Some(cfg),
+            &self.bin,
+        )
+    }
+
+    /// A run the agent knows as running, with or without the `active` marker.
+    fn running_run(&self, run_id: &str, active: bool) {
+        let dir = self.updates_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = json!({
+            "run_id": run_id, "kind": "update", "scope": "all",
+            "state": "running", "started_at": 1000,
+        });
+        std::fs::write(dir.join(format!("{run_id}.json")), run.to_string()).unwrap();
+        if active {
+            std::fs::write(dir.join("active"), run_id).unwrap();
+        }
+    }
+}
+
+impl Drop for FakeHost {
+    fn drop(&mut self) {
+        for dir in [
+            &self.root,
+            &self.state_dir,
+            &self.flake,
+            &self.bin,
+            &self.store,
+        ] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+async fn start_all(ctx: &Arc<Ctx>, run_id: &str) -> AgentMsg {
+    let args = json!({ "run_id": run_id, "scope": "all" });
+    link::handle(ctx, 1, "host.update.start", args).await
+}
+
+async fn status_of(ctx: &Arc<Ctx>, run_id: &str) -> RunStatus {
+    let args = json!({ "run_id": run_id });
+    let reply = unwrap_ok(link::handle(ctx, 2, "host.update.status", args).await);
+    let reply: StatusReply = serde_json::from_value(reply).unwrap();
+    reply.run.expect("the run is known")
+}
+
+/// A group of this user besides the usual one, if there is any.
+fn other_group() -> Option<u32> {
+    let out = Command::new("id").arg("-G").output().unwrap();
+    let groups = String::from_utf8(out.stdout).unwrap();
+    let mut groups = groups.split_whitespace().map(|g| g.parse().unwrap());
+    let own: u32 = groups.next().unwrap();
+    // One that isn't mapped here, as in a user namespace, can't be given.
+    groups.find(|g| *g != own && *g != 65534)
+}
+
+/// Run as root (`unshare --map-root-user --map-auto`), the flake is another
+/// user's here; run as a normal user, its lock is of another group at most.
+#[tokio::test]
+async fn a_flake_of_another_user_is_read_as_theirs_and_its_lock_stays_theirs() {
+    let host = FakeHost::new("owner");
+    let lock = host.flake.join("flake.lock");
+    let root = std::fs::metadata(&host.flake).unwrap().uid() == 0;
+    if root {
+        for path in [&host.flake, &lock] {
+            std::os::unix::fs::chown(path, Some(1), Some(1)).unwrap();
+        }
+    } else if let Some(group) = other_group() {
+        std::os::unix::fs::chown(&lock, None, Some(group)).unwrap();
+    }
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let before = std::fs::metadata(&lock).unwrap();
+
+    let calls = host.bin.join("calls");
+    let system = host.system("sys", true, 0);
+    host.fake_nix(
+        &system,
+        &format!(r#"echo "$1 ${{SUDO_UID-none}}" >> "{}""#, calls.display()),
+    );
+    let ctx = host.ctx();
+    unwrap_ok(link::handle(&ctx, 1, "host.update.check", json!({})).await);
+    let preview = json!({ "scope": "all" });
+    unwrap_ok(link::handle(&ctx, 1, "host.update.preview", preview).await);
+    unwrap_ok(start_all(&ctx, "run-owner").await);
+    let status = wait_for_finish(&ctx, "run-owner").await;
+    assert_eq!(status.run.unwrap().state, RunState::Succeeded);
+
+    let owner = if root { "1" } else { "none" };
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap(),
+        format!(
+            "flake {owner}\nflake {owner}\nbuild {owner}\nflake {owner}\nbuild {owner}\nstore none\n"
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), new_lock_json());
+    let after = std::fs::metadata(&lock).unwrap();
+    assert_eq!(
+        (after.uid(), after.gid(), after.mode()),
+        (before.uid(), before.gid(), before.mode())
+    );
+    assert_ne!(after.ino(), before.ino(), "replaced, not written in place");
+}
+
+/// Everything the updater writes fails here, as on a full disk; what it
+/// deletes is still deleted.
+#[tokio::test]
+async fn a_run_whose_end_could_not_be_written_is_failed_not_running_for_ever() {
+    let host = FakeHost::new("full");
+    host.fake_nix(&host.system("sys", true, 0), "");
+    let launcher = host.bin.join("systemd-run");
+    let script = std::fs::read_to_string(&launcher).unwrap();
+    let full = script.replace(
+        "        env -i",
+        "        trap '' XFSZ; ulimit -f 0; env -i",
+    );
+    assert_ne!(full, script);
+    write_executable(&launcher, &full);
+
+    let ctx = host.ctx();
+    unwrap_ok(start_all(&ctx, "run-full").await);
+    let status = wait_for_finish(&ctx, "run-full").await;
+    let run = status.run.unwrap();
+    assert_eq!(run.state, RunState::Failed);
+    assert!(run.finished_at.is_some());
+    assert!(!host.updates_dir().join("active").exists());
+}
+
+#[tokio::test]
+async fn a_run_that_nothing_runs_is_failed_even_if_that_cannot_be_written() {
+    let host = FakeHost::new("orphan");
+    host.running_run("orphan", false);
+    let ctx = host.ctx();
+
+    // Its unit still runs: not over.
+    std::fs::write(host.unit_state(), "active").unwrap();
+    assert_eq!(status_of(&ctx, "orphan").await.state, RunState::Running);
+
+    std::fs::write(host.unit_state(), "inactive").unwrap();
+    let dir = host.updates_dir();
+    let mode = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let run = status_of(&ctx, "orphan").await;
+    mode(0o700).unwrap();
+    assert_eq!(run.state, RunState::Failed);
+    assert!(run.finished_at.is_some());
+    assert!(run.error.unwrap().contains("incus-ui-update-orphan"));
+
+    // And stored as soon as that works.
+    assert_eq!(status_of(&ctx, "orphan").await.state, RunState::Failed);
+    let stored = std::fs::read_to_string(dir.join("orphan.json")).unwrap();
+    assert!(stored.contains("\"failed\""), "{stored}");
+}
+
+#[tokio::test]
+async fn a_run_stays_active_while_systemd_cannot_be_asked() {
+    let host = FakeHost::new("mute");
+    host.running_run("live", true);
+    write_executable(
+        &host.bin.join("systemctl"),
+        "#!/bin/sh\necho 'Failed to connect to system scope bus' >&2\nexit 1\n",
+    );
+    let ctx = host.ctx();
+    assert_eq!(status_of(&ctx, "live").await.state, RunState::Running);
+    assert!(host.updates_dir().join("active").exists());
+    assert_eq!(unwrap_err_code(start_all(&ctx, "second").await), "busy");
+}
+
+/// The unit may be queued all the same.
+#[tokio::test]
+async fn a_start_whose_systemd_run_timed_out_is_settled_by_its_status() {
+    let host = FakeHost::new("slow");
+    write_executable(&host.bin.join("systemd-run"), "#!/bin/sh\nexec sleep 60\n");
+    std::fs::write(host.unit_state(), "active").unwrap();
+    let ctx = host.ctx();
+
+    // With nothing else to do, the paused clock jumps to the timeout.
+    tokio::time::pause();
+    let reply = start_all(&ctx, "run-slow").await;
+    tokio::time::resume();
+    assert_eq!(unwrap_ok(reply)["run_id"], "run-slow");
+    assert_eq!(status_of(&ctx, "run-slow").await.state, RunState::Running);
+
+    std::fs::write(host.unit_state(), "inactive").unwrap();
+    assert_eq!(status_of(&ctx, "run-slow").await.state, RunState::Failed);
+}
+
+#[tokio::test]
+async fn the_lock_on_disk_is_the_reference_of_an_update() {
+    let host = FakeHost::new("reference");
+    let calls = host.bin.join("calls");
+    host.fake_nix(
+        &host.system("sys", true, 0),
+        &format!(r#"echo "$*" >> "{}""#, calls.display()),
+    );
+    let ctx = host.ctx();
+    let preview = json!({ "scope": "incus_ui" });
+    unwrap_ok(link::handle(&ctx, 1, "host.update.check", json!({})).await);
+    unwrap_ok(link::handle(&ctx, 1, "host.update.preview", preview).await);
+    unwrap_ok(start_all(&ctx, "run-reference").await);
+    wait_for_finish(&ctx, "run-reference").await;
+
+    let calls = std::fs::read_to_string(&calls).unwrap();
+    let locks: Vec<&str> = calls.lines().filter(|l| l.starts_with("flake ")).collect();
+    let reference = format!("--reference-lock-file {}/flake.lock", host.flake.display());
+    assert_eq!(locks.len(), 3, "{calls}");
+    assert!(locks.iter().all(|l| l.contains(&reference)), "{calls}");
+}
+
+/// A garbage collection may come between the build and `nix-env --set`.
+#[tokio::test]
+async fn the_built_system_is_linked_until_the_profile_has_it() {
+    let host = FakeHost::new("gc");
+    let system = host.system("sys", true, 0);
+    let link = host.bin.join("link");
+    host.fake_nix(
+        &system,
+        &format!(
+            r#"[ "$1" != build ] || echo "$*" | sed -n 's/.*--out-link \([^ ]*\) .*/\1/p' > "{}""#,
+            link.display()
+        ),
+    );
+    write_executable(
+        &host.bin.join("nix-env"),
+        &format!("#!/bin/sh\nreadlink \"$(cat {})\"\n", link.display()),
+    );
+    let ctx = host.ctx();
+    unwrap_ok(start_all(&ctx, "run-gc").await);
+    let status = wait_for_finish(&ctx, "run-gc").await;
+    let run = status.run.unwrap();
+    assert_eq!(run.state, RunState::Succeeded, "{}", status.log_chunk);
+    let set = format!("==> Setting system profile\n{}\n", system.display());
+    assert!(status.log_chunk.contains(&set), "{}", status.log_chunk);
+    let link = PathBuf::from(std::fs::read_to_string(&link).unwrap().trim());
+    assert!(link.symlink_metadata().is_err(), "{link:?} is still there");
+}
+
+#[tokio::test]
+async fn a_switch_that_failed_after_going_live_says_so() {
+    let units = "the new system is active, but some units failed to start or restart";
+    let activation = "the new system is active, but part of its activation failed";
+    for (live, code, expected) in [
+        (true, 4, units),
+        (true, 2, activation),
+        (true, 1, "switch-to-configuration exited with"),
+        (false, 4, "switch-to-configuration exited with"),
+    ] {
+        let host = FakeHost::new("late");
+        let system = host.system("sys", live, code);
+        host.fake_nix(&system, "");
+        let profiles = host.root.join("nix/var/nix/profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        symlink(&system, profiles.join("system-1-link")).unwrap();
+        let ctx = host.ctx();
+
+        for rollback in [false, true] {
+            let _ = std::fs::remove_file(host.root.join("run/current-system"));
+            let id = if rollback { "rollback" } else { "update" };
+            if rollback {
+                let args = json!({ "run_id": id, "generation": 1 });
+                unwrap_ok(link::handle(&ctx, 1, "host.rollback", args).await);
+            } else {
+                unwrap_ok(start_all(&ctx, id).await);
+            }
+            let run = wait_for_finish(&ctx, id).await.run.unwrap();
+            assert_eq!(run.state, RunState::Failed);
+            assert_eq!(run.exit_code, Some(code.into()));
+            assert_eq!(run.target_system.as_deref(), system.to_str());
+            let error = run.error.unwrap();
+            assert!(error.starts_with(expected), "{id}, exit {code}: {error}");
+        }
+    }
+}
+
+/// The hub needs it when the agent is gone or replaced by the switch.
+#[tokio::test]
+async fn the_target_is_known_while_it_switches() {
+    let host = FakeHost::new("target");
+    let system = host.system("sys", true, 0);
+    let release = host.bin.join("release");
+    write_executable(
+        &system.join("bin/switch-to-configuration"),
+        &format!(
+            "#!/bin/sh\nwhile [ ! -e \"{}\" ]; do sleep 0.02; done\n",
+            release.display()
+        ),
+    );
+    host.fake_nix(&system, "");
+    let ctx = host.ctx();
+    unwrap_ok(start_all(&ctx, "run-target").await);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let run = status_of(&ctx, "run-target").await;
+        assert_eq!(run.state, RunState::Running);
+        if run.target_system.as_deref() == system.to_str() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no target: {run:?}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    std::fs::write(&release, "").unwrap();
+    let run = wait_for_finish(&ctx, "run-target").await.run.unwrap();
+    assert_eq!(run.state, RunState::Succeeded);
 }

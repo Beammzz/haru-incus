@@ -73,26 +73,31 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 ### Agent runner and ops
 - Runner subcommand: `incus-ui-agent apply-update ...` (internal CLI subcommand), launched by the agent via `systemd-run --unit=incus-ui-update-<run_id> --collect --no-block --setenv=PATH=<agent's PATH> -- <self-exe> apply-update ...`. The transient unit doesn't inherit the agent's environment, so its `PATH` is passed on (left out if unset); that is where the runner finds `nix`, `nix-env` and `git`.
 - Every `nix` call passes `--extra-experimental-features "nix-command flakes"`, so the host needn't enable them.
+- The flake may belong to a normal user. nix (libgit2) and git, run as root, refuse a git repository of someone else unless `SUDO_UID` names its owner, which a systemd service doesn't have. So when the agent runs as root and the flake's directory belongs to another uid, its `nix` calls that read the flake (check, preview, update) get `SUDO_UID=<that uid>`, and nothing else does: the trust `sudo nixos-rebuild` gives.
+- `nix flake update` gets `--reference-lock-file <flake>/flake.lock` if that file exists: nix doesn't see a lock git doesn't track, and would re-lock every input even when asked for one.
 - State on disk under `<state_dir>/updates/`:
   - `<run_id>.log` (combined stdout/stderr of nix + switch commands)
   - `<run_id>.json` (atomically replaced: `{run_id, kind, scope?, state: running|succeeded|failed, started_at, finished_at?, previous_system?, target_system?, exit_code?, error?}`)
-  - `active` marker (current `run_id`, cleared on exit; stale marker whose systemd unit is inactive is reconciled to `failed` on read).
+  - `active` marker (current `run_id`, cleared on exit; stale marker whose systemd unit is inactive is reconciled to `failed` on read). It stays when the final status can't be written, as on a full disk, so that this settles the run.
+  - A run that says `running` but isn't the active one and whose unit doesn't run is answered as `failed` too, even if that can't be written.
+  - If systemd can't be asked (no answer in time, or `systemctl is-active` prints no state, which it does even for an unknown unit), the run stays active.
+  - If `systemd-run` times out, the start still counts, as the unit may be queued; the status settles it.
   - Prune to the newest 10 runs on start.
 - **Update execution (`apply-update --kind update`):**
   1. Record `previous_system` (`/run/current-system`).
-  2. Run `nix flake update [incus_ui_input] --flake <flake> --output-lock-file <tmp_lock>`.
-  3. Run `nix build <flake>#nixosConfigurations.<target>.config.system.build.toplevel --reference-lock-file <tmp_lock> --no-write-lock-file --no-link --print-out-paths` (the real `flake.lock` is untouched while building).
-  4. Only if build succeeds: log `nix store diff-closures /run/current-system <store_path>` (best-effort, so exact package version diffs appear in the run log), then atomically write `<tmp_lock>` over `<flake>/flake.lock`.
+  2. Run `nix flake update [incus_ui_input] --flake <flake> --output-lock-file <tmp_lock> --reference-lock-file <flake>/flake.lock`.
+  3. Run `nix build <flake>#nixosConfigurations.<target>.config.system.build.toplevel --reference-lock-file <tmp_lock> --no-write-lock-file --out-link <tmp>/system --print-out-paths` (the real `flake.lock` is untouched while building; the link, in the run's temp directory, keeps a garbage collection from taking the result before the profile has it).
+  4. Only if build succeeds: log `nix store diff-closures /run/current-system <store_path>` (best-effort, so exact package version diffs appear in the run log), then atomically write `<tmp_lock>` over `<flake>/flake.lock`, keeping its mode, uid and gid.
   5. Run `nix-env -p /nix/var/nix/profiles/system --set <store_path>`.
-  6. Run `<store_path>/bin/switch-to-configuration switch`.
+  6. Store `target_system`, then run `<store_path>/bin/switch-to-configuration switch`. Its exit codes 2 (activation script) and 4 (units) come after the system was switched: the run is `failed`, and if `/run/current-system` is the target, the error says that the new system is active, but part of its activation failed or some units failed to start or restart.
   7. Write `succeeded` (with `target_system`) or `failed` (with error + exit code) to `<run_id>.json`.
 - **Rollback execution (`apply-update --kind rollback --generation N`):**
   1. Resolve `/nix/var/nix/profiles/system-<N>-link` to `<store_path>`.
   2. Run `nix-env -p /nix/var/nix/profiles/system --switch-generation <N>` (or `--set <store_path>`).
-  3. Run `<store_path>/bin/switch-to-configuration switch`.
+  3. Run `<store_path>/bin/switch-to-configuration switch`, with the exit codes as above.
   4. Write `succeeded` (with `target_system`) or `failed`.
 - **RPC ops (`HubMsg::Req`):**
-  - `host.update.check {}` → `{configured, flake?, target?, incus_ui_input?, current_system?, booted_kernel?, current_kernel?, reboot_needed, allow_reboot, reboot_note?, inputs: [{name, current_rev, current_date?, latest_rev, latest_date?, update_available}], incus_ui_update, any_update, checked_at}`. Runs `nix flake update --flake <flake> --output-lock-file <tmp>` (60 s timeout, single-flight per host) and diffs root inputs against `<flake>/flake.lock` without mutating it.
+  - `host.update.check {}` → `{configured, flake?, target?, incus_ui_input?, current_system?, booted_kernel?, current_kernel?, reboot_needed, allow_reboot, reboot_note?, inputs: [{name, current_rev, current_date?, latest_rev, latest_date?, update_available}], incus_ui_update, any_update, checked_at}`. Runs `nix flake update --flake <flake> --output-lock-file <tmp>` (5 min timeout, as a phone needs minutes; single-flight per host) and diffs root inputs against `<flake>/flake.lock` without mutating it.
   - `host.update.preview {scope: "incus_ui" | "all"}` → `{scope, inputs: [FlakeInputStatus], to_build: [String], to_fetch: [String], download_size?, unpacked_size?, raw_output}`. On-demand only (never on background polls; 180 s timeout so phones can evaluate). Runs `nix flake update [input] --output-lock-file <tmp>` then `nix build ... --reference-lock-file <tmp> --no-write-lock-file --dry-run`, parses derivations to build locally, paths to download, and download/unpacked sizes, and deletes `<tmp>`. Refuses `not_configured`, `busy`.
   - `host.update.start {run_id, scope: "incus_ui" | "all"}` → `{run_id}`. Refuses `not_configured`, `busy`.
   - `host.rollback {run_id, generation?: u32}` → `{run_id, target_generation, target_system}`. When `generation` is omitted, picks the highest generation number other than the current one. Refuses `not_configured`, `not_found`, `busy`.
@@ -153,7 +158,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 ## Left to the builder
 - Exact Dart widget/provider decomposition, icons, spacing, and copy polishing (matching existing `material_ui` style and 840 px `isWide` layout).
 - Exact Rust module breakdown inside `agent/src/updates/` and `server/src/updates/`, fake-binary test harnesses, and NixOS VM test additions.
-- Timeout tuning for `nix flake update` checks (60 s default) and log chunk/polling cadence (1 s default).
+- Timeout tuning for `nix flake update` checks (5 min default) and log chunk/polling cadence (1 s default).
 
 ## See also
 - [spec-agent](spec-agent.md), [spec-backend](spec-backend.md), [spec-frontend](spec-frontend.md), [spec-v1-overview](spec-v1-overview.md)
