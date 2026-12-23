@@ -27,6 +27,7 @@ use crate::error::ApiError;
 use crate::hosts::status::HostStatus;
 use crate::instances::model::InstanceSummary;
 use crate::jobs::Job;
+use crate::updates::{RolloutSummary, UpdateRunSummary};
 
 /// How often the hub pings an app socket, so idle proxies keep it open.
 pub const PING_EVERY: Duration = Duration::from_secs(20);
@@ -79,6 +80,26 @@ pub enum AppEvent {
     #[schema(title = "JobUpdated")]
     #[serde(rename = "job.updated")]
     JobUpdated { job: Job },
+    /// A host's update check status changed (refresh `GET /updates`).
+    #[schema(title = "UpdateStatus")]
+    #[serde(rename = "update.status")]
+    UpdateStatus { host_id: String },
+    /// A host update or rollback run changed state.
+    #[schema(title = "UpdateRun")]
+    #[serde(rename = "update.run")]
+    UpdateRun { run: UpdateRunSummary },
+    /// New log output appended to an update or rollback run.
+    #[schema(title = "UpdateLog")]
+    #[serde(rename = "update.log")]
+    UpdateLog {
+        run_id: String,
+        host_id: String,
+        chunk: String,
+    },
+    /// A multi-host update rollout started, advanced, or ended.
+    #[schema(title = "UpdateRollout")]
+    #[serde(rename = "update.rollout")]
+    UpdateRollout { rollout: RolloutSummary },
     /// The client was too slow and missed events: read the lists again.
     #[schema(title = "Resync")]
     #[serde(rename = "resync")]

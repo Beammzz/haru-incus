@@ -37,6 +37,7 @@ use crate::oci::lock::Locks;
 use crate::oci::registry::Registries;
 use crate::oci::{steps, swap};
 use crate::packages::{self, Packages};
+use crate::updates::Updates;
 use crate::{access_log, diag, hosts, instances, jobs, oci, shells};
 
 /// State shared by all handlers.
@@ -57,6 +58,8 @@ pub struct AppState {
     pub instances: Arc<Cache>,
     /// Background jobs following Incus operations.
     pub jobs: Arc<Jobs>,
+    /// Host NixOS update checks, run watcher, and rollout manager.
+    pub updates: Arc<Updates>,
     /// Asks the OCI registries for digests.
     pub oci: Arc<Registries>,
     /// The image list of the public image server.
@@ -97,10 +100,20 @@ pub struct AppState {
 impl AppState {
     pub fn new(config: Config, clock: Arc<dyn Clock>, db: SqlitePool, identity: Identity) -> Self {
         let changes = events::channel();
+        let registry = Arc::new(Registry::new(clock.clone(), LinkTiming::default()));
+        let jobs = Arc::new(Jobs::new(clock.clone(), changes.clone()));
+        let updates = Arc::new(Updates::new(
+            db.clone(),
+            registry.clone(),
+            jobs.clone(),
+            clock.clone(),
+            changes.clone(),
+        ));
         Self {
             config: Arc::new(config),
-            registry: Arc::new(Registry::new(clock.clone(), LinkTiming::default())),
-            jobs: Arc::new(Jobs::new(clock.clone(), changes.clone())),
+            registry,
+            jobs,
+            updates,
             instances: Arc::new(Cache::new(changes.clone())),
             oci: Arc::default(),
             images: Arc::new(Images::new(images::SERVER.parse().expect("a valid URL"))),

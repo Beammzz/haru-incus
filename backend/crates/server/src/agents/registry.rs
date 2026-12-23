@@ -155,6 +155,27 @@ impl Registry {
         inner.hosts.get(host_id).map(|e| e.view.clone())
     }
 
+    /// Snapshot of all hosts currently known to the registry.
+    pub fn snapshot(&self) -> HashMap<String, HostView> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .hosts
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.view.clone()))
+            .collect()
+    }
+
+    /// Send `op` to the host's agent with an explicit RPC timeout.
+    pub async fn call_timeout(
+        &self,
+        host_id: &str,
+        op: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
+        self.call(host_id, op, args, timeout).await
+    }
+
     /// Send `op` to the host's agent and wait up to `timeout` for the reply.
     /// Errors: `host_offline` at once when there is no link (or it drops while
     /// waiting), `timeout`, `busy` when the link's queue is full, `too_large`

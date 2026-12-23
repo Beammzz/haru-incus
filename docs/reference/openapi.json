@@ -3091,6 +3091,94 @@
           },
           {
             "type": "object",
+            "title": "UpdateStatus",
+            "description": "A host's update check status changed (refresh `GET /updates`).",
+            "required": [
+              "host_id",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "update.status"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "UpdateRun",
+            "description": "A host update or rollback run changed state.",
+            "required": [
+              "run",
+              "type"
+            ],
+            "properties": {
+              "run": {
+                "$ref": "#/components/schemas/UpdateRunSummary"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "update.run"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "UpdateLog",
+            "description": "New log output appended to an update or rollback run.",
+            "required": [
+              "run_id",
+              "host_id",
+              "chunk",
+              "type"
+            ],
+            "properties": {
+              "chunk": {
+                "type": "string"
+              },
+              "host_id": {
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "update.log"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "UpdateRollout",
+            "description": "A multi-host update rollout started, advanced, or ended.",
+            "required": [
+              "rollout",
+              "type"
+            ],
+            "properties": {
+              "rollout": {
+                "$ref": "#/components/schemas/RolloutSummary"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "update.rollout"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "title": "Resync",
             "description": "The client was too slow and missed events: read the lists again.",
             "required": [
@@ -4121,6 +4209,67 @@
           }
         }
       },
+      "RolloutState": {
+        "type": "string",
+        "description": "Lifecycle state of a multi-host update rollout.",
+        "enum": [
+          "running",
+          "succeeded",
+          "failed"
+        ]
+      },
+      "RolloutSummary": {
+        "type": "object",
+        "description": "Progress of a sequential multi-host update rollout.",
+        "required": [
+          "id",
+          "scope",
+          "state",
+          "host_ids",
+          "current_index",
+          "message",
+          "started_at",
+          "finished_at"
+        ],
+        "properties": {
+          "current_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "host_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "$ref": "#/components/schemas/UpdateScope"
+          },
+          "started_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RolloutState"
+          }
+        }
+      },
       "RunState": {
         "type": "object",
         "required": [
@@ -4331,6 +4480,108 @@
             "type": "boolean"
           }
         }
+      },
+      "UpdateRunKind": {
+        "type": "string",
+        "description": "Kind of host update run.",
+        "enum": [
+          "update",
+          "rollback"
+        ]
+      },
+      "UpdateRunState": {
+        "type": "string",
+        "description": "Lifecycle state of a host update or rollback run.",
+        "enum": [
+          "running",
+          "verifying",
+          "succeeded",
+          "failed"
+        ]
+      },
+      "UpdateRunSummary": {
+        "type": "object",
+        "description": "Metadata for a host update or rollback run (without the full log body).",
+        "required": [
+          "id",
+          "host_id",
+          "rollout_id",
+          "kind",
+          "scope",
+          "state",
+          "previous_system",
+          "target_system",
+          "message",
+          "started_at",
+          "finished_at"
+        ],
+        "properties": {
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/UpdateRunKind"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previous_system": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rollout_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "$ref": "#/components/schemas/UpdateRunState"
+          },
+          "target_system": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateScope": {
+        "type": "string",
+        "description": "Whether an update, preview, or rollout touches only `incus-ui` or all flake inputs.",
+        "enum": [
+          "incus_ui",
+          "all"
+        ]
       },
       "User": {
         "type": "object",

@@ -115,6 +115,7 @@ async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
     );
     let state = AppState::new(config, Arc::new(SystemClock), db, identity);
     instances::cache::spawn(state.clone());
+    state.updates.spawn();
     let web = axum::serve(
         // A key pressed in a shell, and its echo, shouldn't wait for more.
         listener.tap_io(|tcp| {

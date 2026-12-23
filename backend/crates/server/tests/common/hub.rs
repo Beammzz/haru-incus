@@ -54,6 +54,13 @@ impl Hub {
         let clock = TestClock::new(at(T));
         let mut state = super::state_with(super::test_config(), Arc::new(clock.clone())).await;
         state.registry = Arc::new(Registry::new(Arc::new(clock.clone()), timing));
+        state.updates = Arc::new(server::updates::Updates::new(
+            state.db.clone(),
+            state.registry.clone(),
+            state.jobs.clone(),
+            state.clock.clone(),
+            state.changes.clone(),
+        ));
         create_user(
             &state.db,
             "alice",

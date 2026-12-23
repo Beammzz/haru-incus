@@ -192,9 +192,10 @@ async fn ways_back_to_0_4() {
         "{result:?}"
     );
 
-    // Without the snippets.
+    // Without the migrations added after 0.4.
     sqlx::raw_sql(
-        "DROP TABLE cloud_init_snippets; DELETE FROM _sqlx_migrations WHERE version = 3;",
+        "DROP TABLE host_update_runs; DROP TABLE update_rollouts; DROP TABLE cloud_init_snippets; \
+         DELETE FROM _sqlx_migrations WHERE version IN (3, 4);",
     )
     .execute(&pool)
     .await
