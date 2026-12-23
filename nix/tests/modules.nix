@@ -149,13 +149,7 @@ in
           enable = true;
           flake = flakeDir;
         };
-        nix.settings = {
-          experimental-features = [
-            "nix-command"
-            "flakes"
-          ];
-          substituters = lib.mkForce [ ];
-        };
+        nix.settings.substituters = lib.mkForce [ ];
       };
       environment.etc."test-flake.nix".text = ''
         {

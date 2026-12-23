@@ -17,7 +17,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use super::flake::UpdateScope;
-use super::{TempLockDir, flake_update_args, generations, now_unix, rpc_err};
+use super::{TempLockDir, flake_update_args, generations, nix_command, now_unix, rpc_err};
 use crate::info;
 use crate::link::UpdateConfig;
 
@@ -728,7 +728,7 @@ async fn run_update(
 
     write_line(log, "==> Updating flake lock (temporary copy)");
     let update_args = flake_update_args(flake, &tmp.lock_path, only_input);
-    let update_exit = run_logged_cmd(&tools.nix, &update_args, log, None).await?;
+    let update_exit = run_logged_cmd(nix_command(&tools.nix), &update_args, log, None).await?;
     if !update_exit.success() {
         return Err(RunFailure {
             message: format!("nix flake update exited with {update_exit}"),
@@ -756,7 +756,13 @@ async fn run_update(
     write_line(log, "==> Building system configuration");
     let build_args = real_build_args(flake, target, &tmp.lock_path);
     let mut build_stdout = Vec::new();
-    let build_exit = run_logged_cmd(&tools.nix, &build_args, log, Some(&mut build_stdout)).await?;
+    let build_exit = run_logged_cmd(
+        nix_command(&tools.nix),
+        &build_args,
+        log,
+        Some(&mut build_stdout),
+    )
+    .await?;
     if !build_exit.success() {
         return Err(RunFailure {
             message: format!("nix build exited with {build_exit}"),
@@ -775,7 +781,7 @@ async fn run_update(
             OsString::from(prev),
             OsString::from(&store_path),
         ];
-        match run_logged_cmd(&tools.nix, &diff_args, log, None).await {
+        match run_logged_cmd(nix_command(&tools.nix), &diff_args, log, None).await {
             Ok(s) if s.success() => {}
             Ok(s) => write_line(
                 log,
@@ -804,7 +810,7 @@ async fn run_update(
         OsString::from("--set"),
         OsString::from(&store_path),
     ];
-    let env_exit = run_logged_cmd(&tools.nix_env, &nix_env_args, log, None).await?;
+    let env_exit = run_logged_cmd(Command::new(&tools.nix_env), &nix_env_args, log, None).await?;
     if !env_exit.success() {
         return Err(RunFailure {
             message: format!("nix-env --set exited with {env_exit}"),
@@ -815,7 +821,7 @@ async fn run_update(
     write_line(log, "==> Switching system configuration");
     let switch_bin = Path::new(&store_path).join("bin/switch-to-configuration");
     let switch_args = vec![OsString::from("switch")];
-    let switch_exit = run_logged_cmd(&switch_bin, &switch_args, log, None).await?;
+    let switch_exit = run_logged_cmd(Command::new(&switch_bin), &switch_args, log, None).await?;
     if !switch_exit.success() {
         return Err(RunFailure {
             message: format!("switch-to-configuration exited with {switch_exit}"),
@@ -853,7 +859,7 @@ async fn run_rollback(
         OsString::from("--switch-generation"),
         OsString::from(generation.to_string()),
     ];
-    let env_exit = run_logged_cmd(&tools.nix_env, &nix_env_args, log, None).await?;
+    let env_exit = run_logged_cmd(Command::new(&tools.nix_env), &nix_env_args, log, None).await?;
     if !env_exit.success() {
         return Err(RunFailure {
             message: format!("nix-env --switch-generation exited with {env_exit}"),
@@ -869,7 +875,7 @@ async fn run_rollback(
     };
     let switch_bin = resolved_target.join("bin/switch-to-configuration");
     let switch_args = vec![OsString::from("switch")];
-    let switch_exit = run_logged_cmd(&switch_bin, &switch_args, log, None).await?;
+    let switch_exit = run_logged_cmd(Command::new(&switch_bin), &switch_args, log, None).await?;
     if !switch_exit.success() {
         return Err(RunFailure {
             message: format!("switch-to-configuration exited with {switch_exit}"),
@@ -908,12 +914,13 @@ fn parse_out_path(stdout: &[u8]) -> Option<String> {
 }
 
 async fn run_logged_cmd(
-    bin: &Path,
+    mut cmd: Command,
     args: &[OsString],
     log: &mut std::fs::File,
     mut stdout_capture: Option<&mut Vec<u8>>,
 ) -> Result<std::process::ExitStatus, RunFailure> {
-    let mut child = Command::new(bin)
+    let bin = PathBuf::from(cmd.as_std().get_program());
+    let mut child = cmd
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

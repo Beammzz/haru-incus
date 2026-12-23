@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -38,6 +39,24 @@ pub fn temp_dir(tag: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// A fake `nix` that runs the shell script `body` on the arguments after the
+/// features. Without those it fails, like the real one on a host that hasn't
+/// enabled them.
+pub fn write_fake_nix(path: &Path, body: &str) {
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+if [ "$1" != "--extra-experimental-features" ] || [ "$2" != "nix-command flakes" ]; then
+    echo "error: experimental Nix feature 'nix-command' is disabled: $*" >&2
+    exit 1
+fi
+shift 2
+{body}"#
+    );
+    std::fs::write(path, script).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A host root with the `/proc`, `/etc` and `/run` files the agent reads.

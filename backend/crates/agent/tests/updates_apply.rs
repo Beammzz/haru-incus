@@ -15,7 +15,7 @@ use protocol::AgentMsg;
 use serde_json::{Value, json};
 
 mod common;
-use common::{fixture_root, temp_dir};
+use common::{fixture_root, temp_dir, write_fake_nix};
 
 fn write_executable(path: &Path, body: &str) {
     std::fs::write(path, body).unwrap();
@@ -289,12 +289,10 @@ async fn failed_build_leaves_flake_lock_untouched_and_marks_failed() {
             switch_log.display()
         ),
     );
-    write_executable(
+    write_fake_nix(
         &bin_dir.join("nix"),
         &format!(
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
+            r#"if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
     out=""
     prev=""
     for arg in "$@"; do
@@ -422,12 +420,10 @@ async fn successful_update_logs_diff_closures_replaces_lock_and_switches() {
             nix_env_log.display()
         ),
     );
-    write_executable(
+    write_fake_nix(
         &bin_dir.join("nix"),
         &format!(
-            r#"#!/bin/sh
-set -eu
-printf '%s\n---\n' "$*" >> "{nix_log}"
+            r#"printf '%s\n---\n' "$*" >> "{nix_log}"
 if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
     out=""
     prev=""
@@ -566,12 +562,10 @@ exit 1
     assert!(!state_dir.join("updates/active").exists());
 
     // Also verify no-change update (nix flake update exits 0 without writing tmp lock).
-    write_executable(
+    write_fake_nix(
         &bin_dir.join("nix"),
         &format!(
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
+            r#"if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
     exit 0
 fi
 if [ "$1" = "build" ]; then
@@ -1150,12 +1144,10 @@ async fn hyphen_prefixed_run_id_and_idents_parse_and_succeed() {
     write_fake_systemd_run(&bin_dir, &systemd_log);
     write_fake_systemctl(&bin_dir, &unit_state, &reboot_log);
     write_executable(&bin_dir.join("nix-env"), "#!/bin/sh\nexit 0\n");
-    write_executable(
+    write_fake_nix(
         &bin_dir.join("nix"),
         &format!(
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
+            r#"if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
     out=""
     prev=""
     for arg in "$@"; do

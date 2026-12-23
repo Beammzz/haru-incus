@@ -557,13 +557,21 @@ fn dry_run_build_args(flake: &Path, target: &str, reference_lock: &Path) -> Vec<
     ]
 }
 
+/// A `nix` command with the features it needs, which the host may not have
+/// enabled. Every call of `nix` starts here (`nix-env` needs none).
+pub(crate) fn nix_command(nix_bin: &Path) -> Command {
+    let mut cmd = Command::new(nix_bin);
+    cmd.args(["--extra-experimental-features", "nix-command flakes"]);
+    cmd
+}
+
 async fn run_nix(
     nix_bin: &Path,
     args: &[OsString],
     deadline: Instant,
     timeout_label: &str,
 ) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new(nix_bin);
+    let mut cmd = nix_command(nix_bin);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

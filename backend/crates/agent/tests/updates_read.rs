@@ -12,7 +12,7 @@ use protocol::AgentMsg;
 use serde_json::{Value, json};
 
 mod common;
-use common::{fixture_root, temp_dir};
+use common::{fixture_root, temp_dir, write_fake_nix};
 
 fn write_executable(path: &Path, body: &str) {
     std::fs::write(path, body).unwrap();
@@ -169,12 +169,10 @@ async fn check_diffs_without_modifying_flake_lock() {
     let new_lock = bin_dir.join("new.lock");
     std::fs::write(&new_lock, new_lock_all_json()).unwrap();
     let fake_nix = bin_dir.join("nix");
-    write_executable(
+    write_fake_nix(
         &fake_nix,
         &format!(
-            r#"#!/bin/sh
-set -eu
-printf '%s\n' "$@" > "{args}"
+            r#"printf '%s\n' "$@" > "{args}"
 out=""
 while [ "$#" -gt 0 ]; do
     if [ "$1" = "--output-lock-file" ]; then
@@ -298,12 +296,10 @@ async fn preview_runs_dry_run_with_reference_lock_and_cleans_temp_file() {
     let lock_ui = bin_dir.join("ui.lock");
     std::fs::write(&lock_ui, new_lock_incus_ui_only_json()).unwrap();
     let fake_nix = bin_dir.join("nix");
-    write_executable(
+    write_fake_nix(
         &fake_nix,
         &format!(
-            r#"#!/bin/sh
-set -eu
-printf '%s\n---\n' "$*" >> "{log}"
+            r#"printf '%s\n---\n' "$*" >> "{log}"
 if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
     out=""
     prev=""
@@ -437,12 +433,10 @@ async fn preview_all_omits_input_cleans_on_failure_and_rejects_concurrent() {
 
     // Case 1: scope="all" fails during build; temp dir must still be removed.
     let fail_nix = bin_dir.join("nix-fail");
-    write_executable(
+    write_fake_nix(
         &fail_nix,
         &format!(
-            r#"#!/bin/sh
-set -eu
-printf '%s\n---\n' "$*" >> "{log}"
+            r#"printf '%s\n---\n' "$*" >> "{log}"
 if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
     out=""
     prev=""
@@ -490,12 +484,10 @@ exit 1
 
     // Case 2: second preview while first is running returns `busy`.
     let slow_nix = bin_dir.join("nix-slow");
-    write_executable(
+    write_fake_nix(
         &slow_nix,
         &format!(
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
+            r#"if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
     touch "{started}"
     while [ ! -e "{release}" ]; do sleep 0.02; done
     out=""
