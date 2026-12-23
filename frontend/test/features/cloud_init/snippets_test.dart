@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:incusui/core/session.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../support/fake_hub.dart';
 import '../../support/harness.dart';
+import '../auth/login_test.dart' show signIn;
 import '../create/create_page_test.dart' hide main;
 import '../create/linux_page_test.dart' show mode, pickImage;
 
@@ -132,6 +135,40 @@ Future<void> open(WidgetTester tester, String name) async {
 
 const replaceTitle = 'Replace what you typed?';
 const leaveTitle = 'Leave without saving?';
+const goneNow =
+    'This snippet was deleted elsewhere. Save again to keep it as a new one.';
+
+/// The browser goes to [location], as on its Back button.
+Future<void> browse(WidgetTester tester, String location) async {
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    'flutter/navigation',
+    const JSONMethodCodec().encodeMethodCall(
+      MethodCall('pushRouteInformation', {'location': location, 'state': null}),
+    ),
+    (_) {},
+  );
+  await tester.pumpAndSettle();
+}
+
+/// The session ends at the next save to [method] [path]. Signing in again
+/// gives the user [name].
+void expire(
+  Snippets fake,
+  String method,
+  String path, {
+  String name = 'owner',
+}) {
+  fake.hub
+    ..reply(method, path, FakeReply.error(401, 'unauthorized', 'expired'))
+    ..reply(
+      'POST',
+      '/api/v1/auth/login',
+      FakeReply(200, {
+        'token': 'tok-2',
+        'user': {'id': name == 'owner' ? 1 : 2, 'username': name},
+      }),
+    );
+}
 
 void main() {
   testWidgets('load_fills_the_form', (tester) async {
@@ -491,6 +528,254 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     await press(tester, 'snippet-save-as');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a 401 at save keeps the text for after sign-in', (tester) async {
+    final fake = Snippets();
+    final unload = <bool>[];
+    await pumpApp(tester, hub: fake.hub, unload: unload);
+    await browse(tester, '/settings/snippets/1');
+    await type(tester, 'snippet-name', 'mine');
+    await type(tester, 'ci-yaml', typedText);
+    expire(fake, 'PUT', '$snippets/1');
+    await press(tester, 'save');
+    expect(field('ci-yaml'), findsNothing);
+    expect(find.text(leaveTitle), findsNothing);
+
+    // Also if the snippet can't be read any more.
+    fake.hub.reply(
+      'GET',
+      '$snippets/1',
+      FakeReply.error(404, 'not_found', 'no such snippet'),
+    );
+    await signIn(tester);
+    expect(typed(tester, 'snippet-name'), 'mine');
+    expect(typed(tester, 'ci-yaml'), typedText);
+    expect(unload.last, isTrue);
+    await press(tester, 'back');
+    expect(find.text(leaveTitle), findsOneWidget);
+
+    // Left on purpose: it is gone.
+    await press(tester, 'confirm');
+    fake.hub.reply('GET', '$snippets/1', FakeReply(200, fake.rows[1]));
+    await open(tester, 'web');
+    expect(typed(tester, 'ci-yaml'), webText);
+    expect(unload.last, isFalse);
+  });
+
+  testWidgets('a new snippet survives a 401 until it is saved', (tester) async {
+    final fake = Snippets();
+    await openSnippets(tester, fake.hub);
+    await press(tester, 'snippet-new');
+    await type(tester, 'snippet-name', 'mine');
+    await type(tester, 'ci-yaml', typedText);
+    expire(fake, 'POST', snippets);
+    await press(tester, 'save');
+    fake.hub.on('POST', snippets, (request) {
+      final body = request.json! as Map<String, Object?>;
+      fake.rows[9] = {...body, 'id': 9, 'updated_at': fiveMinutesAgo()};
+      return FakeReply(201, fake.rows[9]);
+    });
+    await signIn(tester);
+    expect(typed(tester, 'snippet-name'), 'mine');
+    expect(typed(tester, 'ci-yaml'), typedText);
+    await press(tester, 'save');
+    expect(fake.saved['mine'], typedText);
+    await press(tester, 'snippet-new');
+    expect(typed(tester, 'snippet-name'), '');
+    expect(typed(tester, 'ci-yaml'), '#cloud-config\n');
+  });
+
+  testWidgets('another user gets nothing of the text', (tester) async {
+    final fake = Snippets();
+    await openSnippets(tester, fake.hub);
+    await open(tester, 'web');
+    await type(tester, 'ci-yaml', typedText);
+    expire(fake, 'PUT', '$snippets/1', name: 'other');
+    await press(tester, 'save');
+    await signIn(tester);
+    expect(typed(tester, 'ci-yaml'), webText);
+    await press(tester, 'back');
+    expect(find.text(leaveTitle), findsNothing);
+  });
+
+  testWidgets('another server gets nothing of the text', (tester) async {
+    final fake = Snippets();
+    final store = MemorySessionStore(
+      serverUrl: 'https://one.example.com',
+      token: 'tok-1',
+    );
+    await pumpApp(tester, hub: fake.hub, mode: AuthMode.bearer, store: store);
+    await browse(tester, '/settings/snippets/1');
+    await type(tester, 'ci-yaml', typedText);
+    expire(fake, 'PUT', '$snippets/1');
+    await press(tester, 'save');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server URL'),
+      'https://two.example.com',
+    );
+    await signIn(tester);
+    expect(typed(tester, 'ci-yaml'), webText);
+  });
+
+  testWidgets('a rename whose old snippet stays says that it was saved', (
+    tester,
+  ) async {
+    final fake = Snippets();
+    fake.hub.reply(
+      'DELETE',
+      '$snippets/1',
+      FakeReply.error(500, 'internal', 'database is locked'),
+    );
+    await openSnippets(tester, fake.hub);
+    await open(tester, 'web');
+    await type(tester, 'snippet-name', 'db');
+    await press(tester, 'save');
+    await press(tester, 'confirm');
+    expect(
+      find.text(
+        "Saved, but the old snippet couldn't be deleted: database is locked",
+      ),
+      findsOneWidget,
+    );
+    expect(fake.saved, {'web': webText, 'db': webText});
+    expect(typed(tester, 'snippet-name'), 'db');
+  });
+
+  testWidgets('a rename whose old snippet is gone already succeeds', (
+    tester,
+  ) async {
+    final fake = Snippets();
+    fake.hub.on('DELETE', '$snippets/1', (_) {
+      fake.rows.remove(1);
+      return FakeReply.error(404, 'not_found', 'no such snippet');
+    });
+    await openSnippets(tester, fake.hub);
+    await open(tester, 'web');
+    await type(tester, 'snippet-name', 'db');
+    await press(tester, 'save');
+    await press(tester, 'confirm');
+    expect(fake.saved, {'db': webText});
+    expect(find.text('Saved snippet “db”.'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'db'), findsOneWidget);
+  });
+
+  testWidgets('a snippet deleted elsewhere can be saved as a new one', (
+    tester,
+  ) async {
+    final fake = Snippets();
+    await openSnippets(tester, fake.hub);
+    await open(tester, 'web');
+    fake.rows.remove(1);
+    await press(tester, 'save');
+    expect(find.text(goneNow), findsOneWidget);
+    expect(find.text('New snippet'), findsOneWidget);
+    expect(field('delete'), findsNothing);
+    // It is only here now, so leaving asks.
+    await press(tester, 'back');
+    expect(find.text(leaveTitle), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await press(tester, 'save');
+    expect(fake.saved, {'db': dbText, 'web': webText});
+    expect(find.widgetWithText(ListTile, 'web'), findsOneWidget);
+  });
+
+  testWidgets('deleting a snippet that is gone counts as done', (tester) async {
+    final fake = Snippets();
+    await openSnippets(tester, fake.hub);
+    await open(tester, 'web');
+    fake.rows.remove(1);
+    await press(tester, 'delete');
+    await press(tester, 'confirm');
+    expect(find.text('Snippets'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'web'), findsNothing);
+  });
+
+  testWidgets('a save that ends closes the leave question', (tester) async {
+    final fake = Snippets();
+    await openSnippets(tester, fake.hub);
+    await open(tester, 'web');
+    await type(tester, 'ci-yaml', typedText);
+    final put = Completer<void>();
+    fake.hub.hold('PUT', '$snippets/1', put.future);
+    await tap(tester, 'save');
+    // To another place than the save goes to by itself.
+    await tester.tap(find.text('Hosts'));
+    await tester.pumpAndSettle();
+    expect(find.text(leaveTitle), findsOneWidget);
+    put.complete();
+    await tester.pumpAndSettle();
+    expect(find.text(leaveTitle), findsNothing);
+    expect(find.text('Add host'), findsOneWidget);
+  });
+
+  testWidgets('what is typed during a save stays and is unsaved', (
+    tester,
+  ) async {
+    final fake = Snippets();
+    await openSnippets(tester, fake.hub);
+    await press(tester, 'snippet-new');
+    await type(tester, 'snippet-name', 'mine');
+    final post = Completer<void>();
+    fake.hub.hold('POST', snippets, post.future);
+    await tap(tester, 'save');
+    await type(tester, 'ci-yaml', typedText);
+    post.complete();
+    await tester.pumpAndSettle();
+    expect(find.text(leaveTitle), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(typed(tester, 'ci-yaml'), typedText);
+    // It exists now.
+    expect(find.text('Snippet'), findsOneWidget);
+    expect(field('delete'), findsOneWidget);
+  });
+
+  testWidgets('browser Back asks, and Settings stays highlighted', (
+    tester,
+  ) async {
+    final fake = Snippets();
+    int highlighted() => tester
+        .widget<NavigationRail>(find.byType(NavigationRail))
+        .selectedIndex!;
+    await openSnippets(tester, fake.hub);
+    expect(highlighted(), 2);
+    await open(tester, 'web');
+    expect(highlighted(), 2);
+    await type(tester, 'ci-yaml', typedText);
+    await browse(tester, '/settings/snippets');
+    expect(find.text(leaveTitle), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(typed(tester, 'ci-yaml'), typedText);
+  });
+
+  testWidgets('an unknown id says so', (tester) async {
+    final fake = Snippets();
+    fake.hub.reply(
+      'GET',
+      '$snippets/0',
+      FakeReply.error(404, 'not_found', 'no such snippet'),
+    );
+    await pumpApp(tester, hub: fake.hub);
+    await browse(tester, '/settings/snippets/nope');
+    expect(find.textContaining('no such snippet'), findsOneWidget);
+    expect(field('save'), findsNothing);
+  });
+
+  testWidgets('a question with a long name fits a small phone', (tester) async {
+    final fake = Snippets();
+    final name = 'Web server with nginx and backups ' * 3;
+    fake.rows[1]!['name'] = name;
+    await openSnippets(tester, fake.hub, size: const Size(375, 640));
+    await open(tester, name);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await press(tester, 'delete');
     expect(tester.takeException(), isNull);
   });
 }

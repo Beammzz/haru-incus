@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/confirm.dart';
+import '../../../core/session.dart';
 import '../../../core/unload.dart';
 import '../../auth/providers/auth_controller.dart';
 import '../../create/widgets/rows.dart';
@@ -19,12 +20,31 @@ import 'save_snippet.dart';
 
 const _list = '/settings/snippets';
 
-/// Whether the open snippet page has changes that aren't saved.
+/// Where the draft of the page [page] is kept. Null when signed out.
+DraftKey? _draftKey(WidgetRef ref, int? page) {
+  final auth = ref.read(authProvider).value;
+  if (auth is! SignedIn) return null;
+  final server = ref.read(sessionProvider).serverUrl;
+  return (server: server, user: auth.user.username, page: page);
+}
+
+/// The open snippet page's changes that aren't saved.
 class UnsavedSnippet {
-  bool changed = false;
+  /// The page that has some. An old one can outlive the next one's start.
+  Object? page;
 
   /// The question of [mayExitSnippetPage], while it is on screen.
   Future<bool>? question;
+  Route<Object?>? dialog;
+
+  /// Answers an open question with "Leave". False when none is open.
+  bool letGo() {
+    final open = dialog;
+    // Not one that was answered: it rebuilds while it fades out.
+    if (open == null || !open.isActive) return false;
+    open.navigator!.removeRoute(open, true);
+    return true;
+  }
 }
 
 final unsavedSnippetProvider = Provider((ref) => UnsavedSnippet());
@@ -34,7 +54,7 @@ final unsavedSnippetProvider = Provider((ref) => UnsavedSnippet());
 FutureOr<bool> mayExitSnippetPage(BuildContext context, GoRouterState _) {
   final container = ProviderScope.containerOf(context, listen: false);
   final unsaved = container.read(unsavedSnippetProvider);
-  if (!unsaved.changed || container.read(authProvider).value is! SignedIn) {
+  if (unsaved.page == null || container.read(authProvider).value is! SignedIn) {
     return true;
   }
   // A second way out while the question is open waits for the same answer.
@@ -43,7 +63,8 @@ FutureOr<bool> mayExitSnippetPage(BuildContext context, GoRouterState _) {
     title: 'Leave without saving?',
     text: 'Your changes to this snippet are lost.',
     action: 'Leave',
-  ).whenComplete(() => unsaved.question = null);
+    onRoute: (route) => unsaved.dialog = route,
+  ).whenComplete(() => unsaved.question = unsaved.dialog = null);
 }
 
 /// `/settings/snippets/new` and `/settings/snippets/:id`: one snippet's name
@@ -57,10 +78,14 @@ class SnippetPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final id = this.id;
-    final snippet = id == null ? null : ref.watch(snippetProvider(id));
+    // A draft is shown without a read: the snippet may be gone by now.
+    final kept = ref.read(snippetDraftsProvider)[_draftKey(ref, id)];
+    final snippet = id == null || kept != null
+        ? null
+        : ref.watch(snippetProvider(id));
     // Read once: what is typed is never replaced by a later read.
     if (snippet == null || snippet.hasValue) {
-      return _Editor(snippet?.value);
+      return _Editor(id, snippet?.value);
     }
     return PopScope(
       canPop: false,
@@ -96,8 +121,10 @@ Widget _back(BuildContext context) => IconButton(
 );
 
 class _Editor extends ConsumerStatefulWidget {
-  const _Editor(this.snippet);
+  const _Editor(this.page, this.snippet);
 
+  /// The id in the route, null for a new one.
+  final int? page;
   final Snippet? snippet;
 
   @override
@@ -105,18 +132,23 @@ class _Editor extends ConsumerStatefulWidget {
 }
 
 class _EditorState extends ConsumerState<_Editor> {
-  late int? _id = widget.snippet?.id;
+  /// Null while the hub has no such snippet.
+  int? _id;
 
   /// As the hub has it, to know what would be lost.
-  late String _savedName = widget.snippet?.name ?? '';
-  late String _savedText = widget.snippet?.text ?? emptyCloudConfig;
+  late String _savedName;
+  late String _savedText;
 
-  late final _name = TextEditingController(text: _savedName);
-  late String _text = _savedText;
+  late final TextEditingController _name;
+  late String _text;
+  bool _dirty = false;
 
   // Read at the start, as dispose needs them and has no ref.
+  late final ProviderContainer _container;
   late final UnsavedSnippet _unsaved;
   late final void Function(bool) _askBeforeUnload;
+  late final Map<DraftKey, SnippetDraft> _drafts;
+  late final DraftKey _key;
 
   /// A save or a delete is under way.
   bool _busy = false;
@@ -125,26 +157,51 @@ class _EditorState extends ConsumerState<_Editor> {
   @override
   void initState() {
     super.initState();
+    _container = ProviderScope.containerOf(context, listen: false);
     _unsaved = ref.read(unsavedSnippetProvider);
     _askBeforeUnload = ref.read(askBeforeUnloadProvider);
+    _drafts = ref.read(snippetDraftsProvider);
+    _key = _draftKey(ref, widget.page)!;
+    final kept = _drafts[_key];
+    _id = kept == null ? widget.snippet?.id : kept.id;
+    _savedName = kept?.savedName ?? widget.snippet?.name ?? '';
+    _savedText = kept?.savedText ?? widget.snippet?.text ?? emptyCloudConfig;
+    _name = TextEditingController(text: kept?.name ?? _savedName);
+    _text = kept?.text ?? _savedText;
+    _changed();
   }
 
   @override
   void dispose() {
-    _setUnsaved(false);
+    // Gone with the session: kept for after sign-in. Else saved, or left on
+    // purpose.
+    if (_dirty && _container.read(authProvider).value is! SignedIn) {
+      _drafts[_key] = (
+        id: _id,
+        name: _name.text,
+        text: _text,
+        savedName: _savedName,
+        savedText: _savedText,
+      );
+    } else {
+      _drafts.remove(_key);
+    }
+    // A question that went with the page may never be answered.
+    if (_unsaved.page == this) _unsaved.question = _unsaved.dialog = null;
+    _setDirty(false);
     _name.dispose();
     super.dispose();
   }
 
   /// Leaving the app's page asks, and closing or reloading the browser's.
-  void _setUnsaved(bool changed) {
-    if (changed != _unsaved.changed) {
-      _askBeforeUnload(_unsaved.changed = changed);
-    }
+  void _setDirty(bool dirty) {
+    _dirty = dirty;
+    if (dirty == (_unsaved.page == this)) return;
+    _unsaved.page = dirty ? this : null;
+    _askBeforeUnload(dirty);
   }
 
-  void _changed() =>
-      _setUnsaved(_name.text != _savedName || _text != _savedText);
+  void _changed() => _setDirty(_name.text != _savedName || _text != _savedText);
 
   /// Runs [body], unless one is running, and shows why it failed.
   Future<void> _run(Future<void> Function() body) async {
@@ -173,24 +230,44 @@ class _EditorState extends ConsumerState<_Editor> {
     // Still there if the page is left meanwhile.
     final container = ProviderScope.containerOf(context, listen: false);
     final messenger = ScaffoldMessenger.of(context);
-    final saved = await saveSnippet(
-      context,
-      container.read(apiProvider).cloudInit,
-      id: _id,
-      name: name,
-      text: text,
-    );
+    final Snippet? saved;
+    try {
+      saved = await saveSnippet(
+        context,
+        container.read(apiProvider).cloudInit,
+        id: _id,
+        name: name,
+        text: text,
+      );
+    } on Object catch (error) {
+      if (errorCode(error) == 'gone' && mounted) {
+        // Only this page has it now.
+        _id = null;
+        _savedName = '';
+        _savedText = emptyCloudConfig;
+        _changed();
+        container.invalidate(snippetsProvider);
+      }
+      rethrow;
+    }
     if (saved == null) return;
     container.invalidate(snippetsProvider);
     messenger.showSnackBar(
       SnackBar(content: Text('Saved snippet “${saved.name}”.')),
     );
-    if (!mounted) return;
+    if (!mounted) {
+      // The session ended meanwhile, and what was kept is saved.
+      final kept = _drafts[_key];
+      if (kept?.name == name && kept?.text == text) _drafts.remove(_key);
+      return;
+    }
     _id = saved.id;
     _savedName = name;
     _savedText = text;
     // What was typed since is still unsaved, so this then asks.
     _changed();
+    // An answered question goes on to where the user wanted to.
+    if (!_dirty && _unsaved.letGo()) return;
     context.go(_list);
   });
 
@@ -198,7 +275,7 @@ class _EditorState extends ConsumerState<_Editor> {
     final sure = await confirm(
       context,
       title: 'Delete “$_savedName”?',
-      text: _unsaved.changed
+      text: _dirty
           ? "It is removed from the hub, and your changes are lost. This can't "
                 'be undone.'
           : "It is removed from the hub. This can't be undone.",
@@ -207,10 +284,14 @@ class _EditorState extends ConsumerState<_Editor> {
     if (!sure || !mounted) return;
     // Still there if the page is left meanwhile.
     final container = ProviderScope.containerOf(context, listen: false);
-    await container.read(apiProvider).cloudInit.deleteSnippet(id: _id!);
+    try {
+      await container.read(apiProvider).cloudInit.deleteSnippet(id: _id!);
+    } on Object catch (error) {
+      if (errorCode(error) != 'not_found') rethrow;
+    }
     container.invalidate(snippetsProvider);
     if (!mounted) return;
-    _setUnsaved(false);
+    _setDirty(false);
     context.go(_list);
   });
 
@@ -226,7 +307,7 @@ class _EditorState extends ConsumerState<_Editor> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           PageHeader(
-            title: widget.snippet == null ? 'New snippet' : 'Snippet',
+            title: _id == null ? 'New snippet' : 'Snippet',
             back: _back(context),
             actions: [
               if (_id != null)
@@ -251,7 +332,7 @@ class _EditorState extends ConsumerState<_Editor> {
                       TextField(
                         key: const ValueKey('snippet-name'),
                         controller: _name,
-                        autofocus: widget.snippet == null,
+                        autofocus: widget.page == null,
                         autocorrect: false,
                         decoration: const InputDecoration(labelText: 'Name'),
                         onChanged: (_) => _changed(),

@@ -24,7 +24,15 @@ Future<Snippet?> saveSnippet(
         ? await client.createSnippet(body: body)
         : await client.updateSnippet(id: id, body: body);
   } on Object catch (error) {
-    if (errorCode(error) != 'conflict') rethrow;
+    final code = errorCode(error);
+    if (id != null && code == 'not_found') {
+      throw const HubError(
+        'gone',
+        'This snippet was deleted elsewhere. Save again to keep it as a new '
+            'one.',
+      );
+    }
+    if (code != 'conflict') rethrow;
     final other = (await client.listSnippets())
         .where((snippet) => snippet.name == body.name)
         .firstOrNull;
@@ -42,7 +50,19 @@ Future<Snippet?> saveSnippet(
     if (!replace) return null;
     final saved = await client.updateSnippet(id: other.id, body: body);
     // Only now: if this fails, both are still there.
-    if (id != null) await client.deleteSnippet(id: id);
+    if (id != null) {
+      try {
+        await client.deleteSnippet(id: id);
+      } on Object catch (error) {
+        if (errorCode(error) != 'not_found') {
+          throw HubError(
+            'old_kept',
+            "Saved, but the old snippet couldn't be deleted: "
+                '${errorMessage(error)}',
+          );
+        }
+      }
+    }
     return saved;
   }
 }

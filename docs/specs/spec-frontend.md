@@ -127,7 +127,10 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - A snippet's page has the name, Save, Delete and the editor, without an image. Save checks nothing itself: the hub's refusal shows above the button, and the text stays.
 - A rename to a taken name offers to replace that snippet, which then has this text; the one edited is deleted after that.
 - Leaving with unsaved changes asks, on the web also a close or reload of the page. Delete asks. A second tap while one runs does nothing.
-- A session that ends leaves to sign-in without asking, and what wasn't saved is lost, as in other forms.
+- A session that ends leaves to sign-in without asking. What wasn't saved is kept in memory, never on disk, and is back, still unsaved, when the same user
+  signs in to the same server and opens that page again. It is dropped once saved or left on purpose; closing or reloading the app loses it.
+- A rename whose old snippet can't be deleted says that the text was saved. A snippet deleted elsewhere says so on Save, and the next Save makes a new one; Delete then counts as done.
+- A leave question that is still open when a running save succeeds closes and goes on.
 
 ## OCI update and roll back
 - Image card, on Overview when the detail has `oci_image`: the reference, "Digest" with the first 12 characters of the running one, "Up to date", an "Update available" badge

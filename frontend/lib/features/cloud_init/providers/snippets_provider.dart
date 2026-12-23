@@ -26,3 +26,19 @@ final lastSnippetProvider = Provider<ValueNotifier<String?>>((ref) {
   ref.watch(sessionEpochProvider);
   return ValueNotifier(null);
 });
+
+/// What a snippet page had typed and not saved when the session ended.
+typedef SnippetDraft = ({
+  int? id,
+  String name,
+  String text,
+  String savedName,
+  String savedText,
+});
+
+/// Whose page it was, and which: [page] is the id in its route, null for a new
+/// one.
+typedef DraftKey = ({String? server, String user, int? page});
+
+/// Kept in memory only, and past the session, so it doesn't watch it.
+final snippetDraftsProvider = Provider((ref) => <DraftKey, SnippetDraft>{});
