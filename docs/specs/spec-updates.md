@@ -2,66 +2,154 @@
 id: spec-updates
 type: spec
 status: active
-tags: [updates, nix, agent, deploy, rollout]
+tags: [updates, nix, agent, backend, frontend, rollout]
 updated: 2026-12-23
-summary: Update button in the UI: hosts switch to prebuilt NixOS systems from a binary cache, one at a time.
+summary: Self-contained NixOS updates from the UI: each host checks, builds and switches its own local flake, with rollback.
 ---
 
-# Updates from the UI
+# Updates from the UI (phase 6)
 
-## Context
-- Harumi chose an "Update" button in the UI (2026-12-20) over nightly auto-upgrades or laptop-only deploys.
-- Hosts are NixOS, and the agent and hub ship as NixOS modules from this repo's flake.
-- Hosts can't evaluate or build their own configs: phones are slow, and some inputs only exist
-  where the build happens (for example, a phone's kernel modules). So hosts only **download and switch** to a system built elsewhere.
+## Context and intent
+- Each managed NixOS host has its own local flake directory on disk (such as `/etc/nixos`), and builds and switches its own updates locally.
+- Why (Harumi, 2026-12-23): avoid extra cloud/cache infrastructure (no Attic binary cache, no private manifest repo, no laptop `publish` script) so `incus-ui` is plug-and-use and adding a new NixOS host only requires enabling the agent's update option.
+- Two update scopes per host: update only the `incus-ui` input (fast, avoids triggering unrelated `nixpkgs`/kernel rebuilds on phones) or update all flake inputs (`nix flake update`).
+- Earlier design (2026-12-20) used an Attic cache on `homelab`, a laptop `publish` script, and a central `manifest.json`; superseded by this self-contained per-host model.
 
-## Flow
-1. **Publish** (laptop now, CI later): build every host's NixOS system (`toplevel`) from the host-config repo,
-   push the closures to the binary cache, then write the manifest (below) and commit it to the host-config repo.
-   A `publish` script does all of it.
-2. **Hub** checks the manifest every 10 min and on demand. A host whose running system differs from its manifest entry
-   shows "Update available" with the new `rev`, the date and the incus-ui version.
-3. **Button** (per host, or "Update all"): the hub sends `host.update {store_path}` to the agent. The agent:
-   1. `nix-store --realise <store_path>` (downloads from the cache, signature checked),
-   2. `nix-env -p /nix/var/nix/profiles/system --set <store_path>`,
-   3. `<store_path>/bin/switch-to-configuration switch`,
-   4. streams the log to the UI and reports the result.
-4. **Health check**: the agent must reconnect (it restarts if its own package changed) and report the new
-   `system` path within 3 min. Otherwise the update is marked failed.
-5. **Rollback** button: switch to the previous system generation, the same way.
+## Goals
+- Check every configured NixOS host for available `incus-ui` and system flake input updates, automatically on a schedule and on demand, without modifying `flake.lock`.
+- On-demand dry-build preview per host and scope (`nix build --dry-run`) showing what derivations will be built locally, what paths will be downloaded (with download/unpacked size), and exact input changes before committing to an update.
+- One-tap per-host update (`incus-ui` only or all inputs) and "Update all" rollout across hosts, from web and Android.
+- Live build and switch logs that survive closing the app, brief Wi-Fi drops, agent restarts, and hub restarts.
+- List NixOS system generations per host and roll back to a previous generation.
+- Detect kernel changes after a switch and offer Reboot where supported, or show a configurable manual-reboot note where not.
+- Require a fresh TOTP for every update, rollout, rollback, and reboot.
 
-## Manifest
-- `deploy/manifest.json` in the host-config repo (planned: Harumi's repo, to be public after a credentials cleanup):
-  `{rev, built_at, incus_ui_version, hosts: {<host>: {system: "/nix/store/...", kernel: "/nix/store/..."}}}`.
-- The hub reads it from a configured `manifest_url` (for example, a raw GitHub URL) or a local file.
-  A token is optional, only needed if the repo is private. No secrets may go in the manifest or host configs, because the repo will be public.
-- Integrity comes from Nix: agents accept only paths signed by the cache key in `trusted-public-keys`.
+## Non-goals (v1)
+- Binary caches (Attic), central manifest repos, or CI/laptop `publish` scripts.
+- Auto-running `git pull` or `git commit` on host flake directories; hosts manage their local `flake.lock` on disk, and git remains the operator's job.
+- Automatic scheduled installs (updates only run when triggered in the UI).
+- Cancelling an in-flight `switch-to-configuration` or mid-build cancellation.
+- Non-NixOS host updates (`apt`/`apk` — v2).
 
-## "Update all" order
-- One host at a time, stopping at the first failure.
-- The hub accepts agents running its own protocol version or one older, never a newer one. Hub version N+1 must still speak N.
-- So if the release raises `PROTOCOL_VERSION`, the hub's own host goes first, and is rolled back last: an agent that is newer than its hub is refused,
-  and its host shows `error`. Otherwise the hub's own host goes last.
+## Anti-goals (fail even if it works)
+- `switch-to-configuration` killed mid-flight when `incus-ui-agent` restarts itself.
+- Losing an active update's status, logs, or remaining "Update all" hosts when the hub host (`phone-1`) restarts during its own update.
+- Leaving a modified or broken `flake.lock` on disk after a failed build.
+- Breaking hosts where updates are disabled (default) or non-NixOS hosts.
+- Hardcoding real hostnames, IPs, or private paths in tracked files.
 
-## Kernel changes
-- If the new `kernel` differs from the running one, the UI shows "reboot needed" after the switch.
-- Phones boot from a flashed boot image, so a kernel change on them needs the manual reflash steps
-  (in each phone's own docs). The UI says so and offers no reboot for that host.
-- x86 hosts with a normal boot loader: a Reboot button (agent op `host.reboot`, needs a fresh TOTP).
+## Approaches considered
+- **A. Detached `systemd-run` runner + agent log/status files + SQLite run state on the hub (chosen by Harumi, 2026-12-23):** updates and rollbacks run in a transient systemd unit outside `incus-ui-agent.service`, writing a log file and atomic status JSON; the hub persists active runs and rollouts in SQLite and tails logs over RPC. Survives phone Wi-Fi drops, agent restarts, and hub self-restarts.
+- **B. Two-phase split (direct build in agent, `systemd-run` only for switch, in-memory hub jobs):** less code, but a dropped agent link aborts long phone builds and a hub restart loses active logs and remaining rollout hosts.
+- **C. Direct child process in agent + in-memory hub jobs:** simplest, but restarting `incus-ui-agent` during `switch-to-configuration` kills the switch process unless unit isolation is weakened, and hub restarts drop state.
 
-## Pieces
-- Binary cache: Attic on `homelab`, reached over the LAN or NetBird, private. Each host gets its pull token
-  and the cache's public key through its NixOS config (token in a root-only file, never in the store).
-- Agent ops: `host.update`, `host.rollback`, `host.reboot`, `host.generations`. `hello` also reports
-  `system` (the running `/run/current-system`) and `booted_kernel`.
-- Hub API: `GET /updates` (manifest + status per host), `POST /hosts/{host}/update`, `POST /hosts/{host}/rollback`,
-  `POST /updates/rollout` (update all), `POST /hosts/{host}/reboot`. All return jobs. Updating needs a fresh TOTP.
+## Constraints
+- Public repo: neutral host names (`homelab`, `phone-1`, `phone-2`) only; no secrets, real IPs, or real domains in code, tests, or docs.
+- All update writes follow existing auth, CSRF (`AuthUser` / `FreshAuthUser`), and API error conventions (`{"error":{"code","message"}}` under `/api/v1`).
+- Keep `PROTOCOL_VERSION` rules intact: bump `PROTOCOL_VERSION` from `2` to `3` (our call: signals update ops support; hub v3 still accepts v2 agents per `is_compatible`, showing them as "Agent too old for updates").
+- One update/rollback per host at a time (`409 conflict` / agent `busy`). No concurrent rollouts (`409 conflict`).
+- Never log secrets; store log tails bounded (e.g. keep last 10 run logs on agent, cap stored log per run at 512 KiB on hub).
 
-## Open
-- The host-config repo is being cleaned up to go public. Until then, `publish` runs from the local folders
-  and writes the manifest to the hub's `manifest_url` file.
-- CI builds need the phones' kernel modules to be fetchable (for example, from the cache) instead of a laptop path.
-  Until then, publishing runs on the laptop.
+## Agent and NixOS module
+
+### Module (`services.incus-ui-agent.update` in `nix/modules/agent.nix`)
+- `enable` (`bool`, default `false`): opts the host in to OS-level update actions (update, rollback, and reboot). When `false`, `allow_reboot` is forced `false`, no extra update tools are added to `PATH`, and mutating ops refuse with `not_configured` (our call: keeps `update.enable = false` a clean default opt-out).
+- `flake` (`str`, default `"/etc/nixos"`): local directory containing `flake.nix` and `flake.lock`.
+- `target` (`str`, default `config.networking.hostName`): `nixosConfigurations.<target>` attribute to build.
+- `incusUiInput` (`str`, default `"incus-ui"`): input name in `flake.nix` for the `incus-ui` scope.
+- `allowReboot` (`bool`, default `config.boot.kernel.enable`): enables `host.reboot` when `update.enable` is `true`. Hosts with `boot.kernel.enable = false` (manual boot-image flash) default to `false`; hosts with normal bootloaders or external boot hooks default to `true`.
+- `rebootNote` (`nullOr str`, default `null`): optional instructions shown in the UI when `allowReboot` is `false` and a reboot/reflash is needed.
+- `isHubHost` (`bool`, default `config.services.incus-ui-hub.enable`): automatically flags the host running the hub so rollout ordering needs no manual hub config (our call).
+- When `update.enable` is `true`, the agent unit adds `config.nix.package`, `pkgs.git`, `pkgs.coreutils`, and `config.systemd.package` to its `PATH`.
+
+### `Hello` additions (`protocol` crate)
+- Backward-compatible optional fields on `Hello` (`#[serde(default)]` so v2 agents still deserialize):
+  - `update_enabled: bool`
+  - `allow_reboot: bool`
+  - `reboot_note: Option<String>`
+  - `is_hub_host: bool`
+  - `current_kernel: Option<String>` (target of `/run/current-system/kernel`, or fallback `/run/current-system/kernel-modules` when `kernel` is absent; `booted_kernel` uses the same fallback under `/run/booted-system/`).
+
+### Agent runner and ops
+- Runner subcommand: `incus-ui-agent apply-update ...` (internal CLI subcommand), launched by the agent via `systemd-run --unit=incus-ui-update-<run_id> --collect --no-block -- <self-exe> apply-update ...`.
+- State on disk under `<state_dir>/updates/`:
+  - `<run_id>.log` (combined stdout/stderr of nix + switch commands)
+  - `<run_id>.json` (atomically replaced: `{run_id, kind, scope?, state: running|succeeded|failed, started_at, finished_at?, previous_system?, target_system?, exit_code?, error?}`)
+  - `active` marker (current `run_id`, cleared on exit; stale marker whose systemd unit is inactive is reconciled to `failed` on read).
+  - Prune to the newest 10 runs on start.
+- **Update execution (`apply-update --kind update`):**
+  1. Record `previous_system` (`/run/current-system`).
+  2. Run `nix flake update [incus_ui_input] --flake <flake> --output-lock-file <tmp_lock>`.
+  3. Run `nix build <flake>#nixosConfigurations.<target>.config.system.build.toplevel --reference-lock-file <tmp_lock> --no-write-lock-file --no-link --print-out-paths` (the real `flake.lock` is untouched while building).
+  4. Only if build succeeds: log `nix store diff-closures /run/current-system <store_path>` (best-effort, so exact package version diffs appear in the run log), then atomically write `<tmp_lock>` over `<flake>/flake.lock`.
+  5. Run `nix-env -p /nix/var/nix/profiles/system --set <store_path>`.
+  6. Run `<store_path>/bin/switch-to-configuration switch`.
+  7. Write `succeeded` (with `target_system`) or `failed` (with error + exit code) to `<run_id>.json`.
+- **Rollback execution (`apply-update --kind rollback --generation N`):**
+  1. Resolve `/nix/var/nix/profiles/system-<N>-link` to `<store_path>`.
+  2. Run `nix-env -p /nix/var/nix/profiles/system --switch-generation <N>` (or `--set <store_path>`).
+  3. Run `<store_path>/bin/switch-to-configuration switch`.
+  4. Write `succeeded` (with `target_system`) or `failed`.
+- **RPC ops (`HubMsg::Req`):**
+  - `host.update.check {}` → `{configured, flake?, target?, incus_ui_input?, current_system?, booted_kernel?, current_kernel?, reboot_needed, allow_reboot, reboot_note?, inputs: [{name, current_rev, current_date?, latest_rev, latest_date?, update_available}], incus_ui_update, any_update, checked_at}`. Runs `nix flake update --flake <flake> --output-lock-file <tmp>` (60 s timeout, single-flight per host) and diffs root inputs against `<flake>/flake.lock` without mutating it.
+  - `host.update.preview {scope: "incus_ui" | "all"}` → `{scope, inputs: [FlakeInputStatus], to_build: [String], to_fetch: [String], download_size?, unpacked_size?, raw_output}`. On-demand only (never on background polls; 180 s timeout so phones can evaluate). Runs `nix flake update [input] --output-lock-file <tmp>` then `nix build ... --reference-lock-file <tmp> --no-write-lock-file --dry-run`, parses derivations to build locally, paths to download, and download/unpacked sizes, and deletes `<tmp>`. Refuses `not_configured`, `busy`.
+  - `host.update.start {run_id, scope: "incus_ui" | "all"}` → `{run_id}`. Refuses `not_configured`, `busy`.
+  - `host.rollback {run_id, generation?: u32}` → `{run_id, target_generation, target_system}`. When `generation` is omitted, picks the highest generation number other than the current one. Refuses `not_configured`, `not_found`, `busy`.
+  - `host.update.status {run_id?, log_offset?, max_bytes?}` → `{run?: RunStatus, log_chunk, next_offset, truncated, current_system?, booted_kernel?, current_kernel?}`. Always returns live system/kernel symlinks so the hub detects completed switches even when the agent did not restart.
+  - `host.generations {}` → `[{number, system, created_at, current, booted, kernel?, nixos_version?}]`, newest first, read-only from `/nix/var/nix/profiles/system-*-link` (works on any NixOS host even if `update.enable` is `false`; returns `[]` on non-NixOS).
+  - `host.reboot {}` → `{}`. Refuses `not_configured` if `!update_enabled`, `reboot_disabled` if `!allow_reboot`, `busy` if an update/rollback is running. Schedules `systemctl reboot` after a 1 s delay so the RPC reply returns cleanly.
+
+## Hub (backend)
+
+### Persistence (`migrations/0004_updates.sql`)
+- `host_update_runs`: `id`, `host_id`, `rollout_id`, `kind` (`update`|`rollback`), `scope` (`incus_ui`|`all`|null), `state` (`running`|`verifying`|`succeeded`|`failed`), `previous_system`, `target_system`, `message`, `started_at`, `finished_at`, `log` (capped at 512 KiB tail).
+- `update_rollouts`: `id`, `scope` (`incus_ui`|`all`), `state` (`running`|`succeeded`|`failed`), `host_ids` (JSON array in execution order), `current_index`, `message`, `started_at`, `finished_at`.
+
+### Orchestration
+- **Check cache:** In-memory per host. Background poller checks online update-enabled hosts every 30 min (skipping hosts with an active run) and once shortly after a host comes online if never checked. `POST /api/v1/updates/check` triggers an immediate background refresh (for one host or all online hosts) and emits `update.status` as each finishes.
+- **Run watcher:** Polls `host.update.status` every 1 s while a run is active, appends new log bytes to SQLite, and broadcasts `update.log`.
+  - Tolerates agent disconnects during `switch-to-configuration` (waits up to 3 min for reconnect).
+  - **Health check:** Once the runner reports `succeeded` with `target_system`, the run enters `verifying` and must observe `current_system == target_system` from an online agent within 3 min (updating the registry's cached `system` and `current_kernel` so `GET /hosts/{id}` stays accurate even when the agent didn't restart). Otherwise marks the run `failed`.
+  - **Hub restart recovery:** On hub startup, any `running` or `verifying` runs and `running` rollouts in SQLite are automatically resumed.
+- **"Update all" rollout order:**
+  - Selects online, update-enabled hosts that currently have an available update for the requested `scope` (returns `409 conflict` if none have updates available or a rollout/update is already running).
+  - Order: if `scope == "incus_ui"`, or if `scope == "all"` and the hub host has an `incus_ui` update, the hub host (`is_hub_host`) goes **first** (its build finishes while the hub stays up, and switching it first brings any new `PROTOCOL_VERSION` online before other hosts switch). Otherwise the hub host goes **last**. Remaining hosts run alphabetically by name.
+  - Runs strictly one host at a time, stopping at the first failure.
+
+### REST API (`/api/v1`) and events
+| Method | Path | Auth | Does |
+|---|---|---|---|
+| `GET` | `/updates` | `AuthUser` | `{hosts: [HostUpdateSummary], active_rollout?: RolloutSummary}` |
+| `POST` | `/updates/check` | `AuthUser` | `{host_id?}` → `202` trigger background update check |
+| `POST` | `/updates/rollout` | `FreshAuthUser` | `{scope: incus_ui\|all}` → `202 {rollout_id}` |
+| `GET` | `/updates/runs/{id}` | `AuthUser` | `UpdateRunDetail` (metadata + full stored log) |
+| `POST` | `/hosts/{host}/update/preview` | `AuthUser` | `{scope: incus_ui\|all}` → `200 UpdatePreview` (on-demand dry build, 180 s timeout) |
+| `POST` | `/hosts/{host}/update` | `FreshAuthUser` | `{scope: incus_ui\|all}` → `202 {run_id}` |
+| `POST` | `/hosts/{host}/rollback` | `FreshAuthUser` | `{generation?: u32}` → `202 {run_id}` |
+| `GET` | `/hosts/{host}/generations` | `AuthUser` | `[HostGeneration]` (live from agent) |
+| `POST` | `/hosts/{host}/reboot` | `FreshAuthUser` | `202 {job_id}` (calls `host.reboot`, marks success once sent) |
+- New `AppEvent` variants on `/api/v1/events`: `update.status` (`host_id`), `update.run` (`run`), `update.log` (`run_id`, `host_id`, `chunk`), `update.rollout` (`rollout`).
+
+## App (Flutter: web + Android)
+
+### Navigation and `/updates`
+- Add `Updates` (`/updates`) to the sidebar and bottom navigation bar (between `Hosts` and `Settings`) with a badge showing the number of hosts with available updates.
+- Header: `Check now` button and `Update all` button (dialog to pick `Update incus-ui` vs `Update all inputs`, then fresh TOTP once).
+- Active rollout banner showing progress (`Updating 2 of 3: homelab…`, per-host step states, stop/error message on failure).
+- Per-host cards (wide and phone responsive):
+  - Host name (links to `/hosts/:h?tab=updates`), status badge, "Hub" tag if `is_hub_host`.
+  - Update summary: "Up to date", "`incus-ui` update available" (short rev `old → new` + date), "System updates available (N inputs)" with expandable input diff, "Updates not configured" (with short config hint), "Agent too old for updates", or check error with Retry.
+  - Per-host actions: `Update incus-ui` and `Update all inputs` open a confirmation dialog that automatically runs the dry-build preview for that scope first (reusing a recent preview if already loaded), showing input changes, derivations to build locally, paths to download with sizes, and expandable raw output before the user confirms (and enters a fresh TOTP) to start the rebuild; if preview fails, the dialog shows the error with `Retry` and an option to proceed anyway. A standalone `Preview` button is also available without starting an update. When `reboot_needed`: `Reboot` button (if `allow_reboot`, confirms + asks fresh TOTP) or a notice banner showing `reboot_note` / "Reboot needed: update boot image manually".
+  - Live / last-run log viewer (dark monospace box, auto-scrolls unless user scrolled up, Copy button). Reopening the page loads `GET /updates/runs/{id}` and appends live `update.log` events seamlessly.
+
+### Host detail Updates tab (`/hosts/:h?tab=updates`)
+- Third tab on `HostPage` (`Overview`, `Shell`, `Updates`).
+- Shows this host's update status card, Update / Reboot controls, active/last run log viewer, and **Generations** list (generation number, timestamp, NixOS version, `Current` / `Booted` chips, `Roll back` button on non-current generations with confirmation + fresh TOTP).
+
+## Left to the builder
+- Exact Dart widget/provider decomposition, icons, spacing, and copy polishing (matching existing `material_ui` style and 840 px `isWide` layout).
+- Exact Rust module breakdown inside `agent/src/updates/` and `server/src/updates/`, fake-binary test harnesses, and NixOS VM test additions.
+- Timeout tuning for `nix flake update` checks (60 s default) and log chunk/polling cadence (1 s default).
 
 ## See also
-- [spec-agent](spec-agent.md), [spec-backend](spec-backend.md)
+- [spec-agent](spec-agent.md), [spec-backend](spec-backend.md), [spec-frontend](spec-frontend.md), [spec-v1-overview](spec-v1-overview.md)
