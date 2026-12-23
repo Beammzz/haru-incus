@@ -169,7 +169,7 @@ class _Row {
 
   _Row.of(this.item) : isInText = true;
 
-  final id = UniqueKey();
+  final field = GlobalKey<_FollowingFieldState>();
 
   /// As the text has it: a string, or null for a `-` with nothing behind it.
   Object? item;
@@ -281,7 +281,9 @@ class _ListSettingState extends State<_ListSetting> {
   });
 
   void _remove(_Row row) => setState(() {
-    if (_write(row, '')) _rows.remove(row);
+    if (!_write(row, '')) return;
+    row.field.currentState?.leave();
+    _rows.remove(row);
   });
 
   @override
@@ -297,13 +299,14 @@ class _ListSettingState extends State<_ListSetting> {
         if (_isKnown) ...[
           for (final (i, row) in _rows.indexed)
             Padding(
-              key: row.id,
+              key: ObjectKey(row),
               padding: const EdgeInsets.only(bottom: 8),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
                     child: _FollowingField(
+                      key: row.field,
                       name: '$name.$i',
                       label: rowLabel!,
                       value: row.text,
@@ -313,11 +316,14 @@ class _ListSettingState extends State<_ListSetting> {
                       onChanged: (text) => _type(row, text),
                     ),
                   ),
-                  IconButton(
-                    key: ValueKey('$name.$i.remove'),
-                    tooltip: 'Remove $rowLabel',
-                    icon: const Icon(Icons.close),
-                    onPressed: locked ? null : () => _remove(row),
+                  // A click on it leaves the focus in the text field.
+                  TextFieldTapRegion(
+                    child: IconButton(
+                      key: ValueKey('$name.$i.remove'),
+                      tooltip: 'Remove $rowLabel',
+                      icon: const Icon(Icons.close),
+                      onPressed: locked ? null : () => _remove(row),
+                    ),
                   ),
                 ],
               ),
@@ -349,6 +355,7 @@ class _ListSettingState extends State<_ListSetting> {
 /// that is the same but for the spaces around it.
 class _FollowingField extends StatefulWidget {
   const _FollowingField({
+    super.key,
     required this.name,
     required this.label,
     required this.value,
@@ -387,6 +394,12 @@ class _FollowingFieldState extends State<_FollowingField> {
   void initState() {
     super.initState();
     if (widget.takesFocus) _focus.requestFocus();
+  }
+
+  /// Gives the focus up. Left to itself, it goes back to where it was before
+  /// when the field is removed, maybe far up in the page.
+  void leave() {
+    if (_focus.hasFocus) _focus.unfocus();
   }
 
   @override

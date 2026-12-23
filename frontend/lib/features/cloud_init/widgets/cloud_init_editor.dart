@@ -11,9 +11,8 @@ typedef CloudTarget = ({String os, String release, String arch});
 /// From this width on, the fields and the YAML are side by side.
 const _twoColumnsWidth = 720.0;
 
-/// An edit that left nothing in [field]. [before] is what was there, and [text]
-/// what it became.
-typedef _Emptied = ({Object field, CloudConfig before, String text});
+/// An edit that left nothing in [field]. [before] is what was there.
+typedef _Emptied = ({Object field, CloudConfig before});
 
 /// A cloud-init text as fields and as YAML. Both show the same text and follow
 /// each other while one of them is typed in. [onChanged] gets every change.
@@ -59,8 +58,9 @@ class _CloudInitEditorState extends State<CloudInitEditor>
   /// Why the last change of a field wasn't made.
   String? _refused;
 
-  /// Typing in the field again starts from the text before it. Else its key
-  /// would go to the end, without its comments.
+  /// The last change of the text, if it was one. Typing in the field again
+  /// starts from the text before it. Else its key would go to the end, without
+  /// its comments.
   _Emptied? _emptied;
 
   @override
@@ -83,6 +83,7 @@ class _CloudInitEditorState extends State<CloudInitEditor>
     if (widget.text == old.text || widget.text == _config.text) return;
     // Another text, not a change of this one.
     _readable = null;
+    _emptied = null;
     _use(CloudConfig.parse(widget.text));
     _yaml.rewrite(widget.text);
   }
@@ -105,17 +106,14 @@ class _CloudInitEditorState extends State<CloudInitEditor>
   }
 
   void _typeYaml(String text) {
+    _emptied = null;
     setState(() => _use(CloudConfig.parse(text)));
     widget.onChanged(text);
   }
 
   bool _write(Object field, ConfigChange change, {required bool empties}) {
     final emptied = _emptied;
-    final again =
-        !empties &&
-        emptied != null &&
-        emptied.field == field &&
-        emptied.text == _config.text;
+    final again = !empties && emptied != null && emptied.field == field;
     final CloudConfig config;
     try {
       config = change(again ? emptied.before : _config, again: again);
@@ -126,9 +124,7 @@ class _CloudInitEditorState extends State<CloudInitEditor>
     final before = _config;
     setState(() => _use(config));
     if (config.text != before.text) {
-      _emptied = empties
-          ? (field: field, before: before, text: config.text)
-          : null;
+      _emptied = empties ? (field: field, before: before) : null;
       _yaml.rewrite(config.text);
       widget.onChanged(config.text);
     }
@@ -282,7 +278,7 @@ TextEditingValue _indented(TextEditingValue value) {
   while (at < selection.end) {
     final end = text.indexOf('\n', at);
     // Blank lines stay blank.
-    if (end != at) starts.add(at);
+    if (!text.startsWith(RegExp(r'\r?\n'), at)) starts.add(at);
     if (end < 0) break;
     at = end + 1;
   }

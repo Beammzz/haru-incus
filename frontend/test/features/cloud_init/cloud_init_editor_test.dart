@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:incusui/core/theme.dart';
@@ -99,6 +100,17 @@ Future<void> type(WidgetTester tester, String key, String text) async {
 Future<void> tap(WidgetTester tester, String key) async {
   await tester.tap(field(key));
   await tester.pumpAndSettle();
+}
+
+/// Longer than the time in which changes count as one for undo.
+const pause = Duration(seconds: 1);
+
+/// Ctrl + Z where the focus is.
+Future<void> undo(WidgetTester tester) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pump(pause);
 }
 
 /// Put the cursor of [key] at [offset].
@@ -396,6 +408,38 @@ timezone: UTC
       expect(page.text, isNot(contains('git')));
       expect(page.text, contains('- xy\n  - vim # edit\n'));
     });
+
+    const three = '#cloud-config\npackages:\n  - git\n  - htop\n  - vim\n';
+    const two = '#cloud-config\npackages:\n  - git\n  - vim\n';
+    const first = '#cloud-config\npackages:\n  - x\n  - git\n  - vim\n';
+
+    testWidgets('not_when_the_yaml_was_changed_and_changed_back', (
+      tester,
+    ) async {
+      final page = await open(tester, three);
+      await type(tester, 'ci-packages.1', '');
+      await cursorAt(tester, 'ci-yaml', 0);
+      await tester.pump(pause);
+      await type(tester, 'ci-yaml', '#cloud-config\n');
+      await tester.pump(pause);
+      await undo(tester);
+      expect(page.text, two);
+      // The blank row is the first one now.
+      expect(shown(tester, 'ci-packages.0'), '');
+      await type(tester, 'ci-packages.0', 'x');
+      expect(page.text, first);
+    });
+
+    testWidgets('not_when_another_text_was_loaded_in_between', (tester) async {
+      final page = await open(tester, three);
+      await type(tester, 'ci-packages.1', '');
+      for (final text in ['#cloud-config\n', two]) {
+        page.load(text);
+        await tester.pump();
+      }
+      await type(tester, 'ci-packages.0', 'x');
+      expect(page.text, first);
+    });
   });
 
   testWidgets('blank_rows_stay_and_are_not_written', (tester) async {
@@ -486,6 +530,30 @@ packages:
     await press(tester, 'ci-packages.0', 'x');
     expect(page.text, '#cloud-config\npackages: [htxop]\n');
   });
+
+  testWidgets('a_mouse_click_on_a_button_of_the_rows_keeps_the_focus', (
+    tester,
+  ) async {
+    Future<void> click(String key) async {
+      await tester.tap(field(key), kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+    }
+
+    await open(tester, '#cloud-config\npackages: [git, htop, vim]\n');
+    await cursorAt(tester, 'ci-packages.1', 2);
+    await click('ci-packages.0.remove');
+    expect(shown(tester, 'ci-packages.0'), 'htop');
+    expect(hasFocus(tester, 'ci-packages.0'), isTrue);
+    expect(typing(tester, 'ci-packages.0').selection.extentOffset, 2);
+    await click('ci-packages-add');
+    expect(hasFocus(tester, 'ci-packages.2'), isTrue);
+
+    // With its row the focus goes, not back to a field from before.
+    await click('ci-packages.2.remove');
+    for (final key in ['ci-user', 'ci-packages.0', 'ci-packages.1']) {
+      expect(hasFocus(tester, key), isFalse);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('a_name_that_starts_as_a_number_keeps_the_rows', (tester) async {
     await open(tester, '#cloud-config\npackages:\n  - git\n  -');
@@ -623,8 +691,6 @@ mounts: []
 
   testWidgets('undo_in_the_yaml_reaches_the_fields', (tester) async {
     final page = await open(tester, '#cloud-config\npackages: [git]\n');
-    // Longer than the time in which changes count as one.
-    const pause = Duration(seconds: 1);
     await cursorAt(tester, 'ci-yaml', 3);
     await tester.pump(pause);
     await type(tester, 'ci-yaml', '#cloud-config\npackages: [vim]\n');
@@ -634,17 +700,10 @@ mounts: []
     await tester.showKeyboard(field('ci-yaml'));
     await tester.pump(pause);
 
-    Future<void> undo() async {
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      await tester.pump(pause);
-    }
-
-    await undo();
+    await undo(tester);
     expect(page.text, '#cloud-config\npackages: [vim]\n');
     expect(shown(tester, 'ci-user'), '');
-    await undo();
+    await undo(tester);
     expect(page.text, '#cloud-config\npackages: [git]\n');
     expect(shown(tester, 'ci-packages.0'), 'git');
   });
@@ -701,6 +760,20 @@ mounts: []
     expect(selected(), '    name: a\n\n');
     final selection = typing(tester, 'ci-yaml').selection;
     expect(selection.baseOffset, greaterThan(selection.extentOffset));
+  });
+
+  testWidgets('tab_leaves_blank_lines_with_crlf_blank', (tester) async {
+    const text = '#cloud-config\r\na: 1\r\n\r\nb: 2\r\n';
+    final page = await open(tester, text);
+    await tester.showKeyboard(field('ci-yaml'));
+    typing(tester, 'ci-yaml').selection = TextSelection(
+      baseOffset: text.indexOf('a'),
+      extentOffset: text.length,
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(page.text, '#cloud-config\r\n  a: 1\r\n\r\n  b: 2\r\n');
   });
 
   testWidgets('a_text_from_outside_replaces_both_sides', (tester) async {
