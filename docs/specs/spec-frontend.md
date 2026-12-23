@@ -24,7 +24,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   Checked in a web build under the hub's CSP (2026-12-22): it draws colours and box lines and takes typing, Enter, Tab, Esc, arrows, Ctrl and Alt.
 - `wakelock_plus` on the web adds one script to the page, on the first connected shell: its own asset `no_sleep.js`, from the hub. It uses `navigator.wakeLock`, which needs HTTPS or localhost;
   without that it tries to play a `data:` video, which the CSP blocks: the screen then just goes off as usual.
-- The web build has no monospace font, and the CSP blocks Google's, so JetBrains Mono (Regular and Bold, OFL) is bundled for the terminal. What it lacks (Thai, CJK, braille) shows as boxes on the web.
+- The web build has no monospace font, and the CSP blocks Google's, so JetBrains Mono (Regular and Bold, OFL) is bundled for the terminal, with its licence as an asset that is also in Flutter's `LicenseRegistry`. What it lacks (Thai, CJK, braille) shows as boxes on the web.
 
 ## Sign in
 - Web: same origin, cookie session. Android: first launch asks for the server URL
@@ -150,6 +150,10 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   - The row is always there with the whole screen and on Android. Elsewhere a keyboard button in the bar shows it, since a browser keeps keys such as Ctrl-W for itself.
 - Two fingers change the font size from 8 to 24, in whole steps, for all terminals until the app closes. They do nothing else: `xterm_plus`'s own pinch (7 to 17) and its two-finger scrolling are off.
 - The screen stays on while a connected shell is on screen, and no longer (`lib/features/terminal/providers/screen_awake.dart`). A browser forgets that when its page is hidden, so it is asked again after.
+- Known limits:
+  - A network that dies without closing the connection is noticed only when the operating system notices. Until then the shell looks open.
+  - A real Ctrl-V pastes, so vim's block mode needs the Ctrl of the extra keys.
+  - What is typed in the first second of a console may be lost.
 
 ## Live updates
 - An open instance page reads itself again on `instance.changed`, on `instance.updated` and when its host comes back online.
