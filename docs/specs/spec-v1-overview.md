@@ -3,7 +3,7 @@ id: spec-v1-overview
 type: spec
 status: active
 tags: [overview, scope, roadmap, oci, auth, agent]
-updated: 2026-12-22
+updated: 2026-12-23
 summary: v1 design: what incus-ui is for, goals and non-goals, chosen architecture, v1 scope and phases.
 ---
 
@@ -76,7 +76,7 @@ browser / Android app ──HTTPS──▶ incus.example.com  (NetBird Reverse P
 5. OCI: create (image, tag, env, ports, volumes), check for a newer digest, update by swapping containers.
 6. Shell: instance exec and text console, and host shell (needs a fresh TOTP), in web and Android.
 7. Live updates: merged event stream from all hosts.
-8. Create LXC containers and VMs from the `images:` server (basic form).
+8. Create LXC containers and VMs from the `images:` server, with limits, profile, network and cloud-init ([spec-create-linux](spec-create-linux.md)).
 9. Updates: an Update button that switches hosts to prebuilt NixOS systems, with rollback ([spec-updates](spec-updates.md)).
 
 ## Phases
@@ -105,8 +105,6 @@ OCI comes before the shell because it's Harumi's main pain with the current UI.
 
 ## Open
 - Are any ghcr images private? If yes, the hosts need a pull credential (see spec-backend, OCI).
-- `phone-1` isn't a NetBird peer yet. Until it is, agents dial the hub's LAN IP,
-  and the phase 0 spike can run on `homelab` (already a peer) instead.
 
 ## See also
 - [reference-hosts](../reference/reference-hosts.md)

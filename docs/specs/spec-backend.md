@@ -4,7 +4,7 @@ type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
 updated: 2026-12-23
-summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, OCI update.
+summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
 # Backend / hub (Rust)
@@ -16,11 +16,13 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Exposes a typed API to the app (see [decision-typed-backend-api](../decisions/decision-typed-backend-api.md)).
 
 ## Stack
-- `axum` + `tokio`, `rustls` (mTLS listener for agents), `reqwest` (registry digest checks only).
+- `axum` + `tokio`, `rustls` (mTLS listener for agents), `reqwest` (registry digests, the image list, package lists).
+- `yaml-rust2` (checks cloud-init text), `flate2` (Alpine's package index).
 - `sqlx` (SQLite) with migrations. `argon2`, `totp-rs`, `rcgen` (hub cert), `utoipa` (OpenAPI), `tracing`.
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
-  `hosts`, `instances` (cache, model, API), `oci`, `jobs`, `api/*`.
+  `hosts`, `instances` (cache, model, API), `oci`, `images` (list of the image server, create of containers and VMs),
+  `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `openapi`.
 
 ## Config and state
 - On NixOS: `services.incus-ui-hub` (`nixosModules.hub` in the flake). Its `settings` (TOML) become `/etc/incus-ui/config.toml`;
@@ -38,7 +40,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key` (PEM, key 0600). The hub makes the cert pair on first start
   and only loads it after that; if just one of the two files exists it refuses to start rather than replace it (that would lock out every agent). The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
 - DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`, `cloud_init_snippets` (id, never reused; unique name, text, updated_at).
-  Everything else is in memory and rebuilt from the agents.
+  Everything else is in memory: rebuilt from the agents, or, for the image list and package answers, read again from their servers.
 
 ## Auth (user → backend)
 - No public sign-up. Make the user on the host: `incus-ui admin init` asks for a username and a password (twice, not echoed), prints a TOTP URI/QR in the terminal, and saves only after one valid code is typed.
@@ -214,8 +216,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `.../{name}/oci/update-check` | `{image, running_digest, latest_digest, update_available}` |
 | POST | `.../{name}/oci/update`, `.../{name}/oci/rollback` | swap to the newest image / back to the kept version (see OCI) |
 | GET | `/registries` | configured OCI registries |
-| GET, POST | `/updates`, `/updates/rollout` | update status per host / update all ([spec-updates](spec-updates.md)) |
-| POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | per-host update actions (fresh TOTP) |
+| GET, POST | `/updates`, `/updates/rollout` | phase 6, not built: update status per host / update all ([spec-updates](spec-updates.md)) |
+| POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | phase 6, not built: per-host update actions (fresh TOTP) |
 | GET, POST | `/cloud-init/snippets` | list snippets `{id, name, updated_at}` / save `{name, text}` ([spec-create-linux](spec-create-linux.md)) |
 | GET, PUT, DELETE | `/cloud-init/snippets/{id}` | one snippet with its text / change `{name, text}` / delete |
 | GET | `/jobs/{id}` | job status |
