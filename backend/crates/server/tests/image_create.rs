@@ -469,39 +469,81 @@ async fn vm_on_a_host_without_kvm() {
 
 #[tokio::test]
 async fn a_profile_with_host_access_needs_a_fresh_code() {
-    let path = json!({"srv": {"type": "disk", "source": "/srv", "path": "/srv"}});
-    let volume = json!({"srv": {"type": "disk", "source": "srv", "pool": "p", "path": "/srv"}});
+    let config = |key: &str, value: &str| profile(key, json!({key: value}), json!({}));
+    let device = |name: &str, device: Value| profile(name, json!({}), json!({"x": device}));
+    let proxy = |name: &str, listen: &str, connect: &str| {
+        let proxy = json!({"type": "proxy", "listen": listen, "connect": connect});
+        device(name, proxy)
+    };
+    let mut strong = vec![
+        config("security.privileged", "true"),
+        // Incus takes these too.
+        profile("one", json!({"security.privileged": "1"}), json!({})),
+        profile("upper", json!({"security.privileged": "TRUE"}), json!({})),
+        config("raw.lxc", "lxc.apparmor.profile=unconfined"),
+        config("security.syscalls.intercept.mount", "true"),
+        config("linux.kernel_modules", "nbd"),
+        config("security.idmap.base", "0"),
+        config("security.bpffs.delegate_progs", "any"),
+        device(
+            "path",
+            json!({"type": "disk", "source": "/srv", "path": "/srv"}),
+        ),
+        proxy("listen", "unix:/run/a.sock", "tcp:127.0.0.1:80"),
+        proxy(
+            "connect",
+            "tcp:127.0.0.1:80",
+            "unix:/var/lib/incus/unix.socket",
+        ),
+        device("no-ends", json!({"type": "proxy"})),
+        device("no-type", json!({"source": "a"})),
+    ];
+    for kind in [
+        "unix-block",
+        "unix-char",
+        "unix-hotplug",
+        "pci",
+        "usb",
+        "gpu",
+        "tpm",
+        "infiniband",
+        "from-the-future",
+    ] {
+        strong.push(device(kind, json!({"type": kind})));
+    }
+    let plain = [
+        config("security.nesting", "true"),
+        profile(
+            "not-privileged",
+            json!({"security.privileged": "false"}),
+            json!({}),
+        ),
+        device(
+            "volume",
+            json!({"type": "disk", "source": "srv", "pool": "p", "path": "/srv"}),
+        ),
+        device("none", json!({"type": "none"})),
+        proxy("ports", "tcp:0.0.0.0:80", "udp:127.0.0.1:80"),
+    ];
+    let names =
+        |profiles: &[Value]| -> Vec<Value> { profiles.iter().map(|p| p["name"].clone()).collect() };
+    let (strong_names, plain_names) = (names(&strong), names(&plain));
     let env = setup(Script {
-        profiles: json!([
-            profile("path", json!({}), path),
-            profile(
-                "privileged",
-                json!({"security.privileged": "true"}),
-                json!({})
-            ),
-            // Incus takes these too.
-            profile("one", json!({"security.privileged": "1"}), json!({})),
-            profile("upper", json!({"security.privileged": "TRUE"}), json!({})),
-            profile(
-                "raw",
-                json!({"raw.lxc": "lxc.apparmor.profile=unconfined"}),
-                json!({})
-            ),
-            profile("plain", json!({"security.privileged": "false"}), volume),
-        ]),
+        profiles: strong.into_iter().chain(plain).collect(),
         ..Script::default()
     })
     .await;
     env.hub.clock.advance(STALE);
-    let strong = ["path", "privileged", "one", "upper", "raw"];
-    for name in strong {
+    for name in &strong_names {
         let body = with(json!({"profile": name}));
         let (status, reply) = env.hub.post(&url(&env.host), body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {reply}");
         assert_eq!(reply["error"]["code"], "reauth_required", "{name}");
     }
     assert!(lines(&env).iter().all(|l| l.starts_with("GET ")));
-    created(&env, with(json!({"profile": "plain"}))).await;
+    for name in plain_names {
+        created(&env, with(json!({"profile": name}))).await;
+    }
 
     let secret = totp_rs::Secret::try_from_base32("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
     let totp = totp_rs::Builder::new().with_secret(secret).build().unwrap();
@@ -512,7 +554,7 @@ async fn a_profile_with_host_access_needs_a_fresh_code() {
         .post("/api/v1/auth/reauth", json!({"totp": code}))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
-    for name in strong {
+    for name in strong_names {
         created(&env, with(json!({"profile": name}))).await;
     }
 }

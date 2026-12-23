@@ -28,6 +28,8 @@ struct Script {
     images: Value,
     /// `config` of the record read after the create.
     config: Value,
+    /// `devices` of the profile `default`.
+    devices: Value,
     /// `(method, path, text)`.
     fail: Vec<(&'static str, &'static str, &'static str)>,
 }
@@ -37,6 +39,7 @@ impl Default for Script {
         Script {
             images: json!([]),
             config: json!({"oci.entrypoint": "nginx", "oci.cwd": "/", "oci.uid": "101", "oci.gid": "102"}),
+            devices: json!({}),
             fail: Vec::new(),
         }
     }
@@ -69,6 +72,7 @@ fn answer(script: &Script, call: &Call) -> (u16, Value) {
         ("GET", path) if path.contains("/wait") => operation(200, ""),
         ("GET", PROFILE) => sync(json!({
             "name": "default", "config": {"environment.SHARED": "from-the-profile"},
+            "devices": script.devices,
         })),
         ("GET", IMAGES) => sync(script.images.clone()),
         ("GET", INSTANCE) => sync(json!({"name": "web", "config": script.config})),
@@ -416,7 +420,7 @@ async fn missing_image_fails_the_job() {
     let job = create(&env, with(json!({"tag": "nope"}))).await;
     assert_eq!(job["state"], "failure");
     assert_eq!(job["message"], "image not found, or it's private");
-    assert_eq!(lines(&env), [] as [&str; 0]);
+    assert_eq!(lines(&env), ["GET /1.0/profiles/default"]);
 }
 
 #[tokio::test]
@@ -541,6 +545,43 @@ async fn host_path_needs_a_fresh_code() {
     let (status, _) = env.hub.post(&url("nope"), body.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
+    reauth(&env).await;
+    assert_eq!(create(&env, body).await["state"], "success");
+}
+
+/// The default profile can open the host just as a path can.
+#[tokio::test]
+async fn a_default_profile_with_host_access_needs_a_fresh_code() {
+    let (env, _registry) = setup(Script {
+        devices: json!({"kvm": {"type": "unix-char", "source": "/dev/kvm"}}),
+        ..Script::default()
+    })
+    .await;
+    env.hub.clock.advance(Duration::from_secs(11 * 60));
+    let (status, reply) = env.hub.post(&url(&env.host), request()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+    assert_eq!(reply["error"]["code"], "reauth_required");
+    assert_eq!(lines(&env), ["GET /1.0/profiles/default"]);
+
+    reauth(&env).await;
+    assert_eq!(create(&env, request()).await["state"], "success");
+}
+
+#[tokio::test]
+async fn an_unreadable_profile_fails_the_create() {
+    let (env, _registry) = setup(Script {
+        fail: vec![("GET", PROFILE, "Database is down")],
+        ..Script::default()
+    })
+    .await;
+    let (status, reply) = env.hub.post(&url(&env.host), request()).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{reply}");
+    assert_eq!(reply["error"]["message"], "Database is down");
+    assert_eq!(lines(&env), ["GET /1.0/profiles/default"]);
+}
+
+/// Make the session fresh again, 11 minutes after [`T`].
+async fn reauth(env: &Env) {
     let secret = totp_rs::Secret::try_from_base32("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
     let totp = totp_rs::Builder::new().with_secret(secret).build().unwrap();
     let now = at(T + 11 * 60)
@@ -552,7 +593,6 @@ async fn host_path_needs_a_fresh_code() {
         .post("/api/v1/auth/reauth", json!({"totp": code}))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
-    assert_eq!(create(&env, body).await["state"], "success");
 }
 
 #[tokio::test]

@@ -142,8 +142,11 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   - `disk_gib`: the profile's root disk device with `size`, as a device of the instance, given at the create because a VM's disk can't shrink later. `network`: the device `eth0` on that network.
   - Failures as for OCI: before the start the instance is deleted; a failed start keeps it: "created, but it didn't start: …".
   - Incus's own errors can quote the text. `***` takes the place of the text, of each of its lines and of the values in a line (with and without quotes, brackets and comment), if at least 4 characters long. Later actions on the instance do the same.
-- A profile that gives access to the host (a disk with a host path, `security.privileged`, any `raw.*`) needs a fresh code, as a host path does in the OCI form.
-  The hub has to read the profile for this, so this check comes last, after the host is known to be online. No host has such a profile today.
+- A profile that can open the host needs a fresh code, as a host path does in the OCI form. OCI creates check the profile `default` the same way.
+  - Devices: only `nic`, `none`, a `disk` without a host path and a `proxy` with `tcp:` or `udp:` at both ends need none. Any other type or form does, also one the hub doesn't know.
+  - Config: `security.privileged` when it is on, and any `raw.*`, `security.syscalls.intercept.*`, `security.bpffs.delegate_*`, `linux.kernel_modules` or `security.idmap.base`
+    (a base of 0 makes the container's root the host's).
+  - The hub has to read the profile for this, so this check comes last, after the host is known to be online. If that read fails, so does the create, with its reason.
 - **Snippets:** a table `cloud_init_snippets` (id, unique name, text, updated_at) and
   `GET, POST /cloud-init/snippets`, `GET, PUT, DELETE /cloud-init/snippets/{id}`. The list has no texts. Same checks as `user_data`.
   The name is trimmed, 1 to 60 characters without control characters; a taken one is `409 conflict` (case counts).

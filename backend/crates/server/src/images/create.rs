@@ -122,17 +122,41 @@ fn disks(profile: &Value) -> impl Iterator<Item = (&String, &Value)> {
 }
 
 /// Whether an instance with this profile can reach into the host, which is as
-/// strong as a host shell.
-fn gives_host_access(profile: &Value) -> bool {
+/// strong as a host shell. Devices that aren't known to be harmless count.
+pub fn gives_host_access(profile: &Value) -> bool {
     let privileged = config_value(profile, "security.privileged").to_lowercase();
     let mut config = profile["config"].as_object().into_iter().flatten();
+    let mut devices = profile["devices"].as_object().into_iter().flatten();
     // What Incus takes for true.
     matches!(privileged.as_str(), "true" | "1" | "yes" | "on")
-        || config.any(|(key, _)| key.starts_with("raw."))
-        || disks(profile).any(|(_, disk)| {
-            let source = disk["source"].as_str();
-            source.is_some_and(|source| source.starts_with('/'))
-        })
+        || config.any(|(key, _)| opens_host(key))
+        || devices.any(|(_, device)| !is_harmless(device))
+}
+
+/// Whether the config key can open the host, whatever its value.
+fn opens_host(key: &str) -> bool {
+    // An `idmap.base` of 0 makes the container's root the host's.
+    matches!(key, "linux.kernel_modules" | "security.idmap.base")
+        || [
+            "raw.",
+            "security.syscalls.intercept.",
+            "security.bpffs.delegate_",
+        ]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+}
+
+fn is_harmless(device: &Value) -> bool {
+    let text = |key: &str| device[key].as_str().unwrap_or_default();
+    match text("type") {
+        "nic" | "none" => true,
+        "disk" => !text("source").starts_with('/'),
+        // Not a unix socket, which can be that of Incus.
+        "proxy" => ["listen", "connect"]
+            .iter()
+            .all(|end| text(end).starts_with("tcp:") || text(end).starts_with("udp:")),
+        _ => false,
+    }
 }
 
 /// Add what the image of a VM asks for, without which Incus refuses to start it.

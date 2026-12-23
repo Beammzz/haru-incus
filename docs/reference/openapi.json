@@ -974,7 +974,7 @@
             }
           },
           "502": {
-            "description": "For an image: its list can't be read (`registry_error`), or Incus refused a read (`incus_error`, with its message)",
+            "description": "Incus refused a read (`incus_error`, with its message), or, for an image, its list can't be read (`registry_error`)",
             "content": {
               "application/json": {
                 "schema": {
