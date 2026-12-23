@@ -1,9 +1,9 @@
 ---
 id: plan-phase-4-shell
 type: plan
-status: draft
+status: done
 tags: [plan, phase-4, shell, backend, agent, frontend, android, protocol]
-updated: 2026-12-22
+updated: 2026-12-23
 summary: Build plan for phase 4: instance and host shells on web and Android, with a session cut-off and an extra keys row.
 ---
 
@@ -78,10 +78,10 @@ The event socket already closes when its session is gone (`session_live` in `eve
     then Close `1008` `session ended` is sent with a 5 s limit.
 - `logout` broadcasts the token hash after `session::delete`. `/events` and `/api/v1/diag/echo` use all three; the check at each ping goes.
 
-- [ ] **Step 1: Write failing tests:** `logout_closes_the_event_socket_at_once` (default `ping_every`, `session_check` 60 s: Close `1008` within 1 s), `logout_leaves_other_sessions_open`,
+- [x] **Step 1: Write failing tests:** `logout_closes_the_event_socket_at_once` (default `ping_every`, `session_check` 60 s: Close `1008` within 1 s), `logout_leaves_other_sessions_open`,
   `a_deleted_row_ends_the_socket_at_the_next_check` (`session_check` 50 ms), `logout_closes_the_echo_socket`, and in `guard.rs` `a_client_that_stopped_reading_is_cut` (the `Stuck` socket from `events.rs`, paused clock: `guarded` returns within 5 s of the broadcast).
-- [ ] **Step 2:** `cargo test -p server --test events` → FAIL. **Step 3:** Implement; `quick_hub` also lowers `session_check`, so the four old tests stay. **Step 4:** Backend gate PASS.
-- [ ] **Step 5:** Update spec-backend (Events). Commit `feat(server): end app sockets as soon as their session ends`.
+- [x] **Step 2:** `cargo test -p server --test events` → FAIL. **Step 3:** Implement; `quick_hub` also lowers `session_check`, so the four old tests stay. **Step 4:** Backend gate PASS.
+- [x] **Step 5:** Update spec-backend (Events). Commit `feat(server): end app sockets as soon as their session ends`.
 
 ### Task 2: Protocol 2 and Incus streams in the agent
 
@@ -120,16 +120,16 @@ The event socket already closes when its session is gone (`session_live` in `eve
     | the socket can't be reached | `incus_unavailable` |
     | anything else | `incus_error` with Incus's text |
 
-- [ ] **Step 1: Extend the agent's `FakeIncus`:** exec and console operations with their two sockets and a `wait` that reports `Running` until socket `0` is closed, scripted by the test (output, exit code, operation error).
-- [ ] **Step 2: Write failing tests.** `protocol`: `stream_close_omits_absent_fields`, `a_version_1_agent_is_still_accepted`. `tests/streams.rs`:
+- [x] **Step 1: Extend the agent's `FakeIncus`:** exec and console operations with their two sockets and a `wait` that reports `Running` until socket `0` is closed, scripted by the test (output, exit code, operation error).
+- [x] **Step 2: Write failing tests.** `protocol`: `stream_close_omits_absent_fields`, `a_version_1_agent_is_still_accepted`. `tests/streams.rs`:
   - `exec_relays_both_ways` (the exact `POST` body, `stream_opened` before the data, bytes that aren't UTF-8 unchanged), `resize_goes_to_the_control_socket` (`{"command":"window-resize","args":{"width":"77","height":"22"}}`, strings);
   - `exit_code_comes_after_the_last_output` (3), `a_command_not_found_at_the_end_is_an_exit_code` (127 after output), `no_shell_is_its_own_error` (127, no output);
   - `every_refusal_has_its_code` (the table), `console_can_be_forced`;
   - `hub_close_closes_both_sockets`, `link_loss_closes_both_sockets`;
   - `output_waits_for_acks`: 1 MiB of output, no acks: exactly 256 KiB arrive, `host.info` still answers and a second stream works; after acks the rest arrives whole and in order;
   - `unread_input_ends_only_that_stream`, `the_17th_stream_is_busy`.
-- [ ] **Step 3:** `cargo test -p protocol -p agent` → FAIL. **Step 4:** Implement. **Step 5:** Backend gate PASS.
-- [ ] **Step 6:** Update spec-agent if needed. Commit `feat(agent): exec and console streams`.
+- [x] **Step 3:** `cargo test -p protocol -p agent` → FAIL. **Step 4:** Implement. **Step 5:** Backend gate PASS.
+- [x] **Step 6:** Update spec-agent if needed. Commit `feat(agent): exec and console streams`.
 
 ### Task 3: The host shell in the agent
 
@@ -150,10 +150,10 @@ The event socket already closes when its session is gone (`session_live` in `eve
   - On a close from the hub or a lost link: close the PTY (the shell gets `SIGHUP`), wait up to 10 s for `login`, then `SIGKILL` it with a warning. Always reap it.
   - Log `host shell <stream_id> opened for <user>` and `host shell <stream_id> closed after <n> s`.
 
-- [ ] **Step 1: Write failing tests** (program `sh`): `shell_has_a_terminal_of_the_right_size` (`tty; stty size` → `/dev/pts/`, `30 100`), `resize_reaches_the_shell`, `ctrl_c_interrupts` (`sleep 100`, `\x03`, the prompt is back),
+- [x] **Step 1: Write failing tests** (program `sh`): `shell_has_a_terminal_of_the_right_size` (`tty; stty size` → `/dev/pts/`, `30 100`), `resize_reaches_the_shell`, `ctrl_c_interrupts` (`sleep 100`, `\x03`, the prompt is back),
   `environment_is_clean` (only `TERM` and what `sh` sets itself), `closing_hangs_up_and_reaps` (the child pid is gone, no zombie), `a_shell_that_ignores_hangup_is_killed` (paused clock or a short limit), `large_output_arrives_whole`, `a_missing_program_is_an_error` (`shell_failed`), `bad_shell_user_is_refused`.
-- [ ] **Step 2:** `cargo test -p agent --test host_shell` → FAIL. **Step 3:** Implement, set `--login-program` in the module. **Step 4:** Backend gate PASS; `nix build .#agent-x86_64 .#agent-aarch64` pass.
-- [ ] **Step 5:** Commit `feat(agent): host shell through login`.
+- [x] **Step 2:** `cargo test -p agent --test host_shell` → FAIL. **Step 3:** Implement, set `--login-program` in the module. **Step 4:** Backend gate PASS; `nix build .#agent-x86_64 .#agent-aarch64` pass.
+- [x] **Step 5:** Commit `feat(agent): host shell through login`.
 
 ### Task 4: Instance shells on the hub
 
@@ -179,7 +179,7 @@ The event socket already closes when its session is gone (`session_live` in `eve
   - Command, by the instance's `Kind` in the cache: `["sh","-c","command -v bash >/dev/null && exec bash -l || exec sh -l"]`, and for `Oci` the same without `-l`: a login shell would replace the image's `PATH`.
   - Log at open and at close, with kind, host, instance, session id, duration and exit code or error code.
 
-- [ ] **Step 1: Write failing tests** (`TestAgent` plays the agent; add `TestAgent::{binary, next_binary}`):
+- [x] **Step 1: Write failing tests** (`TestAgent` plays the agent; add `TestAgent::{binary, next_binary}`):
   - `shell_relays_bytes_both_ways` (the exact `stream_open`, `opened`, binary both ways), `initial_size_and_resize`, `exit_code_is_sent_then_closed`, `oci_shell_is_not_a_login_shell`, `console_with_force`;
   - `refusals_are_messages`: a table: unknown host, offline host, bad name, version 1 agent, and each code from the agent passed on; `bad_query_is_400`, `shell_needs_a_session`, `cookie_without_origin_is_403`;
   - `logout_ends_the_shell`: the agent gets `stream_close` and the app Close `1008`, within 1 s; `session_expiry_ends_the_shell`;
@@ -187,8 +187,8 @@ The event socket already closes when its session is gone (`session_live` in `eve
   - `app_disconnect_closes_the_stream`, `link_loss_ends_the_shell` (`host_offline`), `a_replaced_link_is_not_kept_alive`;
   - `silent_client_is_kept_then_dropped` (`shell_silence` 1 s: output sent while the client is silent for 0.5 s arrives whole; after 1 s of silence the agent gets `stream_close`);
   - `slow_client_holds_only_its_own_shell`: a client that doesn't read; the agent got acks for less than it sent, `Registry::call` answers, a second shell works; `an_agent_over_the_window_is_cut_off`.
-- [ ] **Step 2:** `cargo test -p server --test shells` → FAIL. **Step 3:** Implement; regenerate `openapi.json` and the Dart client. **Step 4:** Backend gate PASS.
-- [ ] **Step 5:** Update spec-backend. Commit `feat(server): instance shells`.
+- [x] **Step 2:** `cargo test -p server --test shells` → FAIL. **Step 3:** Implement; regenerate `openapi.json` and the Dart client. **Step 4:** Backend gate PASS.
+- [x] **Step 5:** Update spec-backend. Commit `feat(server): instance shells`.
 
 ### Task 5: Host shells on the hub
 
@@ -203,12 +203,12 @@ The event socket already closes when its session is gone (`session_live` in `eve
   - `idle`: that long without a binary message from the app ends it with error `idle` "closed after 1 hour without typing". Output, resizes and pongs don't count.
   - The log lines also have the client's IP. Refused opens are logged too.
 
-- [ ] **Step 1: Write failing tests:** `host_shell_needs_a_fresh_code` (a stale session gets the message and nothing reaches the agent; after `/auth/reauth` it opens), `a_stale_session_cannot_probe_hosts` (`reauth_required` for an unknown host too),
+- [x] **Step 1: Write failing tests:** `host_shell_needs_a_fresh_code` (a stale session gets the message and nothing reaches the agent; after `/auth/reauth` it opens), `a_stale_session_cannot_probe_hosts` (`reauth_required` for an unknown host too),
   `host_shell_outlives_the_fresh_window`, `idle_host_shell_is_closed` (output and pongs go on, still closed), `typing_keeps_it_open`, `logout_ends_a_host_shell`, `shell_content_is_not_logged` (type and print a marker; it's in no log line).
-- [ ] **Step 2:** `cargo test -p server --test shells` → FAIL. **Step 3:** Implement; regenerate `openapi.json` and the Dart client. **Step 4:** Backend gate PASS.
-- [ ] **Step 5: Extend the VM test** with a small Python WebSocket client: the host shell of node1 answers `id -un; tty; cat /proc/self/cgroup` with `root`, `/dev/pts/` and `user.slice`; after the socket closes, `loginctl` shows no session on a `pts` within 15 s;
+- [x] **Step 2:** `cargo test -p server --test shells` → FAIL. **Step 3:** Implement; regenerate `openapi.json` and the Dart client. **Step 4:** Backend gate PASS.
+- [x] **Step 5: Extend the VM test** with a small Python WebSocket client: the host shell of node1 answers `id -un; tty; cat /proc/self/cgroup` with `root`, `/dev/pts/` and `user.slice`; after the socket closes, `loginctl` shows no session on a `pts` within 15 s;
   a `tmux` started there is alive after `systemctl restart incus-ui-agent`; an open shell ends within 2 s of a logout. Run `nix build .#checks.<system>.modules -L` → PASS.
-- [ ] **Step 6:** Update spec-backend. Commit `feat(server): host shells behind a fresh code`.
+- [x] **Step 6:** Update spec-backend. Commit `feat(server): host shells behind a fresh code`.
 
 ## App
 
@@ -240,12 +240,12 @@ The event socket already closes when its session is gone (`session_live` in `eve
   - The shell opens when the tab is first shown and lives as long as the page: other tabs keep it. Switching Shell/Console, like leaving the page (`onExit` of the route, which covers Back and the menu), asks first while one is open.
   - One paste or key sends at most 256 KiB; more is refused with a snack bar.
 
-- [ ] **Step 1: Write failing tests.** `shell_connection_test.dart`: `opens_after_opened`, `error_before_opened_throws`, `a_character_split_over_two_frames_is_whole` (`é` cut in the middle), `exit_then_close`, `drop_is_lost`.
+- [x] **Step 1: Write failing tests.** `shell_connection_test.dart`: `opens_after_opened`, `error_before_opened_throws`, `a_character_split_over_two_frames_is_whole` (`é` cut in the middle), `exit_then_close`, `drop_is_lost`.
   `terminal_pane_test.dart`: `typing_goes_to_the_shell`, `layout_change_resizes`, `exit_code_and_reconnect`, `reconnect_keeps_the_output`, `no_agent_offers_the_console`, `busy_console_offers_take_over`, `stopped_instance_opens_nothing`,
   `other_tabs_keep_the_shell`, `back_asks_with_an_open_shell`, `menu_asks_with_an_open_shell`, `expired_session_goes_to_sign_in_without_asking`, `huge_paste_is_refused`.
-- [ ] **Step 2:** `flutter test test/features/terminal` → FAIL. **Step 3:** Implement. **Step 4:** App gate PASS; `nix build .#web` passes.
-- [ ] **Step 5: Look at it in a browser** against a local hub and agent under the hub's CSP (in the VM of `nix/tests/modules.nix`, not on a host): box lines, bold, `vim`, `htop`, resize, copy and paste, Ctrl-C.
-- [ ] **Step 6:** Update spec-frontend. Commit `feat(app): instance terminal`.
+- [x] **Step 2:** `flutter test test/features/terminal` → FAIL. **Step 3:** Implement. **Step 4:** App gate PASS; `nix build .#web` passes.
+- [x] **Step 5: Look at it in a browser** against a local hub and agent under the hub's CSP (in the VM of `nix/tests/modules.nix`, not on a host): box lines, bold, `vim`, `htop`, resize, copy and paste, Ctrl-C.
+- [x] **Step 6:** Update spec-frontend. Commit `feat(app): instance terminal`.
 
 ### Task 7: Host page with a Shell tab
 
@@ -262,9 +262,9 @@ The event socket already closes when its session is gone (`session_live` in `eve
   - Shell: nothing opens by itself. A button "Open shell" with "A shell on <name> itself, as its shell user." The code dialog's reason: "A host shell gives full control of <name>." Cancel opens nothing. Reconnect goes through the same check.
   - `agent_too_old` shows the hub's message.
 
-- [ ] **Step 1: Write failing tests:** `host_opens_from_table_and_card`, `overview_lists_its_instances`, `shell_waits_for_the_button`, `stale_session_asks_for_a_code_then_opens`, `cancelled_code_opens_nothing`, `idle_close_says_why`, `offline_host_has_no_shell_button`, `leaving_asks_with_an_open_shell`, `fits_a_phone` (400 px).
-- [ ] **Step 2:** `flutter test test/features/hosts` → FAIL. **Step 3:** Implement. **Step 4:** App gate PASS.
-- [ ] **Step 5:** Update spec-frontend. Commit `feat(app): host page with a shell`.
+- [x] **Step 1: Write failing tests:** `host_opens_from_table_and_card`, `overview_lists_its_instances`, `shell_waits_for_the_button`, `stale_session_asks_for_a_code_then_opens`, `cancelled_code_opens_nothing`, `idle_close_says_why`, `offline_host_has_no_shell_button`, `leaving_asks_with_an_open_shell`, `fits_a_phone` (400 px).
+- [x] **Step 2:** `flutter test test/features/hosts` → FAIL. **Step 3:** Implement. **Step 4:** App gate PASS.
+- [x] **Step 5:** Update spec-frontend. Commit `feat(app): host page with a shell`.
 
 ### Task 8: The phone
 
@@ -283,10 +283,10 @@ The event socket already closes when its session is gone (`session_live` in `eve
   - Below 840 px an open Terminal or Shell tab takes the whole screen: no page header and no bottom navigation, just one slim bar with the name, a back arrow (to the page's first tab; the shell stays open) and the menu for Shell/Console.
   - Pinch changes the font size from 8 to 24, kept until the app closes. Landscape is allowed. The screen stays on while a shell is connected and visible (`wakelock_plus`), and no longer.
 
-- [ ] **Step 1: Write failing tests:** `ctrl_then_c_sends_etx` (`\x03`, and the next `c` is a plain `c`), `ctrl_works_for_text_input` (the soft keyboard's way), `double_tap_locks`, `alt_then_b` (`\x1bb`), `arrows_follow_the_application_mode` (`\x1b[A`, and `\x1bOA` after `\x1b[?1h`),
+- [x] **Step 1: Write failing tests:** `ctrl_then_c_sends_etx` (`\x03`, and the next `c` is a plain `c`), `ctrl_works_for_text_input` (the soft keyboard's way), `double_tap_locks`, `alt_then_b` (`\x1bb`), `arrows_follow_the_application_mode` (`\x1b[A`, and `\x1bOA` after `\x1b[?1h`),
   `row_keeps_the_focus`, `held_arrow_repeats`, `row_is_hidden_on_wide_until_asked`, `phone_terminal_is_full_screen`, `back_arrow_keeps_the_shell`, `pinch_changes_the_size_within_limits`, `screen_stays_on_only_while_connected`, `landscape_fits` (800 × 360 with a 200 px keyboard).
-- [ ] **Step 2:** `flutter test test/features/terminal` → FAIL. **Step 3:** Implement. **Step 4:** App gate PASS; `nix build .#web` passes, and `wakelock_plus` logs no CSP error in the browser.
-- [ ] **Step 5:** Update spec-frontend. Commit `feat(app): extra keys and full screen terminal on phones`.
+- [x] **Step 2:** `flutter test test/features/terminal` → FAIL. **Step 3:** Implement. **Step 4:** App gate PASS; `nix build .#web` passes, and `wakelock_plus` logs no CSP error in the browser.
+- [x] **Step 5:** Update spec-frontend. Commit `feat(app): extra keys and full screen terminal on phones`.
 
 ## Ship
 
@@ -301,22 +301,22 @@ The container exists: `incus-ui-build` on `homelab` (Debian 13, x86_64, 2 cores,
 **Interfaces:**
 - Produces, both run inside the container as a normal user `build`: `setup.sh` (safe to run again) and `build.sh <source.tar>`, which leaves `app-release.apk` and its SHA-256 in `/home/build/out/`.
 
-- [ ] **Step 1: Ask Harumi** to accept the Android SDK licences, and for the downloads: OpenJDK 17, Flutter 3.50.3 for Linux x64, Google's command-line tools, then the platform, build tools and NDK that Flutter 3.50.3 asks for (several GB in all). No yes, no setup.
-- [ ] **Step 2: Write `setup.sh`:** the packages from Debian, Flutter and the command-line tools with their published SHA-256 checked, `sdkmanager` with exact versions. `~/.gradle/gradle.properties` holds
+- [x] **Step 1: Ask Harumi** to accept the Android SDK licences, and for the downloads: OpenJDK 17, Flutter 3.50.3 for Linux x64, Google's command-line tools, then the platform, build tools and NDK that Flutter 3.50.3 asks for (several GB in all). No yes, no setup.
+- [x] **Step 2: Write `setup.sh`:** the packages from Debian, Flutter and the command-line tools with their published SHA-256 checked, `sdkmanager` with exact versions. `~/.gradle/gradle.properties` holds
   `org.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=768m`, `org.gradle.workers.max=2` and `kotlin.compiler.execution.strategy=in-process`; it wins over the project's `-Xmx8G`, which doesn't fit.
-- [ ] **Step 3: Write `build.sh`:** unpack into a clean folder, `flutter pub get --enforce-lockfile`, `flutter build apk --release --target-platform android-arm64`. The container's own debug keystore signs every build, so each APK installs over the last one.
-- [ ] **Step 4: Build the current `main`:** `git archive HEAD | incus file push - ...`, run both scripts, pull the APK. Expected: an APK, `apksigner verify` passes, and no `oom_kill` in the container's `memory.events`. If memory runs out, tell Harumi before raising the limit.
-- [ ] **Step 5:** Write the steps into the guide, without addresses. Commit `build: apk in a container`.
-- [ ] **Step 6: After Task 8,** build again and give Harumi the APK to install.
+- [x] **Step 3: Write `build.sh`:** unpack into a clean folder, `flutter pub get --enforce-lockfile`, `flutter build apk --release --target-platform android-arm64`. The container's own debug keystore signs every build, so each APK installs over the last one.
+- [x] **Step 4: Build the current `main`:** `git archive HEAD | incus file push - ...`, run both scripts, pull the APK. Expected: an APK, `apksigner verify` passes, and no `oom_kill` in the container's `memory.events`. If memory runs out, tell Harumi before raising the limit.
+- [x] **Step 5:** Write the steps into the guide, without addresses. Commit `build: apk in a container`.
+- [x] **Step 6: After Task 8,** build again and give Harumi the APK to install.
 
 ### Task 10: Roll out and check (with Harumi)
 
 **Files:**
 - Modify: the version (`0.4.0`) in `flake.nix`, `backend/Cargo.toml`, `backend/Cargo.lock`, `frontend/pubspec.yaml`, `frontend/lib/core/version.dart`; this plan (`status: done`); `docs/INDEX.md` (by `docs/index.sh`)
 
-- [ ] **Step 1:** Builds pass: `nix build .#hub .#web`, both agents, and `nix build .#checks.<system>.modules -L`.
-- [ ] **Step 2: Ask Harumi before each deploy.** `phone-1` first (hub and agent), only with Harumi at the phone; then the agents on `homelab` and `phone-2`. In between, the shell of a host with an old agent must say that it is too old, and everything else must work.
-- [ ] **Step 3: Phase 4 done check,** in the laptop's browser and in the Android app, through the public address. Harumi types the codes. Use a throwaway container; ask before touching `Test-VM`.
+- [x] **Step 1:** Builds pass: `nix build .#hub .#web`, both agents, and `nix build .#checks.<system>.modules -L`.
+- [x] **Step 2: Ask Harumi before each deploy.** `phone-1` first (hub and agent), only with Harumi at the phone; then the agents on `homelab` and `phone-2`. In between, the shell of a host with an old agent must say that it is too old, and everything else must work.
+- [x] **Step 3: Phase 4 done check,** in the laptop's browser and in the Android app, through the public address. Harumi types the codes. Use a throwaway container; ask before touching `Test-VM`.
   - a shell in the container, in an OCI container and in a VM; the VM with `incus-agent` stopped offers the console;
   - a host shell on all three hosts: it asks for a code; `tmux` started there survives a restart of the agent;
   - on the phone: `vim` with the extra keys, Ctrl-C, pinch, landscape, a pasted line, the soft keyboard stays up;
@@ -325,7 +325,20 @@ The container exists: `incus-ui-build` on `homelab` (Debian 13, x86_64, 2 cores,
   - `seq 1 2000000` on the phone: Ctrl-C works, and the host stays online meanwhile;
   - sign out on the laptop with a host shell open in a second tab: that shell ends at once, and its processes on the host are gone;
   - the journals of hub and agent show who opened what and when, and nothing that was typed.
-- [ ] **Step 4:** Delete the throwaway. Keep `incus-ui-build`. Write the results here, set this plan to `done`, run `docs/index.sh`, commit `docs: phase 4 done`.
+- [x] **Step 4:** Delete the throwaway. Keep `incus-ui-build`. Write the results here, set this plan to `done`, run `docs/index.sh`, commit `docs: phase 4 done`.
+
+**Result (2026-12-23, hub and agents 0.4.0, app 0.4.2, through the public address):**
+- Shells opened in an Alpine container, an OCI container (nginx) and a VM. A VM with `incus-agent` stopped said "VM agent isn't currently running" and its console opened.
+- Host shells opened on all three hosts, after a code. Before its update, a host with agent 0.2.1 was refused with `agent_too_old`, and everything else worked.
+- `tmux` with a `ping`, started in a host shell on `phone-2`, ran on through a restart of the agent.
+- Sign-out in a second tab: the hub closed the host shell in the same millisecond, the agent 10 ms later; the shell and its `sleep` were gone. The phone's own session and shell stayed.
+- Harumi tried the Android app and reported that it works, without a separate note on each item (extra keys, pinch, landscape, `seq`).
+- No network on the phone for 5:30: the hub closed the shell after 300 s of silence, its process was gone, and Reconnect opened a new one.
+- That new shell looked like the old one, so a "New shell" line now marks where it starts (app 0.4.1).
+- **In another app, a shell was lost almost at once.** The plan took for granted that the connection stays; Android 14 and newer freeze the app after some 10 s and end it.
+  A foreground service with a notification fixes that (app 0.4.2): the same shell was there after 8 minutes, most of them behind another app.
+- The journals of the hub and of the agents looked at (`phone-1`, `homelab`) show who opened what and when, and none of the commands typed.
+- Found on the way: `su` in a host shell has no job control. It is shadow's `su`, also over plain SSH, see [spec-agent](../specs/spec-agent.md).
 
 ## See also
 - [plan-phase-3-oci](plan-phase-3-oci.md), [spec-v1-overview](../specs/spec-v1-overview.md)
