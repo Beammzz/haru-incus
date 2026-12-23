@@ -28,6 +28,8 @@ struct Script {
     images: Value,
     /// `config` of the record read after the create.
     config: Value,
+    /// `devices` of the profile `default`.
+    devices: Value,
     /// `(method, path, text)`.
     fail: Vec<(&'static str, &'static str, &'static str)>,
 }
@@ -37,6 +39,7 @@ impl Default for Script {
         Script {
             images: json!([]),
             config: json!({"oci.entrypoint": "nginx", "oci.cwd": "/", "oci.uid": "101", "oci.gid": "102"}),
+            devices: json!({}),
             fail: Vec::new(),
         }
     }
@@ -69,6 +72,7 @@ fn answer(script: &Script, call: &Call) -> (u16, Value) {
         ("GET", path) if path.contains("/wait") => operation(200, ""),
         ("GET", PROFILE) => sync(json!({
             "name": "default", "config": {"environment.SHARED": "from-the-profile"},
+            "devices": script.devices,
         })),
         ("GET", IMAGES) => sync(script.images.clone()),
         ("GET", INSTANCE) => sync(json!({"name": "web", "config": script.config})),
@@ -416,7 +420,7 @@ async fn missing_image_fails_the_job() {
     let job = create(&env, with(json!({"tag": "nope"}))).await;
     assert_eq!(job["state"], "failure");
     assert_eq!(job["message"], "image not found, or it's private");
-    assert_eq!(lines(&env), [] as [&str; 0]);
+    assert_eq!(lines(&env), ["GET /1.0/profiles/default"]);
 }
 
 #[tokio::test]
@@ -541,6 +545,43 @@ async fn host_path_needs_a_fresh_code() {
     let (status, _) = env.hub.post(&url("nope"), body.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
+    reauth(&env).await;
+    assert_eq!(create(&env, body).await["state"], "success");
+}
+
+/// The default profile can open the host just as a path can.
+#[tokio::test]
+async fn a_default_profile_with_host_access_needs_a_fresh_code() {
+    let (env, _registry) = setup(Script {
+        devices: json!({"kvm": {"type": "unix-char", "source": "/dev/kvm"}}),
+        ..Script::default()
+    })
+    .await;
+    env.hub.clock.advance(Duration::from_secs(11 * 60));
+    let (status, reply) = env.hub.post(&url(&env.host), request()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+    assert_eq!(reply["error"]["code"], "reauth_required");
+    assert_eq!(lines(&env), ["GET /1.0/profiles/default"]);
+
+    reauth(&env).await;
+    assert_eq!(create(&env, request()).await["state"], "success");
+}
+
+#[tokio::test]
+async fn an_unreadable_profile_fails_the_create() {
+    let (env, _registry) = setup(Script {
+        fail: vec![("GET", PROFILE, "Database is down")],
+        ..Script::default()
+    })
+    .await;
+    let (status, reply) = env.hub.post(&url(&env.host), request()).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{reply}");
+    assert_eq!(reply["error"]["message"], "Database is down");
+    assert_eq!(lines(&env), ["GET /1.0/profiles/default"]);
+}
+
+/// Make the session fresh again, 11 minutes after [`T`].
+async fn reauth(env: &Env) {
     let secret = totp_rs::Secret::try_from_base32("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
     let totp = totp_rs::Builder::new().with_secret(secret).build().unwrap();
     let now = at(T + 11 * 60)
@@ -552,7 +593,6 @@ async fn host_path_needs_a_fresh_code() {
         .post("/api/v1/auth/reauth", json!({"totp": code}))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
-    assert_eq!(create(&env, body).await["state"], "success");
 }
 
 #[tokio::test]
@@ -612,6 +652,8 @@ async fn options_list_pools_and_volumes() {
             {"name": "disk", "content_type": "block", "used_by": []},
             {"name": "cache", "content_type": "filesystem", "used_by": null},
         ])),
+        "/1.0" => sync(json!({"environment": {"driver": "lxc | qemu"}})),
+        "/1.0/profiles?recursion=1" | "/1.0/networks?recursion=1" => sync(json!([])),
         other => panic!("unexpected {other}"),
     }))
     .await;
@@ -628,8 +670,135 @@ async fn options_list_pools_and_volumes() {
                 {"pool": "default", "name": "cache", "used_by": []},
                 {"pool": "default", "name": "web-data", "used_by": ["api", "web"]},
             ],
+            "vms": true,
+            "profiles": [],
+            "networks": [],
         })
     );
+}
+
+/// What the fake Incus of the options holds. A null `warnings` is a refusal.
+struct Offer {
+    drivers: &'static str,
+    warnings: Value,
+    profiles: Value,
+    networks: Value,
+}
+
+impl Default for Offer {
+    fn default() -> Offer {
+        Offer {
+            drivers: "lxc | qemu",
+            warnings: json!([]),
+            profiles: json!([{"name": "default"}]),
+            networks: json!([]),
+        }
+    }
+}
+
+/// The options of a host whose Incus answers with `offer`.
+async fn options(offer: Offer) -> Value {
+    let env = env(incus(move |call| match call.path.as_str() {
+        "/1.0" => sync(json!({"environment": {"driver": offer.drivers}})),
+        "/1.0/warnings?recursion=1" if offer.warnings.is_null() => {
+            (500, json!({"type": "error", "error": "no warnings today"}))
+        }
+        "/1.0/warnings?recursion=1" => sync(offer.warnings.clone()),
+        "/1.0/profiles?recursion=1" => sync(offer.profiles.clone()),
+        "/1.0/networks?recursion=1" => sync(offer.networks.clone()),
+        "/1.0/storage-pools" => sync(json!([])),
+        other => panic!("unexpected {other}"),
+    }))
+    .await;
+    let (status, body) = env
+        .hub
+        .get(&format!("/api/v1/hosts/{}/options", env.host))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+fn not_operational(message: &str) -> Value {
+    json!({"type": "Instance type not operational", "last_message": message})
+}
+
+#[tokio::test]
+async fn options_with_vms() {
+    // A warning left from before doesn't matter once `qemu` is there.
+    let body = options(Offer {
+        warnings: json!([not_operational("KVM support is missing (no /dev/kvm)")]),
+        ..Offer::default()
+    })
+    .await;
+    assert_eq!(body["vms"], true);
+    assert_eq!(body.get("no_vms_reason"), None, "{body}");
+}
+
+#[tokio::test]
+async fn options_without_vms_give_incuss_reason() {
+    let body = options(Offer {
+        drivers: "lxc",
+        warnings: json!([
+            {"type": "Couldn't find CGroup", "last_message": "cgroup is missing"},
+            not_operational("Failed to load LXC"),
+            not_operational("KVM support is missing (no /dev/kvm)"),
+        ]),
+        ..Offer::default()
+    })
+    .await;
+    assert_eq!(body["vms"], false);
+    assert_eq!(
+        body["no_vms_reason"],
+        "KVM support is missing (no /dev/kvm)"
+    );
+}
+
+#[tokio::test]
+async fn no_warning_gives_the_plain_reason() {
+    let body = options(Offer {
+        drivers: "lxc",
+        warnings: json!([not_operational("Failed to load LXC")]),
+        ..Offer::default()
+    })
+    .await;
+    assert_eq!(body["vms"], false);
+    assert_eq!(body["no_vms_reason"], "This host can't run VMs");
+}
+
+#[tokio::test]
+async fn warnings_failing_is_not_an_error() {
+    let body = options(Offer {
+        drivers: "lxc",
+        warnings: Value::Null,
+        ..Offer::default()
+    })
+    .await;
+    assert_eq!(body["vms"], false);
+    assert_eq!(body["no_vms_reason"], "This host can't run VMs");
+}
+
+#[tokio::test]
+async fn only_managed_networks() {
+    let body = options(Offer {
+        networks: json!([
+            {"name": "lxdbr1", "managed": true},
+            {"name": "eth0", "managed": false},
+            {"name": "incusbr0", "managed": true},
+        ]),
+        ..Offer::default()
+    })
+    .await;
+    assert_eq!(body["networks"], json!(["incusbr0", "lxdbr1"]));
+}
+
+#[tokio::test]
+async fn profiles_start_with_default() {
+    let body = options(Offer {
+        profiles: json!([{"name": "lan"}, {"name": "default"}, {"name": "bridge"}]),
+        ..Offer::default()
+    })
+    .await;
+    assert_eq!(body["profiles"], json!(["default", "bridge", "lan"]));
 }
 
 /// Incus's own texts can quote a variable, as it is or escaped.

@@ -107,6 +107,33 @@ Map<String, Object?> instanceDetail(
   'devices': devices,
 };
 
+/// A row of `GET .../images`, with the aliases the hub gives it.
+Map<String, Object?> linuxImage(
+  String os,
+  String release, {
+  String? version,
+  String variant = 'default',
+  bool container = true,
+  bool vm = true,
+  bool cloud = true,
+}) {
+  final name = '${os.toLowerCase()}/$release';
+  return {
+    'alias': '$name/$variant',
+    'os': os,
+    'release': release,
+    'version': ?version,
+    'variant': variant,
+    'search': [
+      '$name/$variant',
+      if (version != null) '${os.toLowerCase()}/$version/$variant',
+    ],
+    'container': container,
+    'vm': vm,
+    'cloud_alias': ?(cloud ? '$name/cloud' : null),
+  };
+}
+
 /// `alpha` online, `beta` offline since five minutes ago.
 List<Map<String, Object?>> defaultHosts() {
   final seen = fiveMinutesAgo();
@@ -121,7 +148,8 @@ List<Map<String, Object?>> defaultHosts() {
   ];
 }
 
-/// Two hosts (`alpha` online, `beta` offline) and three instances.
+/// Two hosts (`alpha` online, `beta` offline) and three instances. `alpha` has
+/// four images: two for both types, one for containers and one for VMs.
 FakeHub signedInHub() {
   final hub = FakeHub()
     ..reply(
@@ -153,7 +181,26 @@ FakeHub signedInHub() {
             'used_by': ['web1'],
           },
         ],
+        'vms': true,
+        'profiles': ['default'],
+        'networks': ['incusbr0'],
       }),
+    )
+    ..reply(
+      'GET',
+      '/api/v1/hosts/h-a/images',
+      FakeReply(200, [
+        linuxImage('Alpine', '3.22'),
+        linuxImage('Alpine', '3.22', variant: 'tinycloud', vm: false),
+        linuxImage('Debian', 'trixie', version: '13'),
+        linuxImage(
+          'Ubuntu',
+          'noble',
+          version: '24.04',
+          variant: 'desktop',
+          container: false,
+        ),
+      ]),
     )
     ..reply(
       'GET',

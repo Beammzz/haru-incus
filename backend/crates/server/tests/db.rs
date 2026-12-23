@@ -2,7 +2,9 @@ use std::os::unix::fs::PermissionsExt;
 
 use server::auth::{MIN_PASSWORD_LEN, create_user, password};
 use server::db;
-use sqlx::Row;
+use sqlx::migrate::{MigrateError, Migrator};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Row, SqlitePool};
 
 const SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 const PASSWORD: &str = "correct horse battery";
@@ -138,4 +140,81 @@ async fn open_makes_existing_dir_and_files_private() {
     }
     pool.close().await;
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A later release may have left a migration that this one doesn't know.
+#[tokio::test]
+async fn a_newer_database_opens() {
+    let dir = std::env::temp_dir().join(format!("incus-ui-db-newer-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let pool = db::open(&dir).await.unwrap();
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (9999, 'from the future', 1, x'00', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    db::open(&dir).await.unwrap().close().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Both ways back to 0.4 in docs/guides/guide-dev-setup.md. It knows only the
+/// first two migrations and refuses others.
+#[tokio::test]
+async fn ways_back_to_0_4() {
+    let base = std::env::temp_dir().join(format!("incus-ui-db-back-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir, copy) = (base.join("data"), base.join("copy.db"));
+    let file = dir.join("incus-ui.db");
+    std::fs::create_dir_all(&dir).unwrap();
+    let known = sqlx::migrate!("./migrations").iter().take(2).cloned();
+    let old = Migrator::with_migrations(known.collect());
+    let open_old = async || {
+        let options = SqliteConnectOptions::new()
+            .filename(&file)
+            .create_if_missing(true);
+        let pool = SqlitePool::connect_with(options).await.unwrap();
+        let result = old.run(&pool).await;
+        (pool, result)
+    };
+
+    let (pool, result) = open_old().await;
+    result.unwrap();
+    create_user(&pool, "alice", PASSWORD, SECRET).await.unwrap();
+    pool.close().await;
+    std::fs::copy(&file, &copy).unwrap();
+    db::open(&dir).await.unwrap().close().await;
+    let (pool, result) = open_old().await;
+    assert!(
+        matches!(result, Err(MigrateError::VersionMissing(3))),
+        "{result:?}"
+    );
+
+    // Without the snippets.
+    sqlx::raw_sql(
+        "DROP TABLE cloud_init_snippets; DELETE FROM _sqlx_migrations WHERE version = 3;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    let (pool, result) = open_old().await;
+    result.unwrap();
+    pool.close().await;
+    // And forward again.
+    db::open(&dir).await.unwrap().close().await;
+
+    // With the copy.
+    std::fs::copy(&copy, &file).unwrap();
+    let (pool, result) = open_old().await;
+    result.unwrap();
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(users, 1);
+    pool.close().await;
+    std::fs::remove_dir_all(&base).unwrap();
 }

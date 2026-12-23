@@ -1,4 +1,4 @@
-//! The steps an OCI job takes on a host's Incus, shared by create and update.
+//! The steps a job takes on a host's Incus, shared by create and update.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -171,7 +171,7 @@ pub fn in_the_way(name: &str) -> String {
 
 /// Incus itself didn't answer, so what was asked may or may not have happened.
 /// Nor does it with a `503`: it is starting up or shutting down.
-fn is_lost(e: &IncusError) -> bool {
+pub fn is_lost(e: &IncusError) -> bool {
     e.http == Some(503)
         || matches!(
             e.code.as_str(),
@@ -182,13 +182,16 @@ fn is_lost(e: &IncusError) -> bool {
 /// Incus has locked the instance for something else, such as a stop hook, which
 /// no operation shows. Or it had when it was read, and it has stopped since.
 fn is_busy_error(e: &IncusError) -> bool {
-    [
-        "Instance is busy running a",
-        "The instance is already stopped",
-    ]
-    .iter()
-    .any(|text| e.message.contains(text))
+    e.code == INSTANCE_BUSY
 }
+
+/// The `code` that [`Target::call`] gives such an error. Its text can't tell
+/// later on: a word of it may be hidden.
+const INSTANCE_BUSY: &str = "instance_busy";
+const BUSY_TEXTS: [&str; 2] = [
+    "Instance is busy running a",
+    "The instance is already stopped",
+];
 
 /// For all tries of one change: when to give up, and the next pause.
 struct Patience {
@@ -213,7 +216,8 @@ fn next_pause(pause: Duration) -> Duration {
 pub struct Target {
     pub state: AppState,
     pub host: String,
-    /// Env values to take out of Incus's error texts, longest first.
+    /// Env values and cloud-init text to take out of Incus's error texts,
+    /// longest first.
     secrets: Vec<String>,
     /// The uuids of instances whose cleanup was waited for in vain.
     unclean: Mutex<HashSet<String>>,
@@ -230,21 +234,58 @@ impl Target {
     }
 
     /// From here on, errors show `***` for the values of the `environment.*`
-    /// keys of `config`: Incus quotes them in some, and they must not reach a
-    /// job message or the log.
-    pub fn hide_env(&mut self, config: &Map<String, Value>) {
+    /// keys of `config` and for its cloud-init text: Incus quotes them in some,
+    /// and they must not reach a job message or the log.
+    pub fn hide_secrets(&mut self, config: &Map<String, Value>) {
         for (key, value) in config {
             let Some(value) = value.as_str() else {
                 continue;
             };
-            if !key.starts_with("environment.") || value.is_empty() {
-                continue;
+            if key.starts_with("environment.") && !value.is_empty() {
+                self.hide(value);
+            } else if is_cloud_init(key) {
+                self.hide_text(value);
             }
-            // Also as it looks between quotes, with `"` and `\` escaped.
-            let quoted = Value::from(value).to_string();
-            self.secrets.push(quoted[1..quoted.len() - 1].to_owned());
-            self.secrets.push(value.to_owned());
         }
+        self.sort_secrets();
+    }
+
+    /// From here on, errors show `***` for the YAML or script, for each of its
+    /// lines, and for the values in a line, also without the quotes, brackets or
+    /// comment around them. Less than 4 characters stay: they are in too many
+    /// other words.
+    pub fn hide_text(&mut self, text: &str) {
+        let mut parts = vec![text];
+        for line in text.lines().map(str::trim) {
+            parts.push(line);
+            for value in values(line) {
+                let code = value.split(" #").next().unwrap_or_default();
+                parts.extend([value, bare(value), bare(code)]);
+            }
+            if line.contains(BRACKETS) {
+                for item in line.split(|c| c == ',' || BRACKETS.contains(&c)) {
+                    parts.push(bare(item));
+                    parts.extend(values(item).map(bare));
+                }
+            }
+        }
+        for part in parts {
+            if part.chars().count() >= 4 {
+                self.hide(part);
+            }
+        }
+        self.sort_secrets();
+    }
+
+    fn hide(&mut self, secret: &str) {
+        // Also as it looks between quotes, with `"` and `\` escaped.
+        let quoted = Value::from(secret).to_string();
+        self.secrets.push(quoted[1..quoted.len() - 1].to_owned());
+        self.secrets.push(secret.to_owned());
+    }
+
+    /// A secret can be a part of another: the longer one is replaced first.
+    fn sort_secrets(&mut self) {
         self.secrets
             .sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     }
@@ -260,6 +301,9 @@ impl Target {
         incus::call(&self.state.registry, &self.host, method, path, body)
             .await
             .map_err(|mut e| {
+                if BUSY_TEXTS.iter().any(|text| e.message.contains(text)) {
+                    e.code = INSTANCE_BUSY.to_owned();
+                }
                 for secret in &self.secrets {
                     e.message = e.message.replace(secret, "***");
                 }
@@ -491,6 +535,16 @@ impl Target {
         }
     }
 
+    /// Start the instance `name`, just made. It is kept if that fails, which
+    /// the app knows by this text.
+    pub async fn first_start(&self, name: &str) -> Result<(), String> {
+        let start = json!({"action": "start", "timeout": 30});
+        self.call("PUT", &format!("/1.0/instances/{name}/state"), Some(start))
+            .await
+            .map(drop)
+            .map_err(|e| format!("created, but it didn't start: {e}"))
+    }
+
     /// Delete something while cleaning up: a failure is only logged.
     pub async fn discard(&self, path: &str) {
         if let Err(e) = self.call("DELETE", path, None).await {
@@ -575,6 +629,27 @@ impl Target {
         self.call("PATCH", &path, Some(body)).await?;
         Ok(record)
     }
+}
+
+const BRACKETS: [char; 4] = ['[', ']', '{', '}'];
+
+/// What follows the first of each mark in a line of YAML. `":` needs no space.
+fn values(line: &str) -> impl Iterator<Item = &str> {
+    let marks = [": ", "- ", "\":"].into_iter();
+    marks.filter_map(|mark| Some(line.split_once(mark)?.1.trim()))
+}
+
+/// A value without its quotes and brackets.
+fn bare(value: &str) -> &str {
+    value.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'') || BRACKETS.contains(&c)
+    })
+}
+
+/// Whether the config key holds text for cloud-init, by its name of today or
+/// the one from before.
+fn is_cloud_init(key: &str) -> bool {
+    key.starts_with("cloud-init.") || matches!(key, "user.user-data" | "user.vendor-data")
 }
 
 /// Whether a task (not a shell) runs on one of the instances. `operations` are

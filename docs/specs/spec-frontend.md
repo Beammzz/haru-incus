@@ -4,7 +4,7 @@ type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
 updated: 2026-12-23
-summary: Flutter app design for web and Android: screens, layout, live updates, terminal and OCI forms.
+summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
 # Frontend (Flutter: web + Android)
@@ -17,7 +17,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Stack
 - `flutter_riverpod` (state), `go_router` (routes, deep links), `dio` (HTTP), `web_socket_channel`,
-  `xterm_plus` (terminal, phase 4), `wakelock_plus` (screen stays on), `flutter_secure_storage` (Android token), `swagger_parser` (Dart client from `docs/reference/openapi.json`).
+  `xterm_plus` (terminal, phase 4), `wakelock_plus` (screen stays on), `flutter_secure_storage` (Android token), `yaml` (reads cloud-init text), `swagger_parser` (Dart client from `docs/reference/openapi.json`).
 - Flutter comes from the repo's Nix dev shell. An APK can't be built on an ARM Linux machine: Flutter ships no Android build tools for it ([guide-dev-setup](../guides/guide-dev-setup.md)).
 - Android package id: `dev.harumi.haruincus`.
 - `xterm_plus`, pinned to exactly `4.1.0`, and not `xterm` 4.0.0: that one is from early 2024, imports the old `flutter/material.dart`, sends upper case for Alt + letter and pastes escape codes unfiltered.
@@ -51,10 +51,12 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/instances` | All instances. Columns: name, host, type (container / VM / OCI), status, IPv4, image. Filters: host, status, type. Search. |
 | `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy. |
 | `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts and the host's instances) and Shell. Later: stats, an Updates tab (phase 6: generations, update log, rollback). |
-| `/updates` | Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
+| `/updates` | Phase 6, not built. Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). The tab is in the URL. |
-| `/create` | New OCI container (see the create form below). "Linux image (container / VM)" comes with phase 5. |
-| `/settings` | Registries, sessions (sign out), app info. |
+| `/create` | New OCI container, Linux container or VM (see the create forms below). |
+| `/settings` | Account and sign out, app info. Leads to the [Snippets page](#snippets-page). |
+| `/settings/snippets` | Saved cloud-init snippets, by name. |
+| `/settings/snippets/new`, `/settings/snippets/:id` | A new or a saved snippet in the editor. |
 - Host page: opened from the name in the table or the whole card; Hosts stays highlighted, and Android's Back goes to the Hosts page.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Overview: state, CPU/memory/disk, IPs, image, buttons (start, stop, restart, force stop, delete).
@@ -77,8 +79,12 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Write buttons show a spinner until their job's `job.updated` arrives. Failures show the message.
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
 
-## OCI create form
-- Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide.
+## Create page
+- Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide (1080 px with cloud-init).
+- A switch at the top: App image (OCI), first, then Linux container and Virtual machine. The page keeps host, name and mode; each kind has its own fields, and what was typed in them stays.
+- "Virtual machine" is off on a host that can't run VMs, with the reason. If it was picked and the host changes to such a one, the mode becomes Linux container and a line says why.
+
+### OCI form
 - Host (online ones only; the only one is preselected), name, registry (`docker.io` preselected), image, tag (default `latest`),
   env vars, ports (host port → container port, TCP/UDP), volumes, optional entrypoint. Blank rows aren't sent.
 - Pasting `ghcr.io/owner/app:1.2` or `docker.io/redis` into Image splits it into registry, image and tag. Create splits one that was typed, and the
@@ -88,11 +94,55 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Under Volumes, always: data outside a volume doesn't move to the new version on update.
 - After the first Create the fields show their errors, by the hub's rules (`lib/features/create/data/create_form.dart`, [spec-backend](spec-backend.md#oci)).
 - Env values, the entrypoint and a volume's source and path keep pasted line breaks, a trailing one too, so they are refused, never silently removed.
-  Enter adds none: a single typed line break is dropped (`NoEnter` in `lib/features/create/widgets/rows.dart`).
+  Enter adds none: a single typed line break is dropped (`NoEnter` in `lib/core/form_fields.dart`).
 - A host that goes offline stays picked, with everything typed; Create then shows the hub's error.
 - A host path asks for a fresh 6-digit code first and says why (`lib/core/reauth.dart`); Cancel creates nothing. A wrong code clears the field and focuses it again.
 - While the job runs, Create is disabled. "Downloading and creating…" shows once the hub has taken the create (`202`), only a bar before that. Success opens the instance; a failure shows its message and keeps the form.
   "created, but it didn't start" also offers to open the instance. Leaving the page doesn't stop the job; if it then fails, a snack bar says so.
+
+### Linux form
+- What it is for and how it goes on: [spec-create-linux](spec-create-linux.md).
+- The image list is read only when a Linux mode is picked, so the OCI form never waits for it. A failed read offers a retry. Create is off until the list and the host's options are there.
+- The picker lists only images for the mode ("Debian 13 (trixie)"; the variant behind when it isn't `default`). All words of the search must be in the title or an alias. On phones it fills the screen.
+- Another host or mode keeps the picked image if it is there and fits, else clears it. A profile or network that the host lacks goes back to `default` and "As in the profile".
+- Limits are whole numbers and only sent when given; memory goes out in MiB. A hint says what empty means.
+- Cloud-init is a switch, off at first; it can be turned on only for an image with `cloud_alias`, which is then sent as `alias`. Picking one without it turns it off and says why; without
+  an image it stays as it was. The text is kept in both cases. While it is on, the page is at most 1080 px wide.
+- The editor (`lib/features/cloud_init/`) shows one text as fields and as YAML: side by side when it is at least 720 px wide, else as two tabs.
+  - The side that is typed in is never rewritten. A field's edit moves the cursor of the YAML along with the text; a field changes only when the text has another value than it shows.
+  - One line above both says what is wrong: a refused change, else what Create found, else why the YAML can't be read. While it can't, the fields keep their last values and are off; a text that
+    never could be read has no fields.
+  - A field that was emptied and is typed in again gets its key back where it was, with its comments, as long as nothing else was edited in between.
+  - A key in another form turns off only its own field. A refused change puts the field back and says why.
+  - "Add setting" opens a searchable list, `settings` in `data/settings.dart`. A setting with a field shows it while its key is in the text, or while it was added or emptied and is still blank.
+    On/off starts as on and a choice as its first value, both written at once; the others are written when something is typed. An example goes to the end of the text, is selected, and on a phone the YAML tab opens.
+    `CloudConfig.insert` refuses it where it would change or break the text.
+  - The x of such a field removes its key and asks first if it has more than one value.
+  - A command that is a list in the YAML is locked. A command pasted with several lines stays one command. In a file, each field changes only its own key, an encoded content is locked, and empty permissions aren't written (cloud-init takes `0644`).
+  - `Setting.limit` says on which systems a setting works: a line under its field, or above the YAML for a key without one, and in the list without an image or with a system that isn't in `imageSystems`. Else the list leaves out those that don't work there.
+  - Above the YAML a line names the keys that aren't in `knownKeys`.
+  - After a change of the list, or a new cloud-init release: `tool/check_cloud_init.py` compares it with cloud-init's schema and modules (how to run it is in the file).
+  - Several lines pasted into a row of SSH keys or packages become a row each. Spaces around a value aren't written, except in a file's content.
+  - In the YAML, Tab puts in two spaces, or indents the selected lines. Shift + Tab leaves the box.
+  - Package marks (`providers/package_check_provider.dart`): under each package's row, or for a list that the fields can't show, under the YAML with the names. When marks come in above the field
+    that has the focus, the page is scrolled by as much, so the field stays under the cursor.
+- While Cloud-init is on, "Load snippet" and "Save as snippet" are above the editor (`lib/features/cloud_init/widgets/snippet_menu.dart`).
+  - Load asks "Replace what you typed?" when the text is neither the empty `#cloud-config` nor the snippet loaded or saved last from this menu,
+    also for what was typed while the snippet was read. A failed read keeps the text and says why.
+  - Save as snippet asks for a name; the hub checks name and text, and its refusal shows in the dialog. A taken name offers to replace that snippet.
+- Create checks the text by the hub's rules (`userDataError` in `lib/features/cloud_init/data/user_data.dart`). The header alone isn't sent. After success a snack bar says that setup goes on.
+- A profile with access to the host asks for a fresh code, as a host path does. Host, errors after the first Create, progress and failures are as in the OCI form.
+
+## Snippets page
+- Settings → Snippets: `/settings/snippets`, `/settings/snippets/new`, `/settings/snippets/:id`. Settings stays highlighted; Back goes one level up.
+  The list and a snippet's page say that snippets are stored readable on the hub.
+- A snippet's page has the name, Save, Delete and the editor, without an image. Save checks nothing itself: the hub's refusal shows above the button, and the text stays.
+- A rename to a taken name offers to replace that snippet, which then has this text; the one edited is deleted after that.
+- Leaving with unsaved changes asks, on the web also a close or reload of the page. Delete asks. A second tap while one runs does nothing.
+- A session that ends leaves to sign-in without asking. What wasn't saved is kept in memory, never on disk, and is back, still unsaved, when the same user
+  signs in to the same server and opens that page again. It is dropped once saved or left on purpose; closing or reloading the app loses it.
+- A rename whose old snippet can't be deleted says that the text was saved. A snippet deleted elsewhere says so on Save, and the next Save makes a new one; Delete then counts as done.
+- A leave question that is still open when a running save succeeds closes and goes on.
 
 ## OCI update and roll back
 - Image card, on Overview when the detail has `oci_image`: the reference, "Digest" with the first 12 characters of the running one, "Up to date", an "Update available" badge

@@ -18,7 +18,7 @@ use crate::oci::steps::{
 use crate::oci::swap::{
     MACS, RUNNING, macs, make, rename_version, set_config, swap_from, unmarked, without,
 };
-use crate::oci::update::{clean_up, delete_new, hide_env, refusal};
+use crate::oci::update::{clean_up, delete_new, hide_secrets, refusal};
 
 /// What is at `<name>`, `<name>-old` and `<name>-new`.
 type Found = [Option<Value>; 3];
@@ -50,7 +50,7 @@ async fn run(mut target: Target, name: String, _claim: Claim) -> Result<(), Stri
     for (place, found) in places.iter().zip(&mut found) {
         *found = target.read(place).await?;
         if let Some(record) = found {
-            hide_env(&mut target, record);
+            hide_secrets(&mut target, record);
         }
     }
     match &found[0] {

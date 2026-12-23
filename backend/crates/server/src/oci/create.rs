@@ -1,4 +1,5 @@
-//! `POST /api/v1/hosts/{host}/instances`: a new OCI container, as a job.
+//! `POST /api/v1/hosts/{host}/instances`: a new instance, as a job. The one of
+//! an OCI container is here, the other is [`images::create`].
 
 use std::collections::HashSet;
 
@@ -6,7 +7,8 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 use url::Url;
 use utoipa::ToSchema;
@@ -14,21 +16,48 @@ use utoipa::ToSchema;
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
+use crate::images;
+use crate::images::create::CreateImage;
+use crate::incus;
 use crate::instances::detail::ConfigEntry;
 use crate::instances::target::{self, ActionResponse};
 use crate::oci;
 use crate::oci::image::ImageRef;
 use crate::oci::steps::Target;
 
+/// A new instance: what it is made from.
 #[derive(Deserialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum CreateKind {
-    Oci,
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum CreateInstance {
+    #[schema(title = "Oci")]
+    #[serde(deserialize_with = "naming_the_field")]
+    Oci(CreateOci),
+    #[schema(title = "Image")]
+    #[serde(deserialize_with = "naming_the_field")]
+    Image(CreateImage),
 }
 
+/// Inside a tagged enum, serde's errors don't say which field is wrong.
+fn naming_the_field<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    serde_path_to_error::deserialize(deserializer).map_err(|e| {
+        let path = e.path().to_string();
+        let e = e.into_inner();
+        // The path of the whole body: a field is missing.
+        D::Error::custom(if path == "." {
+            format!("for this `kind`: {e}")
+        } else {
+            format!("{path}: {e}")
+        })
+    })
+}
+
+/// An OCI container from a registry.
 #[derive(Deserialize, ToSchema)]
-pub struct CreateInstance {
-    kind: CreateKind,
+pub struct CreateOci {
     /// 1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end.
     name: String,
     /// A name from `GET /api/v1/registries`.
@@ -91,14 +120,6 @@ fn valid_volume_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// Room is left for the `-old` and `-new` of an update.
-fn valid_new_name(name: &str) -> bool {
-    name.len() <= 59
-        && target::valid_instance_name(name)
-        && name.starts_with(|c: char| c.is_ascii_alphabetic())
-        && !name.ends_with('-')
-}
-
 fn valid_env_key(key: &str) -> bool {
     key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && key
@@ -117,12 +138,12 @@ fn absolute(path: &str) -> bool {
     path.starts_with('/') && !path.split('/').any(|part| part == "..")
 }
 
-impl CreateInstance {
+impl CreateOci {
     /// Everything but the registry, which needs the database. The messages
     /// never quote an env value.
     fn check(&self) -> Result<ImageRef, String> {
-        if !valid_new_name(&self.name) {
-            return Err("name: 1 to 59 letters, digits or '-', starting with a letter and not ending with '-'".into());
+        if !target::valid_new_name(&self.name) {
+            return Err(target::BAD_NEW_NAME.into());
         }
         // A tag that is always good tells a bad image from a bad tag.
         if ImageRef::new(&self.registry, &self.image, "latest").is_none() {
@@ -236,7 +257,7 @@ impl CreateInstance {
 /// volume made is added to `made`.
 async fn add_volumes(
     target: &Target,
-    req: &CreateInstance,
+    req: &CreateOci,
     record: &Value,
     made: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -273,10 +294,11 @@ async fn add_volumes(
 /// The `instance.create` job. A failure before the start removes what it made.
 async fn run(
     mut target: Target,
-    req: CreateInstance,
+    req: CreateOci,
     image: ImageRef,
     server: String,
     url: Url,
+    profile: Value,
 ) -> Result<(), String> {
     let digest = target
         .state
@@ -285,13 +307,9 @@ async fn run(
         .await
         .map_err(|e| e.to_string())?;
     let config = req.config();
-    target.hide_env(&config);
-    let profile = target
-        .call("GET", "/1.0/profiles/default", None)
-        .await
-        .map_err(|e| e.to_string())?;
+    target.hide_secrets(&config);
     if let Some(config) = profile["config"].as_object() {
-        target.hide_env(config);
+        target.hide_secrets(config);
     }
     target.evict(&image, &server, &digest).await;
     let record = target
@@ -317,21 +335,17 @@ async fn run(
         }
         return Err(e);
     }
-    let start = json!({"action": "start", "timeout": 30});
-    target
-        .call("PUT", &format!("{instance}/state"), Some(start))
-        .await
-        .map_err(|e| format!("created, but it didn't start: {e}"))?;
-    Ok(())
+    target.first_start(&req.name).await
 }
 
 /// `POST /api/v1/hosts/{host}/instances` → `202 {job_id}`. A mounted host path
-/// is as strong as a host shell, so it needs a fresh TOTP.
+/// is as strong as a host shell, so it needs a fresh TOTP, and so does a profile
+/// that gives access to the host.
 #[utoipa::path(
     post,
     path = "/api/v1/hosts/{host}/instances",
     operation_id = "createInstance",
-    summary = "Create an OCI container",
+    summary = "Create an instance",
     tag = "instances",
     security(("bearer" = []), ("cookie" = [])),
     params(("host" = String, Path, description = "Host id")),
@@ -340,9 +354,10 @@ async fn run(
         (status = 202, description = "Started", body = ActionResponse),
         (status = 400, description = "Bad body; the message names the field", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
-        (status = 403, description = "A host path without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 403, description = "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
         (status = 409, description = "The host is not online (`host_offline`), or an update or rollback needs that name (`conflict`)", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message), or, for an image, its list can't be read (`registry_error`)", body = ErrorResponse),
     ),
 )]
 pub async fn create(
@@ -353,7 +368,12 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     // The rejection says which field it is.
     let Json(req) = body.map_err(|e| ApiError::bad_request(e.body_text()))?;
-    let CreateKind::Oci = req.kind;
+    let req = match req {
+        CreateInstance::Oci(req) => req,
+        CreateInstance::Image(req) => {
+            return images::create::create(&state, &user, &host, req).await;
+        }
+    };
     let image = req.check().map_err(ApiError::bad_request)?;
     let server = oci::registry_url(&state, &image.registry)
         .await?
@@ -363,9 +383,13 @@ pub async fn create(
         return Err(ApiError::REAUTH_REQUIRED);
     }
     target::check_host(&state, &host).await?;
+    let profile = incus::get(&state.registry, &host, "/1.0/profiles/default").await?;
+    if images::create::gives_host_access(&profile) && !user.fresh {
+        return Err(ApiError::REAUTH_REQUIRED);
+    }
 
     let target = Target::new(state.clone(), host.clone());
     let name = req.name.clone();
-    let job = run(target, req, image, server, url);
+    let job = run(target, req, image, server, url, profile);
     target::spawn_write(&state, "instance.create", &host, &name, job)
 }

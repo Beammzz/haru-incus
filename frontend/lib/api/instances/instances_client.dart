@@ -21,7 +21,7 @@ class InstancesClient {
 
   final Dio _transport;
 
-  /// Create an OCI container
+  /// Create an instance
   Future<models.ActionResponse> createInstance({
     Map<String, Object?> extra = const {
       "openapi.security": [

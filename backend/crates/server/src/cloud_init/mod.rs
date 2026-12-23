@@ -1,0 +1,252 @@
+//! Cloud-init's user data: the text that sets up an instance on its first
+//! start. It can hold passwords and keys, so no error quotes it.
+
+pub mod snippets;
+
+use std::collections::HashSet;
+
+use yaml_rust2::parser::{Event, Parser};
+use yaml_rust2::scanner::{Marker, TScalarStyle};
+
+/// The longest text, in bytes.
+const MAX: usize = 64 * 1024;
+
+/// Lists and mappings inside each other. No real text comes near it.
+const MAX_DEPTH: usize = 100;
+
+/// Whether cloud-init would take the text. The error is fit for the user.
+pub fn check(text: &str) -> Result<(), String> {
+    if text.len() > MAX {
+        return Err("at most 64 KiB".into());
+    }
+    let first = text
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches([' ', '\t', '\r']);
+    if first.starts_with("#!") || first == "## template: jinja" {
+        return Ok(());
+    }
+    if first != "#cloud-config" {
+        return Err("has to start with #cloud-config or #!".into());
+    }
+    check_yaml(text)
+}
+
+/// Whether the YAML is one mapping without a key given twice, or empty. Only its
+/// events are read: a tree would expand the aliases, and take a stack frame for
+/// each level.
+fn check_yaml(text: &str) -> Result<(), String> {
+    // Never with the parser's own text, which can quote the YAML.
+    let at = |mark: &Marker, why: &str| {
+        let (line, column) = (mark.line(), mark.col() + 1);
+        format!("line {line}, column {column}: {why}")
+    };
+    let invalid = |mark: &Marker| at(mark, "not valid YAML");
+    let too_deep = || "nested too deeply".to_owned();
+    // For each line, its first tab if that is in the indent, and the indent's end.
+    let tabs: Vec<Option<(usize, usize)>> = text
+        .split('\n')
+        .map(|line| {
+            let mut indent = line.chars().take_while(|c| c.is_whitespace());
+            let end = indent.clone().count();
+            Some((indent.position(|c| c == '\t')?, end))
+        })
+        .collect();
+    let mut parser = Parser::new_from_str(text);
+    let (mut depth, mut documents) = (0, 0);
+    // In the root mapping, a key and a value take turns.
+    let (mut keys, mut is_key) = (HashSet::new(), true);
+    loop {
+        let (event, mark) = parser.next_token().map_err(|e| {
+            // Its own limit, met while it looks ahead inside `[` or `{`.
+            if e.info() == "recursion limit exceeded" {
+                too_deep()
+            } else {
+                invalid(e.marker())
+            }
+        })?;
+        if depth == 1 && event != Event::MappingEnd {
+            if let Event::Scalar(key, ..) = &event
+                && is_key
+                && !keys.insert(key.clone())
+            {
+                return Err(at(&mark, "given twice"));
+            }
+            is_key = !is_key;
+        }
+        let is_root = depth == 0;
+        let fits_root = match event {
+            Event::StreamEnd => return Ok(()),
+            Event::DocumentStart => {
+                documents += 1;
+                // cloud-init drops a text with more than one.
+                documents == 1
+            }
+            Event::MappingStart(..) => {
+                depth += 1;
+                true
+            }
+            Event::SequenceStart(..) => {
+                depth += 1;
+                false
+            }
+            Event::MappingEnd | Event::SequenceEnd => {
+                depth -= 1;
+                true
+            }
+            Event::Scalar(value, TScalarStyle::Plain, ..) => value.is_empty(),
+            Event::Scalar(..) | Event::Alias(_) => false,
+            Event::Nothing | Event::StreamStart | Event::DocumentEnd => true,
+        };
+        if is_root && !fits_root {
+            return Err("has to be a list of settings (key: value)".into());
+        }
+        if depth > MAX_DEPTH {
+            return Err(too_deep());
+        }
+        // This parser lets some tabs pass as indent; cloud-init's doesn't.
+        if let Some(Some((tab, end))) = tabs.get(mark.line() - 1)
+            && (tab + 1..=*end).contains(&mark.col())
+        {
+            return Err(invalid(&mark));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn accepts() {
+        for text in [
+            "#cloud-config",
+            "#cloud-config\n",
+            "#cloud-config \n",
+            "#cloud-config\t \r\n",
+            "#cloud-config\n# nothing yet\n",
+            "#cloud-config\n---\n",
+            "#cloud-config\n---\n...\n",
+            "#cloud-config\nuser:\n  name: harumi\npackages: [git, htop]\n",
+            "#cloud-config\r\nuser:\r\n  name: harumi\r\n",
+            "#cloud-config\n{\"packages\": [\"git\"]}",
+            "#cloud-config\nwrite_files:\n- path: /a\n  content: |\n    a: [\n    \tb\n",
+            // Only the settings themselves have to differ.
+            "#cloud-config\na: &x {b: b, c: c}\nb: a\nc: *x\nd: [a, a]\ne:\n",
+            "#!/bin/sh\necho 'a: ['\n",
+            "#!/bin/sh\r\n",
+            "## template: jinja\n#cloud-config\n{% if a %}[{% endif %}\n",
+            "## template: jinja \t\r\n#cloud-config\n",
+        ] {
+            assert_eq!(check(text), Ok(()), "{text:?}");
+        }
+        let longest = format!("#!/bin/sh\n{}", "#".repeat(MAX - 10));
+        assert_eq!(check(&longest), Ok(()));
+    }
+
+    #[test]
+    fn refuses() {
+        let header = "has to start with #cloud-config or #!";
+        let root = "has to be a list of settings (key: value)";
+        for (text, why) in [
+            ("", header),
+            ("packages: [git]\n", header),
+            ("\n#cloud-config\n", header),
+            (" #cloud-config\n", header),
+            ("#cloud-config-archive\n- a\n", header),
+            ("#cloud-config\n- git\n", root),
+            ("#cloud-config\n[git]\n", root),
+            ("#cloud-config\ngit\n", root),
+            ("#cloud-config\n'~'\n", root),
+            // cloud-init reads one document and drops a text with more.
+            ("#cloud-config\na: 1\n---\nb: 2\n", root),
+            (
+                "#cloud-config\nuser:\n\tname: x\n",
+                "line 3, column 2: not valid YAML",
+            ),
+            (
+                "#cloud-config\n\tuser: harumi\n",
+                "line 2, column 2: not valid YAML",
+            ),
+            (
+                "#cloud-config\nuser:\n \tname: x\n",
+                "line 3, column 3: not valid YAML",
+            ),
+            (
+                "#cloud-config\nuser: harumi\npackages: git]\nb: c: d\n",
+                "line 4, column 5: not valid YAML",
+            ),
+            // cloud-init would take the last one without a word.
+            (
+                "#cloud-config\nuser: a\nruncmd: [user, user]\n\"user\": b\n",
+                "line 4, column 1: given twice",
+            ),
+            (
+                "#cloud-config\n{a: {b: 1}, c: [], a: 2}\n",
+                "line 2, column 20: given twice",
+            ),
+            (
+                "#cloud-config\na: *nobody\n",
+                "line 2, column 4: not valid YAML",
+            ),
+        ] {
+            assert_eq!(check(text), Err(why.to_owned()), "{text:?}");
+        }
+        let too_long = format!("#!/bin/sh\n{}", "#".repeat(MAX - 9));
+        assert_eq!(check(&too_long), Err("at most 64 KiB".to_owned()));
+    }
+
+    #[test]
+    fn errors_never_quote_the_text() {
+        for text in [
+            "hunter2",
+            "#hunter2",
+            "#cloud-config\nhunter2",
+            "#cloud-config\n- hunter2",
+            "#cloud-config\npassword: hunter2: x",
+            "#cloud-config\npassword: *hunter2",
+            "#cloud-config\npassword: \"hunter2",
+            "#cloud-config\npassword: \"hunter2\\q\"",
+            "#cloud-config\npassword: !hunter2!x y",
+            "#cloud-config\nhunter2: [",
+            "#cloud-config\nhunter2: 1\nhunter2: 2",
+        ] {
+            let why = check(text).unwrap_err();
+            assert!(!why.contains("hunter2"), "{text:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn deep_nesting_is_refused() {
+        let nested = |n| format!("#cloud-config\na: {}", "[".repeat(n));
+        let deep = Err("nested too deeply".to_owned());
+        assert_eq!(check(&nested(60_000)), deep);
+        assert_eq!(check(&nested(100)), deep);
+        let fits = format!("{}{}", nested(99), "]".repeat(99));
+        assert_eq!(check(&fits), Ok(()));
+    }
+
+    #[test]
+    fn aliases_are_not_expanded() {
+        let mut text = "#cloud-config\na0: &a0 [x]\n".to_owned();
+        for i in 1..=9 {
+            let ten = vec![format!("*a{}", i - 1); 10].join(", ");
+            text += &format!("a{i}: &a{i} [{ten}]\n");
+        }
+        let began = Instant::now();
+        assert_eq!(check(&text), Ok(()));
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_wide_indent_is_read_once() {
+        let (indent, items) = (" ".repeat(32_000), "a,".repeat(15_000));
+        let text = format!("#cloud-config\na: [\n{indent}{items}]\n");
+        let began = Instant::now();
+        assert_eq!(check(&text), Ok(()));
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
+}

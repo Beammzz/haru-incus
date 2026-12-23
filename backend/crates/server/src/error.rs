@@ -160,6 +160,13 @@ impl ApiError {
     pub const NO_SUCH_ENDPOINT: Self =
         Self::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint");
     pub const JOB_NOT_FOUND: Self = Self::new(StatusCode::NOT_FOUND, "not_found", "no such job");
+    pub const SNIPPET_NOT_FOUND: Self =
+        Self::new(StatusCode::NOT_FOUND, "not_found", "no such snippet");
+    pub const SNIPPET_EXISTS: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "there is already a snippet with this name",
+    );
     pub const INTERNAL: Self = Self::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",

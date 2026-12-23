@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -165,6 +165,347 @@
           },
           "429": {
             "description": "Too many failed attempts (`rate_limited`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/cloud-init/snippets": {
+      "get": {
+        "tags": [
+          "cloud-init"
+        ],
+        "summary": "List the cloud-init snippets",
+        "operationId": "listSnippets",
+        "responses": {
+          "200": {
+            "description": "The snippets by name (ignoring case), without their texts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SnippetSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "cloud-init"
+        ],
+        "summary": "Save a cloud-init snippet",
+        "operationId": "createSnippet",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnippetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The saved snippet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snippet"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, text or body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A snippet with that name exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/cloud-init/snippets/{id}": {
+      "get": {
+        "tags": [
+          "cloud-init"
+        ],
+        "summary": "Show a cloud-init snippet",
+        "operationId": "getSnippet",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Snippet id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The snippet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snippet"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such snippet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "cloud-init"
+        ],
+        "summary": "Change a cloud-init snippet",
+        "operationId": "updateSnippet",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Snippet id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnippetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The changed snippet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snippet"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, text or body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such snippet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another snippet has that name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "cloud-init"
+        ],
+        "summary": "Delete a cloud-init snippet",
+        "operationId": "deleteSnippet",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Snippet id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The snippet is gone"
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such snippet",
             "content": {
               "application/json": {
                 "schema": {
@@ -460,12 +801,95 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/images": {
+      "get": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "Images a new container or VM can be created from",
+        "operationId": "listLinuxImages",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The images for the host's architecture, by system, then release (newest first) and variant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LinuxImage"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The image server's list can't be read (`registry_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances": {
       "post": {
         "tags": [
           "instances"
         ],
-        "summary": "Create an OCI container",
+        "summary": "Create an instance",
         "operationId": "createInstance",
         "parameters": [
           {
@@ -520,7 +944,7 @@
             }
           },
           "403": {
-            "description": "A host path without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "description": "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -541,6 +965,16 @@
           },
           "409": {
             "description": "The host is not online (`host_offline`), or an update or rollback needs that name (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message), or, for an image, its list can't be read (`registry_error`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1846,7 +2280,7 @@
         "tags": [
           "hosts"
         ],
-        "summary": "Storage pools and volumes a new container can use",
+        "summary": "What a new instance on the host can use",
         "operationId": "hostOptions",
         "parameters": [
           {
@@ -1861,7 +2295,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The pools and volumes",
+            "description": "What there is to pick",
             "content": {
               "application/json": {
                 "schema": {
@@ -2244,6 +2678,99 @@
         ]
       }
     },
+    "/api/v1/packages": {
+      "get": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Whether a distro has these packages",
+        "operationId": "checkPackages",
+        "parameters": [
+          {
+            "name": "os",
+            "in": "query",
+            "description": "As in `LinuxImage`; Debian, Ubuntu and Alpine can be checked",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "release",
+            "in": "query",
+            "description": "As in `LinuxImage`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "arch",
+            "in": "query",
+            "description": "As in `HostSummary`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "1 to 50 package names, repeated",
+            "required": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One per name, in the order asked; `unknown` where it couldn't be checked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PackageCheck"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, or a release or name isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/registries": {
       "get": {
         "tags": [
@@ -2596,10 +3123,112 @@
           }
         }
       },
-      "CreateInstance": {
+      "CreateImage": {
         "type": "object",
+        "description": "A container or virtual machine from an image of the image server.",
         "required": [
-          "kind",
+          "name",
+          "type",
+          "alias",
+          "profile"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string",
+            "description": "An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`."
+          },
+          "cpus": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 256. Without it the profile decides, as for the other two limits.",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 65536.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "64 to 1048576.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end."
+          },
+          "network": {
+            "type": "string",
+            "description": "The network of `eth0`, instead of the profile's."
+          },
+          "profile": {
+            "type": "string",
+            "description": "A profile of the host. One that gives access to the host needs a fresh\nTOTP."
+          },
+          "type": {
+            "$ref": "#/components/schemas/ImageType"
+          },
+          "user_data": {
+            "type": "string",
+            "description": "Cloud-init's user data, at most 64 KiB. Needs a cloud variant."
+          }
+        }
+      },
+      "CreateInstance": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateOci"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "oci"
+                    ]
+                  }
+                }
+              }
+            ],
+            "title": "Oci"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateImage"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "image"
+                    ]
+                  }
+                }
+              }
+            ],
+            "title": "Image"
+          }
+        ],
+        "description": "A new instance: what it is made from."
+      },
+      "CreateOci": {
+        "type": "object",
+        "description": "An OCI container from a registry.",
+        "required": [
           "name",
           "registry",
           "image",
@@ -2622,9 +3251,6 @@
           "image": {
             "type": "string",
             "description": "The repository, such as `nginx` or `owner/app`."
-          },
-          "kind": {
-            "$ref": "#/components/schemas/CreateKind"
           },
           "name": {
             "type": "string",
@@ -2650,12 +3276,6 @@
             }
           }
         }
-      },
-      "CreateKind": {
-        "type": "string",
-        "enum": [
-          "oci"
-        ]
       },
       "CreateRequest": {
         "type": "object",
@@ -2853,15 +3473,40 @@
         "type": "object",
         "required": [
           "pools",
-          "volumes"
+          "volumes",
+          "vms",
+          "profiles",
+          "networks"
         ],
         "properties": {
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Networks that Incus manages, by name."
+          },
+          "no_vms_reason": {
+            "type": "string",
+            "description": "Why it can't; only with `vms: false`."
+          },
           "pools": {
             "type": "array",
             "items": {
               "type": "string"
             },
             "description": "Storage pools, by name."
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Profiles, `default` first, then by name."
+          },
+          "vms": {
+            "type": "boolean",
+            "description": "Whether the host can run VMs."
           },
           "volumes": {
             "type": "array",
@@ -3008,6 +3653,13 @@
             "$ref": "#/components/schemas/HostStatus"
           }
         }
+      },
+      "ImageType": {
+        "type": "string",
+        "enum": [
+          "container",
+          "vm"
+        ]
       },
       "InstanceDetail": {
         "type": "object",
@@ -3237,6 +3889,63 @@
           "oci"
         ]
       },
+      "LinuxImage": {
+        "type": "object",
+        "description": "A row of the image list.",
+        "required": [
+          "alias",
+          "os",
+          "release",
+          "variant",
+          "search",
+          "container",
+          "vm"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string",
+            "description": "What to create it from."
+          },
+          "cloud_alias": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same image with cloud-init."
+          },
+          "container": {
+            "type": "boolean",
+            "description": "Can be a container."
+          },
+          "os": {
+            "type": "string"
+          },
+          "release": {
+            "type": "string"
+          },
+          "search": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "All its aliases."
+          },
+          "variant": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The release's number, when `release` is a name (`13` for `trixie`)."
+          },
+          "vm": {
+            "type": "boolean",
+            "description": "Can be a virtual machine."
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -3294,6 +4003,33 @@
             "$ref": "#/components/schemas/User"
           }
         }
+      },
+      "PackageCheck": {
+        "type": "object",
+        "required": [
+          "name",
+          "state"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PackageState"
+          },
+          "version": {
+            "type": "string",
+            "description": "Only with `found`."
+          }
+        }
+      },
+      "PackageState": {
+        "type": "string",
+        "enum": [
+          "found",
+          "missing",
+          "unknown"
+        ]
       },
       "PortMap": {
         "type": "object",
@@ -3466,6 +4202,72 @@
           }
         }
       },
+      "Snippet": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "text",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          }
+        }
+      },
+      "SnippetRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "text"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 60 characters, no control characters. Spaces around it are cut off."
+          },
+          "text": {
+            "type": "string",
+            "description": "Cloud-init's user data, at most 64 KiB."
+          }
+        }
+      },
+      "SnippetSummary": {
+        "type": "object",
+        "description": "A snippet as listed, without its text.",
+        "required": [
+          "id",
+          "name",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          }
+        }
+      },
       "UpdateCheck": {
         "type": "object",
         "required": [
@@ -3598,6 +4400,10 @@
       "description": "Background jobs that follow Incus operations"
     },
     {
+      "name": "packages",
+      "description": "Whether a distro has a package"
+    },
+    {
       "name": "events",
       "description": "The event stream"
     },
@@ -3608,6 +4414,10 @@
     {
       "name": "registries",
       "description": "OCI registries"
+    },
+    {
+      "name": "cloud-init",
+      "description": "Saved cloud-init texts"
     },
     {
       "name": "diag",

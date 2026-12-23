@@ -4,25 +4,35 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/form_fields.dart';
 import '../../../core/jobs.dart';
 import '../../../core/reauth.dart';
+import '../../../core/session.dart';
+import '../../auth/providers/auth_controller.dart';
+import '../../cloud_init/data/cloud_config.dart';
 import '../../hosts/data/host_view.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../../instances/data/instance_view.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../data/create_form.dart';
+import '../data/linux_form.dart';
 import '../providers/create_provider.dart';
-import 'env_fields.dart';
-import 'port_fields.dart';
+import 'linux_fields.dart';
+import 'oci_fields.dart';
 import 'rows.dart';
-import 'volume_fields.dart';
 
 /// The start of the create job's message when the container was made and kept
-/// (backend/crates/server/src/oci/create.rs, `run`).
+/// (backend/crates/server/src/oci/steps.rs, `first_start`).
 const _notStarted = "created, but it didn't start";
 
-/// `/create`: a new OCI container.
+const _maxWidth = 720.0;
+
+/// With the fields and the YAML of cloud-init side by side.
+const _maxWidthCloudInit = 1080.0;
+
+/// `/create`: a new OCI container, Linux container or VM. The page has the
+/// host, the name and the mode; the rest is in [OciFields] and [LinuxFields].
 class CreatePage extends ConsumerStatefulWidget {
   const CreatePage({super.key});
 
@@ -30,70 +40,139 @@ class CreatePage extends ConsumerStatefulWidget {
   ConsumerState<CreatePage> createState() => _CreatePageState();
 }
 
+CreateDraftKey? _createDraftKey(WidgetRef ref) {
+  final auth = ref.read(authProvider).value;
+  if (auth is! SignedIn) return null;
+  final server = ref.read(sessionProvider).serverUrl;
+  return (server: server, user: auth.user.username);
+}
+
+String _errorLabel(String key) {
+  if (key.startsWith('env')) return 'Environment';
+  if (key.startsWith('port')) return 'Ports';
+  if (key.startsWith('volume')) return 'Volumes';
+  return switch (key) {
+    'host' => 'Host',
+    'name' => 'Name',
+    'registry' => 'Registry',
+    'image' => 'Image',
+    'tag' => 'Tag',
+    'entrypoint' => 'Entrypoint',
+    'cpus' => 'CPUs',
+    'memory' => 'Memory',
+    'disk' => 'Disk',
+    'user_data' => 'Cloud-init',
+    _ => key,
+  };
+}
+
 class _CreatePageState extends ConsumerState<CreatePage> {
-  final _form = CreateForm();
-  // Controlled, because a pasted reference rewrites them.
-  final _image = TextEditingController();
-  late final _tag = TextEditingController(text: _form.tag);
+  /// Its host and name count in every mode.
+  late final CreateForm _form;
+  late final LinuxForm _linux;
+  late CreateMode _mode;
+
+  // Read at the start, as dispose needs them and has no ref.
+  late final ProviderContainer _container;
+  late final Map<CreateDraftKey, CreateDraft> _drafts;
+  late final CreateDraftKey? _draftKey;
+
+  /// Why the mode isn't the picked one any more.
+  String? _modeChanged;
 
   /// Errors show once Create was pressed.
   bool _tried = false;
   bool _busy = false;
+  bool _snippetBusy = false;
 
   /// The hub has taken the create, and its job runs.
   bool _accepted = false;
   String? _failure;
 
-  /// The container that was made but didn't start.
+  /// The instance that was made but didn't start.
   InstanceRef? _made;
 
   @override
+  void initState() {
+    super.initState();
+    _container = ProviderScope.containerOf(context, listen: false);
+    _drafts = ref.read(createDraftsProvider);
+    _draftKey = _createDraftKey(ref);
+    final kept = _drafts.remove(_draftKey);
+    _form = kept?.form ?? CreateForm();
+    _linux = kept?.linux ?? LinuxForm();
+    _mode = kept?.mode ?? CreateMode.oci;
+  }
+
+  @override
   void dispose() {
-    _image.dispose();
-    _tag.dispose();
+    if (_draftKey case final key?) {
+      final signedOut = _container.read(authProvider).value is! SignedIn;
+      final hasInput =
+          _form.name.isNotEmpty ||
+          _form.image.isNotEmpty ||
+          _form.tag.isNotEmpty ||
+          _form.entrypoint.isNotEmpty ||
+          _form.env.isNotEmpty ||
+          _form.ports.isNotEmpty ||
+          _form.volumes.isNotEmpty ||
+          _linux.image != null ||
+          _linux.cpus.isNotEmpty ||
+          _linux.memory.isNotEmpty ||
+          _linux.disk.isNotEmpty ||
+          _linux.cloudInit ||
+          (_linux.userData.isNotEmpty && _linux.userData != emptyCloudConfig);
+      if (!_accepted && signedOut && hasInput) {
+        _drafts[key] = (form: _form, linux: _linux, mode: _mode);
+      } else {
+        _drafts.remove(key);
+      }
+    }
     super.dispose();
   }
 
   void _changed() => setState(() {});
 
-  void _imageChanged(String text, List<Registry> registries) {
-    // Not one character typed or erased: a paste.
-    final pasted = (text.length - _form.image.length).abs() != 1;
-    _form.image = text;
-    if (pasted) _split(registries);
-    _changed();
-  }
+  void _pickMode(CreateMode mode) => setState(() {
+    _mode = mode;
+    _modeChanged = null;
+    if (_busy) return;
+    // They are about the mode before.
+    _tried = false;
+    _failure = null;
+    _made = null;
+  });
 
-  /// If Image has a whole reference, move its registry and tag to their fields.
-  /// Without a tag, that becomes [noTag].
-  void _split(List<Registry> registries, {String noTag = 'latest'}) {
-    final names = registries.map((r) => r.name);
-    final parts = splitReference(_form.image, names, noTag: noTag);
-    if (parts == null) return;
-    _form
-      ..registry = parts.registry
-      ..image = parts.image
-      ..tag = parts.tag;
-    _image.value = TextEditingValue(
-      text: parts.image,
-      selection: TextSelection.collapsed(offset: parts.image.length),
-    );
-    _tag.text = parts.tag;
-  }
+  /// What the hub would refuse, by field.
+  Map<String, String> _errors() => _mode == CreateMode.oci
+      ? _form.errors()
+      : {
+          if (_form.hostId == null) 'host': 'Pick a host.',
+          'name': ?nameError(_form.name),
+          ..._linux.errors(_mode),
+        };
 
   Future<void> _create() async {
-    // Typed, or pasted over text of about its length. The tag field was in
-    // sight then, so it counts.
-    final registries = ref.read(registriesProvider).value ?? const [];
-    _split(registries, noTag: _form.tag);
+    // A second tap before the button is off.
+    if (_busy) return;
+    final oci = _mode == CreateMode.oci;
+    if (oci) {
+      // Typed, or pasted over text of about its length. The tag field was in
+      // sight then, so it counts.
+      final registries = ref.read(registriesProvider).value ?? const [];
+      _form.splitImage(registries.map((r) => r.name), noTag: _form.tag);
+    }
     setState(() {
       _tried = true;
       _failure = null;
       _made = null;
     });
-    if (_form.errors().isNotEmpty) return;
-    final request = _form.toRequest();
-    final instance = (hostId: _form.hostId!, name: request.name);
+    if (_errors().isNotEmpty) return;
+    final instance = (hostId: _form.hostId!, name: _form.name.trim());
+    final request = oci
+        ? _form.toRequest()
+        : _linux.toRequest(instance.name, _mode);
+    final cloudInit = !oci && _linux.cloudInit;
     final creator = ref.read(creatorProvider);
     final messenger = ScaffoldMessenger.of(context);
     setState(() {
@@ -111,9 +190,27 @@ class _CreatePageState extends ConsumerState<CreatePage> {
             if (mounted) setState(() => _accepted = true);
           },
         ),
-        reason: 'A host path gives the container access to files on the host.',
+        reason: oci
+            ? _form.volumes.any((v) => v.kind == VolumeKind.path)
+                  ? 'A host path gives the container access to files on the host.'
+                  : 'The default profile gives access to the host.'
+            : 'This profile gives access to the host.',
       );
-      if (done && mounted) context.go(instancePath(instance));
+      if (done && mounted) {
+        context.go(instancePath(instance));
+        if (cloudInit) {
+          messenger.showSnackBar(
+            SnackBar(
+              duration: const Duration(seconds: 10),
+              content: Text(
+                'Cloud-init is still setting up ${instance.name}. '
+                '`cloud-init status --wait` in the Terminal shows when it is '
+                'done.',
+              ),
+            ),
+          );
+        }
+      }
     } on Object catch (error) {
       final why = errorMessage(error);
       if (!mounted) {
@@ -160,7 +257,30 @@ class _CreatePageState extends ConsumerState<CreatePage> {
         ? null
         : ref.watch(hostOptionsProvider(hostId));
     _form.usePools(options?.value?.pools ?? const []);
-    final errors = _tried ? _form.errors() : const <String, String>{};
+    if (options?.value?.vms == false && _mode == CreateMode.vm) {
+      final host = all.where((h) => h.id == hostId).firstOrNull;
+      _mode = CreateMode.container;
+      _modeChanged =
+          'Changed to Linux container, because ${host?.name ?? 'this host'} '
+          "can't run VMs.";
+    }
+    final oci = _mode == CreateMode.oci;
+    final images = oci || hostId == null
+        ? null
+        : ref.watch(linuxImagesProvider(hostId));
+    if (!oci) {
+      if (options?.value case final value?) {
+        // Until its list is there, the picked image stays.
+        _linux.useHost(images?.value ?? [?_linux.image], value);
+      }
+      _linux.useMode(_mode);
+    }
+    // Without them, what is picked may not be on this host.
+    final ready =
+        oci ||
+        hostId == null ||
+        images?.value != null && options?.value != null;
+    final errors = _tried ? _errors() : const <String, String>{};
     final side = isWide(context) ? 24.0 : 16.0;
     const gap = SizedBox(height: 16);
 
@@ -173,19 +293,25 @@ class _CreatePageState extends ConsumerState<CreatePage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const PageHeader(title: 'Create container'),
+          const PageHeader(title: 'Create'),
           Expanded(
             child: SingleChildScrollView(
               padding: EdgeInsets.fromLTRB(side, 8, side, 24),
               child: Align(
                 alignment: Alignment.topLeft,
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 720),
+                  constraints: BoxConstraints(
+                    maxWidth: !oci && _linux.cloudInit
+                        ? _maxWidthCloudInit
+                        : _maxWidth,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      _modeField(theme, options?.value),
+                      gap,
                       if (hosts.error case final error?)
-                        _LoadFailed(
+                        LoadFailed(
                           "Couldn't load hosts",
                           error,
                           retryKey: 'retry-hosts',
@@ -195,6 +321,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                       gap,
                       TextFormField(
                         key: const ValueKey('name'),
+                        initialValue: _form.name,
                         decoration: fieldDecoration('Name', errors['name']),
                         autocorrect: false,
                         onChanged: (text) {
@@ -203,109 +330,40 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                         },
                       ),
                       gap,
-                      if (registries.error case final error?)
-                        _LoadFailed(
-                          "Couldn't load registries",
-                          error,
-                          retryKey: 'retry-registries',
-                          onRetry: () => ref.invalidate(registriesProvider),
+                      if (oci)
+                        OciFields(
+                          form: _form,
+                          registries: registries,
+                          options: options,
+                          errors: errors,
+                          onChanged: _changed,
+                        )
+                      else
+                        LinuxFields(
+                          form: _linux,
+                          mode: _mode,
+                          hostId: hostId,
+                          images: images,
+                          options: options,
+                          errors: errors,
+                          onChanged: _changed,
+                          onSnippetBusy: (busy) {
+                            if (mounted) setState(() => _snippetBusy = busy);
+                          },
                         ),
-                      DropdownButtonFormField<String>(
-                        key: const ValueKey('registry'),
-                        initialValue: known.any((r) => r.name == _form.registry)
-                            ? _form.registry
-                            : null,
-                        isExpanded: true,
-                        decoration: fieldDecoration(
-                          'Registry',
-                          errors['registry'],
-                        ),
-                        items: [
-                          for (final r in known)
-                            DropdownMenuItem(
-                              value: r.name,
-                              child: Text(r.name),
-                            ),
-                        ],
-                        onChanged: (registry) {
-                          _form.registry = registry;
-                          _changed();
-                        },
-                      ),
-                      gap,
-                      TextFormField(
-                        key: const ValueKey('image'),
-                        controller: _image,
-                        decoration: fieldDecoration('Image', errors['image']),
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        onChanged: (text) => _imageChanged(text, known),
-                      ),
-                      gap,
-                      TextFormField(
-                        key: const ValueKey('tag'),
-                        controller: _tag,
-                        decoration: fieldDecoration('Tag', errors['tag']),
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        onChanged: (text) {
-                          _form.tag = text;
-                          _changed();
-                        },
-                      ),
                       const SizedBox(height: 24),
-                      EnvFields(
-                        rows: _form.env,
-                        errors: errors,
-                        onChanged: _changed,
-                      ),
-                      gap,
-                      PortFields(
-                        rows: _form.ports,
-                        errors: errors,
-                        onChanged: _changed,
-                      ),
-                      gap,
-                      if (options?.error case final error?)
-                        _LoadFailed(
-                          "Couldn't read the host's volumes",
-                          error,
-                          retryKey: 'retry-options',
-                          onRetry: () =>
-                              ref.invalidate(hostOptionsProvider(hostId!)),
+                      if (errors.isNotEmpty) ...[
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            key: const ValueKey('form-errors'),
+                            'Check the highlighted fields above: '
+                            '${{for (final k in errors.keys) _errorLabel(k)}.join(', ')}.',
+                            style: TextStyle(color: theme.colorScheme.error),
+                          ),
                         ),
-                      VolumeFields(
-                        rows: _form.volumes,
-                        options: options?.value,
-                        errors: errors,
-                        onChanged: _changed,
-                      ),
-                      Text(
-                        "Data outside a volume doesn't move to the new "
-                        'version when you update.',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-                      TextFormField(
-                        key: const ValueKey('entrypoint'),
-                        decoration: fieldDecoration(
-                          'Entrypoint (optional)',
-                          errors['entrypoint'],
-                        ),
-                        // As the env values: line breaks stay, and are refused.
-                        minLines: 1,
-                        maxLines: null,
-                        inputFormatters: const [NoEnter()],
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        onChanged: (text) {
-                          _form.entrypoint = text;
-                          _changed();
-                        },
-                      ),
-                      const SizedBox(height: 24),
+                        const SizedBox(height: 12),
+                      ],
                       if (_failure case final failure?) ...[
                         Semantics(
                           liveRegion: true,
@@ -340,7 +398,9 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                         alignment: Alignment.centerLeft,
                         child: FilledButton(
                           key: const ValueKey('submit'),
-                          onPressed: _busy ? null : _create,
+                          onPressed: _busy || _snippetBusy || !ready
+                              ? null
+                              : _create,
                           child: const Text('Create'),
                         ),
                       ),
@@ -352,6 +412,51 @@ class _CreatePageState extends ConsumerState<CreatePage> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _modeField(ThemeData theme, HostOptions? options) {
+    final noVms = options?.vms == false;
+    final style = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SegmentedButton<CreateMode>(
+          key: const ValueKey('mode'),
+          showSelectedIcon: false,
+          segments: [
+            const ButtonSegment(
+              value: CreateMode.oci,
+              label: Text('App image (OCI)', textAlign: TextAlign.center),
+            ),
+            const ButtonSegment(
+              value: CreateMode.container,
+              label: Text('Linux container', textAlign: TextAlign.center),
+            ),
+            ButtonSegment(
+              value: CreateMode.vm,
+              enabled: !noVms,
+              label: const Text('Virtual machine', textAlign: TextAlign.center),
+            ),
+          ],
+          selected: {_mode},
+          onSelectionChanged: (picked) => _pickMode(picked.single),
+        ),
+        if (_modeChanged case final why?) ...[
+          const SizedBox(height: 8),
+          Semantics(liveRegion: true, child: Text(why)),
+        ],
+        if (noVms) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Virtual machine is off: '
+            "${options?.noVmsReason ?? "This host can't run VMs"}",
+            style: style,
+          ),
+        ],
+      ],
     );
   }
 
@@ -372,41 +477,8 @@ class _CreatePageState extends ConsumerState<CreatePage> {
         ],
         onChanged: (id) {
           _form.useHost(id!);
+          _modeChanged = null;
           _changed();
         },
       );
-}
-
-class _LoadFailed extends StatelessWidget {
-  const _LoadFailed(
-    this.what,
-    this.error, {
-    required this.retryKey,
-    required this.onRetry,
-  });
-
-  final String what;
-  final Object error;
-  final String retryKey;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(
-            '$what: ${errorMessage(error)}',
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
-        ),
-        TextButton(
-          key: ValueKey(retryKey),
-          onPressed: onRetry,
-          child: const Text('Try again'),
-        ),
-      ],
-    ),
-  );
 }

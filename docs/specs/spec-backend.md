@@ -4,7 +4,7 @@ type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
 updated: 2026-12-23
-summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, OCI update.
+summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
 # Backend / hub (Rust)
@@ -16,11 +16,13 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Exposes a typed API to the app (see [decision-typed-backend-api](../decisions/decision-typed-backend-api.md)).
 
 ## Stack
-- `axum` + `tokio`, `rustls` (mTLS listener for agents), `reqwest` (registry digest checks only).
+- `axum` + `tokio`, `rustls` (mTLS listener for agents), `reqwest` (registry digests, the image list, package lists).
+- `yaml-rust2` (checks cloud-init text), `flate2` (Alpine's package index).
 - `sqlx` (SQLite) with migrations. `argon2`, `totp-rs`, `rcgen` (hub cert), `utoipa` (OpenAPI), `tracing`.
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
-  `hosts`, `instances` (cache, model, API), `oci`, `jobs`, `api/*`.
+  `hosts`, `instances` (cache, model, API), `oci`, `images` (list of the image server, create of containers and VMs),
+  `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `openapi`.
 
 ## Config and state
 - On NixOS: `services.incus-ui-hub` (`nixosModules.hub` in the flake). Its `settings` (TOML) become `/etc/incus-ui/config.toml`;
@@ -37,8 +39,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `admin init` prompts are plain stdout/stderr text, not log lines.
 - `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key` (PEM, key 0600). The hub makes the cert pair on first start
   and only loads it after that; if just one of the two files exists it refuses to start rather than replace it (that would lock out every agent). The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
-- DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`.
-  Everything else is in memory and rebuilt from the agents.
+- DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`, `cloud_init_snippets` (id, never reused; unique name, text, updated_at).
+  Everything else is in memory: rebuilt from the agents, or, for the image list and package answers, read again from their servers.
 
 ## Auth (user → backend)
 - No public sign-up. Make the user on the host: `incus-ui admin init` asks for a username and a password (twice, not echoed), prints a TOTP URI/QR in the terminal, and saves only after one valid code is typed.
@@ -190,7 +192,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   Unknown host `404 not_found`, host not `online` `409 host_offline` at once, bad name (letters, digits, `-`, up to 63) or body `400 bad_request`.
 - A start or restart reads the instance first. If it is marked as a version of another one that exists and has the same `user.incusui.image`, it is refused, as both would write to the same volumes:
   "it is the kept version of `<x>`; restore it as `<x>` instead" or "it is the unfinished new version of `<x>`". A stop is never refused for that.
-- Env values, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
+- Env values and cloud-init text, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
 - Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI).
 
 ## REST API (`/api/v1`, JSON)
@@ -201,9 +203,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET, POST | `/hosts` | list hosts with status / add a host `{name}` → enrollment token + install command |
 | GET, DELETE | `/hosts/{host}` | host detail with cached `host.info` / forget host (fresh TOTP; drops its pinned agent cert) |
 | POST | `/auth/reauth` | fresh TOTP for 10 min |
-| GET | `/hosts/{host}/options` | storage pools and custom volumes (for the create form; profiles and networks come with phase 5) |
+| GET | `/hosts/{host}/options` | what the create form can pick from: pools, custom volumes, VM support, profiles, networks |
+| GET | `/hosts/{host}/images` | Linux images for the host's architecture, from images.linuxcontainers.org ([spec-create-linux](spec-create-linux.md)) |
+| GET | `/packages?os=&release=&arch=&name=` | whether a distro has these packages: `found`, `missing` or `unknown` ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/instances?host=` | instances across all hosts (or one host) |
-| POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (`image` comes with phase 5) |
+| POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (see OCI) or `{kind: image, ...}`, a container or VM ([spec-create-linux](spec-create-linux.md)) |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
 | POST | `/hosts/{host}/instances/{name}/actions` | `{action: start|stop|restart, force}` |
 | GET, POST | `.../{name}/snapshots` | list / create `{name?}` |
@@ -212,8 +216,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `.../{name}/oci/update-check` | `{image, running_digest, latest_digest, update_available}` |
 | POST | `.../{name}/oci/update`, `.../{name}/oci/rollback` | swap to the newest image / back to the kept version (see OCI) |
 | GET | `/registries` | configured OCI registries |
-| GET, POST | `/updates`, `/updates/rollout` | update status per host / update all ([spec-updates](spec-updates.md)) |
-| POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | per-host update actions (fresh TOTP) |
+| GET, POST | `/updates`, `/updates/rollout` | phase 6, not built: update status per host / update all ([spec-updates](spec-updates.md)) |
+| POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | phase 6, not built: per-host update actions (fresh TOTP) |
+| GET, POST | `/cloud-init/snippets` | list snippets `{id, name, updated_at}` / save `{name, text}` ([spec-create-linux](spec-create-linux.md)) |
+| GET, PUT, DELETE | `/cloud-init/snippets/{id}` | one snippet with its text / change `{name, text}` / delete |
 | GET | `/jobs/{id}` | job status |
 | WS | `/events` | event stream |
 | WS | `.../{name}/shell?kind=exec|console&force=&cols=&rows=` | instance terminal, see [Shells](#shells) |
@@ -326,10 +332,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `502 registry_error` (unreachable, or an unexpected reply).
 - `GET /api/v1/registries` (signed in) → `[{name}]`, by name.
 - Before a pull, cached images of the same repo at another digest are deleted on the host (only `cached: true` ones), see the decision below.
-- `GET /api/v1/hosts/{host}/options` → `{pools: [name], volumes: [{pool, name, used_by: [instance]}]}`, read live: custom filesystem volumes only.
+- `GET /api/v1/hosts/{host}/options` → `{pools: [name], volumes: [{pool, name, used_by: [instance]}], vms, no_vms_reason?, profiles: [name], networks: [name]}`,
+  read live: custom filesystem volumes and managed networks only, `default` first among the profiles. For `vms` see [spec-create-linux](spec-create-linux.md).
 - `POST /api/v1/hosts/{host}/instances` (signed in, normal CSRF rules) → `202 {job_id}`, body
   `{kind: "oci", name, registry, image, tag, env: [{key, value}], ports: [{protocol: tcp|udp, host, container}], volumes: [{kind: new|existing|path, pool?, source, path}], entrypoint?}`.
-  All lists are required, may be empty. A refusal is `400 bad_request` naming the field. Order: body and names, fresh TOTP, unknown host, offline host.
+  All lists are required, may be empty. A refusal is `400 bad_request` naming the field. Order: body and names, fresh TOTP for a host path, unknown host, offline host, fresh TOTP for a `default` profile that opens the host ([rules](spec-create-linux.md#hub)).
   - `name`: 1–59 letters, digits, `-` (room for `-old`, `-new`), starts with a letter, no `-` at the end.
   - `env`: key `[A-Za-z_][A-Za-z0-9_.-]*`, no duplicates; value without control characters but tab. Values never reach a log line or job message:
     Incus quotes them in some errors, so they are replaced with `***` in its texts, and so are those of the profile `default`.
@@ -339,14 +346,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `volumes`: `source` is a volume name (`[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, `pool` needed, same rule) or for `path` an absolute host path;
     `path` is absolute and not `/`; no `..` in either; no duplicate `path`.
   - `entrypoint`: as typed, into `oci.entrypoint`; blank counts as none.
-- Create job (`instance.create`): digest → read the profile `default` (for its env values) → drop stale cached images → create stopped, with env, entrypoint and ports, profile `default`, source
+- Create job (`instance.create`): digest → drop stale cached images → create stopped, with env, entrypoint and ports, profile `default`, source
   `{type: image, mode: pull, protocol: oci, server: <registries.url>, alias}` → write `defaults` → new volumes, owned by the image's `oci.uid`/`oci.gid`
   (`initial.uid`, `initial.gid`) → `PATCH` the volume devices in → start (`timeout: 30`, its own request). A failure before the start deletes the
   instance, then the volumes made here, and reports the first error; a failed create itself deletes nothing (the name may be taken by another).
   A failed start keeps everything: "created, but it didn't start: …".
   A create cut off by a lost link can leave a stopped container of that name; the user deletes it.
   - Ports: proxy devices `port-<proto>-<host port>`, `tcp:0.0.0.0:H` → `tcp:127.0.0.1:C`. Volumes: disk devices `vol-<n>`; a host path gets `shift: "true"`.
-  - Mounting a host path is as strong as a host shell, so it needs a fresh TOTP.
+  - Mounting a host path is as strong as a host shell, so it needs a fresh TOTP. So does a `default` profile that opens the host. The hub reads that profile before the job, once for this and for its env values.
   - Stale images: `cached`, type `oci`, same server and repo (short Docker names get `library/`), `id` not ending in the digest. A failure is ignored.
 - Checked on Incus 7.0.2 (btrfs, a phone kernel): a volume without `initial.*` is root:root 0711, so uid 1000 gets "Permission denied";
   with `initial.uid`/`gid` it can write. A `shift: "true"` host path mounts and is writable; files keep the container's uid on the host.
@@ -419,4 +426,4 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Private images (if ever): needs a registry credential on each host (an agent op could set it). Out of v1 until Harumi needs it.
 
 ## See also
-- [spec-agent](spec-agent.md), [spec-frontend](spec-frontend.md), [decision-typed-backend-api](../decisions/decision-typed-backend-api.md)
+- [spec-agent](spec-agent.md), [spec-frontend](spec-frontend.md), [spec-create-linux](spec-create-linux.md), [decision-typed-backend-api](../decisions/decision-typed-backend-api.md)

@@ -6,23 +6,30 @@ Future<bool> confirm(
   required String title,
   required String text,
   required String action,
+  // Gets the dialog's route, to close it from outside.
+  ValueChanged<Route<Object?>>? onRoute,
 }) async =>
     await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: SizedBox(width: 400, child: Text(text)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            key: const ValueKey('confirm'),
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(action),
-          ),
-        ],
-      ),
+      builder: (context) {
+        onRoute?.call(ModalRoute.of(context)!);
+        return AlertDialog(
+          title: Text(title),
+          // Else a long name in the title pushes the rest off a phone.
+          scrollable: true,
+          content: SizedBox(width: 400, child: Text(text)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const ValueKey('confirm'),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(action),
+            ),
+          ],
+        );
+      },
     ) ??
     false;

@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
@@ -43,6 +44,19 @@ class SettingsPage extends ConsumerWidget {
                   label: const Text('Sign out'),
                 ),
               ),
+            ),
+          ],
+        ),
+        _Section(
+          title: 'Cloud-init',
+          children: [
+            ListTile(
+              key: const ValueKey('snippets'),
+              leading: const Icon(Icons.description_outlined),
+              title: const Text('Snippets'),
+              subtitle: const Text('Saved cloud-init texts, for every host'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.go('/settings/snippets'),
             ),
           ],
         ),
