@@ -60,9 +60,39 @@ pub async fn create(pool: &SqlitePool, user_id: i64, now: SystemTime) -> anyhow:
     Ok(token)
 }
 
-/// Idle for [`IDLE`] or older than [`ABSOLUTE`] (all in unix seconds).
-fn expired(now: i64, created_at: i64, last_seen: i64) -> bool {
-    now - last_seen >= secs(IDLE) || now - created_at >= secs(ABSOLUTE)
+/// A session as the database has it (times in unix seconds).
+#[derive(sqlx::FromRow)]
+struct Row {
+    id: i64,
+    user_id: i64,
+    created_at: i64,
+    last_seen: i64,
+    fresh_until: i64,
+}
+
+impl Row {
+    async fn find(pool: &SqlitePool, token_hash: &str) -> sqlx::Result<Option<Row>> {
+        sqlx::query_as(
+            "SELECT id, user_id, created_at, last_seen, fresh_until \
+             FROM sessions WHERE token_hash = ?",
+        )
+        .bind(token_hash)
+        .fetch_optional(pool)
+        .await
+    }
+
+    /// The session at `now`; `None` if it has been idle for [`IDLE`] or is
+    /// older than [`ABSOLUTE`].
+    fn at(&self, now: i64) -> Option<Session> {
+        let expired = now - self.last_seen >= secs(IDLE) || now - self.created_at >= secs(ABSOLUTE);
+        // More than `FRESH` left: the clock has been set back since the code.
+        let left = self.fresh_until - now;
+        (!expired).then_some(Session {
+            id: self.id,
+            user_id: self.user_id,
+            fresh: 0 < left && left <= secs(FRESH),
+        })
+    }
 }
 
 /// The session with this [`token_hash`], if it still exists and has not
@@ -73,20 +103,8 @@ pub async fn peek(
     token_hash: &str,
     now: SystemTime,
 ) -> anyhow::Result<Option<Session>> {
-    let row: Option<(i64, i64, i64, i64, i64)> = sqlx::query_as(
-        "SELECT id, user_id, created_at, last_seen, fresh_until FROM sessions WHERE token_hash = ?",
-    )
-    .bind(token_hash)
-    .fetch_optional(pool)
-    .await?;
-    let now = unix(now);
-    Ok(row
-        .filter(|&(_, _, created_at, last_seen, _)| !expired(now, created_at, last_seen))
-        .map(|(id, user_id, _, _, fresh_until)| Session {
-            id,
-            user_id,
-            fresh: now < fresh_until,
-        }))
+    let row = Row::find(pool, token_hash).await?;
+    Ok(row.and_then(|row| row.at(unix(now))))
 }
 
 /// The session for `token`, if it exists and has not expired. An expired
@@ -98,31 +116,20 @@ pub async fn lookup(
     now: SystemTime,
 ) -> anyhow::Result<Option<Session>> {
     let now = unix(now);
-    let row: Option<(i64, i64, i64, i64, i64)> = sqlx::query_as(
-        "SELECT id, user_id, created_at, last_seen, fresh_until FROM sessions WHERE token_hash = ?",
-    )
-    .bind(token_hash(token))
-    .fetch_optional(pool)
-    .await?;
-    let Some((id, user_id, created_at, last_seen, fresh_until)) = row else {
+    let Some(row) = Row::find(pool, &token_hash(token)).await? else {
         return Ok(None);
     };
-    if expired(now, created_at, last_seen) {
-        delete(pool, id).await?;
-        return Ok(None);
-    }
-    if now - last_seen >= secs(TOUCH_EVERY) {
+    let session = row.at(now);
+    if session.is_none() {
+        delete(pool, row.id).await?;
+    } else if now - row.last_seen >= secs(TOUCH_EVERY) {
         sqlx::query("UPDATE sessions SET last_seen = ? WHERE id = ?")
             .bind(now)
-            .bind(id)
+            .bind(row.id)
             .execute(pool)
             .await?;
     }
-    Ok(Some(Session {
-        id,
-        user_id,
-        fresh: now < fresh_until,
-    }))
+    Ok(session)
 }
 
 /// Mark the session fresh for `FRESH` from `now`.

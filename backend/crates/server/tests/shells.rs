@@ -1217,3 +1217,38 @@ async fn shell_content_is_not_logged() {
         assert!(!log.contains(secret), "{secret} is in {log}");
     }
 }
+
+/// The hub refuses these itself, and the agent is never asked.
+#[tokio::test]
+async fn a_shell_that_no_agent_was_asked_for_is_not_logged_as_opened() {
+    let log = common::capture_logs_with("info");
+    let s = setup().await;
+    let old_cert = AgentCert::new();
+    let old = s.hub.host("phone-2", Some(&old_cert)).await;
+    let _old_agent = s.hub.agent_v(&old_cert, 1).await;
+    s.hub.wait_status(&old, HostStatus::Online).await;
+
+    let path = path(&old, "web", "kind=exec");
+    let auth = Auth::Bearer(&s.hub.session);
+    let mut instance = try_connect_to(s.addr, &path, auth).await.unwrap();
+    expect_error(&mut instance, "agent_too_old").await;
+    expect_error(&mut s.host_app(&old).await, "agent_too_old").await;
+
+    common::hub::wait_until(|| log.text().contains("shell refused")).await;
+    let log = log.text();
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains(" shell ")).collect();
+    // The instance's is in the access log.
+    assert_eq!(lines.len(), 1, "{log}");
+    for want in [
+        "shell refused",
+        "kind=\"host\"",
+        "host_id=\"id-phone-2\"",
+        "session=1",
+        "ip=\"127.0.0.1\"",
+        "error=\"agent_too_old\"",
+    ] {
+        assert!(lines[0].contains(want), "{want} is not in {log}");
+    }
+    let path = path.split('?').next().unwrap();
+    assert!(log.contains(&format!("path={path:?} status=101")), "{log}");
+}

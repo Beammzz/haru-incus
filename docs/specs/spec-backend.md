@@ -53,7 +53,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - A TOTP code works once: the hub stores the last accepted time step (`users.last_totp_step`) and accepts only a newer one, so a replayed or older code is refused even inside the ±1 step window. Wrong codes do not use up a step.
 - Session: 32 random bytes (hex); the DB stores only its SHA-256. Idle expiry 30 days (since `last_seen`), absolute
   90 days (since `created_at`); an expired session is deleted when used, all expired ones at each login.
-  `last_seen` is written at most once a minute. A new session is fresh for 10 min (login used a TOTP code).
+  `last_seen` is written at most once a minute. A new session is fresh for 10 min (login used a TOTP code). If the hub's clock is set back after a code, the session isn't fresh until that time comes again or a new code is given.
 - Web: cookie `__Host-session=<token>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=7776000`.
   Android: `Authorization: Bearer <token>` (it logs in with `"bearer": true`, so the body carries the token). With an `Authorization` header the cookie is ignored.
 - `POST /api/v1/auth/logout` → `204`, deletes the session row, ends the session's open sockets (see Events), clears the cookie (`Max-Age=0`; also on `401`).
@@ -307,6 +307,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Shells in privileged containers, or ones with a host path, ask for no code, although they can reach the host (Harumi, 2026-12-22).
 - The hub logs each open and close (kind, host, instance, session id, duration, exit or error code; for host shells the client IP too, see Auth), never the content.
   A host shell that is refused after the upgrade is logged as "shell refused" with the same fields, but the host's id as the client gave it instead of its name. One refused before it is in the access log, with IP and code.
+  "shell opened" means that the hub has asked the agent. If the agent then refuses, before or after its `stream_opened`, the line "shell closed" follows with the agent's code. A refusal by the hub itself (`agent_too_old`, `busy`, ... too) is never an opening.
   Besides the codes above, `error` can be `client_closed`, `client_silent`, `session_ended`, `too_large` (a message over 64 KiB) or `internal` (a panic). An instance shell refused before the agent is asked is only in the access log, as `101`.
   `RUST_LOG` can't turn on `tungstenite` at `trace`: it logs whole frames and handshakes.
 - The flake's VM test opens these shells with the real `login` and Incus (`nix/tests/shells.py`): host shell, and exec and console of a container. Instances that are VMs aren't in it.

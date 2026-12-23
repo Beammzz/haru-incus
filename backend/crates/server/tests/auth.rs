@@ -9,7 +9,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use server::app::{AppState, router};
 use server::auth::extract::{AuthUser, FreshAuthUser};
-use server::auth::{check_totp, create_user};
+use server::auth::{check_totp, create_user, session};
 use server::client_ip;
 use server::clock::TestClock;
 use server::db;
@@ -990,4 +990,33 @@ async fn logout_with_dead_session_still_clears_cookie() {
     assert!(set_cookie.starts_with("__Host-session=;"), "{set_cookie}");
     assert!(set_cookie.contains("Max-Age=0"), "{set_cookie}");
     assert_error(res, StatusCode::UNAUTHORIZED, "unauthorized").await;
+}
+
+/// Not for the ten minutes and the time that the clock was set back.
+#[tokio::test]
+async fn a_clock_that_is_set_back_ends_the_fresh_window() {
+    let state = common::state().await;
+    create_user(&state.db, "alice", PASSWORD, SECRET)
+        .await
+        .unwrap();
+    let token = session::create(&state.db, 1, at(T)).await.unwrap();
+    let hash = session::token_hash(&token);
+    for (now, fresh) in [
+        (T, true),
+        (T + 599, true),
+        (T + 600, false),
+        (T - 1, false),
+        (T - 3600, false),
+    ] {
+        let peeked = session::peek(&state.db, &hash, at(now)).await.unwrap();
+        assert_eq!(peeked.unwrap().fresh, fresh, "peek at {now}");
+        let found = session::lookup(&state.db, &token, at(now)).await.unwrap();
+        assert_eq!(found.unwrap().fresh, fresh, "lookup at {now}");
+    }
+    // A new code counts from the new time.
+    session::mark_fresh(&state.db, 1, at(T - 3600))
+        .await
+        .unwrap();
+    let peeked = session::peek(&state.db, &hash, at(T - 3600)).await;
+    assert!(peeked.unwrap().unwrap().fresh);
 }

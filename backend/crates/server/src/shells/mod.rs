@@ -252,10 +252,12 @@ where
             return refuse(socket, &e).await;
         }
     };
-    log.open(host_name);
     let (kind, args) = agent_stream(&state, &wanted);
     let stream = match state.registry.open_stream(&wanted.host, kind, args) {
-        Ok(stream) => stream,
+        Ok(stream) => {
+            log.open(host_name);
+            stream
+        }
         Err(e) => {
             log.close(Ended::Error(e.clone()));
             return refuse(socket, &e).await;
@@ -338,8 +340,12 @@ fn agent_stream(state: &AppState, wanted: &Wanted) -> (&'static str, Value) {
 }
 
 /// A shell in the log: a line at the opening and one at the end, which is when
-/// this is dropped, since the end of the session just drops everything. A host
-/// shell that was never opened has one line, "shell refused".
+/// this is dropped, since the end of the session just drops everything.
+///
+/// It is opened once the agent has been asked: if the link is lost before the
+/// answer, nobody knows whether it started. An agent that refuses shows as its
+/// error code in the closing line. A host shell that the hub refuses itself has
+/// one line, "shell refused".
 struct ShellLog {
     of: Of,
     /// The host's id as the app gave it, which can be any text.
@@ -435,6 +441,9 @@ impl Drop for ShellLog {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::SystemTime;
+
     use protocol::{Hello, HubMsg, PROTOCOL_VERSION};
     use tokio::time::timeout;
 
@@ -442,6 +451,8 @@ mod tests {
     use crate::agents::registry::Attached;
     use crate::agents::streams::tests::{parse, queued};
     use crate::auth::guard::tests::guard_every;
+    use crate::auth::session;
+    use crate::clock::Clock;
     use crate::error::tests::Sink as Log;
     use crate::events::tests::Stuck;
     use crate::shells::relay::tests::Reader;
@@ -536,6 +547,41 @@ mod tests {
             .unwrap();
         let mut client = Reader::default();
         let served = serve(&mut client, state.clone(), wanted(&guard, host()));
+        assert!(
+            timeout(HALF_A_SECOND, served).await.is_ok(),
+            "it was opened"
+        );
+        let said = client.got[0].to_text().unwrap();
+        assert!(said.contains("\"reauth_required\""), "{said}");
+        assert_eq!(queued(&link.streams, &mut link.stream_outbox), []);
+    }
+
+    /// The first time it is asked it is now, then ten minutes later.
+    struct TenMinutesOn(AtomicBool);
+
+    impl Clock for TenMinutesOn {
+        fn now(&self) -> SystemTime {
+            let asked = self.0.swap(true, Ordering::Relaxed);
+            SystemTime::now()
+                + if asked {
+                    session::FRESH
+                } else {
+                    Duration::ZERO
+                }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_goes_stale_during_the_checks_opens_no_host_shell() {
+        let (state, guard, mut link) = online().await;
+        let mut wanted = wanted(&guard, host());
+        let clock = TenMinutesOn(AtomicBool::new(false));
+        wanted.session = wanted.session.with_clock(clock);
+        assert!(may_open(&wanted).await.unwrap(), "it was fresh at first");
+        let clock = TenMinutesOn(AtomicBool::new(false));
+        wanted.session = wanted.session.with_clock(clock);
+        let mut client = Reader::default();
+        let served = serve(&mut client, state.clone(), wanted);
         assert!(
             timeout(HALF_A_SECOND, served).await.is_ok(),
             "it was opened"

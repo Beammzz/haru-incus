@@ -171,6 +171,13 @@ pub(crate) mod tests {
     use crate::config::Config;
     use crate::events::tests::Stuck;
 
+    impl SessionCheck {
+        pub(crate) fn with_clock(self, clock: impl Clock + 'static) -> Self {
+            let clock = Arc::new(clock);
+            Self { clock, ..self }
+        }
+    }
+
     /// A state with one signed-in session, whose checks are `every` apart, and
     /// a guard for that session.
     pub(crate) async fn guard_every(every: Duration) -> (AppState, SessionGuard) {
