@@ -68,7 +68,7 @@ class _UpdatesPageState extends ConsumerState<UpdatesPage> {
               onPressed: overview != null && _canUpdateAll(overview)
                   ? () => showDialog<void>(
                       context: context,
-                      builder: (_) => RolloutDialog(overview.hosts),
+                      builder: (_) => const RolloutDialog(),
                     )
                   : null,
               child: const Text('Update all'),

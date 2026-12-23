@@ -49,6 +49,16 @@ class _RollbackDialogState extends ConsumerState<RollbackDialog>
                 '$name switches to generation ${generation.number} '
                 '(${formatDate(generation.createdAt)}) now.',
               ),
+              // Its agent takes no updates or rollbacks from here. We can't
+              // know which version a generation holds, so it always says so.
+              Text(
+                widget.host.isHubHost
+                    ? 'This host runs the hub. If this generation is from '
+                          'before incus-ui 1.0, the other hosts can go offline '
+                          'too, and going forward again needs SSH.'
+                    : 'If this generation is from before incus-ui 1.0, going '
+                          'forward again needs SSH.',
+              ),
               if (startError case final error?) Problem(error),
             ],
           ),

@@ -167,6 +167,34 @@ void main() {
     expect(hub.sent('GET', _updates).length, greaterThan(reads));
   });
 
+  for (final (label, isHubHost, warning) in [
+    (
+      'a_host',
+      false,
+      'If this generation is from before incus-ui 1.0, going forward again '
+          'needs SSH.',
+    ),
+    (
+      'the_hub_host',
+      true,
+      'This host runs the hub. If this generation is from before incus-ui 1.0, '
+          'the other hosts can go offline too, and going forward again needs '
+          'SSH.',
+    ),
+  ]) {
+    testWidgets('rollback_of_${label}_says_that_it_can_be_one_way', (
+      tester,
+    ) async {
+      final update = hostUpdate('h-a', 'homelab', isHubHost: isHubHost);
+      await _open(tester, _hub(update: update), size: narrow);
+      await _tap(tester, _key('rollback:41'));
+      expect(find.text(warning), findsOneWidget);
+      expect(find.textContaining('incus-ui 1.0'), findsOneWidget);
+      expect(_enabled(tester, 'confirm-rollback'), isTrue);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('cancelled_code_keeps_the_rollback_dialog', (tester) async {
     final hub = _hub()
       ..reply(

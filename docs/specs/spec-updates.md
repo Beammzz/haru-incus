@@ -147,7 +147,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 
 ### Navigation and `/updates`
 - Add `Updates` (`/updates`) to the sidebar and bottom navigation bar (between `Hosts` and `Settings`) with a badge showing the number of hosts with available updates.
-- Header: `Check now` button and `Update all` button (dialog to pick `Update incus-ui` vs `Update all inputs`, then fresh TOTP once).
+- Header: `Check now` button and `Update all` button (dialog to pick `Update incus-ui` vs `Update all inputs`, then fresh TOTP once). While open, the dialog follows the checks: the hosts of each scope, their number, and no start when none is left.
 - Active rollout banner showing progress (`Updating 2 of 3: homelab…`, per-host step states, stop/error message on failure).
 - Per-host cards (wide and phone responsive):
   - Host name (links to `/hosts/:h?tab=updates`), status badge, "Hub" tag if `is_hub_host`.
@@ -157,7 +157,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 
 ### Host detail Updates tab (`/hosts/:h?tab=updates`)
 - Third tab on `HostPage` (`Overview`, `Shell`, `Updates`).
-- Shows this host's update status card, Update / Reboot controls, active/last run log viewer, and **Generations** list (generation number, timestamp, NixOS version, `Current` / `Booted` chips, `Roll back` button on non-current generations with confirmation + fresh TOTP).
+- Shows this host's update status card, Update / Reboot controls, active/last run log viewer, and **Generations** list (generation number, timestamp, NixOS version, `Current` / `Booted` chips, `Roll back` button on non-current generations with confirmation + fresh TOTP). The app can't know which incus-ui a generation holds, so the confirmation always says that going forward again needs SSH if it is from before incus-ui 1.0, and on the hub host also that the other hosts can go offline then.
 
 ## Left to the builder
 - Exact Dart widget/provider decomposition, icons, spacing, and copy polishing (matching existing `material_ui` style and 840 px `isWide` layout).

@@ -721,6 +721,58 @@ void main() {
     expect(_enabled(tester, 'update-all'), isTrue);
   });
 
+  testWidgets('the_rollout_dialog_follows_checks_that_end_while_it_is_open', (
+    tester,
+  ) async {
+    Map<String, Object?> phone(List<Map<String, Object?>> inputs) =>
+        hostUpdate('h-b', 'phone-1', inputs: inputs);
+    final hub = _hub([_homelab, phone(const [])]);
+    final events = FakeEvents();
+    await _openPage(tester, hub, events: events);
+    await _tap(tester, _key('update-all'));
+
+    Finder shown(String scope, String hosts) => find.descendant(
+      of: _key('rollout-scope:$scope'),
+      matching: find.text(hosts),
+    );
+    Finder button(String label) => find.descendant(
+      of: _key('confirm-rollout'),
+      matching: find.text(label),
+    );
+    expect(shown('incus_ui', 'homelab'), findsOneWidget);
+    expect(button('Update 1 host'), findsOneWidget);
+
+    Future<void> checked(List<Map<String, Object?>> hosts) async {
+      hub.reply('GET', _updates, updatesReply(hosts));
+      events.emit({'type': 'update.status', 'host_id': 'h-b'});
+      await _frames(tester);
+    }
+
+    await checked([
+      _homelab,
+      phone([_incusUi]),
+    ]);
+    expect(shown('incus_ui', 'homelab, phone-1'), findsOneWidget);
+    expect(shown('all', 'homelab, phone-1'), findsOneWidget);
+    expect(button('Update 2 hosts'), findsOneWidget);
+
+    // What was chosen has nothing left: not silently the other one.
+    await checked([
+      hostUpdate('h-a', 'homelab', inputs: [_nixpkgs]),
+      phone(const []),
+    ]);
+    expect(shown('incus_ui', 'No host has such an update.'), findsOneWidget);
+    expect(_enabled(tester, 'confirm-rollout'), isFalse);
+    await _tap(tester, _key('rollout-scope:all'));
+    expect(button('Update 1 host'), findsOneWidget);
+    expect(_enabled(tester, 'confirm-rollout'), isTrue);
+
+    await checked([hostUpdate('h-a', 'homelab'), phone(const [])]);
+    expect(button('Nothing to update'), findsOneWidget);
+    expect(_enabled(tester, 'confirm-rollout'), isFalse);
+    expect(hub.sent('POST', _rollout), isEmpty);
+  });
+
   testWidgets('a_failed_rollout_is_over_once_its_host_ran_again', (
     tester,
   ) async {

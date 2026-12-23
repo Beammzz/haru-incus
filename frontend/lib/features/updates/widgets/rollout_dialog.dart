@@ -6,11 +6,11 @@ import '../data/update_view.dart';
 import '../providers/updates_provider.dart';
 import 'start_from_dialog.dart';
 
-/// "Update all": asks what to update, then starts it.
+/// "Update all": asks what to update, then starts it. The hub decides which
+/// hosts take part when it starts, so this shows those of now, not of when it
+/// was opened.
 class RolloutDialog extends ConsumerStatefulWidget {
-  const RolloutDialog(this.hosts, {super.key});
-
-  final List<HostUpdateSummary> hosts;
+  const RolloutDialog({super.key});
 
   @override
   ConsumerState<RolloutDialog> createState() => _RolloutDialogState();
@@ -18,11 +18,19 @@ class RolloutDialog extends ConsumerStatefulWidget {
 
 class _RolloutDialogState extends ConsumerState<RolloutDialog>
     with StartFromDialog {
-  late UpdateScope _scope = _hosts(UpdateScope.incusUi).isEmpty
-      ? UpdateScope.all
-      : UpdateScope.incusUi;
-  List<String> _hosts(UpdateScope scope) => [
-    for (final host in widget.hosts)
+  late UpdateScope _scope;
+
+  @override
+  void initState() {
+    super.initState();
+    final overview = ref.read(updatesProvider).value;
+    _scope = _hosts(overview, UpdateScope.incusUi).isEmpty
+        ? UpdateScope.all
+        : UpdateScope.incusUi;
+  }
+
+  static List<String> _hosts(UpdatesOverview? overview, UpdateScope scope) => [
+    for (final host in overview?.hosts ?? const <HostUpdateSummary>[])
       if (host.isInRollout(scope)) host.hostName,
   ];
 
@@ -36,7 +44,8 @@ class _RolloutDialogState extends ConsumerState<RolloutDialog>
 
   @override
   Widget build(BuildContext context) {
-    final count = _hosts(_scope).length;
+    final overview = ref.watch(updatesProvider).value;
+    final count = _hosts(overview, _scope).length;
     return holdWhileStarting(
       AlertDialog(
         title: const Text('Update all hosts?'),
@@ -53,7 +62,7 @@ class _RolloutDialogState extends ConsumerState<RolloutDialog>
                 child: Column(
                   children: [
                     for (final scope in UpdateScope.values)
-                      _option(scope, _hosts(scope)),
+                      _option(scope, _hosts(overview, scope)),
                   ],
                 ),
               ),
@@ -72,8 +81,12 @@ class _RolloutDialogState extends ConsumerState<RolloutDialog>
           ),
           FilledButton(
             key: const ValueKey('confirm-rollout'),
-            onPressed: starting ? null : _start,
-            child: Text(count == 1 ? 'Update 1 host' : 'Update $count hosts'),
+            onPressed: starting || count == 0 ? null : _start,
+            child: Text(switch (count) {
+              0 => 'Nothing to update',
+              1 => 'Update 1 host',
+              _ => 'Update $count hosts',
+            }),
           ),
         ],
       ),
