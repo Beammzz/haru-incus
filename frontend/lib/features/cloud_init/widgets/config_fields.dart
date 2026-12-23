@@ -493,12 +493,12 @@ class _ListSettingState extends State<_ListSetting> {
 
   /// Show what the text has. Blank rows that aren't in it stay.
   void _follow() {
-    final value = widget.config.read(widget.setting.path) ?? const <Object?>[];
-    _isKnown =
-        value is List &&
-        // The other kinds lock only the row.
-        (widget.setting.kind != SettingKind.list ||
-            value.every((item) => item is String?));
+    final path = widget.setting.path;
+    final value = widget.config.read(path) ?? const <Object?>[];
+    // The other kinds lock only the row.
+    _isKnown = widget.setting.kind == SettingKind.list
+        ? widget.config.isTextList(path)
+        : value is List;
     if (!_isKnown) {
       _added = null;
       return;
@@ -610,9 +610,13 @@ class _ListSettingState extends State<_ListSetting> {
           for (final (i, row) in _rows.indexed)
             Padding(
               key: ObjectKey(row),
-              // A file is several fields.
+              // A file is several fields. A mark stays clear of the next label.
               padding: EdgeInsets.only(
-                bottom: setting.kind == SettingKind.files ? 24 : 8,
+                bottom: setting.kind == SettingKind.files
+                    ? 24
+                    : packageMark(widget.marks, row.package) != null
+                    ? 16
+                    : 8,
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,

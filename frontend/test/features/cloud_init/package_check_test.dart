@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:incusui/core/api.dart';
+import 'package:incusui/features/cloud_init/data/cloud_target.dart';
 import 'package:incusui/features/cloud_init/widgets/cloud_init_editor.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -311,4 +312,117 @@ void main() {
     expect(find.text(missingText), findsOneWidget);
     expect(tester.getTopLeft(field('ci-packages.1')), before);
   });
+  for (final gesture in [drag, fling]) {
+    for (final (mark, names, row) in [
+      ('above', ['htpo', 'zz'], 'ci-packages.1'),
+      ('below', ['zz', 'htpo'], 'ci-packages.0'),
+    ]) {
+      testWidgets('a_${gesture.name}_goes_on_with_a_mark_$mark', (
+        tester,
+      ) async {
+        Future<List<double>> offsets({required bool answers}) async {
+          await tester.pumpWidget(const SizedBox());
+          final release = Completer<void>();
+          final hub = packageHub()..hold('GET', packagesPath, release.future);
+          // More below, so the end of the page isn't what stops it.
+          await openFocused(tester, hub, [...names, 'a', 'b', 'c', 'd'], row);
+          return gesture.run(tester, () async {
+            if (!answers) return;
+            release.complete();
+            await tester.idle();
+          });
+        }
+
+        final without = await offsets(answers: false);
+        expect(await offsets(answers: true), [
+          for (final offset in without) closeTo(offset, 0.001),
+        ]);
+        expect(find.text(missingText), findsOneWidget);
+      });
+    }
+  }
+
+  testWidgets('answers_that_come_together_move_the_page_once', (tester) async {
+    final release = Completer<void>();
+    final hub = packageHub()..hold('GET', packagesPath, release.future);
+    // Two requests, both answered before the next frame.
+    final names = ['htpo', for (var i = 0; i < 50; i++) 'p$i'];
+    await openFocused(tester, hub, names, 'ci-packages.1');
+    expect(asked(hub), hasLength(2));
+    final before = tester.getTopLeft(field('ci-packages.1'));
+    release.complete();
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(field('ci-packages.1')), before);
+  });
 }
+
+/// A short page with [row] focused, and the request out.
+Future<void> openFocused(
+  WidgetTester tester,
+  FakeHub hub,
+  List<String> names,
+  String row,
+) async {
+  await openChecked(tester, hub, packages(names), width: phone);
+  tester.view.physicalSize = const Size(phone, 400);
+  await tester.pump();
+  await tester.showKeyboard(field(row));
+  await tester.pumpAndSettle();
+  await tester.pump(const Duration(milliseconds: 800));
+}
+
+double offset(WidgetTester tester) =>
+    Scrollable.of(tester.element(find.byType(CloudInitEditor))).position.pixels;
+
+const frame = Duration(milliseconds: 16);
+
+/// Scrolls the page, calls [during] on the way, and gives where the page was
+/// after each frame from then on.
+typedef Gesture = ({
+  String name,
+  Future<List<double>> Function(
+    WidgetTester tester,
+    Future<void> Function() during,
+  )
+  run,
+});
+
+final Gesture drag = (
+  name: 'drag',
+  run: (tester, during) async {
+    final finger = await tester.startGesture(const Offset(5, 350));
+    final offsets = <double>[];
+    for (var i = 0; i < 6; i++) {
+      if (i == 3) await during();
+      await finger.moveBy(const Offset(0, -20));
+      await tester.pump(frame);
+      offsets.add(offset(tester));
+    }
+    await finger.up();
+    await tester.pumpAndSettle();
+    return [...offsets, offset(tester)];
+  },
+);
+
+final Gesture fling = (
+  name: 'fling',
+  run: (tester, during) async {
+    final finger = await tester.startGesture(const Offset(5, 350));
+    for (var i = 1; i < 5; i++) {
+      await finger.moveBy(
+        const Offset(0, -10),
+        timeStamp: Duration(milliseconds: 10 * i),
+      );
+    }
+    await finger.up(timeStamp: const Duration(milliseconds: 41));
+    await tester.pump(frame);
+    await during();
+    final offsets = <double>[];
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(frame);
+      offsets.add(offset(tester));
+    }
+    await tester.pumpAndSettle();
+    return [...offsets, offset(tester)];
+  },
+);

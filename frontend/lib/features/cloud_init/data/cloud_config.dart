@@ -113,6 +113,13 @@ class CloudConfig {
     return value;
   }
 
+  /// Whether the list at [path] can be shown row by row: it isn't there, or has
+  /// only texts.
+  bool isTextList(List<String> path) {
+    final value = read(path) ?? const <Object?>[];
+    return value is List && value.every((item) => item is String?);
+  }
+
   /// This text with [value] at [path]: a string, a bool, or a list of strings,
   /// of maps (files) and of items that [read] gave, which aren't touched if
   /// they are passed back unchanged. Null, '' and an empty list remove the key,

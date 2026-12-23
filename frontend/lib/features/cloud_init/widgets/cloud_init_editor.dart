@@ -4,21 +4,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../data/cloud_config.dart';
+import '../data/cloud_target.dart';
 import '../data/settings.dart';
 import '../providers/package_check_provider.dart';
 import 'config_fields.dart';
 import 'package_marks.dart';
 import 'rewrite_text.dart';
 import 'setting_field.dart';
-
-/// The image that a text is for. [version] is the number of a release that has a
-/// name.
-typedef CloudTarget = ({
-  String os,
-  String release,
-  String? version,
-  String arch,
-});
 
 /// From this width on, the fields and the YAML are side by side.
 const _twoColumnsWidth = 720.0;
@@ -66,6 +58,10 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
 
   /// The last one that could be read, which the fields show.
   late CloudConfig? _readable = _config.problem == null ? _config : null;
+
+  /// Whether [_keepTypedFieldInPlace] waits for the next frame. Once is enough
+  /// for all answers until then.
+  bool _isKeeping = false;
 
   /// Why the last change of a field wasn't made.
   String? _refused;
@@ -214,19 +210,28 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
   }
 
   /// A mark that comes in above the field that has the focus would push it away
-  /// from under the cursor: the page is scrolled by as much.
+  /// from under the cursor: the page is scrolled by as much. Not while it is
+  /// being scrolled, which this would stop.
   void _keepTypedFieldInPlace() {
     final focused = FocusManager.instance.primaryFocus?.context;
-    if (focused == null || !_panes.any((pane) => pane.hasFocus)) return;
-    double top() => (focused.findRenderObject()! as RenderBox)
-        .localToGlobal(Offset.zero)
-        .dy;
+    final position = Scrollable.maybeOf(context)?.position;
+    if (_isKeeping || focused == null || position == null) return;
+    if (!_panes.any((pane) => pane.hasFocus)) return;
+    // Where it is in the page, however far that is scrolled.
+    double top() =>
+        (focused.findRenderObject()! as RenderBox)
+            .localToGlobal(Offset.zero)
+            .dy +
+        position.pixels;
     final before = top();
+    _isKeeping = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _isKeeping = false;
       if (!mounted || !focused.mounted) return;
       final moved = top() - before;
-      final position = Scrollable.maybeOf(context)?.position;
-      if (moved != 0) position?.jumpTo(position.pixels + moved);
+      if (moved != 0 && !position.isScrollingNotifier.value) {
+        position.jumpTo(position.pixels + moved);
+      }
     });
   }
 
@@ -327,13 +332,11 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
 
   /// The packages that the fields can't show are marked here.
   Widget? _yamlPackages(PackageMarks? marks) {
-    final packages = _readable?.read(['packages']);
-    if (marks == null ||
-        packages is! List ||
-        packages.every((item) => item is String?)) {
+    final config = _readable;
+    if (marks == null || config == null || config.isTextList(['packages'])) {
       return null;
     }
-    final names = _readable!.packageNames;
+    final names = config.packageNames.toSet();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

@@ -7,7 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/session.dart';
-import '../widgets/cloud_init_editor.dart';
+import '../data/cloud_target.dart';
 
 /// How long the names have to stay the same before the hub is asked.
 const _pause = Duration(milliseconds: 800);
