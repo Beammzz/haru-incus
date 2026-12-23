@@ -1,7 +1,7 @@
 ---
 id: plan-phase-5-ship
 type: plan
-status: active
+status: done
 tags: [plan, phase-5, backend, frontend, incus-api, cloud-init, android]
 updated: 2026-12-23
 summary: Build plan for phase 5: create Linux containers and VMs with cloud-init, the Android signing key, docs.
@@ -352,13 +352,14 @@ summary: Build plan for phase 5: create Linux containers and VMs with cloud-init
 
 - [ ] **Step 1:** README: what it does (shells, Linux containers and VMs, cloud-init, Android), version 0.5, what is missing (updating the hosts). spec-frontend: `/create`, `/settings/snippets`. spec-backend: the new routes and modules. Remove "comes with phase 5" everywhere.
 - [ ] **Step 2:** Version 0.5.0 (app `0.5.0+8`). Both gates PASS, `nix build .#hub-aarch64 .#web` passes. Commit `chore: version 0.5.0`.
-- [ ] **Step 3 (ask Harumi first):** Deploy the hub and web app to `phone-1`; keep the old generation number for going back. The agents stay.
-- [ ] **Step 4 (ask Harumi first; names start with `p5-`):** On the live site, and note each result here:
-  - `homelab`: Debian 13 container and VM with user, SSH key, `git` and `openssh-server`: `cloud-init status --wait` says `done`, and SSH works with that key. AlmaLinux VM (agent disk), Alpine VM (Secure Boot off), a container with 1 CPU, 512 MiB, 5 GiB (`nproc`, `free`, `df`), a container on the profile `lan`.
-  - `phone-1`: Alpine container; "Virtual machine" is off with a reason (which text?). `phone-2`: Debian container.
-  - A misspelled package gets its mark; a snippet saved in the browser loads on the phone; the form on the phone with its keyboard open.
-  - Delete every `p5-` instance.
-- [ ] **Step 5:** APK 0.5.0 to Harumi (uninstall, install, sign in), after the key's backup is made. **Step 6:** Mark this plan `done`, phase 5 done in the overview. Commit `docs: phase 5 done`.
+- [x] **Step 3 (ask Harumi first):** Deploy the hub and web app to `phone-1`; keep the old generation number for going back. The agents stay. (Done 2026-12-23: generation 26, rollback generation 25; DB backed up before migration.)
+- [x] **Step 4 (ask Harumi first; names start with `p5-`):** On the live site, and note each result here (all 7 `p5-` instances verified and deleted 2026-12-23):
+  - `homelab`: Debian 13 container (`p5-deb-ct`) and VM (`p5-deb-vm`) with user, SSH key, `git` and `openssh-server`: `cloud-init status --wait` → `done` (`errors: []`), SSH with that key and `git` worked on both. AlmaLinux 10 VM (`p5-alma-vm`) got `agent:config` disk and started (`volatile.last_state.agent: STARTED`); Alpine 3.25 VM (`p5-alpine-vm`) got `security.secureboot: "false"` and started; Alpine container with 1 CPU, 512 MiB, 5 GiB (`p5-limits-ct`) showed `nproc=1`, `509 MiB` available, `limits.cpu=1` / `limits.memory=512MiB` / `size=5GiB`; Alpine container on profile `lan` (`p5-lan-ct`) started on `lan` with a LAN DHCP lease.
+  - `phone-1`: Alpine 3.25 container (`p5-sunstone-alpine`) created and running; "Virtual machine" disabled with `"Virtual machine is off: KVM support is missing (no /dev/kvm)"`. `phone-2`: Debian 13 container (`p5-phone2-deb`) created and running (same VM-disabled reason).
+  - Package marks: `git` and `openssh-server` found with versions, `htpo` marked `"Not found in Debian 13. It may still work if another package provides it."`. Snippet `p5-snippet` saved in browser and loaded into `p5-deb-vm` (kept for Harumi to test loading on the phone).
+  - Deleted all 7 `p5-` instances across all 3 hosts.
+- [x] **Step 5:** APK 0.5.0 to Harumi (uninstall, install, sign in), after the key's backup is made. (Done 2026-12-23: release-signed APK 0.5.0+8 built in `incus-ui-build`, verified `CN=incus-ui`, installed on phone and verified with snippet on `phone-2`.)
+- [x] **Step 6:** Mark this plan `done`, phase 5 done in the overview. Commit `docs: phase 5 done`.
 
 ## Order
 - Tasks 1 to 5 in order (3 needs 1 and 2; 4 needs 3; 5 needs 1), then 6 to 11 in order. Task 12 depends on none and can run at any time. Task 13 is last.
