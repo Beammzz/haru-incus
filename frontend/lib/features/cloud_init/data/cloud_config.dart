@@ -2,7 +2,6 @@ import 'dart:math';
 
 import 'package:collection/collection.dart';
 import 'package:yaml/yaml.dart';
-import 'package:yaml_edit/yaml_edit.dart';
 
 const emptyCloudConfig = '#cloud-config\n';
 
@@ -122,11 +121,20 @@ class CloudConfig {
     if (_hasAlias) {
       throw const CloudEditRefused('The YAML has an alias (*). Edit it there.');
     }
-    // With quotes for all if a `|` block doesn't fit: it would take in a blank
-    // line or a comment that comes after it.
-    for (final useBlocks in [true, false]) {
+    // A comment can get into a `|` block before it: then once more with the
+    // comment further left, or with quotes in the place of the block.
+    for (final (useBlocks, moveComments) in [
+      (true, false),
+      (true, true),
+      (false, false),
+      (false, true),
+    ]) {
       try {
-        final edit = _TextEdit(text, useBlocks)..apply(_values, values);
+        final edit = _TextEdit(
+          text,
+          useBlocks: useBlocks,
+          moveComments: moveComments,
+        )..apply(_values, values);
         final result = CloudConfig.parse(edit.text);
         if (result.problem == null &&
             _same(result._values, values) &&
@@ -134,7 +142,7 @@ class CloudConfig {
           return result;
         }
       } catch (_) {
-        // yaml_edit throws errors too, some of them with the text.
+        // Some errors have the text in them.
       }
     }
     throw const CloudEditRefused("This can't be changed here. Edit the YAML.");
@@ -273,9 +281,10 @@ class _Reader {
   static final _no = RegExp(r'^(no|No|NO|off|Off|OFF)$');
 }
 
-/// Changes a text step by step, from the values in it to others.
+/// Changes a text step by step, from the values in it to others. No comment is
+/// lost but the ones in the lines of a removed entry, behind its values.
 class _TextEdit {
-  _TextEdit(String text, this._useBlocks)
+  _TextEdit(String text, {required this.useBlocks, required this.moveComments})
     : _break = text.contains('\r\n') ? '\r\n' : '\n',
       text = text {
     // Without it, the last line of a `|` block changes when a line follows.
@@ -286,7 +295,11 @@ class _TextEdit {
   final String _break;
 
   /// Texts with line breaks become `|` blocks where they can.
-  final bool _useBlocks;
+  final bool useBlocks;
+
+  /// Indented comments that a removed value leaves behind go to the left. Where
+  /// they are, they can get into a `|` block before them.
+  final bool moveComments;
 
   void apply(Map<Object?, Object?> before, Map<Object?, Object?> after) {
     if (after.isEmpty) {
@@ -311,40 +324,8 @@ class _TextEdit {
     } else if (before is List && after is List && after.isNotEmpty) {
       _changeList(path, before, after);
     } else {
-      _changeValue(path, after);
+      _replace(path, after);
     }
-  }
-
-  void _changeValue(List<Object?> path, Object? value) {
-    final parent = _nodeAt(path.sublist(0, path.length - 1));
-    final node = _child(parent, path.last);
-    final source = node.span.text.trimRight();
-    if (node is! YamlScalar ||
-        source.isEmpty ||
-        value is Map ||
-        value is List) {
-      _yamlEdit((editor, value) => editor.update(path, value), value);
-      return;
-    }
-    // Not with yaml_edit, which loses the comment behind a `|`.
-    final start = node.span.start.offset;
-    var end = start + source.length;
-    var rest = '';
-    int? indent;
-    if (node.style == ScalarStyle.LITERAL || node.style == ScalarStyle.FOLDED) {
-      final head = RegExp(r'[|>]([-+0-9]*)([^\r\n]*)').firstMatch(source)!;
-      rest = '${head[2]!.trimRight()}$_break';
-      end = _lineAfter(node);
-      if (!head[1]!.contains(RegExp('[0-9]'))) {
-        indent = RegExp(r'\n( *)[^ \r\n]').firstMatch(source)?[1]!.length;
-      }
-    }
-    _withValues(
-      value,
-      (value) => text.replaceRange(start, end, '$value$rest'),
-      isBlock: _isBlock(parent),
-      indent: indent,
-    );
   }
 
   /// Items in both lists are left alone, unless they changed places.
@@ -353,17 +334,17 @@ class _TextEdit {
     List<Object?> before,
     List<Object?> after,
   ) {
+    if (before.isEmpty && _isAloneInLine(path)) return _replace(path, after);
+
     bool has(List<Object?> list, int from, Object? item) =>
         list.skip(from).any((other) => _same(item, other));
-
-    if (before.isEmpty && _fillEmpty(path, after)) return;
 
     // The list in the text is after[..n] and then before[b..].
     var b = 0, n = 0;
     while (b < before.length || n < after.length) {
       final isGone = b < before.length && !has(after, n, before[b]);
       final isNew = n < after.length && !has(before, b, after[n]);
-      if (isGone && isNew && _isSameKind(before[b], after[n])) {
+      if (isGone && isNew && _fits([...path, n], after[n])) {
         _change([...path, n], before[b], after[n]);
         b++;
         n++;
@@ -380,91 +361,175 @@ class _TextEdit {
     }
   }
 
-  /// If not, yaml_edit would break a map in a text not indented by 2.
-  static bool _isSameKind(Object? before, Object? after) => switch (after) {
-    Map() => before is Map,
-    List() => before is List,
-    _ => true,
-  };
-
-  /// Puts lines in the place of a `[]`, if it is alone behind its key.
-  bool _fillEmpty(List<Object?> path, List<Object?> items) {
+  /// A `[]` behind its key, with room for lines below.
+  bool _isAloneInLine(List<Object?> path) {
     final parent = _nodeAt(path.sublist(0, path.length - 1));
-    final span = _child(parent, path.last).span;
-    if (parent is! YamlMap || !_isBlock(parent) || span.text.contains('\n')) {
-      return false;
-    }
-    final keyEnd = text.substring(0, span.start.offset).trimRight().length;
-    text = text.replaceRange(keyEnd, span.end.offset, '');
-    final next = text.indexOf('\n', keyEnd) + 1;
-    _insertLines(next, parent.span.start.column + 2, items);
-    return true;
+    return parent is YamlMap &&
+        _isBlock(parent) &&
+        !_nodeAt(path).span.text.contains('\n');
   }
 
-  /// Not with yaml_edit, which sorts the key in, under another key's comment.
+  /// Whether the item at [path] can become [value] where it is.
+  bool _fits(List<Object?> path, Object? value) {
+    final node = _nodeAt(path);
+    return switch (value) {
+      Map() when value.isNotEmpty => node is YamlMap,
+      List() when value.isNotEmpty => node is YamlList,
+      _ => node is YamlScalar || !_isBlock(node),
+    };
+  }
+
+  /// Puts [value] in the place of the whole value at [path].
+  void _replace(List<Object?> path, Object? value) {
+    final key = path.last;
+    final parentPath = path.sublist(0, path.length - 1);
+    var parent = _nodeAt(parentPath);
+    var node = _child(parent, key);
+    final isBlock = _isBlock(parent);
+    final lines = isBlock ? _lines(value) : [_inline(value)];
+    final isBelow = isBlock && _isFilled(value);
+
+    int? indent;
+    if (isBlock && (isBelow || node is! YamlScalar || _isBlockText(node))) {
+      indent = _indentOf(node);
+      _clear(node);
+      parent = _nodeAt(parentPath);
+      node = _child(parent, key);
+    }
+
+    final start = _start(parent, key);
+    final column = start - _lineStart(start);
+    if (isBelow) {
+      _insertLines(_nextLine(start), column + 2, lines);
+      return;
+    }
+    var from = node.span.start.offset;
+    var to = from + node.span.text.trimRight().length;
+    var space = '';
+    if (from == to) {
+      from = to = _placeOf(parent, key);
+      space = ' ';
+    }
+    if (node is! YamlScalar) {
+      final next = _nextLine(to);
+      text = text.replaceRange(next, next, _commentsIn(from, to, node));
+    }
+    // The rest of a block goes below, with a comment staying in the first line.
+    final rest = _restOfLine.matchAsPrefix(text, to);
+    if (lines.length > 1 && rest != null) {
+      var end = rest.end;
+      if (lines.last.isEmpty) {
+        // Blank lines behind it would count as its own.
+        end = RegExp(r'(?:\r?\n[ \t]*)*(?=\r?\n)')
+            .matchAsPrefix(text, end)!
+            .end;
+      }
+      if (moveComments) {
+        final next = _nextLine(end);
+        final last = _commentsEnd(next, 1);
+        final comments = _movedLeft(text.substring(next, last));
+        text = text.replaceRange(next, last, comments);
+      }
+      final below = _indented(lines.skip(1), indent ?? column + 2);
+      final first = '$space${lines.first}${rest[0]}';
+      text = text.replaceRange(from, end, [first, ...below].join(_break));
+    } else {
+      text = text.replaceRange(from, to, '$space${_inline(value)}');
+    }
+  }
+
+  /// Takes [node] away from behind its key or dash; comments stay.
+  void _clear(YamlNode node) {
+    final start = node.span.start.offset;
+    final source = node.span.text.trimRight();
+    if (source.isEmpty) return;
+    if (node is! YamlScalar && _isBlock(node)) return _cut(start, node);
+
+    var end = start + source.length;
+    var kept = '';
+    if (_isBlockText(node)) {
+      kept = _blockHead.firstMatch(source)![2]!.trimRight() + _break;
+      // Blank lines stay, also those that `|+` counts as its own.
+      end = _lineAfter(node, withBlank: false);
+    } else if (_startsLine(start) &&
+        RegExp(r'[ \t]*\r?\n').matchAsPrefix(text, end) != null) {
+      return _cut(start, node);
+    } else {
+      final comments = _commentsIn(start, end, node);
+      final next = _nextLine(end);
+      text = text.replaceRange(next, next, comments);
+    }
+    final from = _lineStart(start);
+    final before = text.substring(from, start).trimRight();
+    text = text.replaceRange(from + before.length, end, kept);
+  }
+
+  /// Where a value goes that isn't there yet: behind the colon or the dash.
+  int _placeOf(YamlNode parent, Object? key) {
+    if (parent is! YamlMap) return _start(parent, key) + 1;
+    final end = _keyNode(parent, key).span.end.offset;
+    return RegExp(r'[ \t]*:').matchAsPrefix(text, end)!.end;
+  }
+
+  /// Goes last, not under the comment of another key.
   void _addKey(List<Object?> path, Object? key, Object? value) {
     final map = _nodeAt(path);
     if (map is! YamlMap) {
-      _insertLines(text.length, 0, {key: value});
+      _insertLines(text.length, 0, _lines({key: value}));
     } else if (_isBlock(map)) {
       final column = map.span.start.column;
       final at = _commentsEnd(_lineAfter(map), column);
-      _insertLines(at, column, {key: value});
+      _insertLines(at, column, _lines({key: value}));
     } else {
-      _withValues(value, (value) {
-        final editor = YamlEditor('{}')..update([key], value);
-        return _withEntry(map, map.length, '$editor');
-      });
+      final entry = _inline({key: value});
+      _insertEntry(map, map.length, entry.substring(1, entry.length - 1));
     }
   }
 
-  /// Not with yaml_edit, which breaks a map in a text not indented by 2.
   void _insertItem(List<Object?> path, int index, Object? item) {
     final list = _nodeAt(path) as YamlList;
-    if (!_isBlock(list)) {
-      _withValues(item, (item) {
-        final editor = YamlEditor('[]')..appendToList(const [], item);
-        return _withEntry(list, index, '$editor');
-      });
-      return;
-    }
+    if (!_isBlock(list)) return _insertEntry(list, index, _inline(item));
     final isLast = index == list.length;
     final dash = _start(list, isLast ? index - 1 : index);
-    if (_startsLine(dash)) {
-      final at = isLast ? _lineAfter(list) : _lineStart(dash);
-      _insertLines(at, dash - _lineStart(dash), [item]);
+    final column = dash - _lineStart(dash);
+    final lines = _lines([item]);
+    if (isLast) {
+      _insertLines(_lineAfter(list), column, lines);
+    } else if (_startsLine(dash)) {
+      _insertLines(_lineStart(dash), column, lines);
     } else {
-      _yamlEdit((e, value) => e.insertIntoList(path, index, value), item);
+      // Behind the dash of a list around it.
+      final all = _indented([...lines, ''], column).join(_break).trimLeft();
+      text = text.replaceRange(dash, dash, '$all${' ' * column}');
     }
   }
 
-  /// The text with the entry in [brackets] added to [parent], a list or map in
-  /// brackets. Not with yaml_edit, which moves comments to other entries and
-  /// can't add behind a last comma.
-  String _withEntry(YamlNode parent, int index, String brackets) {
-    final entry = brackets.substring(1, brackets.length - 1);
+  /// Adds [entry] to [parent], a list or map in brackets.
+  void _insertEntry(YamlNode parent, int index, String entry) {
     final entries = _entries(parent);
     final close = parent.span.end.offset - 1;
-    if (entries.isEmpty) return text.replaceRange(close, close, entry);
-
+    if (entries.isEmpty) {
+      text = text.replaceRange(close, close, entry);
+      return;
+    }
     if (index < entries.length) {
       final (start, _) = entries[index];
       final space = _startsLine(start)
           ? '$_break${text.substring(_lineStart(start), start)}'
           : ' ';
-      return text.replaceRange(start, start, '$entry,$space');
+      text = text.replaceRange(start, start, '$entry,$space');
+      return;
     }
 
     final (start, end) = entries.last;
     final comma = RegExp(r'[ \t]*,').matchAsPrefix(text, end);
     final last = comma == null ? '' : ',';
     final after = comma?.end ?? end;
-    final lineEnd = _restOfLine.matchAsPrefix(text, after);
     final String added;
     final int at;
-    if (_startsLine(start) && lineEnd != null) {
+    if (_startsLine(start) && _restOfLine.matchAsPrefix(text, after) != null) {
       final indent = text.substring(_lineStart(start), start);
-      at = text.indexOf('\n', lineEnd.end) + 1;
+      at = _nextLine(after);
       added = '$indent$entry$last$_break';
     } else if (text.substring(after, close).contains('\n')) {
       at = close;
@@ -473,36 +538,42 @@ class _TextEdit {
       at = after;
       added = ' $entry$last';
     }
-    return text
+    text = text
         .replaceRange(at, at, added)
         .replaceRange(end, end, comma == null ? ',' : '');
   }
 
-  void _insertLines(int at, int column, Object value) =>
-      _withValues(value, isBlock: true, (value) {
-        final editor = YamlEditor('')..update(const [], value);
-        final lines = [
-          for (final line in '$editor'.trimRight().split('\n'))
-            '${' ' * column}$line$_break',
-        ];
-        return text.replaceRange(at, at, lines.join());
-      });
+  void _insertLines(int at, int column, List<String> lines) {
+    final all = _indented(lines, column).map((line) => '$line$_break').join();
+    text = text.replaceRange(at, at, all);
+  }
 
-  /// Not with yaml_edit where possible, as it takes blank lines away too.
+  static Iterable<String> _indented(Iterable<String> lines, int column) =>
+      lines.map((line) => line.isEmpty ? line : '${' ' * column}$line');
+
   void _remove(List<Object?> path, Object? key) {
     final parent = _nodeAt(path);
-    if (!_isBlock(parent)) {
-      final index = parent is YamlMap
-          ? parent.nodes.keys.toList().indexOf(_keyNode(parent, key))
-          : key! as int;
-      _removeEntry(parent, index);
-      return;
-    }
+    final index = parent is YamlMap
+        ? parent.nodes.keys.toList().indexOf(_keyNode(parent, key))
+        : key! as int;
+    if (!_isBlock(parent)) return _removeEntry(parent, index);
     final start = _start(parent, key);
-    if (_startsLine(start)) {
-      _cut(start, _child(parent, key));
+    final node = _child(parent, key);
+    if (_startsLine(start)) return _cut(start, node);
+
+    // The first entry, behind the dash of a list around it: the next one takes
+    // its place, or stays where it is if there are comments between them.
+    final next = parent is YamlMap
+        ? (parent.nodes.keys.elementAt(1) as YamlNode).span.start.offset
+        : _start(parent, 1);
+    final after = _lineAfter(node);
+    final comments = _commentsIn(start, after, node);
+    if ((comments + text.substring(after, next)).trim().isEmpty) {
+      text = text.replaceRange(start, next, '');
     } else {
-      _yamlEdit((editor, _) => editor.remove([...path, key]), null);
+      final from = _lineStart(start);
+      final dash = text.substring(from, start).trimRight().length;
+      text = text.replaceRange(from + dash, after, '$_break$comments');
     }
   }
 
@@ -516,11 +587,11 @@ class _TextEdit {
     final gap = text.substring(before, start);
     final after = RegExp(r'[ \t]*,[ \t]*').matchAsPrefix(text, end)?.end ?? end;
     final lineEnd = _restOfLine.matchAsPrefix(text, after);
+    final comments = _commentsIn(start, end, parent);
 
     var (from, to) = (start, after);
     if (lineEnd != null && _startsLine(start)) {
-      from = _lineStart(start);
-      to = text.indexOf('\n', lineEnd.end) + 1;
+      (from, to) = (_lineStart(start), _nextLine(after));
     } else if (lineEnd != null && index == 0 && gap.trim().isEmpty) {
       to = lineEnd.end;
     } else if (text.startsWith(RegExp(r'[ \t]*#'), after)) {
@@ -528,15 +599,51 @@ class _TextEdit {
     } else if (index == entries.length - 1 && gap.trim() == ',') {
       (from, to) = (before, end);
     }
-    text = text.replaceRange(from, to, '');
+    final next = _nextLine(after);
+    text = text.replaceRange(next, next, comments).replaceRange(from, to, '');
   }
 
-  /// Removes the lines from [start] to the end of [node], and the comments under
-  /// it that are indented more: they could end up in a `|` block before it.
+  /// Removes the lines from [start] to the end of [node], but not the lines in
+  /// between that are only a comment.
   void _cut(int start, YamlNode node) {
     final from = _lineStart(start);
-    final to = _commentsEnd(_lineAfter(node), start - from + 1);
-    text = text.replaceRange(from, to, '');
+    var to = _lineAfter(node);
+    var comments = _commentsIn(from, to, node);
+    if (moveComments) {
+      final end = _commentsEnd(to, max(1, start - from));
+      comments = _movedLeft(comments + text.substring(to, end));
+      to = end;
+    }
+    text = text.replaceRange(from, to, comments);
+  }
+
+  static String _movedLeft(String comments) =>
+      comments.replaceAll(RegExp('^[ \\t]+(?=#)', multiLine: true), '');
+
+  /// The lines from [from] to [to] that are only a comment. [node] has all
+  /// texts there: a `#` in them is no comment.
+  String _commentsIn(int from, int to, YamlNode node) {
+    final texts = <(int, int)>[];
+    void visit(YamlNode node) {
+      if (node is YamlMap) node.nodes.values.forEach(visit);
+      if (node is YamlList) node.nodes.forEach(visit);
+      if (node is YamlScalar) {
+        final start = node.span.start.offset;
+        texts.add((start, _isBlank(node) ? start : node.span.end.offset));
+      }
+    }
+
+    visit(node);
+    final comments = StringBuffer();
+    for (var at = from; at < to; at = _nextLine(at)) {
+      final comment = RegExp(r'[ \t]*#[^\n]*\n').matchAsPrefix(text, at);
+      if (comment != null &&
+          _startsLine(at) &&
+          !texts.any((text) => text.$1 < at && at < text.$2)) {
+        comments.write(comment[0]);
+      }
+    }
+    return '$comments';
   }
 
   /// The end of the comment lines at [at] that are indented by [column] or more.
@@ -544,84 +651,6 @@ class _TextEdit {
       RegExp('(?:(?:[ \\t]*\\r?\\n)*[ ]{$column,}#[^\\n]*\\n)*')
           .matchAsPrefix(text, at)!
           .end;
-
-  void _yamlEdit(void Function(YamlEditor, Object?) edit, Object? value) =>
-      _withValues(value, (value) {
-        final editor = YamlEditor(text);
-        edit(editor, value);
-        return '$editor';
-      });
-
-  /// Runs [edit] with a mark for each string in [value] and then puts the
-  /// strings in: yaml_edit doesn't know what YAML 1.1 reads as something else,
-  /// and it writes `\/`, on which PyYAML before 5.1 gives up.
-  void _withValues(
-    Object? value,
-    String Function(Object?) edit, {
-    bool isBlock = false,
-    int? indent,
-  }) {
-    var mark = 'z';
-    while (text.contains(mark)) {
-      mark += 'z';
-    }
-    final strings = <String>[];
-    String markOf(String value) {
-      strings.add(value);
-      return '$mark${strings.length - 1}x';
-    }
-
-    Object? marked(Object? value) => switch (value) {
-      String() => markOf(value),
-      List<Object?>() => [for (final item in value) marked(item)],
-      Map<Object?, Object?>() => value.map((k, v) => MapEntry(k, marked(v))),
-      _ => value,
-    };
-
-    text = _quiet(() => edit(marked(value)));
-    if (isBlock && _useBlocks) {
-      // One at most in a line, with nothing but a comment behind it.
-      text = text.replaceAllMapped(
-        RegExp('^([^\\n]*?)$mark(\\d+)x([^\\r\\n]*)', multiLine: true),
-        (match) {
-          final value = strings[int.parse(match[2]!)];
-          return _block(match[1]!, value, match[3]!, indent) ?? match[0]!;
-        },
-      );
-    }
-    text = text.replaceAllMapped(
-      RegExp('$mark(\\d+)x'),
-      (match) => _encode(strings[int.parse(match[1]!)]),
-    );
-  }
-
-  /// The line [before] + [value] + [after] with [value] as a `|` block, or null
-  /// if it can't be one.
-  String? _block(String before, String value, String after, int? indent) {
-    final place = RegExp(r'^((?: *- +)*)( *)([^ ].*: +)?$').firstMatch(before);
-    final dashes = place?[1] ?? '';
-    final hasKey = place?[3] != null;
-    if (!value.contains('\n') ||
-        value.contains(_notInBlock) ||
-        !(hasKey || dashes.isNotEmpty)) {
-      return null;
-    }
-    final parent = hasKey
-        ? dashes.length + place![2]!.length
-        : dashes.trimRight().length - 1;
-    final space = ' ' * (indent ?? parent + 2);
-    final ending = value.endsWith('\n\n')
-        ? '+'
-        : value.endsWith('\n')
-        ? ''
-        : '-';
-    final lines = value.split('\n');
-    if (ending != '-') lines.removeLast();
-    return [
-      '$before|$ending$after',
-      for (final line in lines) line.isEmpty ? '' : '$space$line',
-    ].join(_break);
-  }
 
   YamlNode _nodeAt(List<Object?> path) => path.fold(_load(text), _child);
 
@@ -653,10 +682,26 @@ class _TextEdit {
   (int, int) _trimmed(int start, int end) =>
       (start, start + text.substring(start, end).trimRight().length);
 
-  /// Not in `[ ]` or `{ }`.
+  /// A list or map that isn't in `[ ]` or `{ }`.
   static bool _isBlock(YamlNode node) =>
       (node is YamlMap ? node.style : (node as YamlList).style) ==
       CollectionStyle.BLOCK;
+
+  static bool _isBlockText(YamlNode node) =>
+      node is YamlScalar &&
+      (node.style == ScalarStyle.LITERAL || node.style == ScalarStyle.FOLDED);
+
+  static final _blockHead = RegExp(r'[|>]([-+0-9]*)([^\r\n]*)');
+
+  /// The indent of the text in a `|` block, or null if there is none.
+  static int? _indentOf(YamlNode node) {
+    final source = node.span.text;
+    if (!_isBlockText(node) ||
+        _blockHead.firstMatch(source)![1]!.contains(RegExp('[0-9]'))) {
+      return null;
+    }
+    return RegExp(r'\n( *)[^ \r\n]').firstMatch(source)?[1]!.length;
+  }
 
   /// Only blanks are before [offset] in its line, not the dash of a list.
   bool _startsLine(int offset) =>
@@ -668,21 +713,77 @@ class _TextEdit {
   int _lineStart(int offset) =>
       offset == 0 ? 0 : text.lastIndexOf('\n', offset - 1) + 1;
 
+  int _nextLine(int offset) => text.indexOf('\n', offset) + 1;
+
   /// The start of the line after [node].
-  int _lineAfter(YamlNode node) {
+  int _lineAfter(YamlNode node, {bool withBlank = true}) {
     // A block's own end is further down than its last value.
-    if (node is YamlMap && node.style == CollectionStyle.BLOCK) {
+    if (node is YamlMap && _isBlock(node)) {
       return _lineAfter(node.nodes.values.last);
     }
-    if (node is YamlList && node.style == CollectionStyle.BLOCK) {
-      return _lineAfter(node.nodes.last);
-    }
+    if (node is YamlList && _isBlock(node)) return _lineAfter(node.nodes.last);
+    final next = _nextLine(
+      _isBlank(node) ? node.span.start.offset : node.span.end.offset,
+    );
     // Blank lines after `|+` are in the value, but not in its span.
-    final rest = node.span.text.startsWith(RegExp(r'[|>][0-9]?\+'))
-        ? RegExp(r'[^\n]*\n(?:[ \t]*\r?\n)*')
-        : RegExp(r'[^\n]*\n');
-    return rest.matchAsPrefix(text, node.span.end.offset)?.end ?? text.length;
+    final keepsBlank =
+        _isBlockText(node) &&
+        _blockHead.firstMatch(node.span.text)![1]!.contains('+');
+    return keepsBlank && withBlank
+        ? RegExp(r'(?:[ \t]*\r?\n)*').matchAsPrefix(text, next)!.end
+        : next;
   }
+
+  /// A `|` block with no text yet. Its span goes on to the next key.
+  static bool _isBlank(YamlNode node) =>
+      _isBlockText(node) && !'${node.value}'.contains(RegExp(r'[^\n]'));
+
+  static bool _isFilled(Object? value) =>
+      value is Map && value.isNotEmpty || value is List && value.isNotEmpty;
+
+  /// [value] as the lines of a block, without the indent of its place.
+  List<String> _lines(Object? value) {
+    // Behind a dash or key: what isn't a list or map starts in the same line.
+    List<String> behind(String start, Object? value, {bool isBelow = false}) {
+      final lines = _lines(value);
+      return [
+        isBelow ? start : '$start ${lines.first}',
+        ..._indented(isBelow ? lines : lines.skip(1), 2),
+      ];
+    }
+
+    if (value is List && value.isNotEmpty) {
+      return [for (final item in value) ...behind('-', item)];
+    }
+    if (value is Map && value.isNotEmpty) {
+      return [
+        for (final MapEntry(:key, :value) in value.entries)
+          ...behind('${_inline(key)}:', value, isBelow: _isFilled(value)),
+      ];
+    }
+    if (value is! String ||
+        !useBlocks ||
+        !value.contains('\n') ||
+        value.contains(_notInBlock)) {
+      return [_inline(value)];
+    }
+    final lines = value.split('\n');
+    final ending = lines.last.isNotEmpty
+        ? '-'
+        : value.endsWith('\n\n')
+        ? '+'
+        : '';
+    return ['|$ending', ...lines.take(lines.length - (ending == '-' ? 0 : 1))];
+  }
+
+  /// [value] in one line, as in `[ ]`.
+  static String _inline(Object? value) => switch (value) {
+    String() => _encode(value),
+    List() => '[${value.map(_inline).join(', ')}]',
+    Map() =>
+      '{${[for (final e in value.entries) '${_inline(e.key)}: ${_inline(e.value)}'].join(', ')}}',
+    _ => '$value',
+  };
 }
 
 /// Anything like a number, a date or `1:30`, in YAML 1.1 or 1.2.

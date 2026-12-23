@@ -90,23 +90,121 @@ timezone: UTC
     );
   });
 
-  test('comments_inside_a_removed_entry_go_with_it', () {
+  test('comments_stay_when_their_setting_is_removed', () {
+    var config = CloudConfig.parse('''
+#cloud-config
+packages: # list
+  # tools
+  - git # vcs
+  # - htop
+  # - vim
+timezone: UTC
+  # - not Bangkok
+''');
+    config = config.write(['packages'], <String>[]);
+    expect(config.text, '''
+#cloud-config
+  # tools
+  # - htop
+  # - vim
+timezone: UTC
+  # - not Bangkok
+''');
+    config = config.write(['timezone'], '');
+    expect(config.text, '''
+#cloud-config
+  # tools
+  # - htop
+  # - vim
+  # - not Bangkok
+''');
+    config = config.write(['packages'], ['curl']);
+    expect(config.text, '''
+#cloud-config
+  # tools
+  # - htop
+  # - vim
+  # - not Bangkok
+packages:
+  - curl
+''');
+
+    const flat = '''
+#cloud-config
+packages:
+- git
+
+  # next
+- htop
+user:
+  # who
+  name: x
+
+  # sh
+''';
+    expect(
+      edit(flat, ['packages'], ['htop']),
+      flat.replaceFirst('- git\n', ''),
+    );
+    expect(
+      edit(flat, ['user', 'name'], null),
+      flat.replaceFirst('user:\n', '').replaceFirst('  name: x\n', ''),
+    );
+  });
+
+  test('comments_inside_a_removed_value_stay', () {
+    expect(
+      edit(
+        '#cloud-config\na: [\n  [x, # x\n   # in\n   y], # y\n  z\n]\n',
+        ['a'],
+        ['w', 'z'],
+      ),
+      '#cloud-config\na: [\n  w, # y\n   # in\n  z\n]\n',
+    );
+    expect(
+      edit('#cloud-config\na:\n  - b: |\n    # in\n    c: 1\nd: 1\n', [
+        'a',
+      ], null),
+      '#cloud-config\n    # in\nd: 1\n',
+    );
+  });
+
+  test('a_comment_left_behind_a_block_does_not_get_into_it', () {
     const text = '''
 #cloud-config
 final_message: |
   done
 packages:
-  - git
-
+  # tools
+  - |
+    # not a comment
   # - htop
 # clock
 timezone: UTC
 ''';
     expect(
       edit(text, ['packages'], null),
-      text.replaceFirst('packages:\n  - git\n\n  # - htop\n', ''),
+      '#cloud-config\nfinal_message: |\n  done\n# tools\n# - htop\n'
+      '# clock\ntimezone: UTC\n',
     );
-    expect(edit(text, ['packages'], ['vim']), text.replaceFirst('git', 'vim'));
+  });
+
+  test('the_first_key_of_a_row_is_removed', () {
+    String rest(String row) => edit(
+      '#cloud-config\nwrite_files:\n$row',
+      ['write_files'],
+      [
+        {'content': 'x'},
+      ],
+    ).replaceFirst('#cloud-config\nwrite_files:\n', '');
+    expect(
+      rest('  - path: /a # p\n    content: x # c\n'),
+      '  - content: x # c\n',
+    );
+    expect(
+      rest('  - path: /a # p\n      # in\n    content: x\n'),
+      '  -\n      # in\n    content: x\n',
+    );
   });
 
   test('a_new_key_goes_last_and_not_under_the_comment_of_another', () {
@@ -542,11 +640,11 @@ write_files:
       edit('#cloud-config\nruncmd: [ls]\n', ['runcmd'], ['ls', 'a\nb\n']),
       '#cloud-config\nruncmd: [ls, "a\\nb\\n"]\n',
     );
-    // A blank line that isn't in the value would get into it.
-    expect(
-      edit('#cloud-config\na: x\n\nb: 1\n', ['a'], 'one\n\n'),
-      '#cloud-config\na: "one\\n\\n"\n\nb: 1\n',
-    );
+    // A blank line behind it can't be told from those in the value.
+    const blank = '#cloud-config\na: |\n   one\n\nb: 1\n';
+    final more = blank.replaceFirst('|', '|+');
+    expect(edit(blank, ['a'], 'one\n\n'), more);
+    expect(edit(more, ['a'], 'one\n'), blank);
   });
 
   test('a_block_stays_a_block', () {
@@ -569,10 +667,10 @@ last: 1
     const old = '|+ # the script\n        one\n          two\n\n';
     for (final (value, written) in [
       ('one\n  twos\n\n', '|+ # the script\n        one\n          twos\n\n'),
-      ('one\n  two\n', '| # the script\n        one\n          two\n'),
-      ('one\n\ntwo', '|- # the script\n        one\n\n        two\n'),
-      ('one', 'one # the script\n'),
-      (' one\n', '" one\\n" # the script\n'),
+      ('one\n  two\n', '| # the script\n        one\n          two\n\n'),
+      ('one\n\ntwo', '|- # the script\n        one\n\n        two\n\n'),
+      ('one', 'one # the script\n\n'),
+      (' one\n', '" one\\n" # the script\n\n'),
     ]) {
       expect(content(value).text, text.replaceFirst(old, written));
       expect(
@@ -584,6 +682,90 @@ last: 1
     expect(
       edit('#cloud-config\na: >-\n  one\n  two\nb: 1\n', ['a'], 'one\ntwo\n'),
       '#cloud-config\na: |\n  one\n  two\nb: 1\n',
+    );
+  });
+
+  test('a_script_goes_into_an_empty_or_other_value_as_a_block', () {
+    const script = '#!/bin/sh\nls\n';
+    for (final (old, written) in [
+      ('a:\n', 'a: |\n  #!/bin/sh\n  ls\n'),
+      ('a: # note\n', 'a: | # note\n  #!/bin/sh\n  ls\n'),
+      ('a: ~\n', 'a: |\n  #!/bin/sh\n  ls\n'),
+      ('a: |\n', 'a: |\n  #!/bin/sh\n  ls\n'),
+      ('a: |- # note\n', 'a: | # note\n  #!/bin/sh\n  ls\n'),
+      ('a: # note\n  x # y\n', 'a: # note\n  | # y\n  #!/bin/sh\n  ls\n'),
+      ('a: [x, y] # note\n', 'a: | # note\n  #!/bin/sh\n  ls\n'),
+      ('a:\n  # in\n  - x\n', 'a: |\n  #!/bin/sh\n  ls\n  # in\n'),
+    ]) {
+      final result = edit('#cloud-config\n${old}b: 1\n', ['a'], script);
+      if (old.contains('# in')) {
+        // The comment is moved to the left, out of the block.
+        expect(result, contains('  ls\n# in\nb: 1\n'));
+      } else {
+        expect(result, '#cloud-config\n${written}b: 1\n');
+      }
+    }
+
+    const rows = '#cloud-config\nruncmd:\n  - [ls, -l] # c\n  -\n  - x\n';
+    expect(
+      edit(
+        rows,
+        ['runcmd'],
+        [
+          script,
+          ['ls', '-l'],
+          'x',
+        ],
+      ),
+      '#cloud-config\nruncmd:\n  - |\n    #!/bin/sh\n    ls\n'
+      '  - [ls, -l] # c\n  - x\n',
+    );
+    expect(
+      edit(
+        '#cloud-config\nruncmd:\n  - [ls, -l] # c\n  -\n',
+        ['runcmd'],
+        [script, 'y\nz'],
+      ),
+      '#cloud-config\nruncmd:\n  - | # c\n    #!/bin/sh\n    ls\n'
+      '  - |-\n    y\n    z\n',
+    );
+
+    // A half-typed block with the next key right below.
+    const file = '''
+#cloud-config
+write_files:
+  - path: /a
+    content: |
+    permissions: "0644"
+''';
+    for (final (value, written) in [
+      (script, '|\n      #!/bin/sh\n      ls'),
+      ('x', 'x'),
+    ]) {
+      expect(
+        edit(
+          file,
+          ['write_files'],
+          [
+            {'path': '/a', 'content': value, 'permissions': '0644'},
+          ],
+        ),
+        file.replaceFirst('|', written),
+      );
+    }
+    expect(
+      edit(
+        file,
+        ['write_files'],
+        [
+          {'path': '/a', 'permissions': '0644'},
+        ],
+      ),
+      file.replaceFirst('    content: |\n', ''),
+    );
+    expect(
+      edit('#cloud-config\na: |\nb: 1\n', ['a'], null),
+      '#cloud-config\nb: 1\n',
     );
   });
 
