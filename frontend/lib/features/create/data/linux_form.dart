@@ -1,4 +1,7 @@
+import 'dart:convert' show utf8;
+
 import '../../../api/incus_ui_api.dart';
+import '../../cloud_init/data/cloud_config.dart';
 import 'create_form.dart';
 
 enum MemoryUnit { mib, gib }
@@ -30,10 +33,31 @@ int? _whole(String text, int min, int max) {
   return number != null && number >= min && number <= max ? number : null;
 }
 
+/// Why the hub would refuse [text] as an instance's cloud-init. Never has any
+/// of the text. The rules: backend/crates/server/src/cloud_init/mod.rs.
+String? userDataError(String text) {
+  if (utf8.encode(text).length > 64 * 1024) return 'At most 64 KiB.';
+  var first = text.split('\n').first;
+  if (first.endsWith('\r')) first = first.substring(0, first.length - 1);
+  if (first.startsWith('#!') || first == '## template: jinja') return null;
+  if (first != '#cloud-config') {
+    return 'The first line must be #cloud-config, ## template: jinja or #!…';
+  }
+  return CloudConfig.parse(text).problem?.message;
+}
+
 /// The form of a Linux container or VM, as typed. The page has the host, the
 /// name and the mode.
 class LinuxForm {
-  LinuxImage? image;
+  LinuxImage? _image;
+  LinuxImage? get image => _image;
+
+  /// One without a cloud-init version switches [cloudInit] off. [userData]
+  /// stays.
+  set image(LinuxImage? image) {
+    _image = image;
+    if (image != null && image.cloudAlias == null) cloudInit = false;
+  }
 
   /// Empty limits are the profile's.
   String cpus = '';
@@ -47,9 +71,16 @@ class LinuxForm {
   /// Null: as in the profile.
   String? network;
 
-  // Not shown or sent yet.
+  /// Stays on while no image is picked.
   bool cloudInit = false;
+
+  /// The cloud-init text. It only counts while [cloudInit] is on.
   String userData = '';
+
+  void switchCloudInit(bool on) {
+    cloudInit = on;
+    if (on && userData.isEmpty) userData = emptyCloudConfig;
+  }
 
   /// Drop what was picked and isn't on the host with [images] and [options].
   void useHost(List<LinuxImage> images, HostOptions options) {
@@ -83,6 +114,9 @@ class LinuxForm {
         limit('memory', memory, 1, 1024);
     }
     limit('disk', disk, 1, 65536);
+    if (cloudInit) {
+      if (userDataError(userData) case final why?) errors['user_data'] = why;
+    }
     return errors;
   }
 
@@ -90,11 +124,13 @@ class LinuxForm {
   CreateInstance toRequest(String name, CreateMode mode) {
     int? number(String text) => int.tryParse(text.trim());
     final amount = number(memory);
+    // The header alone says nothing to cloud-init.
+    final hasUserData = cloudInit && userData.trim() != emptyCloudConfig.trim();
     return CreateInstanceImage(
       kind: CreateInstanceImageKind.image,
       name: name,
       type: mode == CreateMode.vm ? ImageType.vm : ImageType.container,
-      alias: image!.alias,
+      alias: cloudInit ? image!.cloudAlias! : image!.alias,
       cpus: number(cpus),
       memoryMib: amount == null || unit == MemoryUnit.mib
           ? amount
@@ -102,6 +138,7 @@ class LinuxForm {
       diskGib: number(disk),
       profile: profile,
       network: network,
+      userData: hasUserData ? userData : null,
     );
   }
 }

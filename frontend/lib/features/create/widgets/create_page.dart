@@ -22,6 +22,11 @@ import 'rows.dart';
 /// (backend/crates/server/src/oci/steps.rs, `first_start`).
 const _notStarted = "created, but it didn't start";
 
+const _maxWidth = 720.0;
+
+/// With the fields and the YAML of cloud-init side by side.
+const _maxWidthCloudInit = 1080.0;
+
 /// `/create`: a new OCI container, Linux container or VM. The page has the
 /// host, the name and the mode; the rest is in [OciFields] and [LinuxFields].
 class CreatePage extends ConsumerStatefulWidget {
@@ -92,6 +97,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
     final request = oci
         ? _form.toRequest()
         : _linux.toRequest(instance.name, _mode);
+    final cloudInit = !oci && _linux.cloudInit;
     final creator = ref.read(creatorProvider);
     final messenger = ScaffoldMessenger.of(context);
     setState(() {
@@ -113,7 +119,21 @@ class _CreatePageState extends ConsumerState<CreatePage> {
             ? 'A host path gives the container access to files on the host.'
             : 'This profile gives access to the host.',
       );
-      if (done && mounted) context.go(instancePath(instance));
+      if (done && mounted) {
+        context.go(instancePath(instance));
+        if (cloudInit) {
+          messenger.showSnackBar(
+            SnackBar(
+              duration: const Duration(seconds: 10),
+              content: Text(
+                'Cloud-init is still setting up ${instance.name}. '
+                '`cloud-init status --wait` in the Terminal shows when it is '
+                'done.',
+              ),
+            ),
+          );
+        }
+      }
     } on Object catch (error) {
       final why = errorMessage(error);
       if (!mounted) {
@@ -203,7 +223,11 @@ class _CreatePageState extends ConsumerState<CreatePage> {
               child: Align(
                 alignment: Alignment.topLeft,
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 720),
+                  constraints: BoxConstraints(
+                    maxWidth: !oci && _linux.cloudInit
+                        ? _maxWidthCloudInit
+                        : _maxWidth,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [

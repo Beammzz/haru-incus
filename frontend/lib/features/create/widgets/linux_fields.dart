@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../cloud_init/widgets/cloud_init_editor.dart';
 import '../data/create_form.dart';
 import '../data/linux_form.dart';
 import '../providers/create_provider.dart';
@@ -77,7 +78,44 @@ class LinuxFields extends ConsumerWidget {
         _profile(),
         gap,
         _network(),
+        const SizedBox(height: 8),
+        _cloudInit(),
+        if (form.cloudInit) ...[
+          const SizedBox(height: 8),
+          CloudInitEditor(
+            text: form.userData,
+            error: errors['user_data'],
+            onChanged: (text) {
+              form.userData = text;
+              onChanged();
+            },
+          ),
+        ],
       ],
+    );
+  }
+
+  Widget _cloudInit() {
+    final image = form.image;
+    final canBeOn = image?.cloudAlias != null;
+    return SwitchListTile(
+      key: const ValueKey('cloud-init'),
+      contentPadding: EdgeInsets.zero,
+      title: const Text('Cloud-init'),
+      subtitle: Text(
+        image == null
+            ? 'Pick an image first.'
+            : canBeOn
+            ? 'Sets up users, SSH keys and packages on the first start.'
+            : 'This image has no version with cloud-init.',
+      ),
+      value: form.cloudInit,
+      onChanged: canBeOn || form.cloudInit
+          ? (on) {
+              form.switchCloudInit(on);
+              onChanged();
+            }
+          : null,
     );
   }
 
