@@ -54,7 +54,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/updates` | Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). The tab is in the URL. |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
-| `/settings` | Registries, sessions (sign out), app info. |
+| `/settings` | Registries, sessions (sign out), app info. Leads to the [Snippets page](#snippets-page). |
 - Host page: opened from the name in the table or the whole card; Hosts stays highlighted, and Android's Back goes to the Hosts page.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Overview: state, CPU/memory/disk, IPs, image, buttons (start, stop, restart, force stop, delete).
@@ -99,7 +99,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   "created, but it didn't start" also offers to open the instance. Leaving the page doesn't stop the job; if it then fails, a snack bar says so.
 
 ### Linux form
-- What it is for and how it goes on: [spec-create-linux](spec-create-linux.md). Not built yet: "Add setting", snippets and the package check.
+- What it is for and how it goes on: [spec-create-linux](spec-create-linux.md). Not built yet: "Add setting" and the package check.
 - The image list is read only when a Linux mode is picked, so the OCI form never waits for it. A failed read offers a retry. Create is off until the list and the host's options are there.
 - The picker lists only images for the mode ("Debian 13 (trixie)"; the variant behind when it isn't `default`). All words of the search must be in the title or an alias. On phones it fills the screen.
 - Another host or mode keeps the picked image if it is there and fits, else clears it. A profile or network that the host lacks goes back to `default` and "As in the profile".
@@ -114,8 +114,20 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   - A key in another form turns off only its own field. A refused change puts the field back and says why.
   - Several lines pasted into a row of SSH keys or packages become a row each. Spaces around a value aren't written.
   - In the YAML, Tab puts in two spaces, or indents the selected lines. Shift + Tab leaves the box.
+- While Cloud-init is on, "Load snippet" and "Save as snippet" are above the editor (`lib/features/cloud_init/widgets/snippet_menu.dart`).
+  - Load asks "Replace what you typed?" when the text is neither the empty `#cloud-config` nor the snippet loaded or saved last from this menu,
+    also for what was typed while the snippet was read. A failed read keeps the text and says why.
+  - Save as snippet asks for a name; the hub checks name and text, and its refusal shows in the dialog. A taken name offers to replace that snippet.
 - Create checks the text by the hub's rules (`userDataError` in `lib/features/cloud_init/data/user_data.dart`). The header alone isn't sent. After success a snack bar says that setup goes on.
 - A profile with access to the host asks for a fresh code, as a host path does. Host, errors after the first Create, progress and failures are as in the OCI form.
+
+## Snippets page
+- Settings → Snippets: `/settings/snippets`, `/settings/snippets/new`, `/settings/snippets/:id`. Settings stays highlighted; Back goes one level up.
+  The list and a snippet's page say that snippets are stored readable on the hub.
+- A snippet's page has the name, Save, Delete and the editor, without an image. Save checks nothing itself: the hub's refusal shows above the button, and the text stays.
+- A rename to a taken name offers to replace that snippet, which then has this text; the one edited is deleted after that.
+- Leaving with unsaved changes asks, on the web also a close or reload of the page. Delete asks. A second tap while one runs does nothing.
+- A session that ends leaves to sign-in without asking, and what wasn't saved is lost, as in other forms.
 
 ## OCI update and roll back
 - Image card, on Overview when the detail has `oci_image`: the reference, "Digest" with the first 12 characters of the running one, "Up to date", an "Update available" badge
