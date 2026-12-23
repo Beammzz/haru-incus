@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:incusui/core/api.dart';
 import 'package:incusui/core/session.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -777,5 +779,68 @@ void main() {
     expect(tester.takeException(), isNull);
     await press(tester, 'delete');
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('an old save that ends leaves a restored draft', (tester) async {
+    final fake = Snippets();
+    await openSnippets(tester, fake.hub);
+    await open(tester, 'web');
+    await type(tester, 'ci-yaml', typedText);
+    final put = Completer<void>();
+    fake.hub.hold('PUT', '$snippets/1', put.future);
+    await tap(tester, 'save');
+    // Another request finds the session gone.
+    expire(fake, 'DELETE', '$snippets/2');
+    final api = ProviderScope.containerOf(
+      tester.element(find.byType(NavigationRail)),
+    ).read(apiProvider);
+    unawaited(api.cloudInit.deleteSnippet(id: 2).catchError((Object _) {}));
+    await tester.pumpAndSettle();
+    await signIn(tester);
+    put.complete();
+    await tester.pumpAndSettle();
+    await type(tester, 'ci-yaml', '$typedText# more\n');
+    tester.view.physicalSize = narrow;
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = wide;
+    await tester.pumpAndSettle();
+    expect(typed(tester, 'ci-yaml'), '$typedText# more\n');
+  });
+
+  testWidgets('a delete that ends closes the leave question', (tester) async {
+    final fake = Snippets();
+    await openSnippets(tester, fake.hub);
+    await open(tester, 'web');
+    await type(tester, 'ci-yaml', typedText);
+    final gone = Completer<void>();
+    fake.hub.hold('DELETE', '$snippets/1', gone.future);
+    await press(tester, 'delete');
+    await tap(tester, 'confirm');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hosts'));
+    await tester.pumpAndSettle();
+    expect(find.text(leaveTitle), findsOneWidget);
+    gone.complete();
+    await tester.pumpAndSettle();
+    expect(find.text(leaveTitle), findsNothing);
+    expect(find.text('Add host'), findsOneWidget);
+  });
+
+  testWidgets('Leave after a save goes where the user wanted', (tester) async {
+    final fake = Snippets();
+    await openSnippets(tester, fake.hub);
+    await open(tester, 'web');
+    await type(tester, 'ci-yaml', typedText);
+    final put = Completer<void>();
+    fake.hub.hold('PUT', '$snippets/1', put.future);
+    await tap(tester, 'save');
+    await type(tester, 'ci-yaml', '$typedText# more\n');
+    await tester.tap(find.text('Hosts'));
+    await tester.pumpAndSettle();
+    put.complete();
+    await tester.pumpAndSettle();
+    // Still unsaved, so still asked.
+    await press(tester, 'confirm');
+    expect(find.text('Add host'), findsOneWidget);
   });
 }

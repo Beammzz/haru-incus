@@ -69,18 +69,32 @@ FutureOr<bool> mayExitSnippetPage(BuildContext context, GoRouterState _) {
 
 /// `/settings/snippets/new` and `/settings/snippets/:id`: one snippet's name
 /// and text.
-class SnippetPage extends ConsumerWidget {
+class SnippetPage extends ConsumerStatefulWidget {
   const SnippetPage({super.key, this.id});
 
   /// Null for a new one.
   final int? id;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final id = this.id;
+  ConsumerState<SnippetPage> createState() => _SnippetPageState();
+}
+
+class _SnippetPageState extends ConsumerState<SnippetPage> {
+  /// Decided once: the draft can be dropped while the page shows it.
+  late final bool _fromDraft;
+
+  @override
+  void initState() {
+    super.initState();
+    final key = _draftKey(ref, widget.id);
+    _fromDraft = ref.read(snippetDraftsProvider)[key] != null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final id = widget.id;
     // A draft is shown without a read: the snippet may be gone by now.
-    final kept = ref.read(snippetDraftsProvider)[_draftKey(ref, id)];
-    final snippet = id == null || kept != null
+    final snippet = id == null || _fromDraft
         ? null
         : ref.watch(snippetProvider(id));
     // Read once: what is typed is never replaced by a later read.
@@ -148,7 +162,9 @@ class _EditorState extends ConsumerState<_Editor> {
   late final UnsavedSnippet _unsaved;
   late final void Function(bool) _askBeforeUnload;
   late final Map<DraftKey, SnippetDraft> _drafts;
-  late final DraftKey _key;
+
+  /// Null when the page starts as the session ends: then nothing is kept.
+  late final DraftKey? _key;
 
   /// A save or a delete is under way.
   bool _busy = false;
@@ -161,7 +177,7 @@ class _EditorState extends ConsumerState<_Editor> {
     _unsaved = ref.read(unsavedSnippetProvider);
     _askBeforeUnload = ref.read(askBeforeUnloadProvider);
     _drafts = ref.read(snippetDraftsProvider);
-    _key = _draftKey(ref, widget.page)!;
+    _key = _draftKey(ref, widget.page);
     final kept = _drafts[_key];
     _id = kept == null ? widget.snippet?.id : kept.id;
     _savedName = kept?.savedName ?? widget.snippet?.name ?? '';
@@ -175,16 +191,18 @@ class _EditorState extends ConsumerState<_Editor> {
   void dispose() {
     // Gone with the session: kept for after sign-in. Else saved, or left on
     // purpose.
-    if (_dirty && _container.read(authProvider).value is! SignedIn) {
-      _drafts[_key] = (
-        id: _id,
-        name: _name.text,
-        text: _text,
-        savedName: _savedName,
-        savedText: _savedText,
-      );
-    } else {
-      _drafts.remove(_key);
+    if (_key case final key?) {
+      if (_dirty && _container.read(authProvider).value is! SignedIn) {
+        _drafts[key] = (
+          id: _id,
+          name: _name.text,
+          text: _text,
+          savedName: _savedName,
+          savedText: _savedText,
+        );
+      } else {
+        _drafts.remove(key);
+      }
     }
     // A question that went with the page may never be answered.
     if (_unsaved.page == this) _unsaved.question = _unsaved.dialog = null;
@@ -202,6 +220,13 @@ class _EditorState extends ConsumerState<_Editor> {
   }
 
   void _changed() => _setDirty(_name.text != _savedName || _text != _savedText);
+
+  /// Goes to the list after a save or a delete. An open leave question has
+  /// another way to go: it is left to that, and answered if nothing is unsaved.
+  void _done() {
+    if (_unsaved.question == null) return context.go(_list);
+    if (!_dirty) _unsaved.letGo();
+  }
 
   /// Runs [body], unless one is running, and shows why it failed.
   Future<void> _run(Future<void> Function() body) async {
@@ -266,9 +291,7 @@ class _EditorState extends ConsumerState<_Editor> {
     _savedText = text;
     // What was typed since is still unsaved, so this then asks.
     _changed();
-    // An answered question goes on to where the user wanted to.
-    if (!_dirty && _unsaved.letGo()) return;
-    context.go(_list);
+    _done();
   });
 
   Future<void> _delete() => _run(() async {
@@ -292,7 +315,7 @@ class _EditorState extends ConsumerState<_Editor> {
     container.invalidate(snippetsProvider);
     if (!mounted) return;
     _setDirty(false);
-    context.go(_list);
+    _done();
   });
 
   @override
