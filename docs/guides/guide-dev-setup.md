@@ -17,7 +17,7 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
 - Dev shell (cargo, clippy, rustfmt, rust-analyzer, flutter, sqlite): `nix develop` (sets `FLUTTER_ROOT`, so plain `dart run` works in `frontend/`)
 - Tests: `cd backend && cargo test`
 - Lint: `cd backend && cargo clippy --all-targets -- -D warnings`
-- Native build: `nix build .#hub .#agent` (runs the tests); the web app: `nix build .#web` (`flutter build web --no-web-resources-cdn` from the committed `pubspec.lock`)
+- Native build: `nix build .#hub .#agent` (runs the tests; `.#hub-nocheck .#agent-nocheck`, which the NixOS modules install, don't); the web app: `nix build .#web` (`flutter build web --no-web-resources-cdn` from the committed `pubspec.lock`)
 - After `frontend/pubspec.lock` changes, regenerate the JSON copy Nix reads and commit it: `cd frontend && nix shell nixpkgs#yq -c yq . pubspec.lock > pubspec.lock.json`
 - VM test of the NixOS modules (hub + agent + Incus on one node, enroll, host `online`, then shells on the host and in a container): `nix build .#checks.aarch64-linux.modules -L`
   (on an x86_64 machine `checks.x86_64-linux.modules`; not run there yet). Without KVM it runs in emulation, in about 5 minutes once the packages are built. `nix flake check --no-build` evaluates everything.

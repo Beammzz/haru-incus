@@ -512,6 +512,11 @@ exit 1
     );
     assert!(sd_args.contains("--collect"), "{sd_args}");
     assert!(sd_args.contains("--no-block"), "{sd_args}");
+    // An OOM-killed nix must not take the updater with it.
+    assert!(
+        sd_args.contains("--property=OOMPolicy=continue"),
+        "{sd_args}"
+    );
     // The unit doesn't inherit it, and finds `nix`, `nix-env` and `git` there.
     let path = std::env::var("PATH").unwrap();
     assert!(

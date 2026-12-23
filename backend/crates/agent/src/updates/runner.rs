@@ -627,7 +627,9 @@ async fn launch_detached(
     let mut cmd = Command::new(&tools.systemd_run);
     cmd.arg(format!("--unit={}", unit_name(&status.run_id)))
         .arg("--collect")
-        .arg("--no-block");
+        .arg("--no-block")
+        // If nix is killed for want of memory, the updater goes on and says so.
+        .arg("--property=OOMPolicy=continue");
     // A transient service gets the service manager's environment, not ours, so
     // hand on the PATH that has `nix`, `nix-env` and `git`.
     if let Some(path) = std::env::var_os("PATH") {

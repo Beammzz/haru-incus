@@ -14,6 +14,9 @@ let
   cfg = config.services.incus-ui-agent;
   update = cfg.update;
   stateDir = "/var/lib/incus-ui-agent";
+  # The agent's own rule for these names. Checked here too, as an agent that
+  # refuses its arguments goes offline.
+  nixName = lib.types.strMatching "[A-Za-z0-9._-]{1,128}";
 in
 {
   options.services.incus-ui-agent = {
@@ -21,8 +24,9 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.agent;
-      defaultText = lib.literalExpression "incus-ui.packages.\${system}.agent";
+      # Every host builds it on every update: without the tests.
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.agent-nocheck;
+      defaultText = lib.literalExpression "incus-ui.packages.\${system}.agent-nocheck";
       description = "The agent package (binary `incus-ui-agent`).";
     };
 
@@ -55,14 +59,14 @@ in
       };
 
       target = lib.mkOption {
-        type = lib.types.str;
+        type = nixName;
         default = config.networking.hostName;
         defaultText = lib.literalExpression "config.networking.hostName";
         description = "Which `nixosConfigurations.<target>` of `flake` to build.";
       };
 
       incusUiInput = lib.mkOption {
-        type = lib.types.str;
+        type = nixName;
         default = "incus-ui";
         description = ''
           Name of the incus-ui input in `flake.nix`: the one input that an
@@ -162,6 +166,9 @@ in
         StateDirectoryMode = "0700";
         Restart = "always";
         RestartSec = 5;
+        # Else a nix that is killed for want of memory (a check or a preview)
+        # ends the agent, and with it the open shells.
+        OOMPolicy = "continue";
       };
     };
   };

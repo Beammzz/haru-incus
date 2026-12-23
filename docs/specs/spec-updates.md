@@ -55,12 +55,14 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 ### Module (`services.incus-ui-agent.update` in `nix/modules/agent.nix`)
 - `enable` (`bool`, default `false`): opts the host in to OS-level update actions (update, rollback, and reboot). When `false`, `allow_reboot` is forced `false`, no extra update tools are added to `PATH`, and mutating ops refuse with `not_configured` (our call: keeps `update.enable = false` a clean default opt-out).
 - `flake` (`str`, default `"/etc/nixos"`): local directory containing `flake.nix` and `flake.lock`.
-- `target` (`str`, default `config.networking.hostName`): `nixosConfigurations.<target>` attribute to build.
-- `incusUiInput` (`str`, default `"incus-ui"`): input name in `flake.nix` for the `incus-ui` scope.
+- `target` (1 to 128 letters, digits, `.`, `_` or `-`, default `config.networking.hostName`): `nixosConfigurations.<target>` attribute to build.
+- `incusUiInput` (the same characters, default `"incus-ui"`): input name in `flake.nix` for the `incus-ui` scope. A bad `target` or `incusUiInput` fails at evaluation, as an agent that refuses its arguments would be offline.
 - `allowReboot` (`bool`, default `config.boot.kernel.enable`): enables `host.reboot` when `update.enable` is `true`. Hosts with `boot.kernel.enable = false` (manual boot-image flash) default to `false`; hosts with normal bootloaders or external boot hooks default to `true`.
 - `rebootNote` (`nullOr str`, default `null`): optional instructions shown in the UI when `allowReboot` is `false` and a reboot/reflash is needed.
 - `isHubHost` (`bool`, default `config.services.incus-ui-hub.enable`, or `false` where the hub module isn't imported): automatically flags the host running the hub so rollout ordering needs no manual hub config (our call).
 - When `update.enable` is `true`, the agent unit adds `config.nix.package`, `pkgs.git`, `pkgs.coreutils`, and `config.systemd.package` to its `PATH`.
+- Both modules install builds without the tests (`agent-nocheck`, `hub-nocheck`), since each host builds them on every update. `.#agent` and `.#hub` run them, for the dev machine.
+- The agent's unit and the updater's transient unit have `OOMPolicy=continue`: a nix killed for want of memory ends neither the agent, with its open shells, nor the updater, which reports the failure.
 
 ### `Hello` additions (`protocol` crate)
 - Backward-compatible optional fields on `Hello` (`#[serde(default)]` so v2 agents still deserialize):
@@ -71,7 +73,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
   - `current_kernel: Option<String>` (target of `/run/current-system/kernel`, or fallback `/run/current-system/kernel-modules` when `kernel` is absent; `booted_kernel` uses the same fallback under `/run/booted-system/`).
 
 ### Agent runner and ops
-- Runner subcommand: `incus-ui-agent apply-update ...` (internal CLI subcommand), launched by the agent via `systemd-run --unit=incus-ui-update-<run_id> --collect --no-block --setenv=PATH=<agent's PATH> -- <self-exe> apply-update ...`. The transient unit doesn't inherit the agent's environment, so its `PATH` is passed on (left out if unset); that is where the runner finds `nix`, `nix-env` and `git`.
+- Runner subcommand: `incus-ui-agent apply-update ...` (internal CLI subcommand), launched by the agent via `systemd-run --unit=incus-ui-update-<run_id> --collect --no-block --property=OOMPolicy=continue --setenv=PATH=<agent's PATH> -- <self-exe> apply-update ...`. The transient unit doesn't inherit the agent's environment, so its `PATH` is passed on (left out if unset); that is where the runner finds `nix`, `nix-env` and `git`.
 - Every `nix` call passes `--extra-experimental-features "nix-command flakes"`, so the host needn't enable them.
 - The flake may belong to a normal user. nix (libgit2) and git, run as root, refuse a git repository of someone else unless `SUDO_UID` names its owner, which a systemd service doesn't have. So when the agent runs as root and the flake's directory belongs to another uid, its `nix` calls that read the flake (check, preview, update) get `SUDO_UID=<that uid>`, and nothing else does: the trust `sudo nixos-rebuild` gives.
 - `nix flake update` gets `--reference-lock-file <flake>/flake.lock` if that file exists: nix doesn't see a lock git doesn't track, and would re-lock every input even when asked for one.
