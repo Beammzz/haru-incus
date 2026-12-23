@@ -3,7 +3,7 @@ id: spec-updates
 type: spec
 status: active
 tags: [updates, nix, agent, backend, frontend, rollout]
-updated: 2026-12-23
+updated: 2026-12-24
 summary: Self-contained NixOS updates from the UI: each host checks, builds and switches its own local flake, with rollback.
 ---
 
@@ -100,7 +100,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
   4. Write `succeeded` (with `target_system`) or `failed`.
 - **RPC ops (`HubMsg::Req`):**
   - `host.update.check {}` → `{configured, flake?, target?, incus_ui_input?, current_system?, booted_kernel?, current_kernel?, reboot_needed, allow_reboot, reboot_note?, inputs: [{name, current_rev, current_date?, latest_rev, latest_date?, update_available}], incus_ui_update, any_update, checked_at}`. Runs `nix flake update --flake <flake> --output-lock-file <tmp>` (5 min timeout, as a phone needs minutes; single-flight per host) and diffs root inputs against `<flake>/flake.lock` without mutating it.
-  - `host.update.preview {scope: "incus_ui" | "all"}` → `{scope, inputs: [FlakeInputStatus], to_build: [String], to_fetch: [String], download_size?, unpacked_size?, raw_output}`. On-demand only (never on background polls; 180 s timeout so phones can evaluate). Runs `nix flake update [input] --output-lock-file <tmp>` then `nix build ... --reference-lock-file <tmp> --no-write-lock-file --dry-run`, parses derivations to build locally, paths to download, and download/unpacked sizes, and deletes `<tmp>`. Refuses `not_configured`, `busy`.
+  - `host.update.preview {scope: "incus_ui" | "all"}` → `{scope, inputs: [FlakeInputStatus], to_build: [String], to_fetch: [String], download_size?, unpacked_size?, raw_output}`. On-demand only (never on background polls; 10 min timeout, as evaluating its system took a phone 3). Runs `nix flake update [input] --output-lock-file <tmp>` then `nix build ... --reference-lock-file <tmp> --no-write-lock-file --dry-run`, parses derivations to build locally, paths to download, and download/unpacked sizes, and deletes `<tmp>`. Refuses `not_configured`, `busy`.
   - `host.update.start {run_id, scope: "incus_ui" | "all"}` → `{run_id}`. Refuses `not_configured`, `busy`.
   - `host.rollback {run_id, generation?: u32}` → `{run_id, target_generation, target_system}`. When `generation` is omitted, picks the highest generation number other than the current one. Refuses `not_configured`, `not_found`, `busy`.
   - `host.update.status {run_id?, log_offset?, max_bytes?}` → `{run?: RunStatus, log_chunk, next_offset, truncated, current_system?, booted_kernel?, current_kernel?}`. Always returns live system/kernel symlinks so the hub detects completed switches even when the agent did not restart.
@@ -125,7 +125,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - **"Update all" rollout order:**
   - Selects online, update-enabled hosts that currently have an available update for the requested `scope` (returns `409 conflict` if none have updates available or a rollout/update is already running).
   - Order: if `scope == "incus_ui"`, or if `scope == "all"` and the hub host has an `incus_ui` update, the hub host (`is_hub_host`) goes **first** (its build finishes while the hub stays up, and switching it first brings any new `PROTOCOL_VERSION` online before other hosts switch). Otherwise the hub host goes **last**. Remaining hosts run alphabetically by name.
-  - A host whose agent is `busy` (a preview may take 3 min) is tried again for up to 4 min, then the rollout fails and says so. A manual start is refused at once.
+  - A host whose agent is `busy` (a preview may take 10 min) is tried again for up to 11 min, then the rollout fails and says so. A manual start is refused at once.
   - Runs strictly one host at a time, stopping at the first failure. Manual updates, rollbacks and reboots get `409 conflict` until it ends, and it isn't started while one of the first two is starting or running.
 
 ### REST API (`/api/v1`) and events
@@ -135,7 +135,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 | `POST` | `/updates/check` | `AuthUser` | `{host_id?}` → `202` trigger background update check |
 | `POST` | `/updates/rollout` | `FreshAuthUser` | `{scope: incus_ui\|all}` → `202 {rollout_id}` |
 | `GET` | `/updates/runs/{id}` | `AuthUser` | `UpdateRunDetail` (metadata + full stored log) |
-| `POST` | `/hosts/{host}/update/preview` | `AuthUser` | `{scope: incus_ui\|all}` → `200 UpdatePreview` (on-demand dry build; the agent has 180 s, the hub waits 190 s so that the agent's own message wins) |
+| `POST` | `/hosts/{host}/update/preview` | `AuthUser` | `{scope: incus_ui\|all}` → `200 UpdatePreview` (on-demand dry build; the agent has 10 min, the hub waits 610 s and the app 620 s so that the agent's own message wins) |
 | `POST` | `/hosts/{host}/update` | `FreshAuthUser` | `{scope: incus_ui\|all}` → `202 {run_id}` |
 | `POST` | `/hosts/{host}/rollback` | `FreshAuthUser` | `{generation?: u32}`, no other field → `202 {run_id}` |
 | `GET` | `/hosts/{host}/generations` | `AuthUser` | `[HostGeneration]` (live from agent) |

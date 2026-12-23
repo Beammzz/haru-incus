@@ -170,7 +170,7 @@ pub async fn run(
 }
 
 /// `POST /api/v1/hosts/{host}/update/preview {scope}`: a dry build on the
-/// host, up to 3 minutes. Changes nothing there.
+/// host, up to 10 minutes. Changes nothing there.
 #[utoipa::path(
     post,
     path = "/api/v1/hosts/{host}/update/preview",

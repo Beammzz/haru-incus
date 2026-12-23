@@ -23,7 +23,7 @@
       mkPackage = p: { crate, bin, doCheck }:
         p.rustPlatform.buildRustPackage {
           pname = bin;
-          version = "1.0.0";
+          version = "1.0.1";
           inherit src;
           # The workspace is in `backend/`; the source also holds the committed
           # OpenAPI file, which a test compares with the generated one.
@@ -51,7 +51,7 @@
       mkWeb = p:
         p.flutter.buildFlutterApplication {
           pname = "incus-ui-web";
-          version = "1.0.0";
+          version = "1.0.1";
           src = nixpkgs.lib.fileset.toSource {
             root = ./frontend;
             fileset = nixpkgs.lib.fileset.unions [
