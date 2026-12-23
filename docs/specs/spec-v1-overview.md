@@ -77,7 +77,7 @@ browser / Android app ──HTTPS──▶ incus.example.com  (NetBird Reverse P
 6. Shell: instance exec and text console, and host shell (needs a fresh TOTP), in web and Android.
 7. Live updates: merged event stream from all hosts.
 8. Create LXC containers and VMs from the `images:` server, with limits, profile, network and cloud-init ([spec-create-linux](spec-create-linux.md)).
-9. Updates: an Update button that switches hosts to prebuilt NixOS systems, with rollback ([spec-updates](spec-updates.md)).
+9. Updates: an Update button that has each host build and switch to its own NixOS flake, with rollback ([spec-updates](spec-updates.md)).
 
 ## Phases
 | # | Phase | Done when |
@@ -88,7 +88,7 @@ browser / Android app ──HTTPS──▶ incus.example.com  (NetBird Reverse P
 | 3 | OCI | Launch a ghcr image with env, ports and a volume, then update it with data kept. |
 | 4 | Shell | Instance and host shells usable on web and on the Android phone (extra keys row). |
 | 5 | Ship | Images: create form, NixOS modules (hub + agent), signed Android APK, docs. |
-| 6 | Updates | Binary cache, `publish` script, manifest, Update/Rollback buttons. Updating all 3 hosts from the phone works. |
+| 6 | Updates | Check, preview, Update/Rollback buttons, live log, Update all. Updating all 3 hosts from the phone works. |
 
 OCI comes before the shell because it's Harumi's main pain with the current UI.
 
@@ -99,7 +99,7 @@ OCI comes before the shell because it's Harumi's main pain with the current UI.
 - 2026-12-20: Typed backend API (B), chosen by Harumi over pass-through (A).
 - 2026-12-20: Every host runs an agent that dials out to the hub; all access goes through it (Harumi, like Beszel).
 - 2026-12-22: OCI updates swap containers instead of rebuilding ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)).
-- 2026-12-20: Updates go through a button in the UI (Harumi). Hosts switch to prebuilt systems from a cache.
+- 2026-12-20: Updates go through a button in the UI (Harumi). Hosts switch to prebuilt systems from a cache (replaced on 2026-12-23: each host builds its own flake, [spec-updates](spec-updates.md)).
 - 2026-12-20: The repo is public and separate. Real addresses, domains and host logins stay in gitignored `local/`.
 - 2026-12-20: The UI's layout follows `incus-ui-canonical` (Harumi likes it), with an all-hosts view and an OCI path added.
 

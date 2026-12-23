@@ -18,11 +18,13 @@ so the hosts need no open port for it. The app (Flutter) runs in the browser, on
 - Creates containers from OCI images on `docker.io` and `ghcr.io`, with environment variables, ports, volumes and an entrypoint.
 - Updates such a container when its tag has a newer image: the new version is made beside the old one and swapped in, down for some seconds.
   Volumes, address and settings stay. If the new version doesn't stay up, the old one comes back; a good one can be rolled back later.
+- Updates the hosts themselves, if you turn it on: each NixOS host builds and switches to its own flake, only incus-ui or every input, with a preview
+  first and a live log. One host or all in turn, stopping at the first failure; go back to an earlier generation, reboot for a new kernel.
 - Sign-in with a password and a TOTP code, for one user.
 
-Not there yet: updating the hosts themselves. The plan is in [docs/specs/spec-v1-overview.md](docs/specs/spec-v1-overview.md).
+What it is for, and what it leaves out: [docs/specs/spec-v1-overview.md](docs/specs/spec-v1-overview.md).
 
-**Status:** version 0.5, made for the author's own hosts (NixOS, Incus 7.0). It's young: expect changes
+**Status:** version 1.0, made for the author's own hosts (NixOS, Incus 7.0). It's young: expect changes
 between versions. The agent runs as root on each host, so read [docs/specs/spec-agent.md](docs/specs/spec-agent.md) before you install it.
 
 ## Install

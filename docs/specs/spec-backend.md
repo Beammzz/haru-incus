@@ -216,8 +216,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `.../{name}/oci/update-check` | `{image, running_digest, latest_digest, update_available}` |
 | POST | `.../{name}/oci/update`, `.../{name}/oci/rollback` | swap to the newest image / back to the kept version (see OCI) |
 | GET | `/registries` | configured OCI registries |
-| GET, POST | `/updates`, `/updates/rollout` | phase 6, not built: update status per host / update all ([spec-updates](spec-updates.md)) |
-| POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | phase 6, not built: per-host update actions (fresh TOTP) |
+| GET | `/updates`, `/updates/runs/{id}` | update status per host and the rollout / one run with its log ([spec-updates](spec-updates.md)) |
+| POST | `/updates/check`, `/updates/rollout` | check now / update all (fresh TOTP) |
+| POST | `/hosts/{host}/update/preview` | what an update would build and download |
+| POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | per-host update actions (fresh TOTP) |
+| GET | `/hosts/{host}/generations` | the host's NixOS generations |
 | GET, POST | `/cloud-init/snippets` | list snippets `{id, name, updated_at}` / save `{name, text}` ([spec-create-linux](spec-create-linux.md)) |
 | GET, PUT, DELETE | `/cloud-init/snippets/{id}` | one snippet with its text / change `{name, text}` / delete |
 | GET | `/jobs/{id}` | job status |

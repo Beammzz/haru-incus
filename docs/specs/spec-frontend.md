@@ -50,8 +50,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 |---|---|
 | `/instances` | All instances. Columns: name, host, type (container / VM / OCI), status, IPv4, image. Filters: host, status, type. Search. |
 | `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy. |
-| `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts and the host's instances) and Shell. Later: stats, an Updates tab (phase 6: generations, update log, rollback). |
-| `/updates` | Phase 6, not built. Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
+| `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts and the host's instances), Shell and Updates (status, last log, generations, roll back). Later: stats. |
+| `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). The tab is in the URL. |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
 | `/settings` | Account and sign out, app info. Leads to the [Snippets page](#snippets-page). |
