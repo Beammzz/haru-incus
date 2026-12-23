@@ -193,7 +193,7 @@
         "operationId": "listSnippets",
         "responses": {
           "200": {
-            "description": "The snippets by name, without their texts",
+            "description": "The snippets by name (ignoring case), without their texts",
             "content": {
               "application/json": {
                 "schema": {

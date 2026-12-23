@@ -196,3 +196,43 @@ async fn needs_a_session_and_csrf() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{reply}");
 }
+
+#[tokio::test]
+async fn an_id_is_never_used_again() {
+    let hub = Hub::new().await;
+    create(&hub, "web").await;
+    let newest = create(&hub, "db").await;
+    assert_eq!(delete(&hub, &newest).await.0, StatusCode::NO_CONTENT);
+    assert_ne!(create(&hub, "db").await, newest);
+    // So a stale page reaches nothing.
+    assert_eq!(hub.get(&newest).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_list_ignores_case() {
+    let hub = Hub::new().await;
+    // Case still counts for what is taken.
+    for name in ["web", "beta", "Web", "Alpha"] {
+        create(&hub, name).await;
+    }
+    let (_, list) = hub.get(URL).await;
+    let names: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|snippet| snippet["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Alpha", "beta", "Web", "web"]);
+}
+
+#[tokio::test]
+async fn a_text_of_64_kib_is_taken() {
+    let hub = Hub::new().await;
+    let start = "#!/bin/sh\n";
+    let text = format!("{start}{}", "a".repeat(64 * 1024 - start.len()));
+    assert_eq!(text.len(), 64 * 1024);
+    let body = json!({"name": "big", "text": text});
+    let (status, made) = hub.post(URL, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["text"], text);
+}

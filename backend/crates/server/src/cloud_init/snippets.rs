@@ -84,7 +84,7 @@ fn write_error(err: sqlx::Error) -> ApiError {
     }
 }
 
-/// `GET /api/v1/cloud-init/snippets` → `[{id, name, updated_at}]`, by name.
+/// `GET /api/v1/cloud-init/snippets` → `[{id, name, updated_at}]`, by name, ignoring case.
 #[utoipa::path(
     get,
     path = "/api/v1/cloud-init/snippets",
@@ -93,7 +93,7 @@ fn write_error(err: sqlx::Error) -> ApiError {
     tag = "cloud-init",
     security(("bearer" = []), ("cookie" = [])),
     responses(
-        (status = 200, description = "The snippets by name, without their texts", body = Vec<SnippetSummary>),
+        (status = 200, description = "The snippets by name (ignoring case), without their texts", body = Vec<SnippetSummary>),
         (status = 401, description = "Not signed in or the session has expired", body = ErrorResponse),
     ),
 )]
@@ -101,9 +101,11 @@ async fn list(
     State(state): State<AppState>,
     _user: AuthUser,
 ) -> Result<Json<Vec<SnippetSummary>>, ApiError> {
-    let rows = sqlx::query_as("SELECT id, name, updated_at FROM cloud_init_snippets ORDER BY name")
-        .fetch_all(&state.db)
-        .await?;
+    let rows = sqlx::query_as(
+        "SELECT id, name, updated_at FROM cloud_init_snippets ORDER BY name COLLATE NOCASE, name",
+    )
+    .fetch_all(&state.db)
+    .await?;
     Ok(Json(rows))
 }
 
