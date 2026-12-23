@@ -451,6 +451,9 @@ mod tests {
             incus: Incus::new("/nonexistent"),
             root: "/nonexistent".into(),
             host_shell: host_shell::HostShell::login("/nonexistent".into(), "root").unwrap(),
+            state_dir: "/nonexistent".into(),
+            update: None,
+            is_hub_host: false,
         });
         let (tx, mut rx) = mpsc::channel(STREAM_OUTBOX);
         let streams = Streams::new(ctx, tx);

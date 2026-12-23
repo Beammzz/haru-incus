@@ -214,13 +214,13 @@ async fn incompatible_protocol_sets_error_status() {
     let hub = Hub::new().await;
     let cert = AgentCert::new();
     let id = hub.host("web-1", Some(&cert)).await;
-    let mut agent = hub.agent_v(&cert, 3).await;
+    let mut agent = hub.agent_v(&cert, PROTOCOL_VERSION + 1).await;
     agent.expect_closed().await;
     let Some(HostStatus::Error { message }) = hub.status(&id) else {
         panic!("expected an error status, got {:?}", hub.status(&id));
     };
     assert!(
-        message.contains("version 3") && message.contains("speaks 2"),
+        message.contains("version 4") && message.contains("speaks 3"),
         "{message}"
     );
     // The host row stays; the list shows the error.
@@ -328,9 +328,11 @@ async fn hosts_list_and_detail() {
         list,
         json!([
             {"id": pending, "name": "a-pending", "status": {"state": "pending"}, "last_seen": null,
-             "arch": null, "os": null, "incus_version": null, "agent_version": null},
+             "arch": null, "os": null, "incus_version": null, "agent_version": null,
+             "protocol_version": null, "is_hub_host": false, "update_enabled": false},
             {"id": online, "name": "b-online", "status": {"state": "online"}, "last_seen": T,
-             "arch": "aarch64", "os": "NixOS 26.05", "incus_version": "7.0", "agent_version": "0.1.0"},
+             "arch": "aarch64", "os": "NixOS 26.05", "incus_version": "7.0", "agent_version": "0.1.0",
+             "protocol_version": PROTOCOL_VERSION, "is_hub_host": false, "update_enabled": false},
         ])
     );
 
@@ -342,6 +344,12 @@ async fn hosts_list_and_detail() {
     assert_eq!(detail["kernel"], "7.3.8");
     assert_eq!(detail["system"], "/nix/store/abc-system");
     assert_eq!(detail["booted_kernel"], Value::Null);
+    assert_eq!(detail["current_kernel"], Value::Null);
+    assert_eq!(detail["update_enabled"], false);
+    assert_eq!(detail["allow_reboot"], false);
+    assert_eq!(detail["reboot_note"], Value::Null);
+    assert_eq!(detail["is_hub_host"], false);
+    assert_eq!(detail["protocol_version"], PROTOCOL_VERSION);
     let mut events = hub.state.registry.subscribe();
     agent
         .send(&AgentMsg::Stats {
@@ -729,7 +737,7 @@ async fn incompatible_agent_does_not_spoil_a_good_link() {
     let id = hub.host("web-1", Some(&cert)).await;
     let mut good = hub.agent(&id, &cert).await;
 
-    let mut bad = hub.agent_v(&cert, 3).await;
+    let mut bad = hub.agent_v(&cert, PROTOCOL_VERSION + 1).await;
     bad.expect_closed().await;
     assert_eq!(hub.status(&id), Some(HostStatus::Online));
     // Calls still go through the compatible link.

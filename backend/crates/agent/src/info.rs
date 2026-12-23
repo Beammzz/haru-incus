@@ -67,7 +67,19 @@ pub fn os(root: &Path) -> String {
 
 /// The target of the symlink at `rel` under `root`, if it is one.
 pub fn link_target(root: &Path, rel: &str) -> Option<String> {
-    std::fs::read_link(root.join(rel))
+    read_link_target(&root.join(rel))
+}
+
+/// The kernel symlink target under `<root>/<sys_rel>`: `kernel`, falling back
+/// to `kernel-modules` when `kernel` is absent (for example when
+/// `boot.kernel.enable = false`).
+pub fn kernel_target(root: &Path, sys_rel: &str) -> Option<String> {
+    let sys = root.join(sys_rel);
+    read_link_target(&sys.join("kernel")).or_else(|| read_link_target(&sys.join("kernel-modules")))
+}
+
+fn read_link_target(path: &Path) -> Option<String> {
+    std::fs::read_link(path)
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -141,5 +153,33 @@ mod tests {
     fn disk_of_root_is_sane() {
         let (total, used) = disk(Path::new("/")).unwrap();
         assert!(total > 0 && used <= total);
+    }
+
+    #[test]
+    fn kernel_target_prefers_kernel_and_falls_back_to_kernel_modules() {
+        let dir =
+            std::env::temp_dir().join(format!("incus-ui-agent-kernel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sys = dir.join("run/current-system");
+        std::fs::create_dir_all(&sys).unwrap();
+
+        // Neither present.
+        assert_eq!(kernel_target(&dir, "run/current-system"), None);
+
+        // Modules only.
+        std::os::unix::fs::symlink("/nix/store/mods-1", sys.join("kernel-modules")).unwrap();
+        assert_eq!(
+            kernel_target(&dir, "run/current-system").as_deref(),
+            Some("/nix/store/mods-1")
+        );
+
+        // Both present: prefers `kernel`.
+        std::os::unix::fs::symlink("/nix/store/kern-1", sys.join("kernel")).unwrap();
+        assert_eq!(
+            kernel_target(&dir, "run/current-system").as_deref(),
+            Some("/nix/store/kern-1")
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

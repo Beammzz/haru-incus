@@ -430,15 +430,22 @@ pub fn ctx(socket: &Path, root: &Path) -> Arc<Ctx> {
             args: vec![],
             user: "nobody".into(),
         },
+        state_dir: root.join("var/lib/incus-ui-agent"),
+        update: None,
+        is_hub_host: false,
     })
 }
 
 /// A link context without Incus, for host shells that run `host_shell`.
 pub fn shell_ctx(host_shell: HostShell) -> Arc<Ctx> {
+    let root = fixture_root();
     Arc::new(Ctx {
         incus: Incus::new("/nonexistent"),
-        root: fixture_root(),
+        state_dir: root.join("var/lib/incus-ui-agent"),
+        root,
         host_shell,
+        update: None,
+        is_hub_host: false,
     })
 }
 
@@ -462,11 +469,17 @@ pub fn test_hello() -> Hello {
         incus_version: "7.0".into(),
         system: None,
         booted_kernel: None,
+        current_kernel: None,
+        update_enabled: false,
+        allow_reboot: false,
+        reboot_note: None,
+        is_hub_host: false,
     }
 }
 
 /// What the hub gets about streams.
 #[derive(Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Frame {
     Msg(AgentMsg),
     Data(u32, Vec<u8>),

@@ -12,22 +12,28 @@ class HostDetail {
     required this.arch,
     required this.id,
     required this.incusVersion,
+    required this.isHubHost,
 
     /// Unix seconds.
     required this.lastSeen,
     required this.name,
     required this.os,
+    required this.protocolVersion,
 
     /// Serialised flat, tagged by `state`: `{"state":"pending"}`, `{"state":"online"}`,
     /// `{"state":"offline","last_seen":<unix s>}`, `{"state":"error","message":"…"}`.
     required this.status,
+    required this.updateEnabled,
+    required this.allowReboot,
     required this.bootedKernel,
+    required this.currentKernel,
 
     /// The latest `host.stats` push (Incus's server info plus resources), or
     /// null if there was none since the hub started. No live call is made.
     required this.hostInfo,
     required this.hostname,
     required this.kernel,
+    required this.rebootNote,
 
     /// The running NixOS system path, if the host is NixOS.
     required this.system,
@@ -50,11 +56,17 @@ class HostDetail {
     if (!json.containsKey("os")) {
       throw ArgumentError("Missing required property: os");
     }
+    if (!json.containsKey("protocol_version")) {
+      throw ArgumentError("Missing required property: protocol_version");
+    }
     if (!json.containsKey("status")) {
       throw ArgumentError("Missing required property: status");
     }
     if (!json.containsKey("booted_kernel")) {
       throw ArgumentError("Missing required property: booted_kernel");
+    }
+    if (!json.containsKey("current_kernel")) {
+      throw ArgumentError("Missing required property: current_kernel");
     }
     if (!json.containsKey("host_info")) {
       throw ArgumentError("Missing required property: host_info");
@@ -65,6 +77,9 @@ class HostDetail {
     if (!json.containsKey("kernel")) {
       throw ArgumentError("Missing required property: kernel");
     }
+    if (!json.containsKey("reboot_note")) {
+      throw ArgumentError("Missing required property: reboot_note");
+    }
     if (!json.containsKey("system")) {
       throw ArgumentError("Missing required property: system");
     }
@@ -73,13 +88,20 @@ class HostDetail {
       arch: json["arch"] as String?,
       id: json["id"] as String,
       incusVersion: json["incus_version"] as String?,
+      isHubHost: json["is_hub_host"] as bool,
       lastSeen: json["last_seen"] == null
           ? null
           : _readJsonInteger(json["last_seen"]),
       name: json["name"] as String,
       os: json["os"] as String?,
+      protocolVersion: json["protocol_version"] == null
+          ? null
+          : _readJsonInteger(json["protocol_version"]),
       status: HostStatus.fromJson(json["status"]),
+      updateEnabled: json["update_enabled"] as bool,
+      allowReboot: json["allow_reboot"] as bool,
       bootedKernel: json["booted_kernel"] as String?,
+      currentKernel: json["current_kernel"] as String?,
       hostInfo: json["host_info"] == null
           ? null
           : HostDetailHostInfo.fromJson(
@@ -87,6 +109,7 @@ class HostDetail {
             ),
       hostname: json["hostname"] as String?,
       kernel: json["kernel"] as String?,
+      rebootNote: json["reboot_note"] as String?,
       system: json["system"] as String?,
       additionalProperties: {
         for (final entry in json.entries)
@@ -104,6 +127,8 @@ class HostDetail {
 
   final String? incusVersion;
 
+  final bool isHubHost;
+
   /// Unix seconds.
   final int? lastSeen;
 
@@ -111,11 +136,19 @@ class HostDetail {
 
   final String? os;
 
+  final int? protocolVersion;
+
   /// Serialised flat, tagged by `state`: `{"state":"pending"}`, `{"state":"online"}`,
   /// `{"state":"offline","last_seen":<unix s>}`, `{"state":"error","message":"…"}`.
   final HostStatus status;
 
+  final bool updateEnabled;
+
+  final bool allowReboot;
+
   final String? bootedKernel;
+
+  final String? currentKernel;
 
   /// The latest `host.stats` push (Incus's server info plus resources), or
   /// null if there was none since the hub started. No live call is made.
@@ -125,6 +158,8 @@ class HostDetail {
 
   final String? kernel;
 
+  final String? rebootNote;
+
   /// The running NixOS system path, if the host is NixOS.
   final String? system;
 
@@ -133,14 +168,20 @@ class HostDetail {
     "arch",
     "id",
     "incus_version",
+    "is_hub_host",
     "last_seen",
     "name",
     "os",
+    "protocol_version",
     "status",
+    "update_enabled",
+    "allow_reboot",
     "booted_kernel",
+    "current_kernel",
     "host_info",
     "hostname",
     "kernel",
+    "reboot_note",
     "system",
   };
 
@@ -153,14 +194,20 @@ class HostDetail {
     "arch": this.arch,
     "id": this.id,
     "incus_version": this.incusVersion,
+    "is_hub_host": this.isHubHost,
     "last_seen": this.lastSeen,
     "name": this.name,
     "os": this.os,
+    "protocol_version": this.protocolVersion,
     "status": this.status.toJson(),
+    "update_enabled": this.updateEnabled,
+    "allow_reboot": this.allowReboot,
     "booted_kernel": this.bootedKernel,
+    "current_kernel": this.currentKernel,
     "host_info": this.hostInfo?.toJson(),
     "hostname": this.hostname,
     "kernel": this.kernel,
+    "reboot_note": this.rebootNote,
     "system": this.system,
   };
 }

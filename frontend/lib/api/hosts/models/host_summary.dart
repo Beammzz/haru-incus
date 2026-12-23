@@ -11,15 +11,18 @@ class HostSummary {
     required this.arch,
     required this.id,
     required this.incusVersion,
+    required this.isHubHost,
 
     /// Unix seconds.
     required this.lastSeen,
     required this.name,
     required this.os,
+    required this.protocolVersion,
 
     /// Serialised flat, tagged by `state`: `{"state":"pending"}`, `{"state":"online"}`,
     /// `{"state":"offline","last_seen":<unix s>}`, `{"state":"error","message":"…"}`.
     required this.status,
+    required this.updateEnabled,
     this.additionalProperties = const {},
   });
 
@@ -39,6 +42,9 @@ class HostSummary {
     if (!json.containsKey("os")) {
       throw ArgumentError("Missing required property: os");
     }
+    if (!json.containsKey("protocol_version")) {
+      throw ArgumentError("Missing required property: protocol_version");
+    }
     if (!json.containsKey("status")) {
       throw ArgumentError("Missing required property: status");
     }
@@ -47,12 +53,17 @@ class HostSummary {
       arch: json["arch"] as String?,
       id: json["id"] as String,
       incusVersion: json["incus_version"] as String?,
+      isHubHost: json["is_hub_host"] as bool,
       lastSeen: json["last_seen"] == null
           ? null
           : _readJsonInteger(json["last_seen"]),
       name: json["name"] as String,
       os: json["os"] as String?,
+      protocolVersion: json["protocol_version"] == null
+          ? null
+          : _readJsonInteger(json["protocol_version"]),
       status: HostStatus.fromJson(json["status"]),
+      updateEnabled: json["update_enabled"] as bool,
       additionalProperties: {
         for (final entry in json.entries)
           if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
@@ -69,6 +80,8 @@ class HostSummary {
 
   final String? incusVersion;
 
+  final bool isHubHost;
+
   /// Unix seconds.
   final int? lastSeen;
 
@@ -76,19 +89,26 @@ class HostSummary {
 
   final String? os;
 
+  final int? protocolVersion;
+
   /// Serialised flat, tagged by `state`: `{"state":"pending"}`, `{"state":"online"}`,
   /// `{"state":"offline","last_seen":<unix s>}`, `{"state":"error","message":"…"}`.
   final HostStatus status;
+
+  final bool updateEnabled;
 
   static const _knownKeys = <String>{
     "agent_version",
     "arch",
     "id",
     "incus_version",
+    "is_hub_host",
     "last_seen",
     "name",
     "os",
+    "protocol_version",
     "status",
+    "update_enabled",
   };
 
   final Map<String, Object?> additionalProperties;
@@ -100,10 +120,13 @@ class HostSummary {
     "arch": this.arch,
     "id": this.id,
     "incus_version": this.incusVersion,
+    "is_hub_host": this.isHubHost,
     "last_seen": this.lastSeen,
     "name": this.name,
     "os": this.os,
+    "protocol_version": this.protocolVersion,
     "status": this.status.toJson(),
+    "update_enabled": this.updateEnabled,
   };
 }
 

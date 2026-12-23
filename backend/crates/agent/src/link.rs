@@ -40,12 +40,25 @@ const MAX_MESSAGE: usize = 16 << 20;
 /// Requests from the hub running at once; more are answered `busy`.
 pub const MAX_INFLIGHT: usize = 64;
 
+/// Local NixOS flake update configuration for this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateConfig {
+    pub flake: PathBuf,
+    pub target: String,
+    pub incus_ui_input: String,
+    pub allow_reboot: bool,
+    pub reboot_note: Option<String>,
+}
+
 /// What a link needs from the host.
 pub struct Ctx {
     pub incus: Incus,
     /// Root for the host facts (`/` in production).
     pub root: PathBuf,
     pub host_shell: HostShell,
+    pub state_dir: PathBuf,
+    pub update: Option<UpdateConfig>,
+    pub is_hub_host: bool,
 }
 
 pub type HubSocket = WebSocketStream<TlsStream<TcpStream>>;
@@ -135,6 +148,10 @@ pub async fn hello(ctx: &Ctx) -> Hello {
         tracing::warn!("Incus version from {}: {e:#}", ctx.incus.socket().display());
         "unknown".to_owned()
     });
+    let (update_enabled, allow_reboot, reboot_note) = match &ctx.update {
+        Some(u) => (true, u.allow_reboot, u.reboot_note.clone()),
+        None => (false, false, None),
+    };
     Hello {
         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol_version: protocol::PROTOCOL_VERSION,
@@ -144,7 +161,12 @@ pub async fn hello(ctx: &Ctx) -> Hello {
         kernel: info::kernel(&ctx.root),
         incus_version,
         system: info::link_target(&ctx.root, "run/current-system"),
-        booted_kernel: info::link_target(&ctx.root, "run/booted-system/kernel"),
+        booted_kernel: info::kernel_target(&ctx.root, "run/booted-system"),
+        current_kernel: info::kernel_target(&ctx.root, "run/current-system"),
+        update_enabled,
+        allow_reboot,
+        reboot_note,
+        is_hub_host: ctx.is_hub_host,
     }
 }
 

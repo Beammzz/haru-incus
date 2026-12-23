@@ -381,9 +381,10 @@ async fn expect_error(app: &mut Ws, code: &str) -> String {
 async fn refusals_are_messages() {
     let mut s = setup().await;
     let offline = s.hub.host("phone-1", None).await;
-    let old_cert = AgentCert::new();
-    let old = s.hub.host("phone-2", Some(&old_cert)).await;
-    let _old_agent = s.hub.agent_v(&old_cert, 1).await;
+    let old = s.hub.host("phone-2", None).await;
+    // Protocol v3 refuses v1 on the WebSocket handshake; attach directly to
+    // keep exercising the registry's `STREAMS_SINCE` guard.
+    let _old_link = s.hub.state.registry.attach(&old, hello(1)).unwrap();
     s.hub.wait_status(&old, HostStatus::Online).await;
     for (host, instance, code) in [
         // The name is looked at first, then the host.
@@ -949,9 +950,10 @@ async fn host_shell_needs_a_fresh_code() {
 async fn a_stale_session_cannot_probe_hosts() {
     let mut s = setup().await;
     let offline = s.hub.host("phone-1", None).await;
-    let old_cert = AgentCert::new();
-    let old = s.hub.host("phone-2", Some(&old_cert)).await;
-    let mut old_agent = s.hub.agent_v(&old_cert, 1).await;
+    let old = s.hub.host("phone-2", None).await;
+    // Protocol v3 refuses v1 on the WebSocket handshake; attach directly to
+    // keep exercising the registry's `STREAMS_SINCE` guard.
+    let mut old_link = s.hub.state.registry.attach(&old, hello(1)).unwrap();
     s.hub.wait_status(&old, HostStatus::Online).await;
     let hosts = [
         ("nope", "not_found"),
@@ -969,8 +971,9 @@ async fn a_stale_session_cannot_probe_hosts() {
         assert_eq!(message, "enter a fresh TOTP code first", "{host}");
     }
     s.expect_agent_not_asked().await;
-    let asked = timeout(Duration::from_millis(100), old_agent.ws.next()).await;
+    let asked = timeout(Duration::from_millis(100), old_link.outbox.recv()).await;
     assert!(asked.is_err(), "{asked:?}");
+    assert!(old_link.stream_outbox.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -1223,9 +1226,10 @@ async fn shell_content_is_not_logged() {
 async fn a_shell_that_no_agent_was_asked_for_is_not_logged_as_opened() {
     let log = common::capture_logs_with("info");
     let s = setup().await;
-    let old_cert = AgentCert::new();
-    let old = s.hub.host("phone-2", Some(&old_cert)).await;
-    let _old_agent = s.hub.agent_v(&old_cert, 1).await;
+    let old = s.hub.host("phone-2", None).await;
+    // Protocol v3 refuses v1 on the WebSocket handshake; attach directly to
+    // keep exercising the registry's `STREAMS_SINCE` guard.
+    let _old_link = s.hub.state.registry.attach(&old, hello(1)).unwrap();
     s.hub.wait_status(&old, HostStatus::Online).await;
 
     let path = path(&old, "web", "kind=exec");

@@ -202,6 +202,11 @@ async fn enroll_then_link_sends_hello_first() {
     assert_eq!(hello.incus_version, "7.0");
     assert_eq!(hello.system.as_deref(), Some("/nix/store/abc-nixos-system"));
     assert_eq!(hello.booted_kernel, None);
+    assert_eq!(hello.current_kernel, None);
+    assert!(!hello.update_enabled);
+    assert!(!hello.allow_reboot);
+    assert_eq!(hello.reboot_note, None);
+    assert!(!hello.is_hub_host);
     run.abort();
 }
 

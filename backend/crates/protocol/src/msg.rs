@@ -15,6 +15,16 @@ pub struct Hello {
     pub incus_version: String,
     pub system: Option<String>,
     pub booted_kernel: Option<String>,
+    #[serde(default)]
+    pub current_kernel: Option<String>,
+    #[serde(default)]
+    pub update_enabled: bool,
+    #[serde(default)]
+    pub allow_reboot: bool,
+    #[serde(default)]
+    pub reboot_note: Option<String>,
+    #[serde(default)]
+    pub is_hub_host: bool,
 }
 
 /// Error carried in a failed `res`.
@@ -106,6 +116,11 @@ mod tests {
             incus_version: "7.0".into(),
             system: Some("/nix/store/abc-system".into()),
             booted_kernel: None,
+            current_kernel: None,
+            update_enabled: false,
+            allow_reboot: false,
+            reboot_note: None,
+            is_hub_host: false,
         }
     }
 
@@ -134,6 +149,22 @@ mod tests {
             serde_json::from_str::<AgentMsg>(text).unwrap(),
             AgentMsg::Hello(h)
         );
+    }
+
+    #[test]
+    fn v2_hello_without_update_fields_deserializes_with_defaults() {
+        let text = r#"{"type":"hello","agent_version":"0.2.0","protocol_version":2,
+            "hostname":"phone-1","arch":"aarch64","os":"NixOS","kernel":"6.12.0",
+            "incus_version":"6.20","system":"/nix/store/old-system","booted_kernel":"/nix/store/k"}"#;
+        let AgentMsg::Hello(h) = serde_json::from_str::<AgentMsg>(text).unwrap() else {
+            panic!("expected hello");
+        };
+        assert_eq!(h.protocol_version, 2);
+        assert_eq!(h.current_kernel, None);
+        assert!(!h.update_enabled);
+        assert!(!h.allow_reboot);
+        assert_eq!(h.reboot_note, None);
+        assert!(!h.is_hub_host);
     }
 
     #[test]

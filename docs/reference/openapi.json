@@ -3429,10 +3429,22 @@
               "kernel",
               "system",
               "booted_kernel",
+              "current_kernel",
+              "allow_reboot",
+              "reboot_note",
               "host_info"
             ],
             "properties": {
+              "allow_reboot": {
+                "type": "boolean"
+              },
               "booted_kernel": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "current_kernel": {
                 "type": [
                   "string",
                   "null"
@@ -3452,6 +3464,12 @@
                 ]
               },
               "kernel": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reboot_note": {
                 "type": [
                   "string",
                   "null"
@@ -3607,7 +3625,10 @@
           "arch",
           "os",
           "incus_version",
-          "agent_version"
+          "agent_version",
+          "protocol_version",
+          "is_hub_host",
+          "update_enabled"
         ],
         "properties": {
           "agent_version": {
@@ -3632,6 +3653,9 @@
               "null"
             ]
           },
+          "is_hub_host": {
+            "type": "boolean"
+          },
           "last_seen": {
             "type": [
               "integer",
@@ -3649,8 +3673,19 @@
               "null"
             ]
           },
+          "protocol_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
           "status": {
             "$ref": "#/components/schemas/HostStatus"
+          },
+          "update_enabled": {
+            "type": "boolean"
           }
         }
       },

@@ -293,6 +293,34 @@ impl Registry {
         self.with_link(host_id, conn, |entry| entry.view.last_seen = Some(now));
     }
 
+    /// Refresh cached system and kernel symlink targets in the host's `hello`
+    /// without requiring the agent to reconnect. `None` fields leave the
+    /// cached value unchanged.
+    pub fn update_host_system(
+        &self,
+        host_id: &str,
+        system: Option<String>,
+        booted_kernel: Option<String>,
+        current_kernel: Option<String>,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(hello) = inner
+            .hosts
+            .get_mut(host_id)
+            .and_then(|e| e.view.hello.as_mut())
+        {
+            if let Some(s) = system {
+                hello.system = Some(s);
+            }
+            if let Some(bk) = booted_kernel {
+                hello.booted_kernel = Some(bk);
+            }
+            if let Some(ck) = current_kernel {
+                hello.current_kernel = Some(ck);
+            }
+        }
+    }
+
     pub fn host_stats(&self, host_id: &str, conn: u64, data: Value) {
         self.with_link(host_id, conn, |entry| {
             entry.view.stats = Some(data.clone());
@@ -395,5 +423,49 @@ struct CancelOnDrop<'a> {
 impl Drop for CancelOnDrop<'_> {
     fn drop(&mut self) {
         self.pending.cancel(self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::SystemClock;
+
+    #[test]
+    fn update_host_system_refreshes_cached_hello_without_reconnect() {
+        let reg = Registry::new(Arc::new(SystemClock), LinkTiming::default());
+        let hello = Hello {
+            agent_version: "0.2.0".into(),
+            protocol_version: protocol::PROTOCOL_VERSION,
+            hostname: "homelab".into(),
+            arch: "x86_64".into(),
+            os: "NixOS".into(),
+            kernel: "6.12.0".into(),
+            incus_version: "6.20".into(),
+            system: Some("/nix/store/old-system".into()),
+            booted_kernel: Some("/nix/store/k-old".into()),
+            current_kernel: Some("/nix/store/k-old".into()),
+            update_enabled: true,
+            allow_reboot: true,
+            reboot_note: None,
+            is_hub_host: false,
+        };
+        let _attached = reg.attach("h-1", hello).unwrap();
+
+        reg.update_host_system(
+            "h-1",
+            Some("/nix/store/new-system".into()),
+            None,
+            Some("/nix/store/k-new".into()),
+        );
+        // Unknown host is a no-op.
+        reg.update_host_system("missing", Some("/nix/store/x".into()), None, None);
+
+        let view = reg.host("h-1").unwrap();
+        assert_eq!(view.status, HostStatus::Online);
+        let h = view.hello.unwrap();
+        assert_eq!(h.system.as_deref(), Some("/nix/store/new-system"));
+        assert_eq!(h.booted_kernel.as_deref(), Some("/nix/store/k-old"));
+        assert_eq!(h.current_kernel.as_deref(), Some("/nix/store/k-new"));
     }
 }

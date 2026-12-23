@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use agent::host_shell::HostShell;
-use agent::link::{self, Ctx};
+use agent::link::{self, Ctx, UpdateConfig};
 use agent::{enroll, incus, state};
 use clap::{Parser, Subcommand};
 use tracing::level_filters::LevelFilter;
@@ -43,7 +43,64 @@ enum Command {
         /// The `login` that starts it.
         #[arg(long, default_value = "login")]
         login_program: PathBuf,
+        /// Local NixOS flake directory to update (enables OS update actions when set).
+        #[arg(long)]
+        update_flake: Option<PathBuf>,
+        /// `nixosConfigurations.<target>` attribute to build (required with `--update-flake`).
+        #[arg(long)]
+        update_target: Option<String>,
+        /// Flake input name for the `incus-ui` update scope.
+        #[arg(long, default_value = "incus-ui")]
+        update_incus_ui_input: String,
+        /// Allow `host.reboot` when updates are enabled.
+        #[arg(long)]
+        allow_reboot: bool,
+        /// Optional instructions shown when rebooting is manual.
+        #[arg(long)]
+        reboot_note: Option<String>,
+        /// Mark this host as the one running the hub.
+        #[arg(long)]
+        is_hub_host: bool,
     },
+}
+
+fn is_valid_nix_ident(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn validate_update_flags(
+    flake: Option<PathBuf>,
+    target: Option<String>,
+    incus_ui_input: String,
+    allow_reboot: bool,
+    reboot_note: Option<String>,
+) -> anyhow::Result<Option<UpdateConfig>> {
+    let Some(flake) = flake else {
+        if allow_reboot {
+            tracing::warn!("--allow-reboot ignored because --update-flake is not set");
+        }
+        return Ok(None);
+    };
+    let target = target
+        .ok_or_else(|| anyhow::anyhow!("--update-target is required when --update-flake is set"))?;
+    if !is_valid_nix_ident(&target) {
+        anyhow::bail!("invalid --update-target {target:?}: must match ^[A-Za-z0-9._-]{{1,128}}$");
+    }
+    if !is_valid_nix_ident(&incus_ui_input) {
+        anyhow::bail!(
+            "invalid --update-incus-ui-input {incus_ui_input:?}: must match ^[A-Za-z0-9._-]{{1,128}}$"
+        );
+    }
+    Ok(Some(UpdateConfig {
+        flake,
+        target,
+        incus_ui_input,
+        allow_reboot,
+        reboot_note: reboot_note.filter(|s| !s.trim().is_empty()),
+    }))
 }
 
 /// `RUST_LOG` if set and valid, else `info`, but never `tungstenite` at
@@ -98,7 +155,26 @@ async fn main() -> ExitCode {
             incus_socket,
             shell_user,
             login_program,
+            update_flake,
+            update_target,
+            update_incus_ui_input,
+            allow_reboot,
+            reboot_note,
+            is_hub_host,
         } => {
+            let update = match validate_update_flags(
+                update_flake,
+                update_target,
+                update_incus_ui_input,
+                allow_reboot,
+                reboot_note,
+            ) {
+                Ok(u) => u,
+                Err(e) => {
+                    tracing::error!("{e:#}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let host_shell = match HostShell::login(login_program, &shell_user) {
                 Ok(shell) => shell,
                 Err(e) => {
@@ -128,9 +204,84 @@ async fn main() -> ExitCode {
                 incus: incus::Incus::new(incus_socket),
                 root: PathBuf::from("/"),
                 host_shell,
+                state_dir,
+                update,
+                is_hub_host,
             });
             link::run(state, ctx).await;
             ExitCode::SUCCESS
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent::link::UpdateConfig;
+
+    #[test]
+    fn validate_update_flags_rejects_bad_target_and_disables_reboot_without_flake() {
+        // Without --update-flake, allow_reboot is ignored and updates stay disabled.
+        assert_eq!(
+            validate_update_flags(None, None, "incus-ui".into(), true, Some("reflash".into()))
+                .unwrap(),
+            None
+        );
+
+        // --update-flake requires --update-target.
+        assert!(
+            validate_update_flags(
+                Some(PathBuf::from("/etc/nixos")),
+                None,
+                "incus-ui".into(),
+                false,
+                None,
+            )
+            .is_err()
+        );
+
+        let long_name = "a".repeat(129);
+        for bad in ["", "bad target", "a;rm", "../foo", long_name.as_str()] {
+            assert!(
+                validate_update_flags(
+                    Some(PathBuf::from("/etc/nixos")),
+                    Some(bad.into()),
+                    "incus-ui".into(),
+                    false,
+                    None,
+                )
+                .is_err(),
+                "expected bad target {bad:?} to fail"
+            );
+            assert!(
+                validate_update_flags(
+                    Some(PathBuf::from("/etc/nixos")),
+                    Some("homelab".into()),
+                    bad.into(),
+                    false,
+                    None,
+                )
+                .is_err(),
+                "expected bad incus_ui_input {bad:?} to fail"
+            );
+        }
+
+        assert_eq!(
+            validate_update_flags(
+                Some(PathBuf::from("/etc/nixos")),
+                Some("phone-1.test_2".into()),
+                "incus-ui".into(),
+                true,
+                Some("flash boot image".into()),
+            )
+            .unwrap(),
+            Some(UpdateConfig {
+                flake: PathBuf::from("/etc/nixos"),
+                target: "phone-1.test_2".into(),
+                incus_ui_input: "incus-ui".into(),
+                allow_reboot: true,
+                reboot_note: Some("flash boot image".into()),
+            })
+        );
     }
 }

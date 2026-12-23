@@ -193,6 +193,11 @@ pub fn hello(version: u32) -> Hello {
         incus_version: "7.0".into(),
         system: Some("/nix/store/abc-system".into()),
         booted_kernel: None,
+        current_kernel: None,
+        update_enabled: false,
+        allow_reboot: false,
+        reboot_note: None,
+        is_hub_host: false,
     }
 }
 
