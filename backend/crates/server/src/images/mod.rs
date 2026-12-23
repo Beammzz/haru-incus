@@ -1,14 +1,14 @@
 //! The images a host can get from the public image server, and
 //! `GET /api/v1/hosts/{host}/images`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use tokio::sync::Mutex;
+use tokio::sync::watch;
 use tokio::time::Instant;
 use url::Url;
 
@@ -28,54 +28,109 @@ const MAX_LIST: usize = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const KEPT: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(5 * 60);
+/// How long a request waits for the first list. The app gives up after 30 s.
+const WAIT: Duration = Duration::from_secs(20);
+
+/// A read that is running: `None` until it ends, then its list, if it got one.
+type Reading = watch::Receiver<Option<Option<Arc<Catalog>>>>;
 
 /// The image list, read on the first request and then kept.
 pub struct Images {
+    source: Arc<Source>,
+    /// How long a read may take ([`TIMEOUT`]; tests lower it).
+    pub timeout: Duration,
+    /// How long a request waits for the first list ([`WAIT`]; tests lower it).
+    pub wait: Duration,
+}
+
+/// What a running read shares with the requests.
+struct Source {
     base: Url,
     fetch: Fetch,
-    /// The list and when to read it again. Locked over a read, so requests at
-    /// the same time share it.
-    list: Mutex<Option<(Arc<Catalog>, Instant)>>,
+    state: Mutex<Cached>,
+}
+
+#[derive(Default)]
+struct Cached {
+    /// The list and when to read it again.
+    list: Option<(Arc<Catalog>, Instant)>,
+    reading: Option<Reading>,
 }
 
 impl Images {
     pub fn new(base: Url) -> Self {
         Self {
-            base,
-            fetch: Fetch::default(),
-            list: Mutex::default(),
+            source: Arc::new(Source {
+                base,
+                fetch: Fetch::default(),
+                state: Mutex::default(),
+            }),
+            timeout: TIMEOUT,
+            wait: WAIT,
         }
     }
 
-    /// The list, read again when it is old. A read that fails keeps the old one.
+    /// The list. An old one is given at once and read again beside the caller.
+    /// Without one, the caller waits for the read, but not as long as it may
+    /// take.
     pub async fn catalog(&self) -> Result<Arc<Catalog>, ApiError> {
-        let mut list = self.list.lock().await;
-        if let Some((catalog, again)) = list.as_ref()
-            && Instant::now() < *again
-        {
-            return Ok(catalog.clone());
-        }
-        let (catalog, kept) = match self.read().await {
-            Ok(catalog) => (Arc::new(catalog), KEPT),
-            Err(err) => {
-                tracing::warn!("image list: {err}");
-                let Some((old, _)) = list.as_ref() else {
-                    return Err(ApiError {
-                        status: StatusCode::BAD_GATEWAY,
-                        code: "registry_error",
-                        message: "can't read the image server".into(),
-                    });
-                };
-                (old.clone(), RETRY)
+        let mut reading = {
+            let mut state = self.source.state.lock().unwrap();
+            if let Some((catalog, again)) = &state.list
+                && Instant::now() < *again
+            {
+                return Ok(catalog.clone());
             }
+            // A read that panicked has dropped its sender.
+            let running = state.reading.take().filter(|r| r.has_changed().is_ok());
+            let reading = running.unwrap_or_else(|| self.read());
+            state.reading = Some(reading.clone());
+            if let Some((old, _)) = &state.list {
+                return Ok(old.clone());
+            }
+            reading
         };
-        *list = Some((catalog.clone(), Instant::now() + kept));
-        Ok(catalog)
+        let ended = tokio::time::timeout(self.wait, reading.wait_for(Option::is_some)).await;
+        let catalog = match ended {
+            Ok(Ok(result)) => result.clone().flatten(),
+            _ => None,
+        };
+        catalog.ok_or_else(|| ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            code: "registry_error",
+            message: "can't read the image server".into(),
+        })
     }
 
-    async fn read(&self) -> Result<Catalog, FetchError> {
+    /// Start a read in a task of its own, so it ends and is noted even when
+    /// every request that wanted it is gone.
+    fn read(&self) -> Reading {
+        let (done, reading) = watch::channel(None);
+        let source = self.source.clone();
+        let timeout = self.timeout;
+        tokio::spawn(async move {
+            let read = source.read(timeout).await.map(Arc::new);
+            let mut state = source.state.lock().unwrap();
+            match &read {
+                Ok(catalog) => state.list = Some((catalog.clone(), Instant::now() + KEPT)),
+                Err(_) => {
+                    if let Some((_, again)) = &mut state.list {
+                        *again = Instant::now() + RETRY;
+                    }
+                }
+            }
+            state.reading = None;
+            // Nobody may be waiting.
+            let _ = done.send(Some(read.ok()));
+        });
+        reading
+    }
+}
+
+impl Source {
+    async fn read(&self, timeout: Duration) -> Result<Catalog, FetchError> {
         let url = self.base.join(LIST).map_err(|_| FetchError::BadReply)?;
-        let body = self.fetch.get(&url, MAX_LIST, TIMEOUT).await?;
+        let body = self.fetch.get(&url, MAX_LIST, timeout).await?;
         catalog::parse(&body)
     }
 }
