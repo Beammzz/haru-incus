@@ -245,7 +245,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
       _screen.ask(this, on: _visible && _status.phase == _Phase.open);
 
   void _attach(ShellConnection connection, {required bool console}) {
-    _startBelow();
+    _startBelow(console: console);
     _sticky.reset();
     _connection = connection;
     // It may have changed while the shell was opening.
@@ -357,10 +357,10 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     );
   }
 
-  /// Goes to a new line below everything on the screen. The last shell may have
-  /// been cut off inside a full-screen program, so its modes and colours are
-  /// undone too.
-  void _startBelow() {
+  /// Goes to a new line below everything on the screen, and says there that what
+  /// follows is a new shell. The last one may have been cut off inside a
+  /// full-screen program, so its modes and colours are undone too.
+  void _startBelow({required bool console}) {
     _terminal
       ..write('\x18') // ends an escape sequence that was cut off
       ..useMainBuffer()
@@ -375,6 +375,8 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     if (last < 0) return; // nothing there yet
     final row = last - buffer.scrollBack + 1;
     _terminal.write(row < 1 ? '\x1b[H' : '\x1b[$row;1H\r\n');
+    // A console is the same one again: what runs in the instance went on.
+    if (!console) _terminal.write('\x1b[2m── New shell ──\x1b[0m\r\n');
   }
 
   /// What was typed or pasted, and what the terminal answers by itself.

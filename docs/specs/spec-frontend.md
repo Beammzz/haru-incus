@@ -125,7 +125,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Host shell (the Shell tab): opens only from a button, "Open shell", also after a reload of `?tab=shell`. The hub's `reauth_required` comes as a message on the socket;
   then the app asks for a 6-digit code and tries again. Cancel opens nothing. Reconnect goes through the same check.
   - A host that isn't online says "The host is offline." with no button. After a shell has opened, the tab keeps the output and the bar, also when the host goes offline.
-- Reconnect opens a new shell under the old output. It first leaves the full screen mode and the keyboard and paste modes that a cut off program had set, and undoes its colours (OSC 4, 10, 11, 12).
+- Reconnect opens a new shell under the old output, below a dim line "── New shell ──": nothing of the old one runs on in it. A console gets no such line, as it is the same one.
+  It first leaves the full screen mode and the keyboard and paste modes that a cut off program had set, and undoes its colours (OSC 4, 10, 11, 12).
 - A shell lives as long as its page: other tabs keep it. Leaving the page (Back, the menu) or switching Shell/Console asks first while one is connected; signed out, nothing is asked.
   For a shell: "Close the shell?", what runs in it is stopped. For a console: "Close the console?", what runs in the instance goes on.
   One that is still connecting is dropped without a question: its socket is closed at once, or as soon as it connects.

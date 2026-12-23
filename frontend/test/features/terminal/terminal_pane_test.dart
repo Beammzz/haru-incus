@@ -281,10 +281,56 @@ void main() {
     shells.last.print('three');
     await tester.pumpAndSettle();
     final terminal = _terminal(tester);
-    expect(_screen(tester), 'one\ntwo\n#\nthree');
+    expect(_screen(tester), 'one\ntwo\n#\n── New shell ──\nthree');
     expect(terminal.isUsingAltBuffer, isFalse);
     expect(terminal.cursorKeysMode, isFalse);
     expect(terminal.bracketedPasteMode, isFalse);
+    await _end(tester, shells);
+  });
+
+  testWidgets('only_a_shell_below_output_is_called_new', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    // The first one, and one after a shell that said nothing.
+    expect(_screen(tester), '');
+    await shells.last.drop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reconnect'));
+    await tester.pumpAndSettle();
+    expect(_screen(tester), '');
+    await _end(tester, shells);
+
+    // What runs in the instance goes on, so its console isn't new.
+    await tester.tap(find.text('Console'));
+    await tester.pumpAndSettle();
+    shells.last.print('login:');
+    await tester.pumpAndSettle();
+    await shells.last.drop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reconnect'));
+    await tester.pumpAndSettle();
+    shells.last.print('again');
+    await tester.pumpAndSettle();
+    expect(_screen(tester), 'login:\nagain');
+    await _end(tester, shells);
+  });
+
+  testWidgets('new_shell_line_after_a_full_screen', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    final rows = _terminal(tester).viewHeight;
+    shells.last.print([for (var i = 0; i < rows; i++) 'line $i'].join('\r\n'));
+    await tester.pumpAndSettle();
+    await shells.last.drop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reconnect'));
+    await tester.pumpAndSettle();
+    shells.last.print('# ');
+    await tester.pumpAndSettle();
+    expect(
+      _screen(tester),
+      endsWith('line ${rows - 2}\nline ${rows - 1}\n── New shell ──\n#'),
+    );
     await _end(tester, shells);
   });
 

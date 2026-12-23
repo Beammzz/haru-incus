@@ -177,6 +177,8 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
   If it can't watch the shell (out of file descriptors), it logs an error instead.
 - Only `login` and the shell are killed. A `nohup` job lives on without a terminal, a `tmux` server too.
   A direct child of `login` that moved to a session of its own is neither killed nor logged.
+- `su` in a host shell, on a system with shadow's (NixOS; seen with 4.20.3, over plain SSH too): it gives its shell a session of its own without a terminal ("no job control in this shell").
+  So Ctrl-C doesn't stop what runs in it, and that lives on when the host shell ends, also at a sign-out. `sudo -iu <user>` has neither problem.
 - When the agent itself stops or crashes, the kernel closes its PTYs: the same hangup, but nobody kills a shell that ignores it.
 - `error.code`: `bad_args`, and `shell_failed` when `login` can't be started, or the PTY or the wait for `login` fails.
 
