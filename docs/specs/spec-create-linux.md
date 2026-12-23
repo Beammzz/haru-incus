@@ -96,6 +96,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 - Load snippet replaces the text, and asks first if that would lose something typed. The copy isn't linked: later changes to the snippet don't touch instances or the open form.
 - Snippets work for all hosts. They are managed (new, edit, rename, delete) on a page opened from Settings, with the same editor.
 - The page says that snippets are stored readable on the hub, so passwords don't belong in them.
+- "Save as snippet" with a taken name offers to replace that snippet.
 - A profile's own cloud-init still applies: Incus gives the profile's `vendor-data` to cloud-init beside this text.
 
 ## Package check
