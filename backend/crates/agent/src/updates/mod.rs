@@ -28,8 +28,9 @@ pub use runner::{ApplyArgs, RunKind, RunState, RunStatus, StatusReply, ToolBins}
 
 /// Timeout for `host.update.check`: a phone with many inputs needs minutes.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// Combined timeout for `host.update.preview` (flake update + dry-run build).
-pub const PREVIEW_TIMEOUT: Duration = Duration::from_secs(180);
+/// Combined timeout for `host.update.preview` (flake update + dry-run build):
+/// a slow phone took 3 min just to evaluate its system.
+pub const PREVIEW_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Maximum tail bytes included from failed `nix` stderr in RPC error messages.
 const MAX_ERR_STDERR: usize = 4096;
 
@@ -251,9 +252,15 @@ impl Updates {
             UpdateScope::All => None,
         };
         let update_args = flake_update_args(&cfg.flake, &tmp.lock_path, only_input);
-        let update_out = run_nix(&self.tools.nix, &cfg.flake, &update_args, deadline, "180 s")
-            .await
-            .map_err(|msg| rpc_err("preview_failed", msg))?;
+        let update_out = run_nix(
+            &self.tools.nix,
+            &cfg.flake,
+            &update_args,
+            deadline,
+            "10 min",
+        )
+        .await
+        .map_err(|msg| rpc_err("preview_failed", msg))?;
         if !update_out.status.success() {
             return Err(rpc_err(
                 "preview_failed",
@@ -286,7 +293,7 @@ impl Updates {
             .map_err(|e| rpc_err("preview_failed", format!("diffing flake.lock: {e:#}")))?;
 
         let build_args = dry_run_build_args(&cfg.flake, &cfg.target, &tmp.lock_path);
-        let build_out = run_nix(&self.tools.nix, &cfg.flake, &build_args, deadline, "180 s")
+        let build_out = run_nix(&self.tools.nix, &cfg.flake, &build_args, deadline, "10 min")
             .await
             .map_err(|msg| rpc_err("preview_failed", msg))?;
         if !build_out.status.success() {

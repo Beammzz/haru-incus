@@ -157,8 +157,8 @@ class UpdatePreviewCache extends Notifier<Map<PreviewKey, UpdatePreview>> {
           .previewHostUpdate(
             host: key.hostId,
             body: UpdateScopeRequest(scope: key.scope),
-            // The hub gives the host 3 minutes.
-            options: Options(receiveTimeout: const Duration(seconds: 200)),
+            // The hub gives the host 10 minutes.
+            options: Options(receiveTimeout: const Duration(seconds: 620)),
           );
       if (pending.keep) state = {...state, key: preview};
       return preview;

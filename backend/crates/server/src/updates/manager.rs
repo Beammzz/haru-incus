@@ -33,9 +33,9 @@ use super::{
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// Hub-side RPC timeout for `host.update.check` (agent allows 5 min).
 pub const CHECK_RPC_TIMEOUT: Duration = Duration::from_secs(310);
-/// Hub-side RPC timeout for `host.update.preview` (agent allows 180 s, and says
+/// Hub-side RPC timeout for `host.update.preview` (agent allows 10 min, and says
 /// more about it than we can).
-pub const PREVIEW_RPC_TIMEOUT: Duration = Duration::from_secs(190);
+pub const PREVIEW_RPC_TIMEOUT: Duration = Duration::from_secs(610);
 /// Hub-side RPC timeout for `host.update.start` and `host.rollback`.
 pub const START_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// Hub-side RPC timeout for `host.update.status`.
@@ -52,8 +52,9 @@ pub const VERIFY_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 /// How long a host may be out of reach while an update runs there: the build
 /// goes on without the hub.
 pub const UNREACHABLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// How long a rollout waits for a busy host. A preview there may take 3 min.
-pub const BUSY_TIMEOUT: Duration = Duration::from_secs(4 * 60);
+/// How long a rollout waits for a busy host: longer than a preview may take.
+pub const BUSY_TIMEOUT: Duration = Duration::from_secs(11 * 60);
+const _: () = assert!(BUSY_TIMEOUT.as_secs() > PREVIEW_RPC_TIMEOUT.as_secs());
 /// Maximum size of a run's stored log tail in SQLite (512 KiB).
 pub const MAX_LOG_BYTES: usize = 512 * 1024;
 

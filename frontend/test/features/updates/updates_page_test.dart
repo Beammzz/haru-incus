@@ -296,10 +296,10 @@ void main() {
 
     await _tap(tester, _key('update-incus_ui:h-a'));
     expect(hub.sent('POST', _preview).single.json, {'scope': 'incus_ui'});
-    // A dry build may take minutes: longer than other calls may.
+    // A dry build may take 10 minutes on a phone.
     expect(
       hub.sent('POST', _preview).single.options.receiveTimeout,
-      greaterThan(const Duration(seconds: 180)),
+      greaterThan(const Duration(minutes: 10)),
     );
     expect(_key('confirm-update'), findsNothing);
 
