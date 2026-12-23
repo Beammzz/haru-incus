@@ -158,6 +158,15 @@ pub async fn insert_run(pool: &SqlitePool, run: &UpdateRunSummary) -> anyhow::Re
     Ok(())
 }
 
+/// Forget a run that never started on its host.
+pub async fn delete_run(pool: &SqlitePool, id: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM host_update_runs WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub async fn get_run(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<UpdateRunDetail>> {
     let row: Option<RunDetailRow> = sqlx::query_as(
         "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at, log \
@@ -288,30 +297,42 @@ pub async fn update_run_progress(
     row.map(map_run_summary).transpose()
 }
 
+/// Where to go on reading the agent's log of a run: what the last stored
+/// chunk came with. The stored text says nothing about it, as it may be cut.
+pub async fn log_offset(pool: &SqlitePool, id: &str) -> anyhow::Result<u64> {
+    let offset: Option<i64> =
+        sqlx::query_scalar("SELECT log_offset FROM host_update_runs WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(offset.and_then(|o| u64::try_from(o).ok()).unwrap_or(0))
+}
+
 /// Append `chunk` to a run's stored log, keeping only the last `max_bytes` bytes
-/// cut on a valid UTF-8 char boundary.
+/// cut on a valid UTF-8 char boundary, and store `next_offset` with it.
 pub async fn append_log(
     pool: &SqlitePool,
     id: &str,
     chunk: &str,
+    next_offset: u64,
     max_bytes: usize,
 ) -> anyhow::Result<()> {
-    if chunk.is_empty() {
-        return Ok(());
-    }
-    let mut tx = pool.begin().await?;
-    let existing: Option<(String,)> =
-        sqlx::query_as("SELECT log FROM host_update_runs WHERE id = ?")
+    // A transaction that reads first and writes later fails at once, without
+    // waiting, if another connection wrote in between.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT log FROM host_update_runs WHERE id = ?")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
-    let Some((mut log,)) = existing else {
+    let Some(mut log) = existing else {
         return Ok(());
     };
     log.push_str(chunk);
     let trimmed = truncate_tail_utf8(&log, max_bytes);
-    sqlx::query("UPDATE host_update_runs SET log = ? WHERE id = ?")
+    sqlx::query("UPDATE host_update_runs SET log = ?, log_offset = ? WHERE id = ?")
         .bind(trimmed)
+        .bind(i64::try_from(next_offset)?)
         .bind(id)
         .execute(&mut *tx)
         .await?;

@@ -14,8 +14,8 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::agents::rpc::{
-    self, BUSY, LinkTiming, MAX_MESSAGE, OFFLINE_AFTER, OUTBOX, Pending, TIMEOUT, TOO_LARGE,
-    host_offline,
+    self, BUSY, HOST_OFFLINE, LinkTiming, MAX_MESSAGE, OFFLINE_AFTER, OUTBOX, Pending, TIMEOUT,
+    TOO_LARGE, host_offline,
 };
 use crate::agents::streams::{AgentStream, Queued, Streams};
 use crate::clock::Clock;
@@ -119,6 +119,31 @@ struct Inner {
     removed: HashSet<String>,
 }
 
+/// Why a call failed, and what that says about the request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallFailure {
+    pub error: RpcError,
+    /// The request may have reached the agent, whose answer never came: it may
+    /// or may not have been carried out. `false` means it was refused.
+    pub unanswered: bool,
+}
+
+impl CallFailure {
+    fn refused(error: RpcError) -> Self {
+        Self {
+            error,
+            unanswered: false,
+        }
+    }
+
+    fn unanswered(error: RpcError) -> Self {
+        Self {
+            error,
+            unanswered: true,
+        }
+    }
+}
+
 pub struct Registry {
     clock: Arc<dyn Clock>,
     timing: LinkTiming,
@@ -187,17 +212,34 @@ impl Registry {
         args: Value,
         timeout: Duration,
     ) -> Result<Value, RpcError> {
+        self.try_call(host_id, op, args, timeout)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// [`Registry::call`] for requests that must not be repeated blindly: a
+    /// failure also says whether the agent may have acted on the request.
+    pub async fn try_call(
+        &self,
+        host_id: &str,
+        op: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallFailure> {
+        let refused = CallFailure::refused;
         let (tx, pending) = {
             let inner = self.inner.lock().unwrap();
             let link = inner
                 .hosts
                 .get(host_id)
                 .and_then(|e| e.link.as_ref())
-                .ok_or_else(host_offline)?;
+                .ok_or_else(|| refused(host_offline()))?;
             (link.tx.clone(), link.pending.clone())
         };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let reply = pending.register(id).ok_or_else(host_offline)?;
+        let reply = pending
+            .register(id)
+            .ok_or_else(|| refused(host_offline()))?;
         // Forget the call however this future ends (also when it is dropped).
         let _guard = CancelOnDrop {
             pending: &pending,
@@ -211,24 +253,29 @@ impl Registry {
         let text = serde_json::to_string(&req).expect("requests serialize");
         if text.len() > MAX_MESSAGE {
             // The agent would drop the link over it.
-            return Err(rpc::error(TOO_LARGE, "the request is over 16 MiB"));
+            return Err(refused(rpc::error(TOO_LARGE, "the request is over 16 MiB")));
         }
         match tx.try_send(Message::text(text)) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
-                return Err(rpc::error(BUSY, "too many requests queued for this host"));
+                return Err(refused(rpc::error(
+                    BUSY,
+                    "too many requests queued for this host",
+                )));
             }
-            Err(TrySendError::Closed(_)) => return Err(host_offline()),
+            Err(TrySendError::Closed(_)) => return Err(refused(host_offline())),
         }
         // Holding the sender would keep a dropped link's task alive.
         drop(tx);
         match tokio::time::timeout(timeout, reply).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(host_offline()),
-            Err(_) => Err(rpc::error(
+            // Not from the agent: `Pending::fail_all` says so when the link drops.
+            Ok(Ok(Err(e))) if e.code == HOST_OFFLINE => Err(CallFailure::unanswered(e)),
+            Ok(Ok(result)) => result.map_err(refused),
+            Ok(Err(_)) => Err(CallFailure::unanswered(host_offline())),
+            Err(_) => Err(CallFailure::unanswered(rpc::error(
                 TIMEOUT,
                 format!("no reply from the agent within {} s", timeout.as_secs_f32()),
-            )),
+            ))),
         }
     }
 
@@ -452,10 +499,8 @@ mod tests {
     use super::*;
     use crate::clock::SystemClock;
 
-    #[test]
-    fn update_host_system_refreshes_cached_hello_without_reconnect() {
-        let reg = Registry::new(Arc::new(SystemClock), LinkTiming::default());
-        let hello = Hello {
+    fn hello() -> Hello {
+        Hello {
             agent_version: "0.2.0".into(),
             protocol_version: protocol::PROTOCOL_VERSION,
             hostname: "homelab".into(),
@@ -470,8 +515,13 @@ mod tests {
             allow_reboot: true,
             reboot_note: None,
             is_hub_host: false,
-        };
-        let _attached = reg.attach("h-1", hello).unwrap();
+        }
+    }
+
+    #[test]
+    fn update_host_system_refreshes_cached_hello_without_reconnect() {
+        let reg = Registry::new(Arc::new(SystemClock), LinkTiming::default());
+        let _attached = reg.attach("h-1", hello()).unwrap();
 
         reg.update_host_system(
             "h-1",
@@ -488,5 +538,29 @@ mod tests {
         assert_eq!(h.system.as_deref(), Some("/nix/store/new-system"));
         assert_eq!(h.booted_kernel.as_deref(), Some("/nix/store/k-old"));
         assert_eq!(h.current_kernel.as_deref(), Some("/nix/store/k-new"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_says_whether_the_agent_may_have_acted_on_it() {
+        let reg = Registry::new(Arc::new(SystemClock), LinkTiming::default());
+        let failure = async |timeout| {
+            let call = reg.try_call("h-1", "op", Value::Null, timeout).await;
+            let failure = call.unwrap_err();
+            (failure.error.code, failure.unanswered)
+        };
+        let long = Duration::from_secs(5);
+        assert_eq!(failure(long).await, ("host_offline".into(), false));
+
+        let link = reg.attach("h-1", hello()).unwrap();
+        let (refused, ()) = tokio::join!(failure(long), async {
+            link.pending.resolve(1, Err(rpc::error("busy", "")));
+        });
+        assert_eq!(refused, ("busy".into(), false));
+        let timed_out = failure(Duration::from_millis(1)).await;
+        assert_eq!(timed_out, ("timeout".into(), true));
+        let (dropped, ()) = tokio::join!(failure(long), async {
+            reg.detach("h-1", link.conn);
+        });
+        assert_eq!(dropped, ("host_offline".into(), true));
     }
 }

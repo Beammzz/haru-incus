@@ -46,8 +46,8 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 ## Constraints
 - Public repo: neutral host names (`homelab`, `phone-1`, `phone-2`) only; no secrets, real IPs, or real domains in code, tests, or docs.
 - All update writes follow existing auth, CSRF (`AuthUser` / `FreshAuthUser`), and API error conventions (`{"error":{"code","message"}}` under `/api/v1`).
-- Keep `PROTOCOL_VERSION` rules intact: bump `PROTOCOL_VERSION` from `2` to `3` (our call: signals update ops support; hub v3 still accepts v2 agents per `is_compatible`, showing them as "Agent too old for updates").
-- One update/rollback per host at a time (`409 conflict` / agent `busy`). No concurrent rollouts (`409 conflict`).
+- Keep `PROTOCOL_VERSION` rules intact: bump `PROTOCOL_VERSION` from `2` to `3` (our call: signals update ops support, which the hub requires as a fixed minimum of 3 rather than its own version; hub v3 still accepts v2 agents per `is_compatible`, showing them as "Agent too old for updates").
+- One update/rollback per host at a time (`409 conflict` / agent `busy`). No concurrent rollouts, and no manual update, rollback or reboot on any host while a rollout is active (`409 conflict`).
 - Never log secrets; store log tails bounded (e.g. keep last 10 run logs on agent, cap stored log per run at 512 KiB on hub).
 
 ## Agent and NixOS module
@@ -102,19 +102,21 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 ## Hub (backend)
 
 ### Persistence (`migrations/0004_updates.sql`)
-- `host_update_runs`: `id`, `host_id`, `rollout_id`, `kind` (`update`|`rollback`), `scope` (`incus_ui`|`all`|null), `state` (`running`|`verifying`|`succeeded`|`failed`), `previous_system`, `target_system`, `message`, `started_at`, `finished_at`, `log` (capped at 512 KiB tail).
+- `host_update_runs`: `id`, `host_id`, `rollout_id`, `kind` (`update`|`rollback`), `scope` (`incus_ui`|`all`|null), `state` (`running`|`verifying`|`succeeded`|`failed`), `previous_system`, `target_system`, `message`, `started_at`, `finished_at`, `log` (capped at 512 KiB tail), `log_offset` (where the agent's log goes on after `log`; internal, not in the API).
 - `update_rollouts`: `id`, `scope` (`incus_ui`|`all`), `state` (`running`|`succeeded`|`failed`), `host_ids` (JSON array in execution order), `current_index`, `message`, `started_at`, `finished_at`.
 
 ### Orchestration
 - **Check cache:** In-memory per host. Background poller checks online update-enabled hosts every 30 min (skipping hosts with an active run) and once shortly after a host comes online if never checked. `POST /api/v1/updates/check` triggers an immediate background refresh (for one host or all online hosts) and emits `update.status` as each finishes.
+- **Starting a run:** The run is stored as `running` before the agent is asked to start it. If the host isn't connected or the agent refuses, the row is deleted and the error returned. If the answer is lost (the link drops or the call times out), the start still returns its `run_id`: the watcher finds out what became of it, and a rollout waits for that same run instead of starting another.
 - **Run watcher:** Polls `host.update.status` every 1 s while a run is active, appends new log bytes to SQLite, and broadcasts `update.log`.
   - Tolerates agent disconnects during `switch-to-configuration` (waits up to 3 min for reconnect).
   - **Health check:** Once the runner reports `succeeded` with `target_system`, the run enters `verifying` and must observe `current_system == target_system` from an online agent within 3 min (updating the registry's cached `system` and `current_kernel` so `GET /hosts/{id}` stays accurate even when the agent didn't restart). Otherwise marks the run `failed`.
-  - **Hub restart recovery:** On hub startup, any `running` or `verifying` runs and `running` rollouts in SQLite are automatically resumed.
+  - An agent from before updates (protocol 2, for example after a rollback to an old generation) can't report the run: it is verified by the `system` in that agent's `hello` instead, within the same 3 min.
+  - **Hub restart recovery:** On hub startup, any `running` or `verifying` runs and `running` rollouts in SQLite are automatically resumed, logs from the stored `log_offset`.
 - **"Update all" rollout order:**
   - Selects online, update-enabled hosts that currently have an available update for the requested `scope` (returns `409 conflict` if none have updates available or a rollout/update is already running).
   - Order: if `scope == "incus_ui"`, or if `scope == "all"` and the hub host has an `incus_ui` update, the hub host (`is_hub_host`) goes **first** (its build finishes while the hub stays up, and switching it first brings any new `PROTOCOL_VERSION` online before other hosts switch). Otherwise the hub host goes **last**. Remaining hosts run alphabetically by name.
-  - Runs strictly one host at a time, stopping at the first failure.
+  - Runs strictly one host at a time, stopping at the first failure. Manual updates, rollbacks and reboots get `409 conflict` until it ends, and it isn't started while one of the first two is starting or running.
 
 ### REST API (`/api/v1`) and events
 | Method | Path | Auth | Does |

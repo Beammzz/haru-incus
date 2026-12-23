@@ -52,6 +52,11 @@ pub const VERIFY_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 /// Maximum size of a run's stored log tail in SQLite (512 KiB).
 pub const MAX_LOG_BYTES: usize = 512 * 1024;
 
+/// The first protocol version with the update ops.
+const UPDATES_SINCE: u32 = 3;
+
+const ROLLOUT_ACTIVE: &str = "a rollout is already running";
+
 /// Configurable timings for [`Updates`] (lowered by integration tests).
 #[derive(Debug, Clone, Copy)]
 pub struct UpdateTiming {
@@ -61,6 +66,7 @@ pub struct UpdateTiming {
     pub check_timeout: Duration,
     pub preview_timeout: Duration,
     pub status_timeout: Duration,
+    pub start_timeout: Duration,
 }
 
 impl Default for UpdateTiming {
@@ -72,6 +78,7 @@ impl Default for UpdateTiming {
             check_timeout: CHECK_RPC_TIMEOUT,
             preview_timeout: PREVIEW_RPC_TIMEOUT,
             status_timeout: STATUS_RPC_TIMEOUT,
+            start_timeout: START_RPC_TIMEOUT,
         }
     }
 }
@@ -376,8 +383,7 @@ impl Updates {
                     let online = view.is_some_and(|v| matches!(v.status, HostStatus::Online));
                     let hello = view.and_then(|v| v.hello.as_ref());
                     let is_hub_host = hello.is_some_and(|h| h.is_hub_host);
-                    let agent_too_old =
-                        hello.is_some_and(|h| h.protocol_version < protocol::PROTOCOL_VERSION);
+                    let agent_too_old = hello.is_some_and(|h| h.protocol_version < UPDATES_SINCE);
                     let cached = inner.checks.get(&host_id);
                     let check = cached.and_then(|c| c.result.as_ref());
 
@@ -483,137 +489,119 @@ impl Updates {
     }
 
     /// Start a detached flake update on `host_id` and begin watching its logs and status.
+    /// `Ok` also when the agent's answer was lost: the run exists then, and the
+    /// watcher finds out what became of it. `rollout_id` is only for the active
+    /// rollout itself; anything else is refused while there is one.
     pub async fn start_update(
         self: &Arc<Self>,
         host_id: &str,
         scope: UpdateScope,
         rollout_id: Option<String>,
     ) -> Result<String, ApiError> {
-        let view = self.require_v3_online_host(host_id).await?;
-        let _start_guard = self.acquire_host_start(host_id)?;
-        if store::active_run_for_host(&self.db, host_id)
-            .await?
-            .is_some()
-        {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "conflict",
-                "an update or rollback is already running on this host",
-            ));
-        }
-
-        let run_id = generate_id("run")?;
-        let previous_system = view.hello.and_then(|h| h.system);
-        self.registry
-            .call_timeout(
-                host_id,
-                "host.update.start",
-                json!({ "run_id": run_id, "scope": scope }),
-                START_RPC_TIMEOUT,
-            )
-            .await
-            .map_err(map_rpc_error)?;
-
-        let run = UpdateRunSummary {
-            id: run_id.clone(),
-            host_id: host_id.to_owned(),
-            rollout_id,
-            kind: UpdateRunKind::Update,
-            scope: Some(scope),
-            state: UpdateRunState::Running,
-            previous_system,
-            target_system: None,
-            message: None,
-            started_at: unix(self.clock.now()),
-            finished_at: None,
-        };
-        store::insert_run(&self.db, &run).await?;
-        self.emit(AppEvent::UpdateRun { run });
-        self.run_changed.notify_waiters();
-        self.spawn_watcher(run_id.clone());
-        Ok(run_id)
+        let mut run = self.new_run(host_id, UpdateRunKind::Update)?;
+        run.scope = Some(scope);
+        run.rollout_id = rollout_id;
+        let args = json!({ "run_id": run.id, "scope": scope });
+        let this = self.clone();
+        uncancelled(async move { this.start_run(run, "host.update.start", args).await }).await
     }
 
-    /// Start a detached NixOS generation rollback on `host_id`.
+    /// Start a detached NixOS generation rollback on `host_id`. A lost answer
+    /// is treated as in [`Updates::start_update`].
     pub async fn start_rollback(
         self: &Arc<Self>,
         host_id: &str,
         generation: Option<u32>,
     ) -> Result<String, ApiError> {
-        let view = self.require_v3_online_host(host_id).await?;
-        let _start_guard = self.acquire_host_start(host_id)?;
-        if store::active_run_for_host(&self.db, host_id)
-            .await?
-            .is_some()
-        {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "conflict",
-                "an update or rollback is already running on this host",
-            ));
-        }
+        let run = self.new_run(host_id, UpdateRunKind::Rollback)?;
+        let args = json!({ "run_id": run.id, "generation": generation });
+        let this = self.clone();
+        uncancelled(async move { this.start_run(run, "host.rollback", args).await }).await
+    }
 
-        let run_id = generate_id("run")?;
-        let previous_system = view.hello.and_then(|h| h.system);
-        let reply = self
-            .registry
-            .call_timeout(
-                host_id,
-                "host.rollback",
-                json!({ "run_id": run_id, "generation": generation }),
-                START_RPC_TIMEOUT,
-            )
-            .await
-            .map_err(map_rpc_error)?;
-        let target_system = serde_json::from_value::<AgentRollbackReply>(reply)
-            .ok()
-            .and_then(|r| r.target_system);
-
-        let run = UpdateRunSummary {
-            id: run_id.clone(),
+    fn new_run(&self, host_id: &str, kind: UpdateRunKind) -> Result<UpdateRunSummary, ApiError> {
+        Ok(UpdateRunSummary {
+            id: generate_id("run")?,
             host_id: host_id.to_owned(),
             rollout_id: None,
-            kind: UpdateRunKind::Rollback,
+            kind,
             scope: None,
             state: UpdateRunState::Running,
-            previous_system,
-            target_system,
+            previous_system: None,
+            target_system: None,
             message: None,
             started_at: unix(self.clock.now()),
             finished_at: None,
-        };
+        })
+    }
+
+    /// Store `run`, then ask the agent to start it with `op`. The row comes
+    /// first, so that no run can be going on a host without the hub knowing.
+    async fn start_run(
+        self: &Arc<Self>,
+        mut run: UpdateRunSummary,
+        op: &str,
+        args: serde_json::Value,
+    ) -> Result<String, ApiError> {
+        let view = self.require_v3_online_host(&run.host_id).await?;
+        let _claim = self
+            .claim_host(&run.host_id, run.rollout_id.is_some())
+            .await?;
+        run.previous_system = view.hello.and_then(|h| h.system);
         store::insert_run(&self.db, &run).await?;
+
+        let reply = self
+            .registry
+            .try_call(&run.host_id, op, args, self.timing.start_timeout)
+            .await;
+        let refused = match reply {
+            Ok(reply) => {
+                run.target_system = serde_json::from_value::<AgentRollbackReply>(reply)
+                    .ok()
+                    .and_then(|r| r.target_system);
+                if run.target_system.is_some() {
+                    self.store_progress(&run.id, run.state, None, run.target_system.as_deref())
+                        .await;
+                }
+                None
+            }
+            Err(failure) if failure.unanswered => {
+                tracing::warn!(
+                    "updates: no answer to {op} for {}, watching it: {}",
+                    run.id,
+                    failure.error.message
+                );
+                None
+            }
+            Err(failure) => match store::delete_run(&self.db, &run.id).await {
+                Ok(()) => return Err(map_rpc_error(failure.error)),
+                Err(e) => {
+                    // The watcher ends it, as the agent doesn't know the run.
+                    tracing::warn!("updates: failed to delete refused run {}: {e:#}", run.id);
+                    Some(map_rpc_error(failure.error))
+                }
+            },
+        };
+
+        let run_id = run.id.clone();
         self.emit(AppEvent::UpdateRun { run });
         self.run_changed.notify_waiters();
         self.spawn_watcher(run_id.clone());
-        Ok(run_id)
+        refused.map_or(Ok(run_id), Err)
     }
 
     /// Start a sequential "Update all" rollout across eligible online hosts.
     pub async fn start_rollout(self: &Arc<Self>, scope: UpdateScope) -> Result<String, ApiError> {
-        {
-            let inner = self.inner.lock().unwrap();
-            if inner.rollout_running {
-                return Err(api_err(
-                    StatusCode::CONFLICT,
-                    "conflict",
-                    "a rollout is already running",
-                ));
-            }
-        }
-        if store::active_rollout(&self.db).await?.is_some() {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "conflict",
-                "a rollout is already running",
-            ));
-        }
+        let this = self.clone();
+        uncancelled(async move { this.begin_rollout(scope).await }).await
+    }
+
+    async fn begin_rollout(self: &Arc<Self>, scope: UpdateScope) -> Result<String, ApiError> {
+        // Before the claim, which would keep one from being resumed at startup.
+        self.refuse_during_rollout().await?;
+        let claim = self.claim_rollout()?;
         if store::any_active_run(&self.db).await? {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "conflict",
-                "an update or rollback is already running",
-            ));
+            return Err(conflict("an update or rollback is already running"));
         }
 
         let hosts = self.list_db_hosts().await?;
@@ -623,9 +611,7 @@ impl Updates {
             select_rollout_order(&hosts, &live, &inner.checks, scope)
         };
         if ordered_ids.is_empty() {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "conflict",
+            return Err(conflict(
                 "no online update-enabled hosts have updates available",
             ));
         }
@@ -641,26 +627,12 @@ impl Updates {
             started_at: unix(self.clock.now()),
             finished_at: None,
         };
-        {
-            let mut inner = self.inner.lock().unwrap();
-            if inner.rollout_running {
-                return Err(api_err(
-                    StatusCode::CONFLICT,
-                    "conflict",
-                    "a rollout is already running",
-                ));
-            }
-            inner.rollout_running = true;
-        }
-        if let Err(e) = store::insert_rollout(&self.db, &rollout).await {
-            self.inner.lock().unwrap().rollout_running = false;
-            return Err(e.into());
-        }
+        store::insert_rollout(&self.db, &rollout).await?;
         self.emit(AppEvent::UpdateRollout { rollout });
         let this = self.clone();
         let rid = rollout_id.clone();
         tokio::spawn(async move {
-            this.run_rollout(rid).await;
+            this.run_rollout(rid, claim).await;
         });
         Ok(rollout_id)
     }
@@ -710,16 +682,7 @@ impl Updates {
                 "reboot is disabled on this host",
             ));
         }
-        if store::active_run_for_host(&self.db, host_id)
-            .await?
-            .is_some()
-        {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "conflict",
-                "an update or rollback is already running on this host",
-            ));
-        }
+        let _claim = self.claim_host(host_id, false).await?;
         let reg = self.registry.clone();
         let hid = host_id.to_owned();
         let job_id = self.jobs.spawn("host.reboot", host_id, async move {
@@ -744,6 +707,7 @@ impl Updates {
         });
     }
 
+    /// Go on with a stored rollout.
     fn spawn_rollout(self: &Arc<Self>, rollout_id: String) {
         {
             let mut inner = self.inner.lock().unwrap();
@@ -752,9 +716,12 @@ impl Updates {
             }
             inner.rollout_running = true;
         }
+        let claim = RolloutGuard {
+            updates: self.clone(),
+        };
         let this = self.clone();
         tokio::spawn(async move {
-            this.run_rollout(rollout_id).await;
+            this.run_rollout(rollout_id, claim).await;
         });
     }
 
@@ -778,7 +745,14 @@ impl Updates {
         let host_id = detail.host_id;
         let mut state = detail.state;
         let mut target_system = detail.target_system;
-        let mut log_offset = detail.log.len() as u64;
+        let mut log_offset = match store::log_offset(&self.db, &run_id).await {
+            Ok(offset) => offset,
+            Err(e) => {
+                tracing::warn!("updates: failed to load the log offset of {run_id}: {e:#}");
+                return;
+            }
+        };
+        let mut unstored_since: Option<Instant> = None;
         let mut unreachable_since: Option<Instant> = None;
         let mut verifying_since: Option<Instant> =
             (state == UpdateRunState::Verifying).then(Instant::now);
@@ -817,6 +791,33 @@ impl Updates {
                                 .await;
                             return;
                         }
+                    } else if err.code == "unknown_op" || self.agent_too_old(&host_id) {
+                        // After a rollback, for example, to a system whose agent
+                        // is from before updates: all it tells is its system.
+                        unreachable_since = None;
+                        let since = *verifying_since.get_or_insert_with(Instant::now);
+                        if state == UpdateRunState::Running {
+                            state = UpdateRunState::Verifying;
+                            self.store_progress(&run_id, state, None, target_system.as_deref())
+                                .await;
+                        }
+                        if let Some(target) = &target_system
+                            && self.online_system(&host_id).as_ref() == Some(target)
+                        {
+                            self.succeed_run(&run_id, host_id, target).await;
+                            return;
+                        }
+                        if since.elapsed() >= self.timing.verify_timeout {
+                            let msg = match &target_system {
+                                Some(target) => format!(
+                                    "host did not report target system {target} within timeout"
+                                ),
+                                None => "the host's agent is now too old to report the run".into(),
+                            };
+                            self.finish_run(&run_id, UpdateRunState::Failed, None, Some(&msg))
+                                .await;
+                            return;
+                        }
                     } else {
                         self.finish_run(&run_id, UpdateRunState::Failed, None, Some(&err.message))
                             .await;
@@ -835,20 +836,33 @@ impl Updates {
                     };
 
                     let had_chunk = !parsed.log_chunk.is_empty();
+                    let mut stored = true;
                     if had_chunk {
-                        if let Err(e) =
-                            store::append_log(&self.db, &run_id, &parsed.log_chunk, MAX_LOG_BYTES)
-                                .await
+                        let next = parsed.next_offset.max(log_offset);
+                        match store::append_log(
+                            &self.db,
+                            &run_id,
+                            &parsed.log_chunk,
+                            next,
+                            MAX_LOG_BYTES,
+                        )
+                        .await
                         {
-                            tracing::warn!("updates: failed to append log for {run_id}: {e:#}");
+                            Ok(()) => {
+                                log_offset = next;
+                                unstored_since = None;
+                                self.emit(AppEvent::UpdateLog {
+                                    run_id: run_id.clone(),
+                                    host_id: host_id.clone(),
+                                    chunk: parsed.log_chunk,
+                                });
+                            }
+                            Err(e) => {
+                                tracing::warn!("updates: failed to append log for {run_id}: {e:#}");
+                                stored = false;
+                            }
                         }
-                        self.emit(AppEvent::UpdateLog {
-                            run_id: run_id.clone(),
-                            host_id: host_id.clone(),
-                            chunk: parsed.log_chunk,
-                        });
                     }
-                    log_offset = parsed.next_offset.max(log_offset);
 
                     self.registry.update_host_system(
                         &host_id,
@@ -858,19 +872,43 @@ impl Updates {
                     );
 
                     // Drain remaining log bytes before transitioning terminal states.
-                    if parsed.truncated && had_chunk {
+                    if parsed.truncated && had_chunk && stored {
                         unreachable_since = None;
+                        continue;
+                    }
+                    // Ask for the same output again, but don't let a log that
+                    // cannot be stored keep the run from ending forever.
+                    if !stored
+                        && unstored_since.get_or_insert_with(Instant::now).elapsed()
+                            < self.timing.verify_timeout
+                    {
+                        unreachable_since = None;
+                        tokio::time::sleep(self.timing.poll_interval).await;
                         continue;
                     }
 
                     match parsed.run {
                         Some(r) => {
                             unreachable_since = None;
-                            if r.target_system.is_some() {
+                            let new_target =
+                                r.target_system.is_some() && r.target_system != target_system;
+                            if new_target {
                                 target_system = r.target_system.clone();
                             }
                             match r.state {
-                                AgentRunState::Running => {}
+                                AgentRunState::Running => {
+                                    // Needed after a hub restart, if the agent
+                                    // cannot tell it any more by then.
+                                    if new_target {
+                                        self.store_progress(
+                                            &run_id,
+                                            state,
+                                            r.previous_system.as_deref(),
+                                            target_system.as_deref(),
+                                        )
+                                        .await;
+                                    }
+                                }
                                 AgentRunState::Failed => {
                                     let msg = r
                                         .error
@@ -888,20 +926,13 @@ impl Updates {
                                     if state == UpdateRunState::Running {
                                         state = UpdateRunState::Verifying;
                                         verifying_since = Some(Instant::now());
-                                        if let Ok(Some(updated)) = store::update_run_progress(
-                                            &self.db,
+                                        self.store_progress(
                                             &run_id,
-                                            UpdateRunState::Verifying,
+                                            state,
                                             r.previous_system.as_deref(),
                                             target_system.as_deref(),
-                                            None,
-                                            None,
                                         )
-                                        .await
-                                        {
-                                            self.emit(AppEvent::UpdateRun { run: updated });
-                                            self.run_changed.notify_waiters();
-                                        }
+                                        .await;
                                     }
 
                                     let Some(ref target) = target_system else {
@@ -921,17 +952,7 @@ impl Updates {
                                             parsed.booted_kernel,
                                             parsed.current_kernel,
                                         );
-                                        self.finish_run(
-                                            &run_id,
-                                            UpdateRunState::Succeeded,
-                                            Some(target.as_str()),
-                                            None,
-                                        )
-                                        .await;
-                                        let view = self.registry.host(&host_id);
-                                        if is_checkable_host(view.as_ref()) {
-                                            self.spawn_check(host_id);
-                                        }
+                                        self.succeed_run(&run_id, host_id, target).await;
                                         return;
                                     }
                                     if verifying_since
@@ -957,17 +978,7 @@ impl Updates {
                                 && let Some(ref target) = target_system
                                 && parsed.current_system.as_deref() == Some(target.as_str())
                             {
-                                self.finish_run(
-                                    &run_id,
-                                    UpdateRunState::Succeeded,
-                                    Some(target.as_str()),
-                                    None,
-                                )
-                                .await;
-                                let view = self.registry.host(&host_id);
-                                if is_checkable_host(view.as_ref()) {
-                                    self.spawn_check(host_id);
-                                }
+                                self.succeed_run(&run_id, host_id, target).await;
                                 return;
                             }
                             let now = Instant::now();
@@ -992,6 +1003,57 @@ impl Updates {
             }
 
             tokio::time::sleep(self.timing.poll_interval).await;
+        }
+    }
+
+    fn agent_too_old(&self, host_id: &str) -> bool {
+        let hello = self.registry.host(host_id).and_then(|v| v.hello);
+        hello.is_some_and(|h| h.protocol_version < UPDATES_SINCE)
+    }
+
+    /// The system the host's agent reported, if it is connected.
+    fn online_system(&self, host_id: &str) -> Option<String> {
+        self.registry
+            .host(host_id)
+            .filter(|v| matches!(v.status, HostStatus::Online))
+            .and_then(|v| v.hello)
+            .and_then(|h| h.system)
+    }
+
+    /// Store an active run's `state` and the systems known by now, and tell the app.
+    async fn store_progress(
+        &self,
+        run_id: &str,
+        state: UpdateRunState,
+        previous_system: Option<&str>,
+        target_system: Option<&str>,
+    ) {
+        match store::update_run_progress(
+            &self.db,
+            run_id,
+            state,
+            previous_system,
+            target_system,
+            None,
+            None,
+        )
+        .await
+        {
+            Ok(Some(run)) => {
+                self.emit(AppEvent::UpdateRun { run });
+                self.run_changed.notify_waiters();
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("updates: failed to persist progress of {run_id}: {e:#}"),
+        }
+    }
+
+    /// The host runs `target`: end the run and look for updates again.
+    async fn succeed_run(self: &Arc<Self>, run_id: &str, host_id: String, target: &str) {
+        self.finish_run(run_id, UpdateRunState::Succeeded, Some(target), None)
+            .await;
+        if is_checkable_host(self.registry.host(&host_id).as_ref()) {
+            self.spawn_check(host_id);
         }
     }
 
@@ -1023,8 +1085,7 @@ impl Updates {
         }
     }
 
-    async fn run_rollout(self: &Arc<Self>, rollout_id: String) {
-        let _guard = RolloutGuard { updates: self };
+    async fn run_rollout(self: &Arc<Self>, rollout_id: String, _claim: RolloutGuard) {
         let Some(rollout) = (match store::get_rollout(&self.db, &rollout_id).await {
             Ok(r) => r,
             Err(e) => {
@@ -1232,7 +1293,7 @@ impl Updates {
             return Err(ApiError::HOST_OFFLINE);
         }
         let proto = view.hello.as_ref().map_or(0, |h| h.protocol_version);
-        if proto < protocol::PROTOCOL_VERSION {
+        if proto < UPDATES_SINCE {
             return Err(api_err(
                 StatusCode::CONFLICT,
                 "agent_too_old",
@@ -1242,18 +1303,68 @@ impl Updates {
         Ok(view)
     }
 
-    fn acquire_host_start<'a>(&'a self, host_id: &str) -> Result<StartGuard<'a>, ApiError> {
+    async fn refuse_during_rollout(&self) -> Result<(), ApiError> {
+        if store::active_rollout(&self.db).await?.is_some() {
+            return Err(conflict(ROLLOUT_ACTIVE));
+        }
+        Ok(())
+    }
+
+    /// Keep `host_id` for something that must not overlap with a run on it or,
+    /// unless it is the rollout's own step, with a rollout.
+    async fn claim_host(
+        &self,
+        host_id: &str,
+        for_rollout: bool,
+    ) -> Result<StartGuard<'_>, ApiError> {
+        if !for_rollout {
+            self.refuse_during_rollout().await?;
+        }
+        let claim = self.acquire_host_start(host_id, for_rollout)?;
+        if store::active_run_for_host(&self.db, host_id)
+            .await?
+            .is_some()
+        {
+            return Err(conflict(
+                "an update or rollback is already running on this host",
+            ));
+        }
+        Ok(claim)
+    }
+
+    /// The other side of [`Updates::claim_rollout`]: both decide under the same
+    /// lock, so only one of a rollout and a manual start gets through.
+    fn acquire_host_start(
+        &self,
+        host_id: &str,
+        for_rollout: bool,
+    ) -> Result<StartGuard<'_>, ApiError> {
         let mut inner = self.inner.lock().unwrap();
+        if inner.rollout_running && !for_rollout {
+            return Err(conflict(ROLLOUT_ACTIVE));
+        }
         if !inner.starting_hosts.insert(host_id.to_owned()) {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "conflict",
+            return Err(conflict(
                 "an update or rollback is already starting on this host",
             ));
         }
         Ok(StartGuard {
             updates: self,
             host_id: host_id.to_owned(),
+        })
+    }
+
+    fn claim_rollout(self: &Arc<Self>) -> Result<RolloutGuard, ApiError> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.rollout_running {
+            return Err(conflict(ROLLOUT_ACTIVE));
+        }
+        if !inner.starting_hosts.is_empty() {
+            return Err(conflict("an update or rollback is already starting"));
+        }
+        inner.rollout_running = true;
+        Ok(RolloutGuard {
+            updates: self.clone(),
         })
     }
 
@@ -1294,11 +1405,11 @@ impl Drop for StartGuard<'_> {
     }
 }
 
-struct RolloutGuard<'a> {
-    updates: &'a Updates,
+struct RolloutGuard {
+    updates: Arc<Updates>,
 }
 
-impl Drop for RolloutGuard<'_> {
+impl Drop for RolloutGuard {
     fn drop(&mut self) {
         self.updates.inner.lock().unwrap().rollout_running = false;
     }
@@ -1312,7 +1423,7 @@ fn is_checkable_host(view: Option<&HostView>) -> bool {
     let Some(h) = v.hello.as_ref() else {
         return false;
     };
-    h.protocol_version >= protocol::PROTOCOL_VERSION && h.update_enabled
+    h.protocol_version >= UPDATES_SINCE && h.update_enabled
 }
 
 fn is_transient_rpc_error(err: &RpcError) -> bool {
@@ -1379,6 +1490,20 @@ fn generate_id(prefix: &str) -> Result<String, ApiError> {
     Ok(format!("{prefix}-{}", hex::encode(bytes)))
 }
 
+/// Run `fut` to its end even if the caller is dropped, as an HTTP handler is
+/// when its client disconnects.
+async fn uncancelled<T: Send + 'static>(
+    fut: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(fut)
+        .await
+        .map_err(|e| ApiError::internal(format!("starting an update task: {e}")))?
+}
+
+fn conflict(message: &'static str) -> ApiError {
+    api_err(StatusCode::CONFLICT, "conflict", message)
+}
+
 fn api_err(
     status: StatusCode,
     code: &'static str,
@@ -1401,5 +1526,37 @@ fn map_rpc_error(err: RpcError) -> ApiError {
         "not_found" => api_err(StatusCode::NOT_FOUND, "not_found", err.message),
         "agent_too_old" => api_err(StatusCode::CONFLICT, "agent_too_old", err.message),
         _ => api_err(StatusCode::BAD_GATEWAY, "agent_error", err.message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::rpc::LinkTiming;
+    use crate::clock::SystemClock;
+
+    /// The lock alone decides, before either side has a row in the database.
+    #[tokio::test]
+    async fn a_rollout_and_a_manual_start_exclude_each_other() {
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let changes = tokio::sync::broadcast::channel(8).0;
+        let updates = Arc::new(Updates::new(
+            crate::db::open_in_memory().await.unwrap(),
+            Arc::new(Registry::new(clock.clone(), LinkTiming::default())),
+            Arc::new(Jobs::new(clock.clone(), changes.clone())),
+            clock,
+            changes,
+        ));
+
+        let start = updates.acquire_host_start("homelab", false).unwrap();
+        assert_eq!(updates.claim_rollout().err().unwrap().code, "conflict");
+        drop(start);
+
+        let rollout = updates.claim_rollout().unwrap();
+        let manual = updates.acquire_host_start("phone-1", false);
+        assert_eq!(manual.err().unwrap().code, "conflict");
+        assert!(updates.acquire_host_start("homelab", true).is_ok());
+        drop(rollout);
+        assert!(updates.acquire_host_start("phone-1", false).is_ok());
     }
 }

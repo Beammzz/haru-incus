@@ -24,7 +24,9 @@ CREATE TABLE host_update_runs (
     message         TEXT,
     started_at      INTEGER NOT NULL,
     finished_at     INTEGER,
-    log             TEXT    NOT NULL DEFAULT ''
+    log             TEXT    NOT NULL DEFAULT '',
+    -- Where the agent's own log file goes on after `log`, which may be cut.
+    log_offset      INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX idx_host_update_runs_host_started
