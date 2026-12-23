@@ -1,7 +1,7 @@
 //! The image list of the public image server, against a fake one.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -9,9 +9,11 @@ use server::images::Images;
 
 mod common;
 
-use common::hub::{Hub, TestAgent};
+use common::hub::{Hub, TestAgent, wait_until};
+use common::incus::wait_until_async;
 use common::tls::AgentCert;
 use common::web::FakeWeb;
+use common::{LogCapture, capture_logs};
 
 const LIST: &str = "/streams/v1/images.json";
 const ASKED: &str = "GET /streams/v1/images.json";
@@ -113,36 +115,130 @@ async fn pass(secs: u64) {
     tokio::time::resume();
 }
 
+/// The releases in the list for an `x86_64` host.
+async fn releases(images: &Images) -> Vec<String> {
+    let list = images.catalog().await.unwrap().for_arch("x86_64");
+    list.into_iter().map(|i| i.release).collect()
+}
+
+fn debian(release: &str) -> String {
+    list(&[product("Debian", release, "amd64", "default")])
+}
+
+/// Wait until `n` reads have failed and the hub has noted it.
+async fn failed(logs: &LogCapture, n: usize) {
+    wait_until(|| logs.text().matches("WARN").count() == n).await;
+}
+
 #[tokio::test]
 async fn a_failed_refresh_keeps_the_old_list() {
+    let logs = capture_logs();
     let web = FakeWeb::new().await;
     let images = Images::new(web.url.clone());
-    let releases = async || {
-        let list = images.catalog().await.unwrap().for_arch("x86_64");
-        list.into_iter().map(|i| i.release).collect::<Vec<_>>()
-    };
-    let old = list(&[product("Debian", "bookworm", "amd64", "default")]);
-    web.set(LIST, StatusCode::OK, old);
-    assert_eq!(releases().await, ["bookworm"]);
+    web.set(LIST, StatusCode::OK, debian("bookworm"));
+    assert_eq!(releases(&images).await, ["bookworm"]);
 
     // Kept for 6 h.
     web.set(LIST, StatusCode::INTERNAL_SERVER_ERROR, "");
     pass(6 * 3600 - 60).await;
-    assert_eq!(releases().await, ["bookworm"]);
+    assert_eq!(releases(&images).await, ["bookworm"]);
     assert_eq!(web.requests().len(), 1);
     pass(60).await;
-    assert_eq!(releases().await, ["bookworm"]);
+    assert_eq!(releases(&images).await, ["bookworm"]);
+    failed(&logs, 1).await;
     assert_eq!(web.requests().len(), 2);
 
     // Not asked again for 5 min.
-    let new = list(&[product("Debian", "trixie", "amd64", "default")]);
-    web.set(LIST, StatusCode::OK, new);
+    web.set(LIST, StatusCode::OK, debian("trixie"));
     pass(4 * 60).await;
-    assert_eq!(releases().await, ["bookworm"]);
+    assert_eq!(releases(&images).await, ["bookworm"]);
     assert_eq!(web.requests().len(), 2);
     pass(60).await;
-    assert_eq!(releases().await, ["trixie"]);
+    // The old one still, while it is read.
+    assert_eq!(releases(&images).await, ["bookworm"]);
+    wait_until_async(async || releases(&images).await == ["trixie"]).await;
     assert_eq!(web.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn an_old_list_is_served_while_the_server_hangs() {
+    let logs = capture_logs();
+    let web = FakeWeb::new().await;
+    let images = Images::new(web.url.clone());
+    web.set(LIST, StatusCode::OK, debian("bookworm"));
+    assert_eq!(releases(&images).await, ["bookworm"]);
+    web.hold(LIST);
+    pass(6 * 3600).await;
+    let start = Instant::now();
+    for _ in 0..3 {
+        assert_eq!(releases(&images).await, ["bookworm"]);
+    }
+    assert!(start.elapsed() < Duration::from_secs(5));
+    wait_until(|| web.requests().len() == 2).await;
+
+    // Those requests are gone; the read goes on, and its failure is noted.
+    web.set(LIST, StatusCode::INTERNAL_SERVER_ERROR, "");
+    web.release(LIST);
+    failed(&logs, 1).await;
+    assert_eq!(releases(&images).await, ["bookworm"]);
+    assert_eq!(web.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_dropped_request_does_not_stop_the_read() {
+    let web = FakeWeb::new().await;
+    let images = Images::new(web.url.clone());
+    web.set(LIST, StatusCode::OK, debian("trixie"));
+    web.hold(LIST);
+    let request = tokio::time::timeout(Duration::from_millis(100), images.catalog());
+    assert!(request.await.is_err(), "the server is holding its answer");
+    web.release(LIST);
+    assert_eq!(releases(&images).await, ["trixie"]);
+    assert_eq!(web.requests(), [ASKED]);
+}
+
+#[tokio::test]
+async fn requests_at_once_share_a_failing_read() {
+    let (mut hub, web) = setup().await;
+    let mut images = Images::new(web.url.clone());
+    images.timeout = Duration::from_secs(1);
+    hub.state.images = Arc::new(images);
+    web.hold(LIST);
+    let (host, _agent) = online(&hub).await;
+    let path = url(&host);
+    let start = Instant::now();
+    let replies = tokio::join!(
+        hub.get(&path),
+        hub.get(&path),
+        hub.get(&path),
+        hub.get(&path)
+    );
+    // One after another they would take 4 s.
+    assert!(start.elapsed() < Duration::from_secs(3));
+    for (status, body) in [replies.0, replies.1, replies.2, replies.3] {
+        assert_no_list(status, &body);
+    }
+    assert_eq!(web.requests(), [ASKED]);
+}
+
+#[tokio::test]
+async fn a_slow_first_read_is_502_before_it_ends() {
+    let (mut hub, web) = setup().await;
+    let mut images = Images::new(web.url.clone());
+    images.wait = Duration::from_millis(100);
+    hub.state.images = Arc::new(images);
+    let body = list(&[product("Alpine", "3.25", "arm64", "default")]);
+    web.set(LIST, StatusCode::OK, body);
+    web.hold(LIST);
+    let (host, _agent) = online(&hub).await;
+    for _ in 0..2 {
+        let (status, reply) = hub.get(&url(&host)).await;
+        assert_no_list(status, &reply);
+    }
+    // The one read goes on, and the next request has its list.
+    web.release(LIST);
+    assert_eq!(hub.get(&url(&host)).await.0, StatusCode::OK);
+    assert_eq!(web.requests(), [ASKED]);
 }
 
 #[tokio::test]
