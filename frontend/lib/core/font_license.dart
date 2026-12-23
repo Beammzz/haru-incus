@@ -1,10 +1,21 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Adds the terminal font's licence, which has to go with the font, to the
-/// app's licences. It is only read when they are shown.
-void addFontLicense() => LicenseRegistry.addLicense(() async* {
-  yield LicenseEntryWithLineBreaks(const [
-    'JetBrains Mono',
-  ], await rootBundle.loadString('assets/fonts/OFL.txt'));
-});
+/// Adds the licences of the fonts, which have to go with them, to the app's
+/// licences. They are only read when they are shown.
+///
+/// The Noto fonts are only in the [web] build (`web/fonts/`).
+void addFontLicenses({bool web = kIsWeb}) =>
+    LicenseRegistry.addLicense(() async* {
+      for (final (font, file) in [
+        ('JetBrains Mono', 'OFL.txt'),
+        if (web) ...[
+          ('Noto Sans JP', 'OFL-NotoSansJP.txt'),
+          ('Noto Sans Thai', 'OFL-NotoSansThai.txt'),
+        ],
+      ]) {
+        yield LicenseEntryWithLineBreaks([
+          font,
+        ], await rootBundle.loadString('assets/fonts/$file'));
+      }
+    });

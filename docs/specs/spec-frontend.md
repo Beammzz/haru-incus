@@ -24,7 +24,16 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   Checked in a web build under the hub's CSP (2026-12-22): it draws colours and box lines and takes typing, Enter, Tab, Esc, arrows, Ctrl and Alt.
 - `wakelock_plus` on the web adds one script to the page, on the first connected shell: its own asset `no_sleep.js`, from the hub. It uses `navigator.wakeLock`, which needs HTTPS or localhost;
   without that it tries to play a `data:` video, which the CSP blocks: the screen then just goes off as usual.
-- The web build has no monospace font, and the CSP blocks Google's, so JetBrains Mono (Regular and Bold, OFL) is bundled for the terminal, with its licence as an asset that is also in Flutter's `LicenseRegistry`. What it lacks (Thai, CJK, braille) shows as boxes on the web.
+- The web build has no monospace font, and the CSP blocks Google's, so JetBrains Mono (Regular and Bold, OFL) is bundled for the terminal, with its licence as an asset that is also in Flutter's `LicenseRegistry`.
+- Thai and Japanese on the web, in the terminal and everywhere else: Flutter's web engine loads a font when a text has characters that no loaded one has. `web/flutter_bootstrap.js` has it do so from the hub
+  (`fontFallbackBaseUrl: 'fonts/'`), so the CSP stays as it is. Android uses the system's fonts.
+  - `web/fonts/` has the files the engine asks for, unchanged from Google (WOFF2, OFL): Noto Sans Thai (one file, 21 kB) and Noto Sans JP (124 pieces of 23 kB on average, and the whole font, 2.2 MB, only for `Ⅲ` and the like).
+    4.8 MB in the build; a short line of Japanese loaded 67 kB. They aren't in `assets/`, so the APK doesn't grow. Their licences are assets, and in `LicenseRegistry` on the web.
+  - Their names are fixed in the engine: after a Flutter update run `dart run tool/fallback_fonts.dart`. `test/core/fallback_fonts_test.dart` fails until then.
+  - The engine picks the font for Han characters by `navigator.language`, so the bootstrap sets that to `ja`; otherwise an English or Thai browser asks for the Chinese fonts, which the hub doesn't have. The app's locale comes from `navigator.languages`, which stays.
+  - The engine gives up on fonts for good when ten have failed before one has worked, which a screen with emoji is enough for. So the app loads the Thai one at the start (`lib/core/fallback_fonts.dart`).
+  - Not taken: one Japanese font as an asset (over 2 MB at every start, and in the APK), and pieces loaded by our own code (the engine does that already).
+  - Emoji, braille, Korean and other scripts still show as boxes, and the hub answers `404` for their fonts. Another one is a line in `_families` of `tool/fallback_fonts.dart`, and its licence.
 
 ## Sign in
 - Web: same origin, cookie session. Android: first launch asks for the server URL
@@ -161,6 +170,9 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   - A network that dies without closing the connection is noticed only when the operating system notices. Until then the shell looks open.
   - A real Ctrl-V pastes, so vim's block mode needs the Ctrl of the extra keys.
   - What is typed in the first second of a console may be lost.
+  - `xterm_plus` draws every cell by itself, at its column. So columns stay aligned (CJK two cells, Thai marks none; checked in Chromium, 2026-12-23), but on the web, where the Thai font isn't monospaced:
+    wide letters (`ญ`, `ณ`, `ฒ`) run a little into the next cell, and in `น้ำ` the tone mark touches the ring of `ำ`, which has a cell of its own.
+    Characters of ambiguous width (`Ⅲ`, `①`, `※`) get one cell, as in most terminals, but are drawn two wide: what follows covers their right half, so `Ⅲ` can look like `Ⅱ`.
   - With a screen reader on the web, what is typed probably doesn't reach the shell: Flutter then takes text only from semantic text fields, and the terminal isn't one. Not tried.
 
 ## Live updates

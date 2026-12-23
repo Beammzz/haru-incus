@@ -71,9 +71,12 @@ flutter:
   # https://flutter.dev/to/asset-from-package
 
   # The terminal's font: the web build has no monospace one, and the hub's CSP
-  # blocks Google's.
+  # blocks Google's. The web's fonts for Thai and Japanese are in web/fonts/
+  # (tool/fallback_fonts.dart), and only their licences are here.
   assets:
     - assets/fonts/OFL.txt
+    - assets/fonts/OFL-NotoSansJP.txt
+    - assets/fonts/OFL-NotoSansThai.txt
   fonts:
     - family: JetBrainsMono
       fonts:
