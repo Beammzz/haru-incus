@@ -2327,6 +2327,99 @@
         ]
       }
     },
+    "/api/v1/packages": {
+      "get": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Whether a distro has these packages",
+        "operationId": "checkPackages",
+        "parameters": [
+          {
+            "name": "os",
+            "in": "query",
+            "description": "As in `LinuxImage`; Debian, Ubuntu and Alpine can be checked",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "release",
+            "in": "query",
+            "description": "As in `LinuxImage`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "arch",
+            "in": "query",
+            "description": "As in `HostSummary`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "1 to 50 package names, repeated",
+            "required": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One per name, in the order asked; `unknown` where it couldn't be checked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PackageCheck"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, or a release or name isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/registries": {
       "get": {
         "tags": [
@@ -3460,6 +3553,33 @@
           }
         }
       },
+      "PackageCheck": {
+        "type": "object",
+        "required": [
+          "name",
+          "state"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PackageState"
+          },
+          "version": {
+            "type": "string",
+            "description": "Only with `found`."
+          }
+        }
+      },
+      "PackageState": {
+        "type": "string",
+        "enum": [
+          "found",
+          "missing",
+          "unknown"
+        ]
+      },
       "PortMap": {
         "type": "object",
         "description": "A port of the host that leads to one of the container.",
@@ -3761,6 +3881,10 @@
     {
       "name": "jobs",
       "description": "Background jobs that follow Incus operations"
+    },
+    {
+      "name": "packages",
+      "description": "Whether a distro has a package"
     },
     {
       "name": "events",

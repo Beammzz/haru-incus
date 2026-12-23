@@ -102,6 +102,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   | Debian | `api.ftp-master.debian.org/madison`, JSON, several names at once, about 1 s |
   | Ubuntu | `people.canonical.com/~ubuntu-archive/madison.cgi`, text, several names at once, about 1 s. Release and `-updates` |
   | Alpine | no lookup, so the hub reads `APKINDEX.tar.gz` of `main` and `community` (2.6 MB, 26,000 packages) and keeps only names and versions |
+- Debian and Ubuntu answer nothing for a release they don't know, so the hub asks for `apt` too; without it in the answer, a name that isn't there is "can't check".
 - The hub keeps answers for 1 h and an Alpine index for 6 h. A name must look like a package name before it is sent.
 - Later, one function each: Fedora 44 and newer (`mdapi.fedoraproject.org`, one name per request) and Arch on x86 (`archlinux.org/packages/search/json`).
   AlmaLinux, Rocky and CentOS have no lookup that was found.
