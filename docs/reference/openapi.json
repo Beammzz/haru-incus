@@ -548,7 +548,7 @@
         "tags": [
           "instances"
         ],
-        "summary": "Create an OCI container",
+        "summary": "Create an instance",
         "operationId": "createInstance",
         "parameters": [
           {
@@ -603,7 +603,7 @@
             }
           },
           "403": {
-            "description": "A host path without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "description": "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -624,6 +624,16 @@
           },
           "409": {
             "description": "The host is not online (`host_offline`), or an update or rollback needs that name (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "For an image: its list can't be read (`registry_error`), or Incus refused a read (`incus_error`, with its message)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2679,10 +2689,112 @@
           }
         }
       },
-      "CreateInstance": {
+      "CreateImage": {
         "type": "object",
+        "description": "A container or virtual machine from an image of the image server.",
         "required": [
-          "kind",
+          "name",
+          "type",
+          "alias",
+          "profile"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string",
+            "description": "An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`."
+          },
+          "cpus": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 256. Without it the profile decides, as for the other two limits.",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 65536.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "64 to 1048576.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end."
+          },
+          "network": {
+            "type": "string",
+            "description": "The network of `eth0`, instead of the profile's."
+          },
+          "profile": {
+            "type": "string",
+            "description": "A profile of the host. One that gives access to the host needs a fresh\nTOTP."
+          },
+          "type": {
+            "$ref": "#/components/schemas/ImageType"
+          },
+          "user_data": {
+            "type": "string",
+            "description": "Cloud-init's user data, at most 64 KiB. Needs a cloud variant."
+          }
+        }
+      },
+      "CreateInstance": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateOci"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "oci"
+                    ]
+                  }
+                }
+              }
+            ],
+            "title": "Oci"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateImage"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "image"
+                    ]
+                  }
+                }
+              }
+            ],
+            "title": "Image"
+          }
+        ],
+        "description": "A new instance: what it is made from."
+      },
+      "CreateOci": {
+        "type": "object",
+        "description": "An OCI container from a registry.",
+        "required": [
           "name",
           "registry",
           "image",
@@ -2705,9 +2817,6 @@
           "image": {
             "type": "string",
             "description": "The repository, such as `nginx` or `owner/app`."
-          },
-          "kind": {
-            "$ref": "#/components/schemas/CreateKind"
           },
           "name": {
             "type": "string",
@@ -2733,12 +2842,6 @@
             }
           }
         }
-      },
-      "CreateKind": {
-        "type": "string",
-        "enum": [
-          "oci"
-        ]
       },
       "CreateRequest": {
         "type": "object",
@@ -3116,6 +3219,13 @@
             "$ref": "#/components/schemas/HostStatus"
           }
         }
+      },
+      "ImageType": {
+        "type": "string",
+        "enum": [
+          "container",
+          "vm"
+        ]
       },
       "InstanceDetail": {
         "type": "object",

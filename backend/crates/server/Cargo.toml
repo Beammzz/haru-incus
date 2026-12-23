@@ -23,6 +23,7 @@ base64.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "signal"] }
 serde_json = "1.0.157"
+serde_path_to_error = "0.1.20"
 clap = { version = "4.6.10", features = ["derive"] }
 argon2 = "0.6.0"
 totp-rs = { version = "6.0.0", features = ["otpauth", "gen_secret"] }
@@ -45,6 +46,7 @@ time = { version = "0.3.55", features = ["parsing"] }
 subtle = "2.6.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 utoipa = "6.0.0"
+yaml-rust2 = { version = "0.13.2", default-features = false }
 # axum's version, to tell its socket errors apart.
 tungstenite = { version = "0.29", default-features = false }
 tracing = "0.1.45"

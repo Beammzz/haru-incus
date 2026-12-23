@@ -191,7 +191,7 @@ void main() {
     final request = form.toRequest();
     expect(
       (request.kind, request.name, request.registry, request.image),
-      (CreateKind.oci, 'web', 'ghcr.io', 'owner/app'),
+      (CreateInstanceOciKind.oci, 'web', 'ghcr.io', 'owner/app'),
     );
     expect((request.tag, request.entrypoint), ('1.2', '/bin/app --serve'));
     expect(request.env.single.key, 'A');

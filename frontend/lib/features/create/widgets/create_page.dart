@@ -19,7 +19,7 @@ import 'rows.dart';
 import 'volume_fields.dart';
 
 /// The start of the create job's message when the container was made and kept
-/// (backend/crates/server/src/oci/create.rs, `run`).
+/// (backend/crates/server/src/oci/steps.rs, `first_start`).
 const _notStarted = "created, but it didn't start";
 
 /// `/create`: a new OCI container.

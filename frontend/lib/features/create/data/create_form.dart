@@ -249,8 +249,8 @@ class CreateForm {
   }
 
   /// Only for a form without [errors].
-  CreateInstance toRequest() => CreateInstance(
-    kind: CreateKind.oci,
+  CreateInstanceOci toRequest() => CreateInstanceOci(
+    kind: CreateInstanceOciKind.oci,
     name: name.trim(),
     registry: registry!,
     image: image.trim(),

@@ -190,7 +190,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   Unknown host `404 not_found`, host not `online` `409 host_offline` at once, bad name (letters, digits, `-`, up to 63) or body `400 bad_request`.
 - A start or restart reads the instance first. If it is marked as a version of another one that exists and has the same `user.incusui.image`, it is refused, as both would write to the same volumes:
   "it is the kept version of `<x>`; restore it as `<x>` instead" or "it is the unfinished new version of `<x>`". A stop is never refused for that.
-- Env values, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
+- Env values and cloud-init text, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
 - Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI).
 
 ## REST API (`/api/v1`, JSON)
@@ -204,7 +204,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/options` | what the create form can pick from: pools, custom volumes, VM support, profiles, networks |
 | GET | `/hosts/{host}/images` | Linux images for the host's architecture, from images.linuxcontainers.org ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/instances?host=` | instances across all hosts (or one host) |
-| POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (`image` comes with phase 5) |
+| POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (see OCI) or `{kind: image, ...}`, a container or VM ([spec-create-linux](spec-create-linux.md)) |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
 | POST | `/hosts/{host}/instances/{name}/actions` | `{action: start|stop|restart, force}` |
 | GET, POST | `.../{name}/snapshots` | list / create `{name?}` |
@@ -421,4 +421,4 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Private images (if ever): needs a registry credential on each host (an agent op could set it). Out of v1 until Harumi needs it.
 
 ## See also
-- [spec-agent](spec-agent.md), [spec-frontend](spec-frontend.md), [decision-typed-backend-api](../decisions/decision-typed-backend-api.md)
+- [spec-agent](spec-agent.md), [spec-frontend](spec-frontend.md), [spec-create-linux](spec-create-linux.md), [decision-typed-backend-api](../decisions/decision-typed-backend-api.md)
