@@ -1,7 +1,9 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:incusui/core/theme.dart';
+import 'package:incusui/features/cloud_init/data/cloud_target.dart';
 import 'package:incusui/features/cloud_init/widgets/cloud_init_editor.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -14,10 +16,11 @@ Finder field(String key) => find.byKey(ValueKey(key));
 
 /// The editor in a page that keeps the text, as the create form does.
 class EditorPage extends StatefulWidget {
-  const EditorPage(this.text, {super.key, this.error});
+  const EditorPage(this.text, {super.key, this.error, this.target});
 
   final String text;
   final String? error;
+  final CloudTarget? target;
 
   @override
   State<EditorPage> createState() => EditorPageState();
@@ -29,14 +32,17 @@ class EditorPageState extends State<EditorPage> {
   void load(String other) => setState(() => text = other);
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    theme: buildTheme(Brightness.light),
-    home: Scaffold(
-      body: SingleChildScrollView(
-        child: CloudInitEditor(
-          text: text,
-          error: widget.error,
-          onChanged: (changed) => setState(() => text = changed),
+  Widget build(BuildContext context) => ProviderScope(
+    child: MaterialApp(
+      theme: buildTheme(Brightness.light),
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: CloudInitEditor(
+            text: text,
+            error: widget.error,
+            target: widget.target,
+            onChanged: (changed) => setState(() => text = changed),
+          ),
         ),
       ),
     ),
@@ -51,11 +57,12 @@ Future<EditorPageState> open(
   String text, {
   double width = wide,
   String? error,
+  CloudTarget? target,
 }) async {
   resize(tester, width);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(EditorPage(text, error: error));
+  await tester.pumpWidget(EditorPage(text, error: error, target: target));
   return tester.state(find.byType(EditorPage));
 }
 

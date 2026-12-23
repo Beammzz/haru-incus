@@ -77,7 +77,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   | One value: on/off, a choice, text or a list of texts (`package_upgrade`, `timezone`, `locale`, `hostname`, `ssh_pwauth`, ...) | adds a field of that kind |
   | Often used, more than one value: `runcmd`, `bootcmd`, `write_files` | adds a form made for it (one command per line; path, content, permissions) |
   | The rest (`apt`, `mounts`, `ntp`, `wireguard`, ...) | puts a short working example with comments into the YAML and selects it |
-  - A key that has a field and is in the YAML shows its field by itself. The x removes field and key. A setting that is already there can't be added twice.
+  - A key that has a field and is in the YAML shows its field by itself. The x removes field and key, and asks first if there is more than one value. A setting that is already there can't be added twice.
   - Settings for another system are left out: no `apt` for an Alpine image. Without an image, as on the snippets page, all are listed with the systems they are for.
   - Left out of the list, but fine in the YAML: what is deprecated or has no use in an Incus instance (`disable_ec2_metadata`, `spacewalk`, `rpi`, `cloud_init_modules`, ...).
   - An unknown key at the top level gets a warning ("`pakages` isn't a cloud-init setting"), since cloud-init skips it. It doesn't stop Create.
@@ -102,7 +102,9 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 ## Package check
 - Each package in `packages`, typed as a field or in the YAML, gets a mark for the picked image: found (with its version), not found, or can't check.
 - It only warns and never stops Create. "Not found" can be wrong: a name that other packages provide (`awk` on Debian), or one from a source that the YAML itself adds.
-- It asks when a package is added and when the image or host changes, not on every key. Without an image, as on the snippets page, there is no check.
+- It asks when a package is added and when the image or host changes, not on every key: 800 ms after the names last changed, once for all that aren't known for the image. Without an image,
+  as on the snippets page, there is no check. Until the host has told its architecture it is "can't check".
+- "Can't check" is said once under the list. A name that the hub would refuse isn't asked for and has no mark.
 - First Debian, Ubuntu and Alpine. Other systems say "can't check". So does a list that doesn't answer.
 - The app asks the hub, `GET /packages?os=&release=&arch=&name=` (`name` may repeat, up to 50) → `[{name, state: found|missing|unknown, version?}]`. Only names go to the distro's server, never the text.
   | System | Source, tried on 2026-12-23 |

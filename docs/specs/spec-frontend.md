@@ -99,7 +99,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   "created, but it didn't start" also offers to open the instance. Leaving the page doesn't stop the job; if it then fails, a snack bar says so.
 
 ### Linux form
-- What it is for and how it goes on: [spec-create-linux](spec-create-linux.md). Not built yet: "Add setting" and the package check.
+- What it is for and how it goes on: [spec-create-linux](spec-create-linux.md).
 - The image list is read only when a Linux mode is picked, so the OCI form never waits for it. A failed read offers a retry. Create is off until the list and the host's options are there.
 - The picker lists only images for the mode ("Debian 13 (trixie)"; the variant behind when it isn't `default`). All words of the search must be in the title or an alias. On phones it fills the screen.
 - Another host or mode keeps the picked image if it is there and fits, else clears it. A profile or network that the host lacks goes back to `default` and "As in the profile".
@@ -112,8 +112,17 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
     never could be read has no fields.
   - A field that was emptied and is typed in again gets its key back where it was, with its comments, as long as nothing else was edited in between.
   - A key in another form turns off only its own field. A refused change puts the field back and says why.
+  - "Add setting" opens a searchable list, `settings` in `data/settings.dart`. A setting with a field shows it while its key is in the text, or while it was added or emptied and is still blank.
+    On/off starts as on and a choice as its first value, both written at once; the others are written when something is typed. An example goes to the end of the text, is selected, and on a phone the YAML tab opens.
+    `CloudConfig.insert` refuses it where it would change or break the text.
+  - The x of such a field removes its key and asks first if it has more than one value.
+  - A command that is a list in the YAML is locked. A command pasted with several lines stays one command. In a file, each field changes only its own key, an encoded content is locked, and empty permissions aren't written (cloud-init takes `0644`).
+  - Above the YAML a line names the keys that aren't in `knownKeys`.
+  - After a change of the list, or a new cloud-init release: `tool/check_cloud_init.py` compares it with cloud-init's schema (how to run it is in the file).
   - Several lines pasted into a row of SSH keys or packages become a row each. Spaces around a value aren't written.
   - In the YAML, Tab puts in two spaces, or indents the selected lines. Shift + Tab leaves the box.
+  - Package marks (`providers/package_check_provider.dart`): under each package's row, or for a list that the fields can't show, under the YAML with the names. When marks come in above the field
+    that has the focus, the page is scrolled by as much, so the field stays under the cursor.
 - While Cloud-init is on, "Load snippet" and "Save as snippet" are above the editor (`lib/features/cloud_init/widgets/snippet_menu.dart`).
   - Load asks "Replace what you typed?" when the text is neither the empty `#cloud-config` nor the snippet loaded or saved last from this menu,
     also for what was typed while the snippet was read. A failed read keeps the text and says why.

@@ -1,9 +1,8 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/form_fields.dart';
-import '../../shell_layout/widgets/shell_layout.dart' show isWide;
+import '../../shell_layout/widgets/search_dialog.dart';
 import '../data/create_form.dart';
 import '../data/linux_form.dart';
 
@@ -82,7 +81,7 @@ class _ImagePickerState extends State<ImagePicker> {
   }
 }
 
-/// Pops with the picked image. On phones it fills the screen.
+/// Pops with the picked image.
 class _ImageDialog extends StatefulWidget {
   const _ImageDialog(this.images, this.selected);
 
@@ -131,91 +130,26 @@ class _ImageDialogState extends State<_ImageDialog> {
     final start = picked < 0 ? 0 : picked;
     void pick(LinuxImage image) => Navigator.pop(context, image);
 
-    final content = Semantics(
-      scopesRoute: true,
-      explicitChildNodes: true,
-      namesRoute: true,
-      label: 'Pick an image',
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 12, 16, 8),
-            child: Row(
-              children: [
-                IconButton(
-                  key: const ValueKey('image-close'),
-                  tooltip: 'Close',
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.pop(context),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: CallbackShortcuts(
-                    bindings: {
-                      // Without a row, the focus would jump to the next one
-                      // that shows, in the middle of typing.
-                      if (found.isNotEmpty)
-                        const SingleActivator(LogicalKeyboardKey.arrowDown):
-                            _toList,
-                    },
-                    child: TextField(
-                      key: const ValueKey('image-search'),
-                      autofocus: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Search images',
-                      ),
-                      textInputAction: TextInputAction.search,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      onChanged: (text) => setState(() => _query = text),
-                      // Only when it is clear which one is meant.
-                      onSubmitted: (_) {
-                        if (found.length == 1) pick(found.single);
-                      },
-                    ),
-                  ),
-                ),
-              ],
-            ),
+    return SearchDialog(
+      name: 'image',
+      title: 'Pick an image',
+      searchLabel: 'Search images',
+      noneFound: 'No image found.',
+      onSearch: (text) => setState(() => _query = text),
+      // Only when it is clear which one is meant.
+      onSubmitted: () {
+        if (found.length == 1) pick(found.single);
+      },
+      onDown: found.isEmpty ? null : _toList,
+      rows: [
+        for (final (i, image) in found.indexed)
+          ListTile(
+            focusNode: i == start ? _start : null,
+            title: Text(image.title),
+            selected: i == picked,
+            onTap: () => pick(image),
           ),
-          Expanded(
-            child: found.isEmpty
-                ? Align(
-                    alignment: Alignment.topCenter,
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Semantics(
-                        liveRegion: true,
-                        child: const Text('No image found.'),
-                      ),
-                    ),
-                  )
-                // Not built lazily, so that it can open at the picked row.
-                : SingleChildScrollView(
-                    child: Column(
-                      children: [
-                        for (final (i, image) in found.indexed)
-                          ListTile(
-                            focusNode: i == start ? _start : null,
-                            title: Text(image.title),
-                            selected: i == picked,
-                            onTap: () => pick(image),
-                          ),
-                      ],
-                    ),
-                  ),
-          ),
-        ],
-      ),
+      ],
     );
-    // A phone on its side can be as wide as a desktop window.
-    final phone =
-        !isWide(context) || MediaQuery.sizeOf(context).shortestSide < 600;
-    return phone
-        ? Dialog.fullscreen(child: SafeArea(child: content))
-        : Dialog(
-            clipBehavior: Clip.antiAlias,
-            child: SizedBox(width: 480, height: 560, child: content),
-          );
   }
 }

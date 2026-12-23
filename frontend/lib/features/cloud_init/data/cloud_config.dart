@@ -88,7 +88,7 @@ class CloudConfig {
     final names = <String>[];
     void add(Object? item) {
       if (item is List && item.isNotEmpty) item = item.first;
-      if (item is String) names.add(item.split('=').first.trim());
+      if (item is String) names.add(packageName(item));
     }
 
     final packages = read(['packages']);
@@ -99,6 +99,9 @@ class CloudConfig {
     return names..removeWhere((name) => name.isEmpty);
   }
 
+  /// The name in an entry of `packages`, without a version behind `=`.
+  static String packageName(String item) => item.split('=').first.trim();
+
   /// The value at [path], or null: a string, bool, number, list or map, as
   /// cloud-init (YAML 1.1) reads it, so a bare `yes` is true. A bare number that
   /// YAML versions read differently (`0644`, `1:30`) is given as it is written.
@@ -108,6 +111,13 @@ class CloudConfig {
       value = value is Map ? value[key] : null;
     }
     return value;
+  }
+
+  /// Whether the list at [path] can be shown row by row: it isn't there, or has
+  /// only texts.
+  bool isTextList(List<String> path) {
+    final value = read(path) ?? const <Object?>[];
+    return value is List && value.every((item) => item is String?);
   }
 
   /// This text with [value] at [path]: a string, a bool, or a list of strings,
@@ -163,6 +173,31 @@ class CloudConfig {
         edit.changeItem(path, index, rows[index], value);
       }
     });
+  }
+
+  /// This text with [example], a setting with comments, below it after a blank
+  /// line. It is at [start] to [end], without its last line break.
+  ///
+  /// Throws [CloudEditRefused], also if the text has that setting already.
+  ({CloudConfig config, int start, int end}) insert(String example) {
+    if (problem case final problem?) throw CloudEditRefused(problem.message);
+    final lineBreak = text.contains('\r\n') ? '\r\n' : '\n';
+    final added = example.trimRight().replaceAll('\n', lineBreak);
+    final values = {
+      ..._values,
+      ...CloudConfig.parse('$emptyCloudConfig$example')._values,
+    };
+    final above = text.endsWith('\n') ? text : '$text$lineBreak';
+    final hasBlank = above.endsWith('\n$lineBreak');
+    // A blank line behind a `|+` block would be one of its own.
+    for (final gap in [if (!hasBlank) lineBreak, '']) {
+      final start = above.length + gap.length;
+      final config = CloudConfig.parse('$above$gap$added$lineBreak');
+      if (config.problem == null && sameValues(config._values, values)) {
+        return (config: config, start: start, end: start + added.length);
+      }
+    }
+    throw const CloudEditRefused("This can't be added here. Edit the YAML.");
   }
 
   /// This text after [change], which has to give it exactly [values].
