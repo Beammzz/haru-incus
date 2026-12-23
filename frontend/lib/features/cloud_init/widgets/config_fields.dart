@@ -4,6 +4,7 @@ import '../../../core/confirm.dart';
 import '../data/cloud_config.dart';
 import '../data/settings.dart';
 import 'add_setting.dart';
+import 'package_marks.dart';
 import 'setting_field.dart';
 
 /// A setting that has a field.
@@ -92,6 +93,7 @@ class ConfigFields extends StatefulWidget {
     required this.config,
     required this.locked,
     required this.os,
+    required this.marks,
     required this.onWrite,
     required this.onInsert,
   });
@@ -101,6 +103,9 @@ class ConfigFields extends StatefulWidget {
 
   /// Of the image, if there is one.
   final String? os;
+
+  /// Of the packages, if there is an image.
+  final PackageMarks? marks;
   final ConfigWriter onWrite;
 
   /// Puts an example into the text.
@@ -203,6 +208,7 @@ class _ConfigFieldsState extends State<ConfigFields> {
       spacing: 16,
       children: [
         for (final setting in _settings) _field(setting),
+        ?_sshServer(),
         for (final setting in settings)
           if (setting.kind != SettingKind.example &&
               (keys.contains(setting.key) || _empty.contains(setting.key)))
@@ -243,6 +249,42 @@ class _ConfigFieldsState extends State<ConfigFields> {
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
+      ],
+    );
+  }
+
+  /// The images have no SSH server, which a key is of no use without.
+  Widget? _sshServer() {
+    final ConfigFields(:config, :locked, :os) = widget;
+    final keys = config.read(['ssh_authorized_keys']);
+    final names = config.packageNames;
+    if (os == null ||
+        keys is! List ||
+        !keys.any((key) => key is String && key.isNotEmpty) ||
+        names.contains('openssh-server') ||
+        names.contains('openssh')) {
+      return null;
+    }
+    final server = const {'Alpine', 'Archlinux', 'Opensuse'}.contains(os)
+        ? 'openssh'
+        : 'openssh-server';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('The image has no SSH server.'),
+        TextButton.icon(
+          key: const ValueKey('ci-ssh-server'),
+          icon: const Icon(Icons.add),
+          label: Text('Add $server'),
+          onPressed: locked
+              ? null
+              : () =>
+                    widget.onWrite('ci-ssh-server', (config, {required again}) {
+                      final rows = config.read(['packages']);
+                      final end = rows is List ? rows.length : 0;
+                      return config.writeItem(['packages'], end, server);
+                    }, empties: false),
+        ),
       ],
     );
   }
@@ -294,6 +336,7 @@ class _ConfigFieldsState extends State<ConfigFields> {
         locked: locked,
         isAdded: isAdded,
         remove: remove,
+        marks: name == 'ci-packages' ? widget.marks : null,
         onWrite: onWrite,
       ),
     };
@@ -392,6 +435,9 @@ class _Row {
   /// Whether it can be typed in: not a command that is a list.
   bool get isText => item is String?;
 
+  /// The package that it names, in the list of them.
+  String get package => CloudConfig.packageName(text);
+
   String get text => switch (item) {
     null => '',
     final List<Object?> words => words.join(' '),
@@ -407,6 +453,7 @@ class _ListSetting extends StatefulWidget {
     required this.locked,
     required this.isAdded,
     required this.remove,
+    required this.marks,
     required this.onWrite,
   });
 
@@ -419,6 +466,9 @@ class _ListSetting extends StatefulWidget {
 
   /// The x for all of it.
   final Widget? remove;
+
+  /// For the list of packages.
+  final PackageMarks? marks;
   final ConfigWriter onWrite;
 
   @override
@@ -450,12 +500,12 @@ class _ListSettingState extends State<_ListSetting> {
 
   /// Show what the text has. Blank rows that aren't in it stay.
   void _follow() {
-    final value = widget.config.read(widget.setting.path) ?? const <Object?>[];
-    _isKnown =
-        value is List &&
-        // The other kinds lock only the row.
-        (widget.setting.kind != SettingKind.list ||
-            value.every((item) => item is String?));
+    final path = widget.setting.path;
+    final value = widget.config.read(path) ?? const <Object?>[];
+    // The other kinds lock only the row.
+    _isKnown = widget.setting.kind == SettingKind.list
+        ? widget.config.isTextList(path)
+        : value is List;
     if (!_isKnown) {
       _added = null;
       return;
@@ -567,9 +617,13 @@ class _ListSettingState extends State<_ListSetting> {
           for (final (i, row) in _rows.indexed)
             Padding(
               key: ObjectKey(row),
-              // A file is several fields.
+              // A file is several fields. A mark stays clear of the next label.
               padding: EdgeInsets.only(
-                bottom: setting.kind == SettingKind.files ? 24 : 8,
+                bottom: setting.kind == SettingKind.files
+                    ? 24
+                    : packageMark(widget.marks, row.package) != null
+                    ? 16
+                    : 8,
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -586,18 +640,24 @@ class _ListSettingState extends State<_ListSetting> {
                             onChanged: (key, text) =>
                                 _typeInFile(row, key, text),
                           )
-                        : FollowingField(
-                            key: row.field,
-                            name: '$name.$i',
-                            label: rowLabel!,
-                            spoken: '$rowLabel ${i + 1}',
-                            value: row.text,
-                            helper: row.isText ? null : otherForm,
-                            maxLines: 4,
-                            takesEnter: row.text.contains('\n'),
-                            enabled: row.isText && !locked,
-                            takesFocus: row == _added,
-                            onChanged: (text) => _type(row, text),
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              FollowingField(
+                                key: row.field,
+                                name: '$name.$i',
+                                label: rowLabel!,
+                                spoken: '$rowLabel ${i + 1}',
+                                value: row.text,
+                                helper: row.isText ? null : otherForm,
+                                maxLines: 4,
+                                takesEnter: row.text.contains('\n'),
+                                enabled: row.isText && !locked,
+                                takesFocus: row == _added,
+                                onChanged: (text) => _type(row, text),
+                              ),
+                              ?packageMark(widget.marks, row.package),
+                            ],
                           ),
                   ),
                   RemoveButton(
@@ -608,6 +668,7 @@ class _ListSettingState extends State<_ListSetting> {
                 ],
               ),
             ),
+          CantCheck(widget.marks, _rows.map((row) => row.package)),
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(

@@ -10,7 +10,7 @@ summary: Create normal containers and VMs from the images: server, with limits, 
 # Create Linux containers and VMs (phase 5)
 
 ## Context
-- `/create` makes only OCI containers. For anything else Harumi still needs `incus-ui-canonical` or a shell on the host.
+- Before phase 5, `/create` made only OCI containers. For anything else Harumi needed `incus-ui-canonical` or a shell on the host.
 - With this, incus-ui covers all of Harumi's creating, from the browser and the phone, and the old UI can go.
 
 ## Goals
@@ -99,12 +99,15 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 - Load snippet replaces the text, and asks first if that would lose something typed. The copy isn't linked: later changes to the snippet don't touch instances or the open form.
 - Snippets work for all hosts. They are managed (new, edit, rename, delete) on a page opened from Settings, with the same editor.
 - The page says that snippets are stored readable on the hub, so passwords don't belong in them.
+- "Save as snippet" with a taken name offers to replace that snippet.
 - A profile's own cloud-init still applies: Incus gives the profile's `vendor-data` to cloud-init beside this text.
 
 ## Package check
 - Each package in `packages`, typed as a field or in the YAML, gets a mark for the picked image: found (with its version), not found, or can't check.
 - It only warns and never stops Create. "Not found" can be wrong: a name that other packages provide (`awk` on Debian), or one from a source that the YAML itself adds.
-- It asks when a package is added and when the image or host changes, not on every key. Without an image, as on the snippets page, there is no check.
+- It asks when a package is added and when the image or host changes, not on every key: 800 ms after the names last changed, once for all that aren't known for the image. Without an image,
+  as on the snippets page, there is no check. Until the host has told its architecture it is "can't check".
+- "Can't check" is said once under the list. A name that the hub would refuse isn't asked for and has no mark.
 - First Debian, Ubuntu and Alpine. Other systems say "can't check". So does a list that doesn't answer.
 - The app asks the hub, `GET /packages?os=&release=&arch=&name=` (`name` may repeat, up to 50) → `[{name, state: found|missing|unknown, version?}]`. Only names go to the distro's server, never the text.
   | System | Source, tried on 2026-12-23 |

@@ -1,3 +1,3 @@
 /// The app's version. Keep equal to `version:` in pubspec.yaml (without the
 /// `+build` part); a test checks it.
-const appVersion = '0.4.2';
+const appVersion = '0.5.0';

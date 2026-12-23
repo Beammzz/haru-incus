@@ -1,7 +1,9 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:incusui/core/theme.dart';
+import 'package:incusui/features/cloud_init/data/cloud_target.dart';
 import 'package:incusui/features/cloud_init/widgets/cloud_init_editor.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -30,15 +32,17 @@ class EditorPageState extends State<EditorPage> {
   void load(String other) => setState(() => text = other);
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    theme: buildTheme(Brightness.light),
-    home: Scaffold(
-      body: SingleChildScrollView(
-        child: CloudInitEditor(
-          text: text,
-          error: widget.error,
-          target: widget.target,
-          onChanged: (changed) => setState(() => text = changed),
+  Widget build(BuildContext context) => ProviderScope(
+    child: MaterialApp(
+      theme: buildTheme(Brightness.light),
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: CloudInitEditor(
+            text: text,
+            error: widget.error,
+            target: widget.target,
+            onChanged: (changed) => setState(() => text = changed),
+          ),
         ),
       ),
     ),
