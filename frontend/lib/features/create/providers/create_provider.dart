@@ -11,14 +11,23 @@ final registriesProvider = FutureProvider.autoDispose<List<Registry>>((ref) {
   return ref.read(apiProvider).registries.listRegistries();
 });
 
-/// A host's storage pools and volumes, read when the form picks the host.
+/// A host's pools, volumes, profiles and networks, and whether it can run VMs,
+/// read when the form picks the host.
 final hostOptionsProvider = FutureProvider.autoDispose
     .family<HostOptions, String>((ref, hostId) {
       ref.watch(sessionEpochProvider);
       return ref.read(apiProvider).hosts.hostOptions(host: hostId);
     });
 
-/// Creates containers. It outlives the form, so a job can be followed after
+/// The images that fit a host. Only for Linux containers and VMs: it can take
+/// the hub 20 s, which the OCI form must not wait for.
+final linuxImagesProvider = FutureProvider.autoDispose
+    .family<List<LinuxImage>, String>((ref, hostId) {
+      ref.watch(sessionEpochProvider);
+      return ref.read(apiProvider).hosts.listLinuxImages(host: hostId);
+    });
+
+/// Creates instances. It outlives the form, so a job can be followed after
 /// the page is left.
 class Creator {
   Creator(this._ref);

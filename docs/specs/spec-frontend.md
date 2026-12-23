@@ -53,7 +53,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts and the host's instances) and Shell. Later: stats, an Updates tab (phase 6: generations, update log, rollback). |
 | `/updates` | Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). The tab is in the URL. |
-| `/create` | New OCI container (see the create form below). "Linux image (container / VM)" comes with phase 5. |
+| `/create` | New OCI container, Linux container or VM (see the create forms below). |
 | `/settings` | Registries, sessions (sign out), app info. |
 - Host page: opened from the name in the table or the whole card; Hosts stays highlighted, and Android's Back goes to the Hosts page.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
@@ -77,8 +77,12 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Write buttons show a spinner until their job's `job.updated` arrives. Failures show the message.
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
 
-## OCI create form
+## Create page
 - Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide.
+- A switch at the top: App image (OCI), first, then Linux container and Virtual machine. The page keeps host, name and mode; each kind has its own fields, and what was typed in them stays.
+- "Virtual machine" is off on a host that can't run VMs, with the reason. If it was picked and the host changes to such a one, the mode becomes Linux container and a line says why.
+
+### OCI form
 - Host (online ones only; the only one is preselected), name, registry (`docker.io` preselected), image, tag (default `latest`),
   env vars, ports (host port → container port, TCP/UDP), volumes, optional entrypoint. Blank rows aren't sent.
 - Pasting `ghcr.io/owner/app:1.2` or `docker.io/redis` into Image splits it into registry, image and tag. Create splits one that was typed, and the
@@ -93,6 +97,14 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - A host path asks for a fresh 6-digit code first and says why (`lib/core/reauth.dart`); Cancel creates nothing. A wrong code clears the field and focuses it again.
 - While the job runs, Create is disabled. "Downloading and creating…" shows once the hub has taken the create (`202`), only a bar before that. Success opens the instance; a failure shows its message and keeps the form.
   "created, but it didn't start" also offers to open the instance. Leaving the page doesn't stop the job; if it then fails, a snack bar says so.
+
+### Linux form
+- What it is for and how it goes on: [spec-create-linux](spec-create-linux.md). Built so far: everything but cloud-init.
+- The image list is read only when a Linux mode is picked, so the OCI form never waits for it. A failed read offers a retry. Create is off until the list and the host's options are there.
+- The picker lists only images for the mode ("Debian 13 (trixie)"; the variant behind when it isn't `default`). All words of the search must be in the title or an alias. On phones it fills the screen.
+- Another host or mode keeps the picked image if it is there and fits, else clears it. A profile or network that the host lacks goes back to `default` and "As in the profile".
+- Limits are whole numbers and only sent when given; memory goes out in MiB. A hint says what empty means.
+- A profile with access to the host asks for a fresh code, as a host path does. Host, errors after the first Create, progress and failures are as in the OCI form.
 
 ## OCI update and roll back
 - Image card, on Overview when the detail has `oci_image`: the reference, "Digest" with the first 12 characters of the running one, "Up to date", an "Update available" badge

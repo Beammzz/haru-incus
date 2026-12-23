@@ -54,7 +54,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 - "Virtual machine" is off on a host that can't run VMs, with the reason.
 - Image: one row per system and release, newest first inside a system. Special variants (desktop, `openrc`, `zfs`, `tinycloud`, ...) are rows of their own.
   The app takes the matching cloud variant (`cloud` for `default`, `cloud+zfs` for `default+zfs`) when Cloud-init is on. If the image has none, the switch is off with the reason.
-- Limits: a hint shows what empty means for a VM (Incus gives it 1 CPU, 1 GiB of memory and a 10 GiB disk).
+- Limits: a hint shows what empty means: the profile's limit, or without one what Incus gives a VM (1 CPU, 1 GiB of memory and a 10 GiB disk). A container then has no limit.
 - After success the instance page opens. With cloud-init on, a snack bar says that setup goes on inside and that `cloud-init status --wait` in the Terminal shows when it is done.
 
 ## Cloud-init: one text, three ways in
