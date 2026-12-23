@@ -332,6 +332,16 @@ fn shadow(first: &str) -> HostShell {
     ))
 }
 
+/// Other tests run beside one that reads the log, and may log a line first.
+#[test]
+fn a_line_first_logged_by_another_thread_is_captured() {
+    let line = || tracing::warn!("the line");
+    let log = Log::start();
+    std::thread::spawn(line).join().unwrap();
+    line();
+    assert_eq!(log.text().matches("the line").count(), 1);
+}
+
 #[tokio::test]
 async fn a_shell_that_outlives_its_login_is_killed() {
     let log = Log::start();
