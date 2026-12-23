@@ -135,12 +135,9 @@ fn gives_host_access(profile: &Value) -> bool {
         })
 }
 
-/// Add what the image asks for, without which Incus refuses to start a VM.
-async fn meet_requirements(target: &Target, instance: &str, is_vm: bool) -> Result<(), IncusError> {
+/// Add what the image of a VM asks for, without which Incus refuses to start it.
+async fn meet_requirements(target: &Target, instance: &str) -> Result<(), IncusError> {
     let record = target.call("GET", instance, None).await?;
-    if !is_vm {
-        return Ok(());
-    }
     let (mut config, mut devices) = (Map::new(), Map::new());
     if config_value(&record, "image.requirements.secureboot") == "false" {
         config.insert("security.secureboot".into(), "false".into());
@@ -164,7 +161,7 @@ async fn run(target: Target, name: String, is_vm: bool, body: Value) -> Result<(
         .await
         .map_err(|e| e.to_string())?;
     let instance = format!("/1.0/instances/{name}");
-    if let Err(e) = meet_requirements(&target, &instance, is_vm).await {
+    if is_vm && let Err(e) = meet_requirements(&target, &instance).await {
         target.discard(&instance).await;
         return Err(e.to_string());
     }
@@ -218,7 +215,7 @@ pub async fn create(
     let mut target = Target::new(state.clone(), host.to_owned());
     for config in [&profile["config"], &body["config"]] {
         if let Some(config) = config.as_object() {
-            target.hide_env(config);
+            target.hide_secrets(config);
         }
     }
     let job = run(target, req.name.clone(), is_vm, body);

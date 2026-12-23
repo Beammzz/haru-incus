@@ -305,13 +305,13 @@ async fn run(
         .await
         .map_err(|e| e.to_string())?;
     let config = req.config();
-    target.hide_env(&config);
+    target.hide_secrets(&config);
     let profile = target
         .call("GET", "/1.0/profiles/default", None)
         .await
         .map_err(|e| e.to_string())?;
     if let Some(config) = profile["config"].as_object() {
-        target.hide_env(config);
+        target.hide_secrets(config);
     }
     target.evict(&image, &server, &digest).await;
     let record = target

@@ -16,7 +16,7 @@ use crate::instances::model::InstanceSummary;
 use crate::instances::target::{self, ActionResponse};
 use crate::instances::{detail, log, snapshots};
 use crate::oci::steps::{IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value};
-use crate::oci::update::hide_env;
+use crate::oci::update::hide_secrets;
 use crate::oci::{create, options, rollback, update};
 
 /// How long Incus may take to stop or restart an instance cleanly.
@@ -160,7 +160,7 @@ async fn act(mut target: Target, name: String, action: Action, body: Value) -> R
         .call("GET", &path, None)
         .await
         .map_err(|e| e.to_string())?;
-    hide_env(&mut target, &record);
+    hide_secrets(&mut target, &record);
     if action != Action::Stop
         && let Some(why) = beside_its_container(&target, &name, &record).await?
     {
