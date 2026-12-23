@@ -15,12 +15,13 @@ import 'features/instances/widgets/instances_page.dart';
 import 'features/shell_layout/widgets/route_tabs.dart';
 import 'features/shell_layout/widgets/shell_layout.dart';
 import 'features/terminal/providers/open_shells.dart';
+import 'features/updates/widgets/updates_page.dart';
 
 const _home = '/instances';
 
 /// `/login`, `/instances`, `/create`, `/hosts`, `/hosts/:h`,
-/// `/hosts/:h/instances/:n`, `/settings`, `/settings/snippets` with `/new` and
-/// `/:id`. Signed out, everything goes to `/login` (remembering where it was
+/// `/hosts/:h/instances/:n`, `/updates`, `/settings`, `/settings/snippets` with
+/// `/new` and `/:id`. Signed out, everything goes to `/login` (remembering where it was
 /// going); `/splash` while auth loads.
 final routerProvider = Provider<GoRouter>((ref) {
   final authChanged = ValueNotifier<int>(0);
@@ -87,6 +88,10 @@ final routerProvider = Provider<GoRouter>((ref) {
                 ),
               );
             },
+          ),
+          GoRoute(
+            path: '/updates',
+            pageBuilder: (_, _) => const NoTransitionPage(child: UpdatesPage()),
           ),
           GoRoute(
             path: '/settings',
