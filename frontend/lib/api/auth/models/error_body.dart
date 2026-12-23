@@ -5,7 +5,8 @@ class ErrorBody {
     /// One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,
     /// `csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,
     /// `not_updatable`, `host_offline`, `incus_error`, `timeout`, `busy`,
-    /// `image_not_found`, `registry_error`, `internal`, ...
+    /// `image_not_found`, `registry_error`, `not_configured`,
+    /// `reboot_disabled`, `agent_too_old`, `agent_error`, `internal`, ...
     required this.code,
     required this.message,
     this.additionalProperties = const {},
@@ -23,7 +24,8 @@ class ErrorBody {
   /// One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,
   /// `csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,
   /// `not_updatable`, `host_offline`, `incus_error`, `timeout`, `busy`,
-  /// `image_not_found`, `registry_error`, `internal`, ...
+  /// `image_not_found`, `registry_error`, `not_configured`,
+  /// `reboot_disabled`, `agent_too_old`, `agent_error`, `internal`, ...
   final String code;
 
   final String message;

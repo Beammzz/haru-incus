@@ -1,0 +1,456 @@
+//! `flake.lock` v7 parsing/diffing and `nix build --dry-run` output parsing.
+
+use std::collections::BTreeMap;
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Maximum length of `raw_output` retained from `nix build --dry-run` (64 KiB).
+pub const MAX_RAW_OUTPUT: usize = 64 * 1024;
+
+/// Whether an update or preview touches only `incus-ui` or all flake inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateScope {
+    IncusUi,
+    All,
+}
+
+/// Comparison of one root flake input between the lock on disk and a fresh lock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlakeInputStatus {
+    pub name: String,
+    pub current_rev: Option<String>,
+    pub current_date: Option<i64>,
+    pub latest_rev: Option<String>,
+    pub latest_date: Option<i64>,
+    pub update_available: bool,
+}
+
+/// Parsed summary of `nix build --dry-run` stderr.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DryRunSummary {
+    pub to_build: Vec<String>,
+    pub to_fetch: Vec<String>,
+    pub download_size: Option<String>,
+    pub unpacked_size: Option<String>,
+    pub raw_output: String,
+}
+
+/// Result of `host.update.preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePreviewResult {
+    pub scope: UpdateScope,
+    pub inputs: Vec<FlakeInputStatus>,
+    pub to_build: Vec<String>,
+    pub to_fetch: Vec<String>,
+    pub download_size: Option<String>,
+    pub unpacked_size: Option<String>,
+    pub raw_output: String,
+}
+
+#[derive(Deserialize)]
+struct LockFile {
+    version: u32,
+    #[serde(default = "default_root")]
+    root: String,
+    nodes: BTreeMap<String, LockNode>,
+}
+
+fn default_root() -> String {
+    "root".to_owned()
+}
+
+#[derive(Deserialize)]
+struct LockNode {
+    #[serde(default)]
+    inputs: BTreeMap<String, Value>,
+    locked: Option<LockedRef>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LockedRef {
+    rev: Option<String>,
+    nar_hash: Option<String>,
+    last_modified: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InputPin {
+    rev: Option<String>,
+    last_modified: Option<i64>,
+}
+
+fn parse_root_inputs(json: &str) -> anyhow::Result<BTreeMap<String, InputPin>> {
+    let lock: LockFile = serde_json::from_str(json).context("parsing flake.lock JSON")?;
+    anyhow::ensure!(
+        lock.version == 7,
+        "unsupported flake.lock version {} (expected 7)",
+        lock.version
+    );
+    let root = lock
+        .nodes
+        .get(&lock.root)
+        .with_context(|| format!("missing root node {:?}", lock.root))?;
+
+    let mut out = BTreeMap::new();
+    for (name, target) in &root.inputs {
+        let Some(node_id) = target.as_str() else {
+            // Skip `follows` arrays and any non-string indirection.
+            continue;
+        };
+        let node = lock
+            .nodes
+            .get(node_id)
+            .with_context(|| format!("missing node {node_id:?} for input {name:?}"))?;
+        let (rev, last_modified) = match &node.locked {
+            Some(l) => (
+                l.rev.clone().or_else(|| l.nar_hash.clone()),
+                l.last_modified,
+            ),
+            None => (None, None),
+        };
+        out.insert(name.clone(), InputPin { rev, last_modified });
+    }
+    Ok(out)
+}
+
+/// Diff root inputs between two `flake.lock` v7 documents, sorted by input name.
+pub fn diff_locks(old_json: &str, new_json: &str) -> anyhow::Result<Vec<FlakeInputStatus>> {
+    let old_inputs = parse_root_inputs(old_json).context("reading current flake.lock")?;
+    let new_inputs = parse_root_inputs(new_json).context("reading updated flake.lock")?;
+
+    let mut statuses = Vec::with_capacity(new_inputs.len());
+    for (name, next) in new_inputs {
+        let prev = old_inputs.get(&name);
+        let update_available = match prev {
+            None => true,
+            Some(old) => {
+                old.rev != next.rev
+                    || (old.rev.is_none() && old.last_modified != next.last_modified)
+            }
+        };
+        statuses.push(FlakeInputStatus {
+            name,
+            current_rev: prev.and_then(|p| p.rev.clone()),
+            current_date: prev.and_then(|p| p.last_modified),
+            latest_rev: next.rev,
+            latest_date: next.last_modified,
+            update_available,
+        });
+    }
+    Ok(statuses)
+}
+
+enum DryRunSection {
+    Build,
+    Fetch,
+}
+
+/// Parse `nix build --dry-run` stderr into derivations to build, paths to fetch,
+/// download/unpacked sizes, and a tail-truncated copy of `stderr`.
+pub fn parse_dry_run(stderr: &str) -> DryRunSummary {
+    let mut to_build = Vec::new();
+    let mut to_fetch = Vec::new();
+    let mut download_size = None;
+    let mut unpacked_size = None;
+    let mut section = None;
+
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        if is_build_header(trimmed) {
+            section = Some(DryRunSection::Build);
+            continue;
+        }
+        if let Some((dl, un)) = parse_fetch_header(trimmed) {
+            if dl.is_some() {
+                download_size = dl;
+            }
+            if un.is_some() {
+                unpacked_size = un;
+            }
+            section = Some(DryRunSection::Fetch);
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("/nix/store/") {
+            let name = strip_store_name(trimmed);
+            match section {
+                Some(DryRunSection::Build) => to_build.push(name),
+                Some(DryRunSection::Fetch) => to_fetch.push(name),
+                None => {}
+            }
+        } else {
+            section = None;
+        }
+    }
+
+    DryRunSummary {
+        to_build,
+        to_fetch,
+        download_size,
+        unpacked_size,
+        raw_output: truncate_tail_utf8(stderr, MAX_RAW_OUTPUT),
+    }
+}
+
+fn is_build_header(line: &str) -> bool {
+    if line == "this derivation will be built:" {
+        return true;
+    }
+    let Some(rest) = line.strip_prefix("these ") else {
+        return false;
+    };
+    let Some(count) = rest.strip_suffix(" derivations will be built:") else {
+        return false;
+    };
+    !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Match `this path will be fetched [(...)]:` or `these N paths will be fetched [(...)]:`.
+fn parse_fetch_header(line: &str) -> Option<(Option<String>, Option<String>)> {
+    let rest = if let Some(r) = line.strip_prefix("this path will be fetched") {
+        r
+    } else {
+        let after_these = line.strip_prefix("these ")?;
+        let (count, after_count) = after_these.split_once(' ')?;
+        if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        after_count.strip_prefix("paths will be fetched")?
+    };
+
+    if rest == ":" {
+        return Some((None, None));
+    }
+    let sizes = rest.strip_prefix(" (")?.strip_suffix("):")?;
+    let mut download = None;
+    let mut unpacked = None;
+    for part in sizes.split(',') {
+        let part = part.trim();
+        if let Some(v) = part.strip_suffix(" download") {
+            download = Some(v.trim().to_owned());
+        } else if let Some(v) = part.strip_suffix(" unpacked") {
+            unpacked = Some(v.trim().to_owned());
+        }
+    }
+    Some((download, unpacked))
+}
+
+fn strip_store_name(path: &str) -> String {
+    let without_prefix = match path.strip_prefix("/nix/store/") {
+        Some(rest)
+            if rest.len() > 33
+                && rest.as_bytes()[32] == b'-'
+                && rest.as_bytes()[..32]
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            &rest[33..]
+        }
+        _ => path,
+    };
+    without_prefix
+        .strip_suffix(".drv")
+        .unwrap_or(without_prefix)
+        .to_owned()
+}
+
+/// Keep at most the last `max_bytes` bytes of `s`, aligned to a UTF-8 char boundary.
+pub(crate) fn truncate_tail_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut start = s.len() - max_bytes;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    s[start..].to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_locks_detects_updated_and_unchanged_inputs() {
+        let old_lock = r#"{
+  "version": 7,
+  "root": "root",
+  "nodes": {
+    "root": {
+      "inputs": {
+        "incus-ui": "incus-ui",
+        "nixpkgs": "nixpkgs",
+        "local-mod": "local-mod",
+        "followed": ["nixpkgs"]
+      }
+    },
+    "incus-ui": {
+      "locked": {
+        "lastModified": 1700000000,
+        "narHash": "sha256-old-ui",
+        "rev": "1111111111111111111111111111111111111111"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1700000100,
+        "narHash": "sha256-same-pkgs",
+        "rev": "2222222222222222222222222222222222222222"
+      }
+    },
+    "local-mod": {
+      "locked": {
+        "lastModified": 1700000200,
+        "narHash": "sha256-old-local"
+      }
+    }
+  }
+}"#;
+        let new_lock = r#"{
+  "version": 7,
+  "root": "root",
+  "nodes": {
+    "root": {
+      "inputs": {
+        "incus-ui": "incus-ui_2",
+        "nixpkgs": "nixpkgs",
+        "local-mod": "local-mod",
+        "new-input": "new-input",
+        "followed": ["nixpkgs"]
+      }
+    },
+    "incus-ui_2": {
+      "locked": {
+        "lastModified": 1700010000,
+        "narHash": "sha256-new-ui",
+        "rev": "3333333333333333333333333333333333333333"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1700000100,
+        "narHash": "sha256-same-pkgs",
+        "rev": "2222222222222222222222222222222222222222"
+      }
+    },
+    "local-mod": {
+      "locked": {
+        "lastModified": 1700010200,
+        "narHash": "sha256-new-local"
+      }
+    },
+    "new-input": {
+      "locked": {
+        "lastModified": 1700010300,
+        "rev": "4444444444444444444444444444444444444444"
+      }
+    }
+  }
+}"#;
+
+        let diff = diff_locks(old_lock, new_lock).unwrap();
+        assert_eq!(
+            diff,
+            vec![
+                FlakeInputStatus {
+                    name: "incus-ui".into(),
+                    current_rev: Some("1111111111111111111111111111111111111111".into()),
+                    current_date: Some(1700000000),
+                    latest_rev: Some("3333333333333333333333333333333333333333".into()),
+                    latest_date: Some(1700010000),
+                    update_available: true,
+                },
+                FlakeInputStatus {
+                    name: "local-mod".into(),
+                    current_rev: Some("sha256-old-local".into()),
+                    current_date: Some(1700000200),
+                    latest_rev: Some("sha256-new-local".into()),
+                    latest_date: Some(1700010200),
+                    update_available: true,
+                },
+                FlakeInputStatus {
+                    name: "new-input".into(),
+                    current_rev: None,
+                    current_date: None,
+                    latest_rev: Some("4444444444444444444444444444444444444444".into()),
+                    latest_date: Some(1700010300),
+                    update_available: true,
+                },
+                FlakeInputStatus {
+                    name: "nixpkgs".into(),
+                    current_rev: Some("2222222222222222222222222222222222222222".into()),
+                    current_date: Some(1700000100),
+                    latest_rev: Some("2222222222222222222222222222222222222222".into()),
+                    latest_date: Some(1700000100),
+                    update_available: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_dry_run_handles_singular_and_plural_and_sizes() {
+        let singular = "\
+this derivation will be built:
+  /nix/store/0123456789abcdfghijklmnpqrsvwxyz-incus-ui-agent-0.1.0.drv
+this path will be fetched (1.25 MiB download, 4.50 MiB unpacked):
+  /nix/store/0123456789abcdfghijklmnpqrsvwxyz-curl-8.10.0
+";
+        let s = parse_dry_run(singular);
+        assert_eq!(s.to_build, vec!["incus-ui-agent-0.1.0"]);
+        assert_eq!(s.to_fetch, vec!["curl-8.10.0"]);
+        assert_eq!(s.download_size.as_deref(), Some("1.25 MiB"));
+        assert_eq!(s.unpacked_size.as_deref(), Some("4.50 MiB"));
+        assert_eq!(s.raw_output, singular);
+
+        let plural = "\
+warning: dirty tree
+these 2 derivations will be built:
+  /nix/store/0123456789abcdfghijklmnpqrsvwxyz-unit-incus-ui-agent.service.drv
+  /nix/store/zyxwvrsqpnmkljihgfdcbarqponm1234-nixos-system-homelab-26.05.drv
+these 2 paths will be fetched (12.34 MiB download, 56.78 MiB unpacked):
+  /nix/store/0123456789abcdfghijklmnpqrsvwxyz-openssl-3.3.2
+  /nix/store/zyxwvrsqpnmkljihgfdcbarqponm1234-glibc-2.40
+done
+";
+        let p = parse_dry_run(plural);
+        assert_eq!(
+            p.to_build,
+            vec!["unit-incus-ui-agent.service", "nixos-system-homelab-26.05"]
+        );
+        assert_eq!(p.to_fetch, vec!["openssl-3.3.2", "glibc-2.40"]);
+        assert_eq!(p.download_size.as_deref(), Some("12.34 MiB"));
+        assert_eq!(p.unpacked_size.as_deref(), Some("56.78 MiB"));
+        assert_eq!(p.raw_output, plural);
+
+        // Truncates raw_output to last 64 KiB on a UTF-8 boundary.
+        let prefix = "é".repeat(40_000); // 80,000 bytes (2 bytes per char)
+        let long_stderr = format!("{prefix}\n{singular}");
+        let t = parse_dry_run(&long_stderr);
+        assert!(t.raw_output.len() <= 64 * 1024);
+        assert!(t.raw_output.ends_with(singular));
+    }
+
+    #[test]
+    fn parse_dry_run_empty_when_nothing_to_do() {
+        let out = parse_dry_run("warning: Git tree is dirty\n");
+        assert!(out.to_build.is_empty());
+        assert!(out.to_fetch.is_empty());
+        assert_eq!(out.download_size, None);
+        assert_eq!(out.unpacked_size, None);
+        assert_eq!(out.raw_output, "warning: Git tree is dirty\n");
+
+        let empty = parse_dry_run("");
+        assert!(empty.to_build.is_empty());
+        assert!(empty.to_fetch.is_empty());
+        assert_eq!(empty.download_size, None);
+        assert_eq!(empty.unpacked_size, None);
+        assert_eq!(empty.raw_output, "");
+    }
+}

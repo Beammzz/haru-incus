@@ -21,7 +21,8 @@ pub struct ErrorBody {
     /// One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,
     /// `csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,
     /// `not_updatable`, `host_offline`, `incus_error`, `timeout`, `busy`,
-    /// `image_not_found`, `registry_error`, `internal`, ...
+    /// `image_not_found`, `registry_error`, `not_configured`,
+    /// `reboot_disabled`, `agent_too_old`, `agent_error`, `internal`, ...
     pub code: &'static str,
     pub message: Cow<'static, str>,
 }
@@ -167,6 +168,63 @@ impl ApiError {
         "conflict",
         "there is already a snippet with this name",
     );
+    pub const RUN_NOT_FOUND: Self = Self::new(StatusCode::NOT_FOUND, "not_found", "no such run");
+    pub const BAD_UPDATE_BODY: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "expected a JSON body with the documented fields only",
+    );
+    /// The same for a body with a `scope`.
+    pub const BAD_SCOPE_BODY: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "expected {\"scope\": \"incus_ui\"|\"all\"}",
+    );
+    pub const AGENT_TOO_OLD: Self = Self::new(
+        StatusCode::CONFLICT,
+        "agent_too_old",
+        "this host's agent is too old for updates; update it",
+    );
+    pub const NOT_CONFIGURED: Self = Self::new(
+        StatusCode::CONFLICT,
+        "not_configured",
+        "updates are not configured on this host",
+    );
+    pub const REBOOT_DISABLED: Self = Self::new(
+        StatusCode::CONFLICT,
+        "reboot_disabled",
+        "reboot is disabled on this host",
+    );
+    pub const ROLLOUT_ACTIVE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "a rollout is already running",
+    );
+    pub const RUN_ACTIVE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "an update or rollback is already running",
+    );
+    pub const HOST_RUN_ACTIVE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "an update or rollback is already running on this host",
+    );
+    pub const RUN_STARTING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "an update or rollback is already starting",
+    );
+    pub const HOST_RUN_STARTING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "an update or rollback is already starting on this host",
+    );
+    pub const NOTHING_TO_ROLL_OUT: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "no online update-enabled hosts have updates available",
+    );
     pub const INTERNAL: Self = Self::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
@@ -178,6 +236,41 @@ impl ApiError {
         Self {
             status: StatusCode::BAD_REQUEST,
             code: "bad_request",
+            message: message.into(),
+        }
+    }
+
+    /// The same status and code under another text, such as the agent's own.
+    pub fn with_message(self, message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            message: message.into(),
+            ..self
+        }
+    }
+
+    /// A `409 conflict` whose message says what is in the way.
+    pub fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "conflict",
+            message: message.into(),
+        }
+    }
+
+    /// A `404 not_found` whose message says what is missing.
+    pub fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "not_found",
+            message: message.into(),
+        }
+    }
+
+    /// A `502 agent_error`: the host's agent failed or answered nonsense.
+    pub fn agent_error(message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "agent_error",
             message: message.into(),
         }
     }

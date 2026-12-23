@@ -23,8 +23,9 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = self.packages.${system}.hub;
-      defaultText = lib.literalExpression "incus-ui.packages.\${system}.hub";
+      # The host builds it on every update: without the tests.
+      default = self.packages.${system}.hub-nocheck;
+      defaultText = lib.literalExpression "incus-ui.packages.\${system}.hub-nocheck";
       description = "The hub package (binary `incus-ui`).";
     };
 

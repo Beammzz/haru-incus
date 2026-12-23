@@ -25,6 +25,7 @@ use crate::host_shell::HostShell;
 use crate::incus::Incus;
 use crate::state::State;
 use crate::streams::{STREAM_OUTBOX, Streams};
+use crate::updates::Updates;
 use crate::{backoff, info, tls};
 
 /// Ping and stats period.
@@ -40,12 +41,26 @@ const MAX_MESSAGE: usize = 16 << 20;
 /// Requests from the hub running at once; more are answered `busy`.
 pub const MAX_INFLIGHT: usize = 64;
 
+/// Local NixOS flake update configuration for this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateConfig {
+    pub flake: PathBuf,
+    pub target: String,
+    pub incus_ui_input: String,
+    pub allow_reboot: bool,
+    pub reboot_note: Option<String>,
+}
+
 /// What a link needs from the host.
 pub struct Ctx {
     pub incus: Incus,
     /// Root for the host facts (`/` in production).
     pub root: PathBuf,
     pub host_shell: HostShell,
+    pub state_dir: PathBuf,
+    pub update: Option<UpdateConfig>,
+    pub is_hub_host: bool,
+    pub updates: Updates,
 }
 
 pub type HubSocket = WebSocketStream<TlsStream<TcpStream>>;
@@ -135,6 +150,10 @@ pub async fn hello(ctx: &Ctx) -> Hello {
         tracing::warn!("Incus version from {}: {e:#}", ctx.incus.socket().display());
         "unknown".to_owned()
     });
+    let (update_enabled, allow_reboot, reboot_note) = match &ctx.update {
+        Some(u) => (true, u.allow_reboot, u.reboot_note.clone()),
+        None => (false, false, None),
+    };
     Hello {
         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol_version: protocol::PROTOCOL_VERSION,
@@ -144,7 +163,12 @@ pub async fn hello(ctx: &Ctx) -> Hello {
         kernel: info::kernel(&ctx.root),
         incus_version,
         system: info::link_target(&ctx.root, "run/current-system"),
-        booted_kernel: info::link_target(&ctx.root, "run/booted-system/kernel"),
+        booted_kernel: info::kernel_target(&ctx.root, "run/booted-system"),
+        current_kernel: info::kernel_target(&ctx.root, "run/current-system"),
+        update_enabled,
+        allow_reboot,
+        reboot_note,
+        is_hub_host: ctx.is_hub_host,
     }
 }
 
@@ -374,6 +398,37 @@ pub async fn handle(ctx: &Ctx, id: u64, op: &str, args: Value) -> AgentMsg {
                 code: "host_info_failed".into(),
                 message: format!("{e:#}"),
             }),
+        "host.update.check" => {
+            ctx.updates
+                .handle_check(&ctx.root, ctx.update.as_ref())
+                .await
+        }
+        "host.update.preview" => {
+            ctx.updates
+                .handle_preview(&ctx.state_dir, ctx.update.as_ref(), args)
+                .await
+        }
+        "host.update.start" => {
+            ctx.updates
+                .handle_start(&ctx.state_dir, &ctx.root, ctx.update.as_ref(), args)
+                .await
+        }
+        "host.update.status" => {
+            ctx.updates
+                .handle_status(&ctx.state_dir, &ctx.root, args)
+                .await
+        }
+        "host.rollback" => {
+            ctx.updates
+                .handle_rollback(&ctx.state_dir, &ctx.root, ctx.update.as_ref(), args)
+                .await
+        }
+        "host.reboot" => {
+            ctx.updates
+                .handle_reboot(&ctx.state_dir, ctx.update.as_ref())
+                .await
+        }
+        "host.generations" => ctx.updates.handle_generations(&ctx.root),
         _ => Err(RpcError {
             code: "unknown_op".into(),
             message: format!("unknown op {op:?}"),

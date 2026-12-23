@@ -743,9 +743,9 @@ void main() {
         .widget<NavigationRail>(find.byType(NavigationRail))
         .selectedIndex!;
     await openSnippets(tester, fake.hub);
-    expect(highlighted(), 2);
+    expect(highlighted(), 3);
     await open(tester, 'web');
-    expect(highlighted(), 2);
+    expect(highlighted(), 3);
     await type(tester, 'ci-yaml', typedText);
     await browse(tester, '/settings/snippets');
     expect(find.text(leaveTitle), findsOneWidget);

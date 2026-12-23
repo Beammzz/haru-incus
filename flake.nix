@@ -23,7 +23,7 @@
       mkPackage = p: { crate, bin, doCheck }:
         p.rustPlatform.buildRustPackage {
           pname = bin;
-          version = "0.5.0";
+          version = "1.0.0";
           inherit src;
           # The workspace is in `backend/`; the source also holds the committed
           # OpenAPI file, which a test compares with the generated one.
@@ -51,7 +51,7 @@
       mkWeb = p:
         p.flutter.buildFlutterApplication {
           pname = "incus-ui-web";
-          version = "0.5.0";
+          version = "1.0.0";
           src = nixpkgs.lib.fileset.toSource {
             root = ./frontend;
             fileset = nixpkgs.lib.fileset.unions [
@@ -79,6 +79,10 @@
           # Native build, tests run.
           hub = mkPackage pkgs (hub // { doCheck = true; });
           agent = mkPackage pkgs (agent // { doCheck = true; });
+          # The same without the tests: what the NixOS modules install, as a
+          # host builds it on every update.
+          hub-nocheck = mkPackage pkgs (hub // { doCheck = false; });
+          agent-nocheck = mkPackage pkgs (agent // { doCheck = false; });
           # The same files for every arch.
           web = mkWeb pkgs;
           # Cross builds: tests are not run, the result may not execute here.
@@ -89,7 +93,8 @@
         });
 
       # NixOS modules: `services.incus-ui-hub` and `services.incus-ui-agent`.
-      # Their packages default to this flake's builds for the host's system.
+      # Their packages default to this flake's builds for the host's system,
+      # without the tests (`hub-nocheck`, `agent-nocheck`).
       nixosModules = {
         hub = import ./nix/modules/hub.nix self;
         agent = import ./nix/modules/agent.nix self;

@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/events.dart';
+import '../../updates/providers/updates_provider.dart';
 import 'reconnecting_banner.dart';
 
 /// Below this width: bottom navigation and cards instead of a sidebar and tables.
@@ -30,6 +31,8 @@ class _Destination {
   final IconData selectedIcon;
 }
 
+const _updatesPath = '/updates';
+
 const _destinations = [
   _Destination(
     'Instances',
@@ -38,6 +41,12 @@ const _destinations = [
     Icons.view_list,
   ),
   _Destination('Hosts', '/hosts', Icons.dns_outlined, Icons.dns),
+  _Destination(
+    'Updates',
+    _updatesPath,
+    Icons.system_update_alt_outlined,
+    Icons.system_update_alt,
+  ),
   _Destination(
     'Settings',
     '/settings',
@@ -79,6 +88,14 @@ class ShellLayout extends ConsumerWidget {
       ],
     );
     void go(int index) => context.go(_destinations[index].path);
+    final updates = ref.watch(updatesAvailableCountProvider);
+    Widget icon(_Destination d, IconData data) =>
+        d.path == _updatesPath && updates > 0
+        ? Badge(
+            label: Text('$updates', semanticsLabel: '$updates available'),
+            child: Icon(data),
+          )
+        : Icon(data);
 
     if (terminal && terminalFillsScreen(context)) {
       return Scaffold(body: SafeArea(child: body));
@@ -92,8 +109,8 @@ class ShellLayout extends ConsumerWidget {
           destinations: [
             for (final d in _destinations)
               NavigationDestination(
-                icon: Icon(d.icon),
-                selectedIcon: Icon(d.selectedIcon),
+                icon: icon(d, d.icon),
+                selectedIcon: icon(d, d.selectedIcon),
                 label: d.label,
               ),
           ],
@@ -125,8 +142,8 @@ class ShellLayout extends ConsumerWidget {
             destinations: [
               for (final d in _destinations)
                 NavigationRailDestination(
-                  icon: Icon(d.icon),
-                  selectedIcon: Icon(d.selectedIcon),
+                  icon: icon(d, d.icon),
+                  selectedIcon: icon(d, d.selectedIcon),
                   label: Text(d.label),
                 ),
             ],

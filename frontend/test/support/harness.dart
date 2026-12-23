@@ -29,6 +29,9 @@ Map<String, Object?> host(
   Map<String, Object?> status = const {'state': 'online'},
   int? lastSeen,
   String? agentVersion = '0.2.0',
+  int? protocolVersion = 3,
+  bool isHubHost = false,
+  bool updateEnabled = false,
 }) => {
   'id': id,
   'name': name,
@@ -38,6 +41,9 @@ Map<String, Object?> host(
   'os': 'NixOS',
   'incus_version': '6.20',
   'agent_version': agentVersion,
+  'protocol_version': protocolVersion,
+  'is_hub_host': isHubHost,
+  'update_enabled': updateEnabled,
 };
 
 Map<String, Object?> instance(
@@ -148,6 +154,125 @@ List<Map<String, Object?>> defaultHosts() {
   ];
 }
 
+/// A flake input in an update check or preview.
+Map<String, Object?> flakeInput(
+  String name, {
+  String current = '1111111aaaa',
+  String latest = '2222222bbbb',
+}) => {
+  'name': name,
+  'current_rev': current,
+  'current_date': 1797300000,
+  'latest_rev': latest,
+  'latest_date': 1797742800,
+  'update_available': current != latest,
+};
+
+/// An update or rollback run, as in the overview and in `update.run`.
+Map<String, Object?> updateRun(
+  String id,
+  String hostId, {
+  String state = 'running',
+  String kind = 'update',
+  String? scope = 'incus_ui',
+  String? message,
+  String? rolloutId,
+  int? startedAt,
+}) => {
+  'id': id,
+  'host_id': hostId,
+  'rollout_id': rolloutId,
+  'kind': kind,
+  'scope': scope,
+  'state': state,
+  'previous_system': null,
+  'target_system': null,
+  'message': message,
+  'started_at': startedAt ?? fiveMinutesAgo(),
+  'finished_at': state == 'running' || state == 'verifying'
+      ? null
+      : fiveMinutesAgo(),
+};
+
+/// A host in `GET /updates`: online, set up and checked. What can be updated
+/// follows from [inputs].
+Map<String, Object?> hostUpdate(
+  String id,
+  String name, {
+  bool online = true,
+  bool configured = true,
+  bool agentTooOld = false,
+  bool isHubHost = false,
+  bool checking = false,
+  bool checked = true,
+  String? checkError,
+  List<Map<String, Object?>> inputs = const [],
+  bool rebootNeeded = false,
+  bool allowReboot = true,
+  String? rebootNote,
+  Map<String, Object?>? activeRun,
+  Map<String, Object?>? lastRun,
+}) {
+  final updates = [
+    for (final i in inputs)
+      if (i['update_available'] == true) i['name'],
+  ];
+  return {
+    'host_id': id,
+    'host_name': name,
+    'online': online,
+    'is_hub_host': isHubHost,
+    'agent_too_old': agentTooOld,
+    'configured': configured,
+    'checking': checking,
+    'check_error': checkError,
+    'checked_at': checked ? fiveMinutesAgo() : null,
+    'flake': '/etc/nixos',
+    'target': name,
+    'incus_ui_input': 'incus-ui',
+    'current_system': null,
+    'booted_kernel': null,
+    'current_kernel': null,
+    'reboot_needed': rebootNeeded,
+    'allow_reboot': allowReboot,
+    'reboot_note': rebootNote,
+    'inputs': inputs,
+    'incus_ui_update': updates.contains('incus-ui'),
+    'any_update': updates.isNotEmpty,
+    'active_run': activeRun,
+    'last_run': lastRun ?? activeRun,
+  };
+}
+
+/// A rollout, as in the overview and in `update.rollout`.
+Map<String, Object?> rollout(
+  List<String> hostIds, {
+  String id = 'ro-1',
+  String state = 'running',
+  int index = 0,
+  String? message,
+}) => {
+  'id': id,
+  'scope': 'incus_ui',
+  'state': state,
+  'host_ids': hostIds,
+  'current_index': index,
+  'message': message,
+  'started_at': fiveMinutesAgo(),
+  'finished_at': state == 'running' ? null : fiveMinutesAgo(),
+};
+
+/// `GET /api/v1/updates`.
+FakeReply updatesReply(
+  List<Map<String, Object?>> hosts, {
+  Map<String, Object?>? active,
+  Map<String, Object?>? last,
+}) => FakeReply(200, {
+  'hosts': hosts,
+  'active_rollout': active,
+  'last_rollout': last ?? active,
+});
+
 /// Two hosts (`alpha` online, `beta` offline) and three instances. `alpha` has
 /// four images: two for both types, one for containers and one for VMs.
 FakeHub signedInHub() {
@@ -161,6 +286,7 @@ FakeHub signedInHub() {
       }),
     )
     ..reply('GET', '/api/v1/hosts', FakeReply(200, defaultHosts()))
+    ..reply('GET', '/api/v1/updates', updatesReply(const []))
     ..reply(
       'GET',
       '/api/v1/registries',
@@ -288,3 +414,20 @@ Future<void> pumpApp(
 /// Let a fake hub event travel through the socket, the bus and a rebuild.
 Future<void> deliver(WidgetTester tester) =>
     tester.pump(const Duration(milliseconds: 10));
+
+/// A row of `GET /api/v1/hosts/{host}/generations`.
+Map<String, Object?> hostGeneration(
+  int number, {
+  int createdAt = 1797742800,
+  bool current = false,
+  bool booted = false,
+  String? nixosVersion = '26.05.20261201.abc1234',
+}) => {
+  'number': number,
+  'system': '/nix/store/eeee-nixos-system-homelab-$number',
+  'created_at': createdAt,
+  'current': current,
+  'booted': booted,
+  'kernel': null,
+  'nixos_version': nixosVersion,
+};

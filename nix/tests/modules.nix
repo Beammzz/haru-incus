@@ -2,18 +2,25 @@
 # user with `admin init` (driven through a pty), sign in with password + TOTP,
 # add a host, enroll the agent with its token, start it, and wait until the
 # hub lists the host as online. Then open shells on the host and in a small
-# container, as the app does (shells.py).
+# container, as the app does (shells.py). Last, turn on updates and start one of
+# a flake that can't be built, in the git repository of a normal user.
 self:
 { ... }:
 let
   username = "admin";
   password = "correct horse battery staple";
+  # The flake is in a subdirectory of its owner's repository.
+  repoDir = "/home/alice/config";
+  flakeDir = "${repoDir}/nixos";
+  # What the agent is given: a link to it, as `/etc/nixos` often is.
+  flakeLink = "/home/alice/nixos";
+  buildError = "the test's flake was evaluated";
 in
 {
   name = "incus-ui-modules";
 
   nodes.machine =
-    { pkgs, ... }:
+    { lib, pkgs, ... }:
     let
       python = pkgs.python3.withPackages (ps: [
         ps.pexpect
@@ -140,6 +147,24 @@ in
       };
       services.incus-ui-agent.enable = true;
 
+      # Switched to at the end; until then updates are off, as by default.
+      specialisation.updates.configuration = {
+        services.incus-ui-agent.update = {
+          enable = true;
+          flake = flakeLink;
+        };
+        nix.settings.substituters = lib.mkForce [ ];
+      };
+      environment.etc."test-flake.nix".text = ''
+        {
+          outputs = _: {
+            nixosConfigurations.machine.config.system.build.toplevel = throw "${buildError}";
+          };
+        }
+      '';
+
+      users.users.alice.isNormalUser = true;
+
       # `login` prints it before it starts the shell.
       users.motd = "motd of the test";
       environment.etc."tiny-image.tar.gz".source = tinyImage;
@@ -148,6 +173,7 @@ in
         adminInit
         totpCode
         pkgs.curl
+        pkgs.git
         pkgs.jq
         pkgs.sqlite
         pkgs.tmux
@@ -157,6 +183,7 @@ in
 
   testScript = ''
     import json
+    import shlex
 
     api = "http://127.0.0.1:8484/api/v1"
 
@@ -227,6 +254,17 @@ in
         assert hosts[0]["id"] == host["host_id"], hosts
         assert hosts[0]["incus_version"] not in (None, "unknown"), hosts
 
+    with subtest("updates are off by default"):
+        updates = json.loads(machine.succeed(f"curl -sf {api}/updates {auth}"))
+        [summary] = updates["hosts"]
+        assert summary["host_id"] == host["host_id"], updates
+        assert summary["is_hub_host"] is True, updates
+        assert summary["configured"] is False, updates
+        generations = json.loads(machine.succeed(
+            f"curl -sf {api}/hosts/{host['host_id']}/generations {auth}"
+        ))
+        assert isinstance(generations, list), generations
+
     with subtest("a small container"):
         machine.wait_for_unit("incus-preseed.service")
         machine.succeed("incus image import /etc/tiny-image.tar.gz --alias tiny")
@@ -252,5 +290,71 @@ in
     ]:
         with subtest(f"shells: {check}"):
             print(machine.succeed(f"shell-test {check} 2>&1"))
+
+    with subtest("the flake is in the repository of a normal user"):
+        def alice(command):
+            return machine.succeed(f"su alice -c {shlex.quote(command)}")
+
+        alice("mkdir -p ${flakeDir} && cp /etc/test-flake.nix ${flakeDir}/flake.nix")
+        alice("ln -s ${flakeDir} ${flakeLink}")
+        lock = json.dumps({"nodes": {"root": {}}, "root": "root", "version": 7})
+        alice(f"printf %s '{lock}' > ${flakeDir}/flake.lock")
+        alice(
+            "cd ${repoDir} && git init -q && git add -A && "
+            "git -c user.name=alice -c user.email=alice@localhost commit -qm config"
+        )
+
+        def flake_state():
+            return alice("cd ${flakeDir} && ls -lA && sha256sum * && git status --porcelain")
+
+        before = flake_state()
+        # Root may not just read it.
+        refusal = machine.fail(
+            "nix --extra-experimental-features 'nix-command flakes' "
+            "flake metadata ${flakeDir} 2>&1"
+        )
+        assert "is not owned by current user" in refusal, refusal
+
+    with subtest("a preview and an update run nix, and leave flake.lock alone if it fails"):
+
+        machine.succeed(
+            "/run/current-system/specialisation/updates/bin/switch-to-configuration test"
+        )
+
+        def configured(_):
+            updates = json.loads(machine.succeed(f"curl -sf {api}/updates {auth}"))
+            return [(h["online"], h["configured"]) for h in updates["hosts"]] == [(True, True)]
+
+        retry(configured, timeout_seconds=120)
+        machine.succeed("systemctl show -p OOMPolicy --value incus-ui-agent | grep -x continue")
+
+        # `-s` without `-f`: the refusal is what we want to read.
+        preview = machine.succeed(
+            f"curl -s {auth} -H 'content-type: application/json' "
+            f"{api}/hosts/{host['host_id']}/update/preview -d '{{\"scope\":\"all\"}}'"
+        )
+        assert "${buildError}" in preview, preview
+
+        # Starting one needs a fresh code, of a step in which none was used yet.
+        code = machine.succeed(
+            "sleep $((31 - $(date +%s) % 30)); totp-code /root/totp-secret"
+        ).strip()
+        post = f"curl -sf {auth} -H 'content-type: application/json'"
+        machine.succeed(f"{post} {api}/auth/reauth -d '{{\"totp\":\"{code}\"}}'")
+        run_id = json.loads(machine.succeed(
+            f"{post} {api}/hosts/{host['host_id']}/update -d '{{\"scope\":\"all\"}}'"
+        ))["run_id"]
+
+        def get_run():
+            return json.loads(machine.succeed(f"curl -sf {api}/updates/runs/{run_id} {auth}"))
+
+        retry(lambda _: get_run()["state"] != "running", timeout_seconds=300)
+        run = get_run()
+        print(run["log"])
+        assert run["state"] == "failed", run
+        # Only nix, run by the updater's own unit, can have said this.
+        assert "${buildError}" in run["log"], run
+        after = flake_state()
+        assert after == before, (before, after)
   '';
 }

@@ -43,12 +43,15 @@ extension HostView on HostSummary {
     arch: arch,
     id: id,
     incusVersion: incusVersion,
+    isHubHost: isHubHost,
     lastSeen: switch (next) {
       HostStatusOffline(:final lastSeen) => lastSeen,
       _ => lastSeen,
     },
     name: name,
     os: os,
+    protocolVersion: protocolVersion,
     status: next,
+    updateEnabled: updateEnabled,
   );
 }

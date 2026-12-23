@@ -488,6 +488,11 @@ mod tests {
             incus_version: "7.0".into(),
             system: None,
             booted_kernel: None,
+            current_kernel: None,
+            update_enabled: false,
+            allow_reboot: false,
+            reboot_note: None,
+            is_hub_host: false,
         };
         let link = state.registry.attach("h", hello).unwrap();
         (state, guard, link)

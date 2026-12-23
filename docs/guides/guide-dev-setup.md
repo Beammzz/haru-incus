@@ -17,9 +17,9 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
 - Dev shell (cargo, clippy, rustfmt, rust-analyzer, flutter, sqlite): `nix develop` (sets `FLUTTER_ROOT`, so plain `dart run` works in `frontend/`)
 - Tests: `cd backend && cargo test`
 - Lint: `cd backend && cargo clippy --all-targets -- -D warnings`
-- Native build: `nix build .#hub .#agent` (runs the tests); the web app: `nix build .#web` (`flutter build web --no-web-resources-cdn` from the committed `pubspec.lock`)
+- Native build: `nix build .#hub .#agent` (runs the tests; `.#hub-nocheck .#agent-nocheck`, which the NixOS modules install, don't); the web app: `nix build .#web` (`flutter build web --no-web-resources-cdn` from the committed `pubspec.lock`)
 - After `frontend/pubspec.lock` changes, regenerate the JSON copy Nix reads and commit it: `cd frontend && nix shell nixpkgs#yq -c yq . pubspec.lock > pubspec.lock.json`
-- VM test of the NixOS modules (hub + agent + Incus on one node, enroll, host `online`, then shells on the host and in a container): `nix build .#checks.aarch64-linux.modules -L`
+- VM test of the NixOS modules (hub + agent + Incus on one node, enroll, host `online`, then shells on the host and in a container, then an update of a flake that can't be built, in the git repository of a normal user): `nix build .#checks.aarch64-linux.modules -L`
   (on an x86_64 machine `checks.x86_64-linux.modules`; not run there yet). Without KVM it runs in emulation, in about 5 minutes once the packages are built. `nix flake check --no-build` evaluates everything.
 - GitHub Actions (`.github/workflows/ci.yml`) runs the format, lint and test gates of both parts and the web build on each push to `main` and each pull request.
   It doesn't run the VM test and deploys nothing. Actions are pinned by commit.
@@ -115,11 +115,12 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
     systemctl stop incus-ui
     rm -f /var/lib/incus-ui/incus-ui.db* && cp -a /root/incus-ui-before/incus-ui.db* /var/lib/incus-ui/
     ```
-  - Or, from 0.5 to 0.4 only, keep the newer data and lose the snippets. Then deploy the old version:
+  - Or, to 0.4 only, keep the newer data and lose the snippets and the update history. Then deploy the old version (from 0.5, leave out the second line of SQL):
     ```sh
     systemctl stop incus-ui
     nix shell nixpkgs#sqlite -c sqlite3 /var/lib/incus-ui/incus-ui.db \
-      'DROP TABLE cloud_init_snippets; DELETE FROM _sqlx_migrations WHERE version = 3;'
+      'DROP TABLE cloud_init_snippets; DELETE FROM _sqlx_migrations WHERE version = 3;
+       DROP TABLE host_update_runs; DROP TABLE update_rollouts; DELETE FROM _sqlx_migrations WHERE version = 4;'
     chown incus-ui: /var/lib/incus-ui/incus-ui.db*
     ```
 - Hub (one host):
@@ -151,6 +152,29 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   sudo incus-ui-agent enroll - --state-dir /var/lib/incus-ui-agent   # paste the token, then Ctrl-D
   sudo systemctl start incus-ui-agent
   ```
+
+### Update hosts from the app
+Off by default. It lets the hub build and switch the host's NixOS configuration as root, so turn it on only where you want that
+(how it works: [spec-updates](../specs/spec-updates.md)):
+```nix
+services.incus-ui-agent.update = {
+  enable = true;
+  # flake = "/etc/nixos";                      # default: the directory with flake.nix and flake.lock, on this host
+  # target = config.networking.hostName;       # default: nixosConfigurations.<target>
+  # incusUiInput = "incus-ui";                 # default: the input that "Update incus-ui" changes
+  # allowReboot = false;                       # default true, false with boot.kernel.enable = false
+  # rebootNote = "Flash the new boot image.";  # shown when a reboot is needed but not allowed
+};
+```
+- The flake must be on the host and build there, without paths that only another machine has. Point `incus-ui` at a branch, not at a fixed tag or commit,
+  or it never has an update. Private inputs over SSH don't work: the agent has no `ssh`.
+- It may belong to a normal user, be a git repository or be behind a symlink. An update rewrites `flake.lock` and keeps its owner;
+  committing it is up to you. In a git repository nix sees only tracked files.
+- Each host compiles incus-ui itself, and whatever else its caches lack: the preview says what. Check it before the first update on a slow host.
+- Deploying the same host from another machine too? Its copy of `flake.lock` is then older, and would undo the updates: copy it back first.
+- "Roll back" to a generation from before incus-ui 1.0 can't be undone from the app: its agent has no updates. Go forward again over SSH.
+  On the hub's host, roll the other hosts back first: an older hub refuses newer agents.
+- If an update breaks the agent or the network, the app can't help either. On the host, as root: `nixos-rebuild switch --rollback`.
 
 ## Decisions
 - 2026-12-20: `result*` symlinks and `/backend/target/` are gitignored.

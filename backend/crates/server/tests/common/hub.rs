@@ -54,6 +54,13 @@ impl Hub {
         let clock = TestClock::new(at(T));
         let mut state = super::state_with(super::test_config(), Arc::new(clock.clone())).await;
         state.registry = Arc::new(Registry::new(Arc::new(clock.clone()), timing));
+        state.updates = Arc::new(server::updates::Updates::new(
+            state.db.clone(),
+            state.registry.clone(),
+            state.jobs.clone(),
+            state.clock.clone(),
+            state.changes.clone(),
+        ));
         create_user(
             &state.db,
             "alice",
@@ -193,6 +200,11 @@ pub fn hello(version: u32) -> Hello {
         incus_version: "7.0".into(),
         system: Some("/nix/store/abc-system".into()),
         booted_kernel: None,
+        current_kernel: None,
+        update_enabled: false,
+        allow_reboot: false,
+        reboot_note: None,
+        is_hub_host: false,
     }
 }
 

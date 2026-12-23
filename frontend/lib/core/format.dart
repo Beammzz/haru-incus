@@ -34,7 +34,13 @@ String formatDuration(Duration d) {
 /// Local `2026-12-20 12:55` for a unix time.
 String formatDate(int unixSeconds) {
   final t = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${t.year}-${two(t.month)}-${two(t.day)} '
-      '${two(t.hour)}:${two(t.minute)}';
+  return '${formatDay(unixSeconds)} ${_two(t.hour)}:${_two(t.minute)}';
 }
+
+/// Local `2026-12-20` for a unix time.
+String formatDay(int unixSeconds) {
+  final t = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
+  return '${t.year}-${_two(t.month)}-${_two(t.day)}';
+}
+
+String _two(int n) => n.toString().padLeft(2, '0');

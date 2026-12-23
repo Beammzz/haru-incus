@@ -9,8 +9,8 @@ pub use token::EnrollToken;
 
 use sha2::{Digest, Sha256};
 
-/// Version 2 added streams (shells and consoles).
-pub const PROTOCOL_VERSION: u32 = 2;
+/// Version 2 added streams (shells and consoles); version 3 added host updates.
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Output of one stream the agent may send before the hub acknowledges it.
 pub const STREAM_WINDOW: usize = 256 << 10;
@@ -46,9 +46,10 @@ mod tests {
     }
 
     #[test]
-    fn a_version_1_agent_is_still_accepted() {
-        assert_eq!(PROTOCOL_VERSION, 2);
-        assert!(is_compatible(PROTOCOL_VERSION, 1));
+    fn a_version_2_agent_is_still_accepted() {
+        assert_eq!(PROTOCOL_VERSION, 3);
+        assert!(is_compatible(PROTOCOL_VERSION, 2));
+        assert!(!is_compatible(PROTOCOL_VERSION, 1));
     }
 
     #[test]
