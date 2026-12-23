@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:incusui/features/cloud_init/data/cloud_config.dart';
+import 'package:incusui/features/cloud_init/data/yaml_comments.dart';
 
 const sample = '''
 #cloud-config
@@ -159,7 +160,15 @@ user:
         ['a'],
         ['w', 'z'],
       ),
-      '#cloud-config\na: [\n  w, # y\n   # in\n  z\n]\n',
+      '#cloud-config\na: [\n   # in\n  w, # y\n  z\n]\n',
+    );
+    expect(
+      edit(
+        '#cloud-config\na:\n  - [x, # x\n    # in\n    y] # y\n',
+        ['a'],
+        ['w\nw\n'],
+      ),
+      '#cloud-config\na:\n    # in\n  - | # y\n    w\n    w\n',
     );
     expect(
       edit('#cloud-config\na:\n  - b: |\n    # in\n    c: 1\nd: 1\n', [
@@ -186,6 +195,135 @@ timezone: UTC
       edit(text, ['packages'], null),
       '#cloud-config\nfinal_message: |\n  done\n# tools\n# - htop\n'
       '# clock\ntimezone: UTC\n',
+    );
+  });
+
+  test('a_hyphen_in_a_comment_is_no_dash', () {
+    const rows = '''
+#cloud-config
+write_files:
+  - # auto-update
+    path: /a
+    content: x
+  - # web - "b: [c]"
+    # own-line - here
+    path: /b
+''';
+    const a = {'path': '/a', 'content': 'x'};
+    const b = {'path': '/b'};
+    const c = {'path': '/c'};
+    String files(List<Object> files) => edit(rows, ['write_files'], files);
+    expect(
+      files([b]),
+      rows.replaceFirst(
+        '  - # auto-update\n    path: /a\n    content: x\n',
+        '',
+      ),
+    );
+    expect(
+      files([a]),
+      rows
+          .replaceFirst('  - # web - "b: [c]"\n', '')
+          .replaceFirst('    path: /b\n', ''),
+    );
+    expect(files([a, b, c]), '$rows  - path: /c\n');
+    expect(
+      files([a, c, b]),
+      rows.replaceFirst('  - # web', '  - path: /c\n  - # web'),
+    );
+    expect(
+      files([
+        a,
+        {'path': '/z'},
+      ]),
+      rows.replaceFirst('/b', '/z'),
+    );
+
+    const texts = '''
+#cloud-config
+runcmd:
+- # a-b
+  # - c-d
+  one
+-
+  # e-f
+- - # g-h
+    x
+  # - i-j
+  - y
+''';
+    const list = ['x', 'y'];
+    String run(List<Object> rows) => edit(texts, ['runcmd'], rows);
+    expect(
+      run(['two', '-', list]),
+      texts.replaceFirst('one', 'two').replaceFirst('-\n', '- "-"\n'),
+    );
+    expect(
+      run(['1\n2\n', '-', list]),
+      texts
+          .replaceFirst('  one\n', '  |\n  1\n  2\n')
+          .replaceFirst('-\n', '- "-"\n'),
+    );
+    expect(run(['one', list]), texts.replaceFirst('-\n', ''));
+    expect(
+      run([
+        'one',
+        '-',
+        ['y'],
+      ]),
+      texts
+          .replaceFirst('-\n', '- "-"\n')
+          .replaceFirst(
+            '- - # g-h\n    x\n  # - i-j\n  - y',
+            '-\n  # - i-j\n  - y',
+          ),
+    );
+    // With an anchor, the list starts before its first dash.
+    expect(
+      edit('#cloud-config\na: &x # a-b\n  # - c\n  - d\n  - e\n', ['a'], ['e']),
+      '#cloud-config\na: &x # a-b\n  # - c\n  - e\n',
+    );
+  });
+
+  test('lost_and_changed_comments_are_noticed', () {
+    const text = '''
+# top
+a: # list
+  # in
+  - x # same
+  - y # same
+  - "z # text" # z
+b: | # head
+  # text
+c: 1
+''';
+    bool keeps(String from, String to) =>
+        keepsComments(text, text.replaceFirst(from, to));
+    expect(keeps('', ''), isTrue);
+    // The comment goes with its entry, or stays when only the value changes.
+    expect(keeps('  - x # same\n', ''), isTrue);
+    expect(keeps('  - y # same\n', ''), isTrue);
+    expect(keeps('- x', '- w'), isTrue);
+    expect(keeps('b: | # head\n  # text\n', ''), isTrue);
+    // What is in a text is no comment.
+    expect(keeps('z # text', 'z'), isTrue);
+    expect(keeps('  # text\n', '  text\n'), isTrue);
+
+    expect(keeps('# top\n', ''), isFalse);
+    expect(keeps('  # in\n', ''), isFalse);
+    expect(keeps(' # same', ''), isFalse);
+    expect(keeps(' # head', ''), isFalse);
+    expect(keeps('# in', '# i'), isFalse);
+    expect(keeps('c: 1', 'c: 1 # new'), isFalse);
+    expect(keeps('  # in\n  - x # same', '  - x # same\n  # in'), isFalse);
+    expect(keeps(' # list\n  # in\n', ' # in\n  # list\n'), isFalse);
+    // The one that was found in review.
+    expect(
+      keepsComments(
+        'a:\n  - # auto-update\n    b: 1\n  - # web\n    b: 2\n',
+        'a:\n  - # auto- # web\n    b: 2\n',
+      ),
+      isFalse,
     );
   });
 

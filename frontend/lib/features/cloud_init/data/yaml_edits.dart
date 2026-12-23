@@ -16,6 +16,25 @@ YamlNode loadQuietly(String text) {
   }
 }
 
+/// Start and end of the keys and values in [node], in the order of [source]. For
+/// a `|` block it is only the text: a comment can be behind the `|`.
+List<(int, int)> textsIn(YamlNode node, String source) => [
+  if (node is YamlMap)
+    for (final MapEntry(:key, :value) in node.nodes.entries) ...[
+      ...textsIn(key as YamlNode, source),
+      ...textsIn(value, source),
+    ]
+  else if (node is YamlList)
+    for (final item in node.nodes) ...textsIn(item, source)
+  else if (node.value == null)
+    // No text, and for a file of only comments the span is all of it.
+    ...const []
+  else if (!YamlTextEdit._isBlockText(node))
+    (node.span.start.offset, node.span.end.offset)
+  else if (!YamlTextEdit._isBlank(node))
+    (source.indexOf('\n', node.span.start.offset), node.span.end.offset),
+];
+
 /// Changes a text step by step, from the values in it to others. No comment is
 /// lost but the ones in the lines of a removed entry, behind its values.
 class YamlTextEdit {
@@ -137,7 +156,8 @@ class YamlTextEdit {
       node = _child(parent, key);
     }
 
-    final start = _start(parent, key);
+    // In brackets there is no dash to find, and no lines below.
+    final start = isBlock ? _start(parent, key) : 0;
     final column = start - _lineStart(start);
     if (isBelow) {
       _insertLines(_nextLine(start), column + 2, lines);
@@ -151,8 +171,12 @@ class YamlTextEdit {
       space = ' ';
     }
     if (node is! YamlScalar) {
-      final next = _nextLine(to);
-      text = text.replaceRange(next, next, _commentsIn(from, to, node));
+      // Above it: below, they would change places with a comment behind it.
+      final comments = _commentsIn(from, to, node);
+      final line = _lineStart(from);
+      text = text.replaceRange(line, line, comments);
+      from += comments.length;
+      to += comments.length;
     }
     // The rest of a block goes below, with a comment staying in the first line.
     final rest = _restOfLine.matchAsPrefix(text, to);
@@ -186,7 +210,7 @@ class YamlTextEdit {
     if (node is! YamlScalar && _isBlock(node)) return _cut(start, node);
 
     var end = start + source.length;
-    var kept = '';
+    var kept = '', above = '';
     if (_isBlockText(node)) {
       kept = _blockHead.firstMatch(source)![2]!.trimRight() + _break;
       // Blank lines stay, also those that `|+` counts as its own.
@@ -195,13 +219,11 @@ class YamlTextEdit {
         RegExp(r'[ \t]*\r?\n').matchAsPrefix(text, end) != null) {
       return _cut(start, node);
     } else {
-      final comments = _commentsIn(start, end, node);
-      final next = _nextLine(end);
-      text = text.replaceRange(next, next, comments);
+      above = _commentsIn(start, end, node);
     }
     final from = _lineStart(start);
     final before = text.substring(from, start).trimRight();
-    text = text.replaceRange(from + before.length, end, kept);
+    text = text.replaceRange(from, end, '$above$before$kept');
   }
 
   /// Where a value goes that isn't there yet: behind the colon or the dash.
@@ -363,17 +385,7 @@ class YamlTextEdit {
   /// The lines from [from] to [to] that are only a comment. [node] has all
   /// texts there: a `#` in them is no comment.
   String _commentsIn(int from, int to, YamlNode node) {
-    final texts = <(int, int)>[];
-    void visit(YamlNode node) {
-      if (node is YamlMap) node.nodes.values.forEach(visit);
-      if (node is YamlList) node.nodes.forEach(visit);
-      if (node is YamlScalar) {
-        final start = node.span.start.offset;
-        texts.add((start, _isBlank(node) ? start : node.span.end.offset));
-      }
-    }
-
-    visit(node);
+    final texts = textsIn(node, text);
     final comments = StringBuffer();
     for (var at = from; at < to; at = _nextLine(at)) {
       final comment = RegExp(r'[ \t]*#[^\n]*\n').matchAsPrefix(text, at);
@@ -401,12 +413,29 @@ class YamlTextEdit {
   static YamlNode _keyNode(YamlMap map, Object? key) =>
       map.nodes.keys.cast<YamlNode>().firstWhere((node) => node.value == key);
 
-  /// Where the entry [key] of [parent] starts: its key, or its dash.
+  /// Where the entry [key] of [parent] starts: its key, or its dash. A list has
+  /// to be one without brackets.
   int _start(YamlNode parent, Object? key) {
     if (parent is YamlMap) return _keyNode(parent, key).span.start.offset;
-    final item = _child(parent, key).span;
-    // An empty item is at its dash.
-    return text.lastIndexOf('-', item.start.offset - min(1, item.length));
+    // Never by looking for a `-`: comments can have one too.
+    final items = (parent as YamlList).nodes;
+    var dash = parent.span.start.offset;
+    // The span starts at an anchor or a tag, if there is one.
+    if (text[dash] != '-') {
+      dash = RegExp(r'[^\n]*\n(?:[ \t]*(?:#[^\n]*)?\r?\n)* *(?=-)')
+          .matchAsPrefix(text, dash)!
+          .end;
+    }
+    final column = dash - _lineStart(dash);
+    for (final item in items.take(key! as int)) {
+      dash = item.span.length == 0 ? _nextLine(dash) : _lineAfter(item);
+      while (!text.startsWith(RegExp(' {$column}-\\s'), dash)) {
+        dash = _nextLine(dash);
+        if (dash == 0) throw StateError('No dash for this item.');
+      }
+      dash += column;
+    }
+    return dash;
   }
 
   /// Start and end of each entry of a list or map in brackets.

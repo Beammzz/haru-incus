@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:yaml/yaml.dart';
 
+import 'yaml_comments.dart';
 import 'yaml_edits.dart';
 
 const emptyCloudConfig = '#cloud-config\n';
@@ -139,7 +140,8 @@ class CloudConfig {
         final result = CloudConfig.parse(edit.text);
         if (result.problem == null &&
             sameValues(result._values, values) &&
-            _firstLine(result.text) == _firstLine(text)) {
+            _firstLine(result.text) == _firstLine(text) &&
+            keepsComments(text, result.text)) {
           return result;
         }
       } catch (_) {
