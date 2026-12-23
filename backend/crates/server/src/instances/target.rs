@@ -25,6 +25,19 @@ pub fn valid_instance_name(name: &str) -> bool {
     (1..=63).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// What is wrong with a name that [`valid_new_name`] refuses.
+pub const BAD_NEW_NAME: &str =
+    "name: 1 to 59 letters, digits or '-', starting with a letter and not ending with '-'";
+
+/// The name of a new instance. Room is left for the `-old` and `-new` of an
+/// update.
+pub fn valid_new_name(name: &str) -> bool {
+    name.len() <= 59
+        && valid_instance_name(name)
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !name.ends_with('-')
+}
+
 /// The instance name is valid and its host is known and online. Gives the
 /// host's name. Never waits on the host.
 pub async fn check(state: &AppState, host: &str, name: &str) -> Result<String, ApiError> {

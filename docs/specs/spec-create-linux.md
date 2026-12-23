@@ -121,16 +121,20 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   Same name rule and `202 {job_id}` as OCI. What needs the host or the image list is checked after the host is known to be online.
   - `alias` must be in the list for that host and type. `user_data` needs a cloud variant.
   - `user_data`: at most 64 KiB. It starts with `#cloud-config` and is a YAML mapping, or starts with `#!` (a script) or `## template: jinja` (not checked further). Anything else is refused, since cloud-init would mostly ignore it without a word.
-    The error gives line and column, never the text.
+    The error gives line and column, never the text. Also refused: more than one YAML document (cloud-init drops such a text), and more than 100 levels of nesting.
+  - Refusals are checked in this order: name, limits, `user_data`, unknown host, offline host, `alias`, `user_data` without a cloud variant, a VM on a host without VMs, unknown profile, `disk_gib` with a profile without a root disk, fresh code.
 - **Job** (`instance.create`): create stopped from the alias (`protocol: simplestreams`) → read the record → add what the image asks for → start.
   - VMs only: `image.requirements.secureboot: false` → `security.secureboot=false`. This holds for 41 of the 94 x86 VM images.
   - `image.requirements.cdrom_agent: true` → a disk device with `source: agent:config`. This holds for the RHEL family. Incus refuses the start without either.
   - `disk_gib`: the profile's root disk device with `size`, as a device of the instance, given at the create because a VM's disk can't shrink later. `network`: the device `eth0` on that network.
   - Failures as for OCI: before the start the instance is deleted; a failed start keeps it: "created, but it didn't start: …".
+  - Incus's own errors can quote the text. `***` takes the place of the text, of each of its lines and of what follows `: ` or `- ` in a line, if at least 4 characters long. Later actions on the instance do the same.
 - A profile that gives access to the host (a disk with a host path, `security.privileged`, any `raw.*`) needs a fresh code, as a host path does in the OCI form.
   The hub has to read the profile for this, so this check comes last, after the host is known to be online. No host has such a profile today.
 - **Snippets:** a table `cloud_init_snippets` (id, unique name, text, updated_at) and
   `GET, POST /cloud-init/snippets`, `GET, PUT, DELETE /cloud-init/snippets/{id}`. The list has no texts. Same checks as `user_data`.
+  The name is trimmed, 1 to 60 characters without control characters; a taken one is `409 conflict` (case counts).
+  The list is by name, ignoring case. An id is never used again.
 
 ## Constraints
 - The app can't read the image server itself: the web app's CSP allows only the hub.

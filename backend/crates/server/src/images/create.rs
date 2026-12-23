@@ -1,0 +1,226 @@
+//! Creating a container or VM from an image of the image server, as a job.
+
+use axum::Json;
+use axum::http::StatusCode;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use utoipa::ToSchema;
+
+use crate::app::AppState;
+use crate::auth::extract::AuthUser;
+use crate::cloud_init;
+use crate::error::ApiError;
+use crate::images::SERVER;
+use crate::incus::{self, IncusError};
+use crate::instances::target::{self, ActionResponse};
+use crate::oci::options::vm_support;
+use crate::oci::steps::{Target, config_value};
+
+#[derive(Deserialize, ToSchema, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageType {
+    Container,
+    Vm,
+}
+
+/// A container or virtual machine from an image of the image server.
+#[derive(Deserialize, ToSchema)]
+pub struct CreateImage {
+    /// 1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end.
+    name: String,
+    #[serde(rename = "type")]
+    kind: ImageType,
+    /// An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`.
+    alias: String,
+    /// 1 to 256. Without it the profile decides, as for the other two limits.
+    #[schema(nullable = false)]
+    cpus: Option<u16>,
+    /// 64 to 1048576.
+    #[schema(nullable = false)]
+    memory_mib: Option<u32>,
+    /// 1 to 65536.
+    #[schema(nullable = false)]
+    disk_gib: Option<u32>,
+    /// A profile of the host. One that gives access to the host needs a fresh
+    /// TOTP.
+    profile: String,
+    /// The network of `eth0`, instead of the profile's.
+    #[schema(nullable = false)]
+    network: Option<String>,
+    /// Cloud-init's user data, at most 64 KiB. Needs a cloud variant.
+    #[schema(nullable = false)]
+    user_data: Option<String>,
+}
+
+impl CreateImage {
+    /// What needs neither the host nor the image list. The messages never quote
+    /// `user_data`.
+    fn check(&self) -> Result<(), String> {
+        if !target::valid_new_name(&self.name) {
+            return Err(target::BAD_NEW_NAME.into());
+        }
+        for (field, value, min, max) in [
+            ("cpus", self.cpus.map(u32::from), 1, 256),
+            ("memory_mib", self.memory_mib, 64, 1_048_576),
+            ("disk_gib", self.disk_gib, 1, 65_536),
+        ] {
+            if value.is_some_and(|value| !(min..=max).contains(&value)) {
+                return Err(format!("{field}: {min} to {max}"));
+            }
+        }
+        if let Some(text) = &self.user_data {
+            cloud_init::check(text).map_err(|e| format!("user_data: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// The body of Incus's create. `root` is the name and device of the
+    /// profile's root disk.
+    fn body(&self, root: Option<(&String, &Value)>) -> Value {
+        let mut config = Map::new();
+        if let Some(cpus) = self.cpus {
+            config.insert("limits.cpu".into(), cpus.to_string().into());
+        }
+        if let Some(mib) = self.memory_mib {
+            config.insert("limits.memory".into(), format!("{mib}MiB").into());
+        }
+        if let Some(text) = &self.user_data {
+            config.insert("cloud-init.user-data".into(), text.as_str().into());
+        }
+        let mut devices = Map::new();
+        // Now and not later: the disk of a VM can't shrink.
+        if let (Some(gib), Some((name, root))) = (self.disk_gib, root) {
+            let mut disk = root.clone();
+            disk["size"] = format!("{gib}GiB").into();
+            devices.insert(name.clone(), disk);
+        }
+        if let Some(network) = &self.network {
+            let nic = json!({"type": "nic", "name": "eth0", "network": network});
+            devices.insert("eth0".into(), nic);
+        }
+        json!({
+            "name": self.name,
+            "type": match self.kind {
+                ImageType::Container => "container",
+                ImageType::Vm => "virtual-machine",
+            },
+            "profiles": [self.profile],
+            "config": config,
+            "devices": devices,
+            "source": {
+                "type": "image", "mode": "pull", "protocol": "simplestreams",
+                "server": SERVER, "alias": self.alias,
+            },
+        })
+    }
+}
+
+/// The devices of a profile that are disks.
+fn disks(profile: &Value) -> impl Iterator<Item = (&String, &Value)> {
+    let devices = profile["devices"].as_object().into_iter().flatten();
+    devices.filter(|(_, device)| device["type"] == "disk")
+}
+
+/// Whether an instance with this profile can reach into the host, which is as
+/// strong as a host shell.
+fn gives_host_access(profile: &Value) -> bool {
+    let privileged = config_value(profile, "security.privileged").to_lowercase();
+    let mut config = profile["config"].as_object().into_iter().flatten();
+    // What Incus takes for true.
+    matches!(privileged.as_str(), "true" | "1" | "yes" | "on")
+        || config.any(|(key, _)| key.starts_with("raw."))
+        || disks(profile).any(|(_, disk)| {
+            let source = disk["source"].as_str();
+            source.is_some_and(|source| source.starts_with('/'))
+        })
+}
+
+/// Add what the image asks for, without which Incus refuses to start a VM.
+async fn meet_requirements(target: &Target, instance: &str, is_vm: bool) -> Result<(), IncusError> {
+    let record = target.call("GET", instance, None).await?;
+    if !is_vm {
+        return Ok(());
+    }
+    let (mut config, mut devices) = (Map::new(), Map::new());
+    if config_value(&record, "image.requirements.secureboot") == "false" {
+        config.insert("security.secureboot".into(), "false".into());
+    }
+    if config_value(&record, "image.requirements.cdrom_agent") == "true" {
+        let agent = json!({"type": "disk", "source": "agent:config"});
+        devices.insert("agent".into(), agent);
+    }
+    if !config.is_empty() || !devices.is_empty() {
+        let body = json!({"config": config, "devices": devices});
+        target.call("PATCH", instance, Some(body)).await?;
+    }
+    Ok(())
+}
+
+/// The `instance.create` job. A failure before the start removes the instance.
+async fn run(target: Target, name: String, is_vm: bool, body: Value) -> Result<(), String> {
+    // Not cleaned up if this fails: the name may be someone else's.
+    target
+        .call("POST", "/1.0/instances", Some(body))
+        .await
+        .map_err(|e| e.to_string())?;
+    let instance = format!("/1.0/instances/{name}");
+    if let Err(e) = meet_requirements(&target, &instance, is_vm).await {
+        target.discard(&instance).await;
+        return Err(e.to_string());
+    }
+    target.first_start(&name).await
+}
+
+/// `POST /api/v1/hosts/{host}/instances` with `kind: image`.
+pub async fn create(
+    state: &AppState,
+    user: &AuthUser,
+    host: &str,
+    req: CreateImage,
+) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
+    req.check().map_err(ApiError::bad_request)?;
+    target::check_host(state, host).await?;
+    let is_vm = req.kind == ImageType::Vm;
+
+    // An online host has said hello.
+    let hello = state.registry.host(host).and_then(|h| h.hello);
+    let arch = hello.ok_or(ApiError::HOST_OFFLINE)?.arch;
+    let catalog = state.images.catalog().await?;
+    let image = catalog
+        .find(&arch, &req.alias)
+        .filter(|image| if is_vm { image.vm } else { image.container })
+        .ok_or_else(|| ApiError::bad_request("alias: no such image for this host and type"))?;
+    if req.user_data.is_some() && !image.cloud {
+        return Err(ApiError::bad_request(
+            "user_data: this image has no cloud-init",
+        ));
+    }
+    if is_vm && let Err(why) = vm_support(&state.registry, host).await? {
+        return Err(ApiError::bad_request(format!("type: {why}")));
+    }
+    // From the list, so the name never gets into a path.
+    let profiles = incus::get(&state.registry, host, "/1.0/profiles?recursion=1").await?;
+    let mut profiles = profiles.as_array().into_iter().flatten();
+    let profile = profiles
+        .find(|profile| profile["name"] == *req.profile)
+        .ok_or_else(|| ApiError::bad_request("profile: not on this host"))?;
+    let root = disks(profile).find(|(_, disk)| disk["path"] == "/");
+    if req.disk_gib.is_some() && root.is_none() {
+        return Err(ApiError::bad_request(
+            "disk_gib: the profile has no root disk",
+        ));
+    }
+    if gives_host_access(profile) && !user.fresh {
+        return Err(ApiError::REAUTH_REQUIRED);
+    }
+
+    let body = req.body(root);
+    let mut target = Target::new(state.clone(), host.to_owned());
+    for config in [&profile["config"], &body["config"]] {
+        if let Some(config) = config.as_object() {
+            target.hide_env(config);
+        }
+    }
+    let job = run(target, req.name.clone(), is_vm, body);
+    target::spawn_write(state, "instance.create", host, &req.name, job)
+}

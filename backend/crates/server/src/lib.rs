@@ -7,6 +7,7 @@ pub mod auth;
 pub mod cli;
 pub mod client_ip;
 pub mod clock;
+pub mod cloud_init;
 pub mod config;
 pub mod db;
 pub mod diag;

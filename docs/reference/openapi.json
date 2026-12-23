@@ -184,6 +184,347 @@
         ]
       }
     },
+    "/api/v1/cloud-init/snippets": {
+      "get": {
+        "tags": [
+          "cloud-init"
+        ],
+        "summary": "List the cloud-init snippets",
+        "operationId": "listSnippets",
+        "responses": {
+          "200": {
+            "description": "The snippets by name (ignoring case), without their texts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SnippetSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "cloud-init"
+        ],
+        "summary": "Save a cloud-init snippet",
+        "operationId": "createSnippet",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnippetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The saved snippet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snippet"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, text or body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A snippet with that name exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/cloud-init/snippets/{id}": {
+      "get": {
+        "tags": [
+          "cloud-init"
+        ],
+        "summary": "Show a cloud-init snippet",
+        "operationId": "getSnippet",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Snippet id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The snippet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snippet"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such snippet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "cloud-init"
+        ],
+        "summary": "Change a cloud-init snippet",
+        "operationId": "updateSnippet",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Snippet id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnippetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The changed snippet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snippet"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, text or body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such snippet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another snippet has that name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "cloud-init"
+        ],
+        "summary": "Delete a cloud-init snippet",
+        "operationId": "deleteSnippet",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Snippet id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The snippet is gone"
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such snippet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/diag/echo": {
       "get": {
         "tags": [
@@ -548,7 +889,7 @@
         "tags": [
           "instances"
         ],
-        "summary": "Create an OCI container",
+        "summary": "Create an instance",
         "operationId": "createInstance",
         "parameters": [
           {
@@ -603,7 +944,7 @@
             }
           },
           "403": {
-            "description": "A host path without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "description": "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -624,6 +965,16 @@
           },
           "409": {
             "description": "The host is not online (`host_offline`), or an update or rollback needs that name (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "For an image: its list can't be read (`registry_error`), or Incus refused a read (`incus_error`, with its message)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2772,10 +3123,112 @@
           }
         }
       },
-      "CreateInstance": {
+      "CreateImage": {
         "type": "object",
+        "description": "A container or virtual machine from an image of the image server.",
         "required": [
-          "kind",
+          "name",
+          "type",
+          "alias",
+          "profile"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string",
+            "description": "An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`."
+          },
+          "cpus": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 256. Without it the profile decides, as for the other two limits.",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 65536.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "64 to 1048576.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end."
+          },
+          "network": {
+            "type": "string",
+            "description": "The network of `eth0`, instead of the profile's."
+          },
+          "profile": {
+            "type": "string",
+            "description": "A profile of the host. One that gives access to the host needs a fresh\nTOTP."
+          },
+          "type": {
+            "$ref": "#/components/schemas/ImageType"
+          },
+          "user_data": {
+            "type": "string",
+            "description": "Cloud-init's user data, at most 64 KiB. Needs a cloud variant."
+          }
+        }
+      },
+      "CreateInstance": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateOci"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "oci"
+                    ]
+                  }
+                }
+              }
+            ],
+            "title": "Oci"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateImage"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "image"
+                    ]
+                  }
+                }
+              }
+            ],
+            "title": "Image"
+          }
+        ],
+        "description": "A new instance: what it is made from."
+      },
+      "CreateOci": {
+        "type": "object",
+        "description": "An OCI container from a registry.",
+        "required": [
           "name",
           "registry",
           "image",
@@ -2798,9 +3251,6 @@
           "image": {
             "type": "string",
             "description": "The repository, such as `nginx` or `owner/app`."
-          },
-          "kind": {
-            "$ref": "#/components/schemas/CreateKind"
           },
           "name": {
             "type": "string",
@@ -2826,12 +3276,6 @@
             }
           }
         }
-      },
-      "CreateKind": {
-        "type": "string",
-        "enum": [
-          "oci"
-        ]
       },
       "CreateRequest": {
         "type": "object",
@@ -3209,6 +3653,13 @@
             "$ref": "#/components/schemas/HostStatus"
           }
         }
+      },
+      "ImageType": {
+        "type": "string",
+        "enum": [
+          "container",
+          "vm"
+        ]
       },
       "InstanceDetail": {
         "type": "object",
@@ -3751,6 +4202,72 @@
           }
         }
       },
+      "Snippet": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "text",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          }
+        }
+      },
+      "SnippetRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "text"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 60 characters, no control characters. Spaces around it are cut off."
+          },
+          "text": {
+            "type": "string",
+            "description": "Cloud-init's user data, at most 64 KiB."
+          }
+        }
+      },
+      "SnippetSummary": {
+        "type": "object",
+        "description": "A snippet as listed, without its text.",
+        "required": [
+          "id",
+          "name",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          }
+        }
+      },
       "UpdateCheck": {
         "type": "object",
         "required": [
@@ -3897,6 +4414,10 @@
     {
       "name": "registries",
       "description": "OCI registries"
+    },
+    {
+      "name": "cloud-init",
+      "description": "Saved cloud-init texts"
     },
     {
       "name": "diag",

@@ -20,6 +20,7 @@ use crate::instances::target;
 use catalog::{Catalog, LinuxImage};
 
 pub mod catalog;
+pub mod create;
 
 /// The public image server.
 pub const SERVER: &str = "https://images.linuxcontainers.org";
