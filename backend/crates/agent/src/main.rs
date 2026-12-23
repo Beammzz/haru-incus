@@ -207,6 +207,7 @@ async fn main() -> ExitCode {
                 state_dir,
                 update,
                 is_hub_host,
+                updates: agent::updates::Updates::new(),
             });
             link::run(state, ctx).await;
             ExitCode::SUCCESS

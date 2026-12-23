@@ -25,6 +25,7 @@ use crate::host_shell::HostShell;
 use crate::incus::Incus;
 use crate::state::State;
 use crate::streams::{STREAM_OUTBOX, Streams};
+use crate::updates::Updates;
 use crate::{backoff, info, tls};
 
 /// Ping and stats period.
@@ -59,6 +60,7 @@ pub struct Ctx {
     pub state_dir: PathBuf,
     pub update: Option<UpdateConfig>,
     pub is_hub_host: bool,
+    pub updates: Updates,
 }
 
 pub type HubSocket = WebSocketStream<TlsStream<TcpStream>>;
@@ -396,6 +398,13 @@ pub async fn handle(ctx: &Ctx, id: u64, op: &str, args: Value) -> AgentMsg {
                 code: "host_info_failed".into(),
                 message: format!("{e:#}"),
             }),
+        "host.update.check" => {
+            ctx.updates
+                .handle_check(&ctx.root, ctx.update.as_ref())
+                .await
+        }
+        "host.update.preview" => ctx.updates.handle_preview(ctx.update.as_ref(), args).await,
+        "host.generations" => ctx.updates.handle_generations(&ctx.root),
         _ => Err(RpcError {
             code: "unknown_op".into(),
             message: format!("unknown op {op:?}"),

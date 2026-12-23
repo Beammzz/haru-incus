@@ -13,3 +13,4 @@ pub mod pty;
 pub mod state;
 pub mod streams;
 pub mod tls;
+pub mod updates;

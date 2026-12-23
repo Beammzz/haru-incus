@@ -433,6 +433,7 @@ pub fn ctx(socket: &Path, root: &Path) -> Arc<Ctx> {
         state_dir: root.join("var/lib/incus-ui-agent"),
         update: None,
         is_hub_host: false,
+        updates: agent::updates::Updates::new(),
     })
 }
 
@@ -446,6 +447,7 @@ pub fn shell_ctx(host_shell: HostShell) -> Arc<Ctx> {
         host_shell,
         update: None,
         is_hub_host: false,
+        updates: agent::updates::Updates::new(),
     })
 }
 
