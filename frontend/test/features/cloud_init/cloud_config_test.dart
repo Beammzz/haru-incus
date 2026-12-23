@@ -90,6 +90,25 @@ timezone: UTC
     );
   });
 
+  test('comments_inside_a_removed_entry_go_with_it', () {
+    const text = '''
+#cloud-config
+final_message: |
+  done
+packages:
+  - git
+
+  # - htop
+# clock
+timezone: UTC
+''';
+    expect(
+      edit(text, ['packages'], null),
+      text.replaceFirst('packages:\n  - git\n\n  # - htop\n', ''),
+    );
+    expect(edit(text, ['packages'], ['vim']), text.replaceFirst('git', 'vim'));
+  });
+
   test('a_new_key_goes_last_and_not_under_the_comment_of_another', () {
     const text = '''
 #cloud-config
@@ -201,6 +220,7 @@ d: 0644
 e: 12
 f: 1:30
 g: true
+s: !!str yes
 h:
 ''');
     expect(config.read(['a']), true);
@@ -211,6 +231,7 @@ h:
     expect(config.read(['e']), 12);
     expect(config.read(['f']), '1:30');
     expect(config.read(['g']), true);
+    expect(config.read(['s']), 'yes');
     expect(config.read(['h']), null);
     expect(config.read(['x', 'y']), null);
     expect(config.read(['a', 'y']), null);
@@ -329,6 +350,21 @@ final_message: |+
         'content: a\n    - path: /b\n      content: b\n',
       ),
     );
+    // In the place of a row that is only a dash.
+    expect(
+      edit(
+        wide.replaceFirst('content: a\n', 'content: a\n    -\n'),
+        ['write_files'],
+        [
+          {'path': '/a', 'content': 'a'},
+          {'path': '/b', 'content': 'b'},
+        ],
+      ),
+      wide.replaceFirst(
+        'content: a\n',
+        'content: a\n    - path: /b\n      content: b\n',
+      ),
+    );
     expect(
       edit(wide, ['final_message'], null),
       '#cloud-config\nwrite_files:\n    -   path: /a\n        content: a\n',
@@ -420,7 +456,7 @@ write_files:
             ],
           )
           .text,
-      text.replaceFirst('|\n      one\n      two\n', '"three\\n"\n'),
+      text.replaceFirst('      one\n      two\n', '      three\n'),
     );
     expect(
       config
@@ -459,6 +495,190 @@ write_files:
     expect(
       added.text,
       '$text  - path: /etc/c\n    content: c\n    permissions: "0755"\n',
+    );
+  });
+
+  test('texts_with_line_breaks_are_blocks', () {
+    const text = '#cloud-config\na: x # c\nruncmd:\n  - ls\n# end\n';
+    for (final (value, a, item) in [
+      ('one\n  two\n', '| # c\n  one\n    two', '|\n    one\n      two'),
+      ('one\n\ntwo', '|- # c\n  one\n\n  two', '|-\n    one\n\n    two'),
+      ('one\n\n', '|+ # c\n  one\n', '|+\n    one\n'),
+      ('\n\tone: #1\n', '| # c\n\n  \tone: #1', '|\n\n    \tone: #1'),
+      ('#!/bin/sh\nx\n', '| # c\n  #!/bin/sh\n  x', '|\n    #!/bin/sh\n    x'),
+    ]) {
+      expect(edit(text, ['a'], value), text.replaceFirst('x # c', a));
+      expect(
+        edit(text, ['runcmd'], ['ls', value]),
+        text.replaceFirst('ls\n', 'ls\n  - $item\n'),
+      );
+      expect(
+        edit(emptyCloudConfig, ['user', 'name'], value),
+        '#cloud-config\nuser:\n  name: $item\n',
+      );
+      final windows = CloudConfig.parse(text.replaceAll('\n', '\r\n'))
+          .write(['a'], value);
+      expect(
+        windows.text,
+        text.replaceFirst('x # c', a).replaceAll('\n', '\r\n'),
+      );
+      expect(windows.read(['a']), value);
+    }
+
+    // No block can hold these, or not in this place.
+    for (final (value, written) in [
+      (' one\ntwo\n', r'" one\ntwo\n"'),
+      ('\n one\n', r'"\n one\n"'),
+      ('\n\n', r'"\n\n"'),
+      ('one\r\ntwo\n', r'"one\r\ntwo\n"'),
+      (
+        'one\n\x1b\u0085\u2028\u2029\ufeff',
+        r'"one\n\x1b\x85\u2028\u2029\ufeff"',
+      ),
+    ]) {
+      expect(edit(text, ['a'], value), text.replaceFirst('x', written));
+    }
+    expect(
+      edit('#cloud-config\nruncmd: [ls]\n', ['runcmd'], ['ls', 'a\nb\n']),
+      '#cloud-config\nruncmd: [ls, "a\\nb\\n"]\n',
+    );
+    // A blank line that isn't in the value would get into it.
+    expect(
+      edit('#cloud-config\na: x\n\nb: 1\n', ['a'], 'one\n\n'),
+      '#cloud-config\na: "one\\n\\n"\n\nb: 1\n',
+    );
+  });
+
+  test('a_block_stays_a_block', () {
+    const text = '''
+#cloud-config
+write_files:
+  - content: |+ # the script
+        one
+          two
+
+    path: /a
+last: 1
+''';
+    CloudConfig content(String value) => CloudConfig.parse(text).write(
+      ['write_files'],
+      [
+        {'content': value, 'path': '/a'},
+      ],
+    );
+    const old = '|+ # the script\n        one\n          two\n\n';
+    for (final (value, written) in [
+      ('one\n  twos\n\n', '|+ # the script\n        one\n          twos\n\n'),
+      ('one\n  two\n', '| # the script\n        one\n          two\n'),
+      ('one\n\ntwo', '|- # the script\n        one\n\n        two\n'),
+      ('one', 'one # the script\n'),
+      (' one\n', '" one\\n" # the script\n'),
+    ]) {
+      expect(content(value).text, text.replaceFirst(old, written));
+      expect(
+        content(value).write(['last'], null).text,
+        isNot(contains('last')),
+      );
+    }
+    // A folded text can't stay folded: its breaks aren't the ones in the text.
+    expect(
+      edit('#cloud-config\na: >-\n  one\n  two\nb: 1\n', ['a'], 'one\ntwo\n'),
+      '#cloud-config\na: |\n  one\n  two\nb: 1\n',
+    );
+  });
+
+  test('an_empty_list_can_be_filled', () {
+    String fill(String list) => edit(
+      '#cloud-config\n${list}b: 1\n',
+      ['a'],
+      ['x', 'y\nz\n'],
+    ).replaceFirst('#cloud-config\n', '').replaceFirst('b: 1\n', '');
+    const items = '  - x\n  - |\n    y\n    z\n';
+    expect(fill('a: []\n'), 'a:\n$items');
+    expect(fill('a: [ ] # none\n'), 'a: # none\n$items');
+    expect(fill('a: [\n  # none\n]\n'), 'a: [\n  # none\nx, "y\\nz\\n"]\n');
+    expect(
+      edit('#cloud-config\n{a: [], b: {}}\n', ['a'], ['x', 'w']),
+      '#cloud-config\n{a: [x, w], b: {}}\n',
+    );
+    for (final (user, written) in [
+      ('{}', '{name: x}'),
+      ('{ } # me', '{ name: x} # me'),
+    ]) {
+      expect(
+        edit('#cloud-config\nuser: $user\n', ['user', 'name'], 'x'),
+        '#cloud-config\nuser: $written\n',
+      );
+    }
+  });
+
+  test('comments_stay_in_lists_in_brackets', () {
+    const head = '#cloud-config\n';
+    String keys(String text, List<String> keys) =>
+        edit('$head$text', ['a'], keys).substring(head.length);
+
+    const lines =
+        'a: [\n  A, # laptop\n  # old\n  B, # phone\n  C # pad\n] # k\n';
+    expect(keys(lines, ['B', 'C']), lines.replaceFirst('  A, # laptop\n', ''));
+    expect(keys(lines, ['A', 'C']), lines.replaceFirst('  B, # phone\n', ''));
+    expect(keys(lines, ['A', 'B']), lines.replaceFirst('  C # pad\n', ''));
+    expect(keys(lines, ['A', 'X', 'C']), lines.replaceFirst('B', 'X'));
+    expect(
+      keys(lines, ['A', 'B', 'C', 'D']),
+      lines.replaceFirst('C # pad\n', 'C, # pad\n  D\n'),
+    );
+    expect(
+      keys(lines, ['A', 'D', 'B', 'C']),
+      lines.replaceFirst('  B', '  D,\n  B'),
+    );
+
+    const tight = 'a: [ A, # laptop\n     B, # phone\n     C ] # k\n';
+    expect(keys(tight, ['B', 'C']), tight.replaceFirst('A, # laptop', ''));
+    expect(
+      keys(tight, ['A', 'C']),
+      tight.replaceFirst('     B, # phone\n', ''),
+    );
+    expect(keys(tight, ['A', 'B']), tight.replaceFirst('C', ''));
+    expect(keys(tight, ['A', 'B', 'C', 'D']), tight.replaceFirst('C', 'C, D'));
+
+    // Whose comment is it?
+    expect(
+      () => keys('a: [A, B, # both\n  C]\n', ['A', 'C']),
+      refuses(without: ['both']),
+    );
+
+    const user = '#cloud-config\nuser: { name: x, # me\n  shell: y, # sh\n}\n';
+    expect(
+      edit(user, ['user', 'name'], null),
+      user.replaceFirst('name: x, # me', ''),
+    );
+    expect(
+      edit(user, ['user', 'gecos'], 'g'),
+      user.replaceFirst('# sh\n', '# sh\n  gecos: g,\n'),
+    );
+    expect(
+      edit('#cloud-config\nuser: {name: x, shell: y}\n', ['user', 'name'], ''),
+      '#cloud-config\nuser: {shell: y}\n',
+    );
+  });
+
+  test('a_comma_at_the_end_of_a_list', () {
+    String add(String list) => edit(
+      '#cloud-config\na: $list\n',
+      ['a'],
+      ['git', 'htop', 'vim'],
+    ).replaceFirst('#cloud-config\na: ', '').trimRight();
+    expect(add('[git, htop,]'), '[git, htop, vim,]');
+    expect(add('[ git, htop , ]'), '[ git, htop , vim, ]');
+    expect(add('[\n  git,\n  htop,\n]'), '[\n  git,\n  htop,\n  vim,\n]');
+    expect(
+      add('[\n  git,\n  htop, # top\n  # end\n]'),
+      '[\n  git,\n  htop, # top\n  vim,\n  # end\n]',
+    );
+    expect(add('[git, htop, # top\n]'), '[git, htop, # top\nvim]');
+    expect(
+      edit('#cloud-config\na: [git, htop,]\n', ['a'], ['git']),
+      '#cloud-config\na: [git,]\n',
     );
   });
 
