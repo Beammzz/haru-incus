@@ -10,7 +10,7 @@ summary: Create normal containers and VMs from the images: server, with limits, 
 # Create Linux containers and VMs (phase 5)
 
 ## Context
-- `/create` makes only OCI containers. For anything else Harumi still needs `incus-ui-canonical` or a shell on the host.
+- Before phase 5, `/create` made only OCI containers. For anything else Harumi needed `incus-ui-canonical` or a shell on the host.
 - With this, incus-ui covers all of Harumi's creating, from the browser and the phone, and the old UI can go.
 
 ## Goals

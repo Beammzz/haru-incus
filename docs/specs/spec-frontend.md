@@ -4,7 +4,7 @@ type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
 updated: 2026-12-23
-summary: Flutter app design for web and Android: screens, layout, live updates, terminal and OCI forms.
+summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
 # Frontend (Flutter: web + Android)
@@ -17,7 +17,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Stack
 - `flutter_riverpod` (state), `go_router` (routes, deep links), `dio` (HTTP), `web_socket_channel`,
-  `xterm_plus` (terminal, phase 4), `wakelock_plus` (screen stays on), `flutter_secure_storage` (Android token), `swagger_parser` (Dart client from `docs/reference/openapi.json`).
+  `xterm_plus` (terminal, phase 4), `wakelock_plus` (screen stays on), `flutter_secure_storage` (Android token), `yaml` (reads cloud-init text), `swagger_parser` (Dart client from `docs/reference/openapi.json`).
 - Flutter comes from the repo's Nix dev shell. An APK can't be built on an ARM Linux machine: Flutter ships no Android build tools for it ([guide-dev-setup](../guides/guide-dev-setup.md)).
 - Android package id: `dev.harumi.haruincus`.
 - `xterm_plus`, pinned to exactly `4.1.0`, and not `xterm` 4.0.0: that one is from early 2024, imports the old `flutter/material.dart`, sends upper case for Alt + letter and pastes escape codes unfiltered.
@@ -51,10 +51,12 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/instances` | All instances. Columns: name, host, type (container / VM / OCI), status, IPv4, image. Filters: host, status, type. Search. |
 | `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy. |
 | `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts and the host's instances) and Shell. Later: stats, an Updates tab (phase 6: generations, update log, rollback). |
-| `/updates` | Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
+| `/updates` | Phase 6, not built. Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). The tab is in the URL. |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
-| `/settings` | Registries, sessions (sign out), app info. Leads to the [Snippets page](#snippets-page). |
+| `/settings` | Account and sign out, app info. Leads to the [Snippets page](#snippets-page). |
+| `/settings/snippets` | Saved cloud-init snippets, by name. |
+| `/settings/snippets/new`, `/settings/snippets/:id` | A new or a saved snippet in the editor. |
 - Host page: opened from the name in the table or the whole card; Hosts stays highlighted, and Android's Back goes to the Hosts page.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Overview: state, CPU/memory/disk, IPs, image, buttons (start, stop, restart, force stop, delete).
