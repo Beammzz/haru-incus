@@ -6,10 +6,12 @@ import 'exports.dart'
     as clients
     show
         AuthClient,
+        CloudInitClient,
         EventsClient,
         HostsClient,
         InstancesClient,
         JobsClient,
+        PackagesClient,
         RegistriesClient,
         ShellsClient;
 
@@ -29,12 +31,16 @@ final class IncusUiApi {
   final transport.Dio _client;
 
   late final clients.AuthClient auth = clients.AuthClient(_client);
+  late final clients.CloudInitClient cloudInit = clients.CloudInitClient(
+    _client,
+  );
   late final clients.EventsClient events = clients.EventsClient(_client);
   late final clients.HostsClient hosts = clients.HostsClient(_client);
   late final clients.InstancesClient instances = clients.InstancesClient(
     _client,
   );
   late final clients.JobsClient jobs = clients.JobsClient(_client);
+  late final clients.PackagesClient packages = clients.PackagesClient(_client);
   late final clients.RegistriesClient registries = clients.RegistriesClient(
     _client,
   );

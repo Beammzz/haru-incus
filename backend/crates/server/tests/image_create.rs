@@ -217,7 +217,6 @@ async fn container_with_everything() {
             "GET /1.0/profiles?recursion=1",
             "POST /1.0/instances",
             "GET /1.0/operations/create/wait?timeout=30",
-            "GET /1.0/instances/web",
             "PUT /1.0/instances/web/state",
             "GET /1.0/operations/start/wait?timeout=30",
         ]
@@ -435,6 +434,10 @@ async fn a_body_that_does_not_parse_names_the_field() {
         (with(json!({"disk_gib": 1.5})), "disk_gib: "),
         (with(json!({"user_data": ["hunter2"]})), "user_data: "),
         (with(json!({"kind": null})), "kind"),
+        (
+            with(json!({"kind": "lxc"})),
+            "type: kind: unknown variant `lxc`",
+        ),
     ] {
         let (status, reply) = env.hub.post(&url(&env.host), body.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
@@ -577,7 +580,8 @@ async fn user_data_never_reaches_a_message_or_log() {
     let logs = common::capture_logs_with("debug");
     let text = "#cloud-config\nusers:\n- passwd: hunter2-hash\n  \
         ssh_authorized_keys:\n  - ssh-ed25519 AAAAkey\nchpasswd: {a: \"psst\"}\n";
-    let body = with(json!({"alias": "debian/13/cloud", "user_data": text}));
+    // Only the record of a VM is read before the start.
+    let body = with(json!({"type": "vm", "alias": "debian/13/cloud", "user_data": text}));
     let vendor = json!({
         "cloud-init.vendor-data": "#cloud-config\npassword: from-the-profile\n",
         "environment.TOKEN": "env-of-the-profile",
@@ -615,6 +619,27 @@ async fn user_data_never_reaches_a_message_or_log() {
     for secret in ["hunter2", "AAAAkey", "psst", "of-the-profile", "from-the"] {
         assert!(!log.contains(secret), "{secret}: {log}");
     }
+}
+
+/// Whoever reads the YAML has the values without what is around them.
+#[tokio::test]
+async fn values_are_hidden_without_their_quotes() {
+    let text = "#cloud-config\npassword: \"psst!\"\nchpasswd: {a: 'hush!', b: [quiet, x]}\n\
+        keys:\n- 'silent'\n- {c: secret} # mine\ntoken: hidden # yours\n";
+    let env = setup(Script {
+        fail: vec![(
+            "GET",
+            START_WAIT,
+            "bad psst! hush! quiet silent secret hidden x",
+        )],
+        ..Script::default()
+    })
+    .await;
+    let body = with(json!({"alias": "debian/13/cloud", "user_data": text}));
+    assert_eq!(
+        create(&env, body).await["message"],
+        "created, but it didn't start: bad *** *** *** *** *** *** x"
+    );
 }
 
 #[tokio::test]

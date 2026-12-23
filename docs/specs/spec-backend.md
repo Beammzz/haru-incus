@@ -37,7 +37,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `admin init` prompts are plain stdout/stderr text, not log lines.
 - `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key` (PEM, key 0600). The hub makes the cert pair on first start
   and only loads it after that; if just one of the two files exists it refuses to start rather than replace it (that would lock out every agent). The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
-- DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`.
+- DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`, `cloud_init_snippets` (id, never reused; unique name, text, updated_at).
   Everything else is in memory and rebuilt from the agents.
 
 ## Auth (user → backend)
@@ -203,6 +203,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | POST | `/auth/reauth` | fresh TOTP for 10 min |
 | GET | `/hosts/{host}/options` | what the create form can pick from: pools, custom volumes, VM support, profiles, networks |
 | GET | `/hosts/{host}/images` | Linux images for the host's architecture, from images.linuxcontainers.org ([spec-create-linux](spec-create-linux.md)) |
+| GET | `/packages?os=&release=&arch=&name=` | whether a distro has these packages: `found`, `missing` or `unknown` ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/instances?host=` | instances across all hosts (or one host) |
 | POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (see OCI) or `{kind: image, ...}`, a container or VM ([spec-create-linux](spec-create-linux.md)) |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
@@ -215,6 +216,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/registries` | configured OCI registries |
 | GET, POST | `/updates`, `/updates/rollout` | update status per host / update all ([spec-updates](spec-updates.md)) |
 | POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | per-host update actions (fresh TOTP) |
+| GET, POST | `/cloud-init/snippets` | list snippets `{id, name, updated_at}` / save `{name, text}` ([spec-create-linux](spec-create-linux.md)) |
+| GET, PUT, DELETE | `/cloud-init/snippets/{id}` | one snippet with its text / change `{name, text}` / delete |
 | GET | `/jobs/{id}` | job status |
 | WS | `/events` | event stream |
 | WS | `.../{name}/shell?kind=exec|console&force=&cols=&rows=` | instance terminal, see [Shells](#shells) |

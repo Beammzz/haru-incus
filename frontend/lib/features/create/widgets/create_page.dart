@@ -56,6 +56,11 @@ class _CreatePageState extends ConsumerState<CreatePage> {
   void _pickMode(CreateMode mode) => setState(() {
     _mode = mode;
     _modeChanged = null;
+    if (_busy) return;
+    // They are about the mode before.
+    _tried = false;
+    _failure = null;
+    _made = null;
   });
 
   /// What the hub would refuse, by field.
@@ -68,6 +73,8 @@ class _CreatePageState extends ConsumerState<CreatePage> {
         };
 
   Future<void> _create() async {
+    // A second tap before the button is off.
+    if (_busy) return;
     final oci = _mode == CreateMode.oci;
     if (oci) {
       // Typed, or pasted over text of about its length. The tag field was in

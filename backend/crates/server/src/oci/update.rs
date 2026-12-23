@@ -196,11 +196,11 @@ pub(super) async fn clean_up(target: &Target, delete: &Change) {
     }
 }
 
-/// Keep the values of the instance's env out of errors, those of its profiles
-/// too.
-pub(crate) fn hide_env(target: &mut Target, record: &Value) {
+/// Keep the values of the instance's env and its cloud-init text out of errors,
+/// those of its profiles too.
+pub(crate) fn hide_secrets(target: &mut Target, record: &Value) {
     if let Some(config) = record["expanded_config"].as_object() {
-        target.hide_env(config);
+        target.hide_secrets(config);
     }
 }
 
@@ -227,7 +227,7 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
         }
     }
 
-    hide_env(&mut target, &record);
+    hide_secrets(&mut target, &record);
     let delete_new = delete_new(&name);
     target.ensure(&delete_new).await?;
     target.evict(&source.image, &source.server, &digest).await;
@@ -252,7 +252,7 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
             return Err(why);
         }
     };
-    hide_env(&mut target, &record);
+    hide_secrets(&mut target, &record);
 
     let start = record["status"] == "Running";
     let swapped = swap_from(&target, &name, &record, &new, start).await;
