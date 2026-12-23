@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
+use axum::serve::ListenerExt as _;
 use clap::{Parser, Subcommand};
 use server::agents::{identity, listener};
 use server::app::{AppState, router};
@@ -115,7 +116,10 @@ async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
     let state = AppState::new(config, Arc::new(SystemClock), db, identity);
     instances::cache::spawn(state.clone());
     let web = axum::serve(
-        listener,
+        // A key pressed in a shell, and its echo, shouldn't wait for more.
+        listener.tap_io(|tcp| {
+            let _ = tcp.set_nodelay(true);
+        }),
         router(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
     );
     tokio::try_join!(

@@ -65,6 +65,8 @@ pub async fn connect(url: &Url, config: Arc<ClientConfig>) -> anyhow::Result<Tls
         let tcp = TcpStream::connect((addr.as_str(), port))
             .await
             .context("connecting")?;
+        // Shells: the echo of a key shouldn't wait for more.
+        let _ = tcp.set_nodelay(true);
         TlsConnector::from(config)
             .connect(name, tcp)
             .await

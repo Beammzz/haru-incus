@@ -143,6 +143,8 @@ pub async fn serve_with(
                 continue;
             }
         };
+        // Shells: a key pressed shouldn't wait for more.
+        let _ = tcp.set_nodelay(true);
         let acceptor = acceptor.clone();
         let app = app.clone();
         tokio::spawn(async move {
