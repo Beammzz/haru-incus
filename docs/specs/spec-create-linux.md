@@ -86,6 +86,9 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 - The images have no SSH server. When there is an SSH key and no such package, Fields offers "Add openssh-server"
   (`openssh` on Alpine, Arch and openSUSE). It only adds a line to Packages.
 - If the text can't be shown as fields (not valid YAML, a script starting with `#!`, or a key with a field in another form than the field knows), that field, or the whole view if nothing can be read, says why and points to YAML. It never rewrites such a text.
+- Values are read as cloud-init reads them (YAML 1.1): a bare `yes` is on. Text that would be read as something else (`yes`, `012`, `1:30`) is written in double quotes, and so is text with several lines.
+- A YAML with an alias (`*name`) is shown in the fields, but a change from a field is refused: it could change the other places too.
+- A change from a field also puts a line break at the end of the text if there is none.
 - Load snippet replaces the text, and asks first if that would lose something typed. The copy isn't linked: later changes to the snippet don't touch instances or the open form.
 - Snippets work for all hosts. They are managed (new, edit, rename, delete) on a page opened from Settings, with the same editor.
 - The page says that snippets are stored readable on the hub, so passwords don't belong in them.
@@ -145,6 +148,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 
 ## Left to the builder
 - The YAML library in the hub, how the picker loads, texts and spacing. In the app: `yaml_edit` (Dart team), which keeps comments and order; if an edit fails, the text stays as it was and Fields says so.
+  Whole lines are added and removed by our own code (`cloud_config.dart`), since `yaml_edit` sorts new keys in, drops blank lines and breaks maps in a text not indented by 2.
 
 ## Tests that matter
 - Fields on a text with comments, unknown keys and other key order changes only its own keys.
