@@ -92,7 +92,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Under Volumes, always: data outside a volume doesn't move to the new version on update.
 - After the first Create the fields show their errors, by the hub's rules (`lib/features/create/data/create_form.dart`, [spec-backend](spec-backend.md#oci)).
 - Env values, the entrypoint and a volume's source and path keep pasted line breaks, a trailing one too, so they are refused, never silently removed.
-  Enter adds none: a single typed line break is dropped (`NoEnter` in `lib/features/create/widgets/rows.dart`).
+  Enter adds none: a single typed line break is dropped (`NoEnter` in `lib/core/form_fields.dart`).
 - A host that goes offline stays picked, with everything typed; Create then shows the hub's error.
 - A host path asks for a fresh 6-digit code first and says why (`lib/core/reauth.dart`); Cancel creates nothing. A wrong code clears the field and focuses it again.
 - While the job runs, Create is disabled. "Downloading and creating…" shows once the hub has taken the create (`202`), only a bar before that. Success opens the instance; a failure shows its message and keeps the form.
@@ -112,7 +112,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   - A key in another form turns off only its own field. A refused change puts the field back and says why.
   - Several lines pasted into a row of SSH keys or packages become a row each. Spaces around a value aren't written.
   - In the YAML, Tab puts in two spaces and Shift + Tab leaves the box.
-- Create checks the text by the hub's rules (`userDataError` in `lib/features/create/data/linux_form.dart`). The header alone isn't sent. After success a snack bar says that setup goes on.
+- Create checks the text by the hub's rules (`userDataError` in `lib/features/cloud_init/data/user_data.dart`). The header alone isn't sent. After success a snack bar says that setup goes on.
 - A profile with access to the host asks for a fresh code, as a host path does. Host, errors after the first Create, progress and failures are as in the OCI form.
 
 ## OCI update and roll back

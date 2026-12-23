@@ -2,10 +2,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/form_fields.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../data/create_form.dart';
 import '../data/linux_form.dart';
-import 'rows.dart';
 
 /// A field that opens a searchable list of the [images] for [mode]. It is off
 /// while they are null; [hint] can say why.

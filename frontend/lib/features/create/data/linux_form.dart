@@ -1,7 +1,6 @@
-import 'dart:convert' show utf8;
-
 import '../../../api/incus_ui_api.dart';
 import '../../cloud_init/data/cloud_config.dart';
+import '../../cloud_init/data/user_data.dart';
 import 'create_form.dart';
 
 enum MemoryUnit { mib, gib }
@@ -31,19 +30,6 @@ int? _whole(String text, int min, int max) {
   final digits = text.trim();
   final number = _digits.hasMatch(digits) ? int.tryParse(digits) : null;
   return number != null && number >= min && number <= max ? number : null;
-}
-
-/// Why the hub would refuse [text] as an instance's cloud-init. Never has any
-/// of the text. The rules: backend/crates/server/src/cloud_init/mod.rs.
-String? userDataError(String text) {
-  if (utf8.encode(text).length > 64 * 1024) return 'At most 64 KiB.';
-  var first = text.split('\n').first;
-  if (first.endsWith('\r')) first = first.substring(0, first.length - 1);
-  if (first.startsWith('#!') || first == '## template: jinja') return null;
-  if (first != '#cloud-config') {
-    return 'The first line must be #cloud-config, ## template: jinja or #!…';
-  }
-  return CloudConfig.parse(text).problem?.message;
 }
 
 /// The form of a Linux container or VM, as typed. The page has the host, the

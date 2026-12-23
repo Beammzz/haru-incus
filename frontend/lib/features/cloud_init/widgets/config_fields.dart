@@ -1,9 +1,8 @@
-import 'dart:math';
-
 import 'package:material_ui/material_ui.dart';
 
-import '../../create/widgets/rows.dart' show NoEnter, fieldDecoration;
+import '../../../core/form_fields.dart';
 import '../data/cloud_config.dart';
+import 'rewrite_text.dart';
 
 /// The top-level keys that have a field.
 const _withField = {'user', 'ssh_authorized_keys', 'packages'};
@@ -360,34 +359,4 @@ class _FollowingFieldState extends State<_FollowingField> {
     enableSuggestions: false,
     onChanged: widget.onChanged,
   );
-}
-
-extension RewriteText on TextEditingController {
-  /// Replaces the text. The cursor stays at the letters where it was.
-  void rewrite(String after) {
-    final before = text;
-    final shorter = min(before.length, after.length);
-    var start = 0;
-    while (start < shorter && before[start] == after[start]) {
-      start++;
-    }
-    var end = 0;
-    while (end < shorter - start &&
-        before[before.length - 1 - end] == after[after.length - 1 - end]) {
-      end++;
-    }
-    int moved(int offset) => offset <= start
-        ? offset
-        : offset >= before.length - end
-        ? offset + after.length - before.length
-        // In what was replaced.
-        : after.length - end;
-    value = TextEditingValue(
-      text: after,
-      selection: selection.copyWith(
-        baseOffset: moved(selection.baseOffset),
-        extentOffset: moved(selection.extentOffset),
-      ),
-    );
-  }
 }

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../data/cloud_config.dart';
 import 'config_fields.dart';
+import 'rewrite_text.dart';
 
 /// The image that a text is for.
 typedef CloudTarget = ({String os, String release, String arch});

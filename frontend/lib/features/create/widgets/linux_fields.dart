@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/form_fields.dart';
 import '../../cloud_init/widgets/cloud_init_editor.dart';
 import '../data/create_form.dart';
 import '../data/linux_form.dart';
