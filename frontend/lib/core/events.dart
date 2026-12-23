@@ -6,10 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/incus_ui_api.dart';
 import 'api.dart';
-import 'event_socket.dart';
+import 'hub_socket.dart';
 import 'session.dart';
 
-export 'event_socket.dart';
+export 'hub_socket.dart';
 
 /// Every hub event, decoded. A local `resync` is added after a reconnect.
 final eventBusProvider = Provider<StreamController<AppEvent>>((ref) {
@@ -32,7 +32,7 @@ class EventsController extends Notifier<EventsStatus> {
   EventsStatus build() {
     final session = ref.watch(sessionProvider);
     final connection = _Connection(
-      connector: ref.watch(eventSocketConnectorProvider),
+      connector: ref.watch(hubSocketConnectorProvider),
       uri: eventsUri(session.serverUrl ?? ''),
       bearer: ref.watch(authModeProvider) == AuthMode.bearer
           ? session.token
@@ -55,13 +55,8 @@ final eventsProvider =
     );
 
 /// `wss://host/api/v1/events` for `https://host` (`ws` for `http`).
-Uri eventsUri(String serverUrl) {
-  final base = Uri.parse(serverUrl);
-  return base.replace(
-    scheme: base.scheme == 'http' ? 'ws' : 'wss',
-    path: '/api/v1/events',
-  );
-}
+Uri eventsUri(String serverUrl) =>
+    hubSocketUri(serverUrl, Uri(path: '/api/v1/events'));
 
 /// Backoff before reconnect attempt [attempt] (0-based): 1 s, 2 s, 4 s … 30 s.
 Duration backoff(int attempt) =>
@@ -80,7 +75,7 @@ class _Connection {
   /// Failed connects in a row before [probe] is called (and every so many after).
   static const probeAfter = 3;
 
-  final EventSocketConnector connector;
+  final HubSocketConnector connector;
   final Uri uri;
   final String? bearer;
   final StreamController<AppEvent> bus;
@@ -92,14 +87,14 @@ class _Connection {
   int _attempt = 0;
   int _failedConnects = 0;
   Timer? _retry;
-  EventSocket? _socket;
+  HubSocket? _socket;
   StreamSubscription<Object?>? _messages;
 
   void start() => scheduleMicrotask(_connect);
 
   Future<void> _connect() async {
     if (_closed) return;
-    final EventSocket socket;
+    final HubSocket socket;
     try {
       socket = await connector(uri, bearer: bearer);
     } on Object {

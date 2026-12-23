@@ -6,16 +6,19 @@ import 'features/auth/providers/auth_controller.dart';
 import 'features/auth/widgets/login_page.dart';
 import 'features/auth/widgets/settings_page.dart';
 import 'features/create/widgets/create_page.dart';
+import 'features/hosts/widgets/host_page.dart';
 import 'features/hosts/widgets/hosts_page.dart';
 import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
+import 'features/shell_layout/widgets/route_tabs.dart';
 import 'features/shell_layout/widgets/shell_layout.dart';
+import 'features/terminal/providers/open_shells.dart';
 
 const _home = '/instances';
 
-/// `/login`, `/instances`, `/create`, `/hosts`, `/hosts/:h/instances/:n`,
-/// `/settings`. Signed out, everything goes to `/login` (remembering where it
-/// was going); `/splash` while auth loads.
+/// `/login`, `/instances`, `/create`, `/hosts`, `/hosts/:h`,
+/// `/hosts/:h/instances/:n`, `/settings`. Signed out, everything goes to
+/// `/login` (remembering where it was going); `/splash` while auth loads.
 final routerProvider = Provider<GoRouter>((ref) {
   final authChanged = ValueNotifier<int>(0);
   ref.listen(authProvider, (_, _) => authChanged.value++);
@@ -30,8 +33,11 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/splash', builder: (_, _) => const _Splash()),
       GoRoute(path: '/login', builder: (_, _) => const LoginPage()),
       ShellRoute(
-        builder: (context, state, child) =>
-            ShellLayout(location: state.matchedLocation, child: child),
+        builder: (context, state, child) => ShellLayout(
+          location: state.matchedLocation,
+          terminal: _hasTerminal(state),
+          child: child,
+        ),
         routes: [
           GoRoute(
             path: '/instances',
@@ -47,7 +53,23 @@ final routerProvider = Provider<GoRouter>((ref) {
             pageBuilder: (_, _) => const NoTransitionPage(child: HostsPage()),
           ),
           GoRoute(
+            path: '/hosts/:h',
+            onExit: mayExitShellPage,
+            pageBuilder: (_, state) {
+              final hostId = state.pathParameters['h']!;
+              return NoTransitionPage(
+                // One page per host; changing its tab keeps the state.
+                key: ValueKey('host:$hostId'),
+                child: HostPage(
+                  hostId: hostId,
+                  tab: state.uri.queryParameters['tab'],
+                ),
+              );
+            },
+          ),
+          GoRoute(
             path: '/hosts/:h/instances/:n',
+            onExit: mayExitShellPage,
             pageBuilder: (_, state) {
               final instance = (
                 hostId: state.pathParameters['h']!,
@@ -75,6 +97,19 @@ final routerProvider = Provider<GoRouter>((ref) {
   ref.onDispose(router.dispose);
   return router;
 });
+
+/// Whether the page is at its tab with a terminal.
+bool _hasTerminal(GoRouterState state) {
+  final List<PageTab> tabs;
+  if (state.pathParameters.containsKey('n')) {
+    tabs = DetailTab.values;
+  } else if (state.pathParameters.containsKey('h')) {
+    tabs = HostTab.values;
+  } else {
+    return false;
+  }
+  return pageTab(tabs, state.uri.queryParameters['tab']).isTerminal;
+}
 
 String? _redirect(AsyncValue<AuthState> auth, GoRouterState state) {
   final at = state.matchedLocation;

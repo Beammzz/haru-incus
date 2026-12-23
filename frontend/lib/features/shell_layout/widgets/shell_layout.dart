@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,15 @@ const wideLayoutMinWidth = 840.0;
 
 bool isWide(BuildContext context) =>
     MediaQuery.sizeOf(context).width >= wideLayoutMinWidth;
+
+/// Whether a terminal gets the whole screen: below the width of the wide
+/// layout, and on a phone on its side, which may be wider than that but has no
+/// height to spare.
+bool terminalFillsScreen(BuildContext context) =>
+    !isWide(context) ||
+    MediaQuery.sizeOf(context).shortestSide < 600 &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
 
 class _Destination {
   const _Destination(this.label, this.path, this.icon, this.selectedIcon);
@@ -39,9 +49,17 @@ const _destinations = [
 /// The signed-in frame: sidebar or bottom bar, the reconnecting banner and
 /// the page. It also keeps the event socket open.
 class ShellLayout extends ConsumerWidget {
-  const ShellLayout({super.key, required this.location, required this.child});
+  const ShellLayout({
+    super.key,
+    required this.location,
+    this.terminal = false,
+    required this.child,
+  });
 
   final String location;
+
+  /// Whether the page shows a terminal: see [terminalFillsScreen].
+  final bool terminal;
   final Widget child;
 
   int get _selected {
@@ -62,6 +80,9 @@ class ShellLayout extends ConsumerWidget {
     );
     void go(int index) => context.go(_destinations[index].path);
 
+    if (terminal && terminalFillsScreen(context)) {
+      return Scaffold(body: SafeArea(child: body));
+    }
     if (!isWide(context)) {
       return Scaffold(
         body: SafeArea(bottom: false, child: body),

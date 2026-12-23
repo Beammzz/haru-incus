@@ -127,9 +127,9 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
         _Usage.bytes('Disk ${disk.name}', disk.used, disk.total),
       if (running != null) ...[
         if (running.processes != null)
-          _Fact('Processes', '${running.processes}'),
+          Fact('Processes', '${running.processes}'),
         if (running.startedAt != null)
-          _Fact(
+          Fact(
             'Uptime',
             formatDuration(
               DateTime.now().difference(
@@ -144,22 +144,22 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
   }
 
   List<Widget> _facts(InstanceDetail detail) => [
-    if (detail.ephemeral) const _Fact('Ephemeral', 'deleted when it stops'),
-    if (detail.description.isNotEmpty) _Fact('Description', detail.description),
-    _Fact(
+    if (detail.ephemeral) const Fact('Ephemeral', 'deleted when it stops'),
+    if (detail.description.isNotEmpty) Fact('Description', detail.description),
+    Fact(
       'Addresses',
       detail.addresses.isEmpty
           ? '—'
           : detail.addresses.map((a) => a.address).join('\n'),
     ),
-    _Fact('Image', detail.summary.image ?? '—'),
-    _Fact('Architecture', detail.architecture),
-    _Fact(
+    Fact('Image', detail.summary.image ?? '—'),
+    Fact('Architecture', detail.architecture),
+    Fact(
       'Profiles',
       detail.profiles.isEmpty ? '—' : detail.profiles.join(', '),
     ),
     if (detail.createdAt != null)
-      _Fact('Created', formatDate(detail.createdAt!)),
+      Fact('Created', formatDate(detail.createdAt!)),
   ];
 }
 
@@ -207,7 +207,7 @@ class _Usage extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      _Fact(label, value),
+      Fact(label, value),
       if (part != null) ...[
         const SizedBox(height: 6),
         LinearProgressIndicator(
@@ -221,8 +221,9 @@ class _Usage extends StatelessWidget {
   );
 }
 
-class _Fact extends StatelessWidget {
-  const _Fact(this.label, this.value);
+/// A label on the left, its value on the right.
+class Fact extends StatelessWidget {
+  const Fact(this.label, this.value, {super.key});
 
   final String label;
   final String value;

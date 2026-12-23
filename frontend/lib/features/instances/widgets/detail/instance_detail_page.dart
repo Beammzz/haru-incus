@@ -15,7 +15,7 @@ import '../../providers/update_check_provider.dart';
 import '../instance_action_buttons.dart';
 import '../instance_status.dart';
 import '../version_note.dart';
-import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
+import '../../../shell_layout/widgets/route_tabs.dart';
 import 'config_tab.dart';
 import 'delete_dialog.dart';
 import 'detail_placeholder.dart';
@@ -23,17 +23,23 @@ import 'log_tab.dart';
 import 'out_of_date.dart';
 import 'overview_tab.dart';
 import 'snapshots_tab.dart';
+import 'terminal_tab.dart';
 
 /// The tabs, by their name in the URL.
-enum DetailTab {
+enum DetailTab implements PageTab {
   overview('Overview'),
   snapshots('Snapshots'),
+  terminal('Terminal'),
   log('Log'),
   config('Config');
 
   const DetailTab(this.label);
 
+  @override
   final String label;
+
+  @override
+  bool get isTerminal => this == terminal;
 }
 
 /// One instance: `/hosts/:h/instances/:n?tab=`.
@@ -46,16 +52,27 @@ class InstanceDetailPage extends ConsumerWidget {
   final String? tab;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => PopScope(
-    // Android's Back: to the list, not out of the app.
-    canPop: false,
-    onPopInvokedWithResult: (popped, _) {
-      if (!popped) context.go('/instances');
-    },
-    child: _page(context, ref),
-  );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tab = pageTab(DetailTab.values, this.tab);
+    final toFirstTab = backToFirstTab(
+      context,
+      tab,
+      first: instancePath(instance, tab: DetailTab.values.first.name),
+    );
+    return PageBack(
+      toFirstTab: toFirstTab,
+      list: '/instances',
+      child: _page(context, ref, tab, toFirstTab),
+    );
+  }
 
-  Widget _page(BuildContext context, WidgetRef ref) {
+  /// [toFirstTab] is there while the terminal has the whole screen.
+  Widget _page(
+    BuildContext context,
+    WidgetRef ref,
+    DetailTab tab,
+    VoidCallback? toFirstTab,
+  ) {
     final state = ref.watch(instanceDetailProvider(instance));
     // The list knows it even when its host is offline.
     final listed = ref.watch(
@@ -69,7 +86,6 @@ class InstanceDetailPage extends ConsumerWidget {
     final check = updateCheckProvider(instance);
     if (ref.read(check.exists)) ref.listen(check, (_, _) {});
     if (state.gone) return const _Gone();
-    final tab = DetailTab.values.asNameMap()[this.tab] ?? DetailTab.overview;
 
     final availability = summary == null
         ? const Availability(online: true)
@@ -77,29 +93,60 @@ class InstanceDetailPage extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Header(
-          instance: instance,
-          summary: summary,
-          availability: availability,
-          onDelete: state.detail == null
-              ? null
-              : () => _delete(context, ref, state.detail!.ephemeral),
-        ),
-        if (state.detail != null &&
-            (!availability.online || state.error != null))
-          OutOfDate(
-            availability.online
-                ? errorMessage(state.error!)
-                : 'the host is not online.',
-            onRetry: availability.online
-                ? ref.read(instanceDetailProvider(instance).notifier).refresh
-                : null,
+        if (toFirstTab == null) ...[
+          _Header(
+            instance: instance,
+            summary: summary,
+            availability: availability,
+            onDelete: state.detail == null
+                ? null
+                : () => _delete(context, ref, state.detail!.ephemeral),
           ),
-        _Tabs(
-          selected: tab,
-          onSelect: (tab) => context.go(instancePath(instance, tab: tab.name)),
+          if (state.detail != null &&
+              (!availability.online || state.error != null))
+            OutOfDate(
+              availability.online
+                  ? errorMessage(state.error!)
+                  : 'the host is not online.',
+              onRetry: availability.online
+                  ? ref.read(instanceDetailProvider(instance).notifier).refresh
+                  : null,
+            ),
+          RouteTabs(
+            labels: [for (final tab in DetailTab.values) tab.label],
+            selected: tab.index,
+            onSelect: (index) => context.go(
+              instancePath(instance, tab: DetailTab.values[index].name),
+            ),
+          ),
+        ],
+        Expanded(
+          // The same one with and without those above: its shell stays.
+          key: const ValueKey('body'),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // Behind the other tabs too: its shell lives as long as the page.
+              Visibility(
+                visible: tab == DetailTab.terminal,
+                maintainState: true,
+                child: TerminalTab(
+                  instance: instance,
+                  summary: summary,
+                  online: availability.online,
+                  shown: tab == DetailTab.terminal,
+                  onBack: toFirstTab,
+                  error: state.error,
+                  onRetry: ref
+                      .read(instanceDetailProvider(instance).notifier)
+                      .refresh,
+                ),
+              ),
+              if (tab != DetailTab.terminal)
+                _body(ref, tab, state, summary, availability.online),
+            ],
+          ),
         ),
-        Expanded(child: _body(ref, tab, state, summary, availability.online)),
       ],
     );
   }
@@ -123,6 +170,7 @@ class InstanceDetailPage extends ConsumerWidget {
         online: online,
         running: summary?.isRunning ?? false,
       ),
+      DetailTab.terminal => const SizedBox.shrink(), // kept in the page itself
       DetailTab.log => LogTab(instance: instance, online: online),
       DetailTab.config when detail != null => ConfigTab(detail: detail),
       DetailTab.config => DetailPlaceholder(
@@ -172,48 +220,6 @@ class InstanceDetailPage extends ConsumerWidget {
     // Unless they went somewhere else meanwhile.
     if (deleted && context.mounted) router.go('/instances');
   }
-}
-
-/// The tab bar; which one is selected comes from the URL.
-class _Tabs extends StatefulWidget {
-  const _Tabs({required this.selected, required this.onSelect});
-
-  final DetailTab selected;
-  final ValueChanged<DetailTab> onSelect;
-
-  @override
-  State<_Tabs> createState() => _TabsState();
-}
-
-class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
-  late final _controller = TabController(
-    length: DetailTab.values.length,
-    initialIndex: widget.selected.index,
-    vsync: this,
-  );
-
-  @override
-  void didUpdateWidget(_Tabs old) {
-    super.didUpdateWidget(old);
-    if (_controller.index != widget.selected.index) {
-      _controller.animateTo(widget.selected.index);
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => TabBar(
-    controller: _controller,
-    isScrollable: true,
-    tabAlignment: isWide(context) ? TabAlignment.start : TabAlignment.center,
-    onTap: (index) => widget.onSelect(DetailTab.values[index]),
-    tabs: [for (final tab in DetailTab.values) Tab(text: tab.label)],
-  );
 }
 
 class _Header extends StatelessWidget {

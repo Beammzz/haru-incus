@@ -72,11 +72,25 @@ final apiProvider = Provider<IncusUiApi>(
   (ref) => IncusUiApi(ref.watch(dioProvider)),
 );
 
+/// What the hub (or the agent behind it) refused or ended with, when it came as
+/// a message on a socket and not as an HTTP answer.
+class HubError implements Exception {
+  const HubError(this.code, this.message);
+
+  final String code;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// The hub's error `code` (`{"error": {"code", "message"}}`), if there is one.
-String? errorCode(Object error) => _errorBody(error)?.code;
+String? errorCode(Object error) =>
+    error is HubError ? error.code : _errorBody(error)?.code;
 
 /// Something to show the user for a failed call.
 String errorMessage(Object error) {
+  if (error is HubError) return error.message;
   final body = _errorBody(error);
   if (body != null) return body.message;
   if (error is DioException) {

@@ -1,15 +1,15 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
-import '../../../core/format.dart';
-import '../../../core/status_label.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart';
 import '../data/host_view.dart';
 import '../providers/hosts_provider.dart';
 import 'add_host_dialog.dart';
+import 'host_status.dart';
 
 /// Every host with its status, arch, Incus and agent version, and last
 /// contact.
@@ -54,18 +54,6 @@ class HostsPage extends ConsumerWidget {
   }
 }
 
-String _lastSeen(HostSummary host) {
-  if (host.isOnline) return 'now';
-  final seen = host.lastContact;
-  return seen == null ? '—' : ago(seen);
-}
-
-StatusLabel _status(HostSummary host) => StatusLabel(
-  tone: host.statusTone,
-  text: host.statusText,
-  detail: host.statusMessage,
-);
-
 class _HostTable extends StatelessWidget {
   const _HostTable({required this.hosts});
 
@@ -94,12 +82,18 @@ class _HostTable extends StatelessWidget {
               for (final host in hosts)
                 DataRow(
                   cells: [
-                    DataCell(Text(host.name)),
-                    DataCell(_status(host)),
+                    DataCell(
+                      Text(
+                        host.name,
+                        style: const TextStyle(fontWeight: FontWeight.w500),
+                      ),
+                      onTap: () => context.go(hostPath(host.id)),
+                    ),
+                    DataCell(HostStatusLabel(host)),
                     DataCell(Text(host.arch ?? '—')),
                     DataCell(Text(host.incusVersion ?? '—')),
                     DataCell(Text(host.agentVersion ?? '—')),
-                    DataCell(Text(_lastSeen(host))),
+                    DataCell(Text(hostLastSeen(host))),
                   ],
                 ),
             ],
@@ -125,33 +119,37 @@ class _HostCards extends StatelessWidget {
       itemBuilder: (context, i) {
         final host = hosts[i];
         return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        host.name,
-                        style: Theme.of(context).textTheme.titleMedium,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => context.go(hostPath(host.id)),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          host.name,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
                       ),
-                    ),
-                    _status(host),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  [
-                    host.arch ?? '—',
-                    'Incus ${host.incusVersion ?? '—'}',
-                    'Agent ${host.agentVersion ?? '—'}',
-                    'last seen ${_lastSeen(host)}',
-                  ].join(' · '),
-                  style: TextStyle(color: muted),
-                ),
-              ],
+                      HostStatusLabel(host),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    [
+                      host.arch ?? '—',
+                      'Incus ${host.incusVersion ?? '—'}',
+                      'Agent ${host.agentVersion ?? '—'}',
+                      'last seen ${hostLastSeen(host)}',
+                    ].join(' · '),
+                    style: TextStyle(color: muted),
+                  ),
+                ],
+              ),
             ),
           ),
         );

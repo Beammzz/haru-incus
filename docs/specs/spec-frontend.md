@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-22
+updated: 2026-12-23
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and OCI forms.
 ---
 
@@ -17,11 +17,13 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Stack
 - `flutter_riverpod` (state), `go_router` (routes, deep links), `dio` (HTTP), `web_socket_channel`,
-  `xterm_plus` (terminal, phase 4), `flutter_secure_storage` (Android token), `swagger_parser` (Dart client from `docs/reference/openapi.json`).
+  `xterm_plus` (terminal, phase 4), `wakelock_plus` (screen stays on), `flutter_secure_storage` (Android token), `swagger_parser` (Dart client from `docs/reference/openapi.json`).
 - Flutter comes from the repo's Nix dev shell. An APK can't be built on an ARM Linux machine: Flutter ships no Android build tools for it ([guide-dev-setup](../guides/guide-dev-setup.md)).
 - Android package id: `dev.harumi.haruincus`.
 - `xterm_plus`, pinned to exactly `4.1.0`, and not `xterm` 4.0.0: that one is from early 2024, imports the old `flutter/material.dart`, sends upper case for Alt + letter and pastes escape codes unfiltered.
   Checked in a web build under the hub's CSP (2026-12-22): it draws colours and box lines and takes typing, Enter, Tab, Esc, arrows, Ctrl and Alt.
+- `wakelock_plus` on the web adds one script to the page, on the first connected shell: its own asset `no_sleep.js`, from the hub. It uses `navigator.wakeLock`, which needs HTTPS or localhost;
+  without that it tries to play a `data:` video, which the CSP blocks: the screen then just goes off as usual.
 - The web build has no monospace font, and the CSP blocks Google's, so JetBrains Mono (Regular and Bold, OFL) is bundled for the terminal. What it lacks (Thai, CJK, braille) shows as boxes on the web.
 
 ## Sign in
@@ -39,11 +41,13 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 |---|---|
 | `/instances` | All instances. Columns: name, host, type (container / VM / OCI), status, IPv4, image. Filters: host, status, type. Search. |
 | `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy. |
-| `/hosts/:h?tab=` | Host detail: info, stats, its instances; Shell tab (phase 4); Updates tab (phase 6: generations, update log, rollback). |
+| `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts and the host's instances) and Shell. Later: stats, an Updates tab (phase 6: generations, update log, rollback). |
 | `/updates` | Every host: running vs available version, Update / Update all, live log. Badge on the sidebar when updates exist. |
-| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Log, Config (read-only in v1); Terminal comes with phase 4. The tab is in the URL. |
+| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). The tab is in the URL. |
 | `/create` | New OCI container (see the create form below). "Linux image (container / VM)" comes with phase 5. |
 | `/settings` | Registries, sessions (sign out), app info. |
+- Host page: opened from the name in the table or the whole card; Hosts stays highlighted, and Android's Back goes to the Hosts page.
+  An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Overview: state, CPU/memory/disk, IPs, image, buttons (start, stop, restart, force stop, delete).
   An OCI container made here also has the Image card (see [OCI update and roll back](#oci-update-and-roll-back)).
 - Instance page: opened from the name in the table or the whole card. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
@@ -106,19 +110,39 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, instance cards instead of table rows.
 - Detail tabs become a scrollable tab bar on phones.
+- An open Terminal or Shell tab has the whole screen on phones, also on their side: see [Terminal](#terminal).
 - Create form, ports: when the form is narrower than 480 px, protocol and Remove are on one line and the two ports under it, so that their labels fit.
 
 ## Terminal
-Not built yet: [plan-phase-4-shell](../plans/plan-phase-4-shell.md).
-- One terminal widget for instance shells and host shells (protocol in [spec-backend](spec-backend.md#shells)). It sends `resize` on layout change.
-- Instance page: a choice between the shell (default) and the text console. It opens when the tab is first shown. `agent_unavailable` and `no_shell` offer the console; `console_busy` offers to take it over.
-  In an OCI container the console is the app itself, so Ctrl-C stops it: the page says so.
-- Host shell: opens only from a button. The hub's `reauth_required` comes as a message on the socket; then the app asks for a 6-digit code and tries again.
-- On exit it shows the code (a host shell has none) and a Reconnect button, which opens a new shell under the old output.
-- A shell lives as long as its page: other tabs keep it, and leaving the page asks first.
-- Phone: an extra-keys row above the keyboard (Esc, Tab, Ctrl, Alt, ←↑↓→, `|`, `~`, `/`, `-`; Ctrl and Alt count for the next key, a double tap locks them),
-  the whole screen for the terminal, pinch to change font size, screen stays on while a shell is open, landscape allowed.
-  On wide layouts a button shows the row, since a browser keeps keys such as Ctrl-W for itself.
+- One terminal widget for instance shells and host shells (`lib/features/terminal/`, protocol in [spec-backend](spec-backend.md#shells)). It sends `resize` on layout change.
+  JetBrains Mono 14, 5000 lines of scrollback, dark in both themes of the app.
+- A bar under it shows the state: "Connecting…", nothing while open, then "Shell ended (code 3)", "Shell ended" (no code), "Connection lost" or the error's message.
+  The bar is always there, so opening a shell doesn't change the terminal's size. With the whole screen it isn't there while a shell is open:
+  before that it covers the terminal's last lines, and after it, it goes below them.
+- Instance page: a choice between Shell (default) and Console. It opens when the tab is first shown with the instance running. `agent_unavailable` and `no_shell` offer the console; `console_busy` offers to take it over,
+  for that one time: a later Reconnect takes it from nobody. In an OCI container the console is the app itself, so Ctrl-C stops it: the page says so.
+  - Before the first shell, a stopped instance or an offline host is said instead. After it, the tab keeps the output and the bar, also when the instance stops.
+- Host shell (the Shell tab): opens only from a button, "Open shell", also after a reload of `?tab=shell`. The hub's `reauth_required` comes as a message on the socket;
+  then the app asks for a 6-digit code and tries again. Cancel opens nothing. Reconnect goes through the same check.
+  - A host that isn't online says "The host is offline." with no button. After a shell has opened, the tab keeps the output and the bar, also when the host goes offline.
+- Reconnect opens a new shell under the old output. It first leaves the full screen mode and the keyboard and paste modes that a cut off program had set.
+- A shell lives as long as its page: other tabs keep it. Leaving the page (Back, the menu) or switching Shell/Console asks first while one is connected; signed out, nothing is asked.
+  One that is still connecting is dropped without a question: its socket is closed at once, or as soon as it connects.
+  - Exception: an OCI update or roll back takes the name away for some seconds, and the page then says that the instance is gone. That ends the tab with its output;
+    when the instance is back and Terminal is selected, a new shell opens by itself.
+- The terminal takes the focus when a shell opens, unless it is behind another tab or a dialog. On a phone (Android, iOS) that brings up the keyboard, as a new shell is there to type in.
+  Coming back to the tab gives the focus back, but not on a phone: there one mostly comes back to read, and a tap brings up the keyboard.
+- Opening gives up after 20 s. A failed upgrade and a lost connection ask `GET /auth/me`, so an expired session goes to sign-in.
+- One paste or key sends at most 256 KiB, in messages of at most 64 KiB; a larger one is refused whole, with a snack bar.
+- Whole screen: below 840 px, and on a phone on its side even if that is wider (Android or iOS, shortest side under 600 px: no height to spare), the Terminal or Shell tab has no page header, tabs or navigation.
+  One slim bar has the name, what it is (in an OCI container's console also that Ctrl-C stops the app), a menu for Shell/Console, and a back arrow.
+  - The arrow goes to the page's first tab and the shell stays open. Android's Back does the same there; from the other tabs it leaves the page, which asks.
+  - Rotating, or any other change between this and the normal layout, keeps the shell and its output. Landscape is allowed.
+- Extra keys, a row right above the keyboard: Esc, Tab, Ctrl, Alt, ←, ↑, ↓, →, `|`, `~`, `/`, `-`. It scrolls sideways when it doesn't fit. Arrows repeat while held. Tapping them leaves the keyboard open. Like typing, a key scrolls to the end of the output.
+  - Ctrl and Alt count for the next key, a double tap locks them, one more tap frees them. A paste or a whole word isn't a key. A new shell starts without them.
+  - The row is always there with the whole screen and on Android. Elsewhere a keyboard button in the bar shows it, since a browser keeps keys such as Ctrl-W for itself.
+- Two fingers change the font size from 8 to 24, in whole steps, for all terminals until the app closes. They do nothing else: `xterm_plus`'s own pinch (7 to 17) and its two-finger scrolling are off.
+- The screen stays on while a connected shell is on screen, and no longer (`lib/features/terminal/providers/screen_awake.dart`). A browser forgets that when its page is hidden, so it is asked again after.
 
 ## Live updates
 - An open instance page reads itself again on `instance.changed`, on `instance.updated` and when its host comes back online.

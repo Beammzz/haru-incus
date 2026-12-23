@@ -32,76 +32,93 @@ die() {
   exit 1
 }
 
-if [[ $# -ne 1 || $1 != --accept-licenses ]]; then
-  die "installing the Android SDK means accepting Google's licences (https://developer.android.com/studio/terms).
+# Everything is in main, which bash reads whole before running it: the copy handed to `build` comes on stdin,
+# and a command that read stdin would eat the rest of the script and leave bash to exit 0.
+main() {
+  if [[ $# -ne 1 || $1 != --accept-licenses ]]; then
+    die "installing the Android SDK means accepting Google's licences (https://developer.android.com/studio/terms).
 Read them, then run: setup.sh --accept-licenses"
-fi
-
-if [[ $(id -u) -eq 0 ]]; then
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -q
-  apt-get install -y -q --no-install-recommends "${debian_packages[@]}"
-  id build >/dev/null 2>&1 || useradd -m -s /bin/bash build
-  # `build` may not be able to read this file where it is, so hand it over on stdin.
-  exec su - build -c 'bash -s -- --accept-licenses' <"$0"
-fi
-
-[[ $(id -un) == build ]] || die "run as root or as the user 'build'"
-dpkg -s "${debian_packages[@]}" >/dev/null 2>&1 || die "packages are missing: run once as root"
-
-# fetch <url> <sha1sum|sha256sum> <checksum>: leaves the file in ~/dl, reusing a good one.
-fetch() {
-  local file
-  file=$HOME/dl/${1##*/}
-  mkdir -p "$HOME/dl"
-  if ! echo "$3  $file" | "$2" -c --status 2>/dev/null; then
-    curl -fL -sS "$1" -o "$file"
-    echo "$3  $file" | "$2" -c --quiet || die "wrong checksum: $file"
   fi
-}
 
-if [[ $(cat "$HOME/flutter/.installed" 2>/dev/null) != "$flutter_version" ]]; then
-  fetch "$flutter_url" sha256sum "$flutter_sha256"
-  rm -rf "$HOME/flutter" "$HOME/flutter.new"
-  mkdir "$HOME/flutter.new"
-  tar -xJf "$HOME/dl/$flutter_archive" -C "$HOME/flutter.new"
-  echo "$flutter_version" >"$HOME/flutter.new/flutter/.installed"
-  mv "$HOME/flutter.new/flutter" "$HOME/flutter"
-  rmdir "$HOME/flutter.new"
-fi
+  if [[ $(id -u) -eq 0 ]]; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -q
+    apt-get install -y -q --no-install-recommends "${debian_packages[@]}"
+    id build >/dev/null 2>&1 || useradd -m -s /bin/bash build
+    # `build` may not be able to read this file where it is, so hand it over on stdin.
+    exec su - build -c 'bash -s -- --accept-licenses' <"$0"
+  fi
 
-export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
-export ANDROID_HOME=$HOME/android-sdk
-readonly sdkmanager=$ANDROID_HOME/cmdline-tools/$cmdline_version/bin/sdkmanager
+  [[ $(id -un) == build ]] || die "run as root or as the user 'build'"
+  dpkg -s "${debian_packages[@]}" >/dev/null 2>&1 || die "packages are missing: run once as root"
 
-if [[ ! -x $sdkmanager ]]; then
-  fetch "$cmdline_url" sha1sum "$cmdline_sha1"
-  rm -rf "$ANDROID_HOME/cmdline-tools"
-  mkdir -p "$ANDROID_HOME/cmdline-tools"
-  unzip -q "$HOME/dl/$cmdline_archive" -d "$ANDROID_HOME/cmdline-tools"
-  mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/$cmdline_version"
-fi
+  # fetch <url> <sha1sum|sha256sum> <checksum>: leaves the file in ~/dl, reusing a good one.
+  fetch() {
+    local file
+    file=$HOME/dl/${1##*/}
+    mkdir -p "$HOME/dl"
+    if ! echo "$3  $file" | "$2" -c --status 2>/dev/null; then
+      curl -fL -sS "$1" -o "$file"
+      echo "$3  $file" | "$2" -c --quiet || die "wrong checksum: $file"
+    fi
+  }
 
-# Accepts the licences these packages need and no others. `yes` ends on a broken pipe,
-# so it stays out of the pipeline that pipefail checks.
-"$sdkmanager" --sdk_root="$ANDROID_HOME" "${sdk_packages[@]}" < <(yes)
-for package in "${sdk_packages[@]}"; do
-  [[ -f $ANDROID_HOME/${package//;//}/source.properties ]] || die "not installed: $package"
-done
+  if [[ $(cat "$HOME/flutter/.installed" 2>/dev/null) != "$flutter_version" ]]; then
+    fetch "$flutter_url" sha256sum "$flutter_sha256"
+    rm -rf "$HOME/flutter" "$HOME/flutter.new"
+    mkdir "$HOME/flutter.new"
+    tar -xJf "$HOME/dl/$flutter_archive" -C "$HOME/flutter.new"
+    echo "$flutter_version" >"$HOME/flutter.new/flutter/.installed"
+    mv "$HOME/flutter.new/flutter" "$HOME/flutter"
+    rmdir "$HOME/flutter.new"
+  fi
 
-# Wins over the project's gradle.properties, whose 8 GiB heap doesn't fit in 4 GiB.
-# No auto-download: a build never adds SDK packages that are not listed above.
-mkdir -p "$HOME/.gradle"
-cat >"$HOME/.gradle/gradle.properties" <<'PROPERTIES'
+  export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+  export ANDROID_HOME=$HOME/android-sdk
+  readonly sdkmanager=$ANDROID_HOME/cmdline-tools/$cmdline_version/bin/sdkmanager
+
+  if [[ ! -x $sdkmanager ]]; then
+    fetch "$cmdline_url" sha1sum "$cmdline_sha1"
+    rm -rf "$ANDROID_HOME/cmdline-tools"
+    mkdir -p "$ANDROID_HOME/cmdline-tools"
+    unzip -q "$HOME/dl/$cmdline_archive" -d "$ANDROID_HOME/cmdline-tools"
+    mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/$cmdline_version"
+  fi
+
+  # sdkmanager writes package.xml last. A directory without it is half installed, and would make
+  # sdkmanager install next to it, so it goes first.
+  missing=()
+  for package in "${sdk_packages[@]}"; do
+    if [[ ! -f $ANDROID_HOME/${package//;//}/package.xml ]]; then
+      rm -rf "${ANDROID_HOME:?}/${package//;//}"
+      missing+=("$package")
+    fi
+  done
+  if ((${#missing[@]})); then
+    # Accepts the licences these packages need and no others. `yes` ends on a broken pipe,
+    # so it stays out of the pipeline that pipefail checks.
+    "$sdkmanager" --sdk_root="$ANDROID_HOME" "${missing[@]}" < <(yes)
+  fi
+  for package in "${sdk_packages[@]}"; do
+    [[ -f $ANDROID_HOME/${package//;//}/package.xml ]] || die "not installed: $package"
+  done
+
+  # Wins over the project's gradle.properties, whose 8 GiB heap doesn't fit in 4 GiB.
+  # No auto-download: a build never adds SDK packages that are not listed above.
+  mkdir -p "$HOME/.gradle"
+  cat >"$HOME/.gradle/gradle.properties" <<'PROPERTIES'
 org.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=768m
 org.gradle.workers.max=2
 kotlin.compiler.execution.strategy=in-process
 android.builder.sdkDownload=false
 PROPERTIES
 
-flutter=$HOME/flutter/bin/flutter
-"$flutter" config --no-analytics --android-sdk "$ANDROID_HOME" --jdk-dir "$JAVA_HOME" >/dev/null
-"$HOME/flutter/bin/dart" --disable-analytics >/dev/null
-"$flutter" precache --android
+  flutter=$HOME/flutter/bin/flutter
+  "$flutter" config --no-analytics --android-sdk "$ANDROID_HOME" --jdk-dir "$JAVA_HOME" >/dev/null
+  "$HOME/flutter/bin/dart" --disable-analytics >/dev/null
+  "$flutter" precache --android
 
-echo SETUP_OK
+  echo SETUP_OK
+}
+
+main "$@"; exit

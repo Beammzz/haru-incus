@@ -1,0 +1,412 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:xterm_plus/xterm_plus.dart';
+
+import '../../../core/api.dart';
+import '../../shell_layout/widgets/shell_layout.dart';
+import '../data/shell_connection.dart';
+import '../data/shell_target.dart';
+import '../data/sticky_keys.dart';
+import '../providers/screen_awake.dart';
+import 'extra_keys.dart';
+import 'pinch_font.dart';
+
+/// A button next to Reconnect, for a shell that ended with the error [code].
+class ShellAction {
+  const ShellAction({
+    required this.code,
+    required this.label,
+    required this.onTap,
+  });
+
+  final String code;
+  final String label;
+  final VoidCallback onTap;
+}
+
+/// A terminal with one shell in it, a bar that says how it is doing, and the
+/// keys that a phone's keyboard lacks.
+///
+/// The shell lives as long as this widget. Another [target] needs another key.
+class TerminalPane extends ConsumerStatefulWidget {
+  const TerminalPane({
+    super.key,
+    required this.target,
+    required this.autoStart,
+    this.guard,
+    this.onOpened,
+    this.actions = const [],
+  });
+
+  final ShellTarget target;
+
+  /// Open the shell at once; otherwise a button does.
+  final bool autoStart;
+
+  /// Runs what opens the shell, and says whether it did: `withFreshCode`.
+  final Future<bool> Function(Future<void> Function() open)? guard;
+
+  /// Called each time a shell has opened.
+  final VoidCallback? onOpened;
+  final List<ShellAction> actions;
+
+  @override
+  ConsumerState<TerminalPane> createState() => TerminalPaneState();
+}
+
+enum _Phase { idle, connecting, open, ended }
+
+class _Status {
+  const _Status(this.phase, {this.text = '', this.code});
+
+  _Status.failed(Object error)
+    : this(_Phase.ended, text: errorMessage(error), code: errorCode(error));
+
+  final _Phase phase;
+
+  /// What the bar says.
+  final String text;
+
+  /// The error's code, if it ended with one.
+  final String? code;
+
+  bool get canOpen => phase == _Phase.idle || phase == _Phase.ended;
+}
+
+class TerminalPaneState extends ConsumerState<TerminalPane> {
+  /// One paste or key sends at most this many bytes.
+  static const _maxInput = 256 * 1024;
+
+  final _focus = FocusNode(debugLabel: 'terminal');
+  final _viewKey = GlobalKey<TerminalViewState>();
+  final _scroll = ScrollController();
+  final _sticky = StickyKeys();
+  late final _terminal = StickyTerminal(
+    _sticky,
+    maxLines: 5000,
+    platform: TerminalTargetPlatform.values.byName(
+      defaultTargetPlatform.name.toLowerCase(),
+    ),
+    onOutput: _onInput,
+    onResize: (cols, rows, _, _) => _connection?.resize(cols, rows),
+  );
+
+  static const _idle = _Status(_Phase.idle);
+  static const _connecting = _Status(_Phase.connecting, text: 'Connecting…');
+
+  _Status _status = _idle;
+
+  /// The attempt to open one, until it is open or given up.
+  ShellOpening? _opening;
+
+  /// The open shell.
+  ShellConnection? _connection;
+
+  /// Whether this isn't behind another tab.
+  bool _visible = false;
+
+  /// Whether the extra keys were asked for, where they aren't always there.
+  bool _keysAsked = false;
+
+  /// Read once: [dispose] needs it too.
+  late final _screen = ref.read(screenAwakeProvider);
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoStart) {
+      _status = _connecting;
+      // After the first layout, which gives the terminal its size.
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _open(widget.target, ifRefused: _idle),
+      );
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final was = _visible;
+    _visible = Visibility.of(context);
+    _keepScreenOn();
+    if (!_visible || was || _touch) return;
+    // Back from another tab, which took the focus. On a phone that would bring
+    // up the keyboard over half the output: there, a tap does it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _status.phase == _Phase.open) _takeFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    _terminal.onOutput = null;
+    // Not open yet, so nobody was asked: it must not open after all.
+    _opening?.cancel();
+    _connection?.close().ignore();
+    _connection = null;
+    _screen.ask(this, on: false);
+    _sticky.dispose();
+    _scroll.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  /// Opens the shell, below what an earlier one left. [target] is used just
+  /// this once, in place of the widget's.
+  Future<void> connect([ShellTarget? target]) async {
+    if (!mounted || !_status.canOpen) return;
+    final before = _status;
+    setState(() => _status = _connecting);
+    await _open(target ?? widget.target, ifRefused: before);
+  }
+
+  /// [ifRefused] is what to go back to when the guard says no.
+  Future<void> _open(ShellTarget target, {required _Status ifRefused}) async {
+    ShellConnection? opened;
+    Future<void> open() async {
+      if (!mounted) return;
+      opened = await ShellConnection.open(
+        ref,
+        target,
+        _terminal.viewWidth,
+        _terminal.viewHeight,
+        opening: _opening = ShellOpening(),
+      );
+    }
+
+    try {
+      final guard = widget.guard;
+      if (guard == null) {
+        await open();
+      } else {
+        await guard(open);
+      }
+    } on Object catch (error) {
+      // Cancelled only in [dispose], so it is never shown.
+      if (mounted) setState(() => _status = _Status.failed(error));
+      return;
+    }
+    final connection = opened;
+    if (!mounted) {
+      connection?.close().ignore();
+    } else if (connection == null) {
+      // The guard said no: as if nothing had been asked.
+      setState(() => _status = ifRefused);
+    } else {
+      _attach(connection);
+    }
+  }
+
+  /// While the shell can be seen, and no longer.
+  void _keepScreenOn() =>
+      _screen.ask(this, on: _visible && _status.phase == _Phase.open);
+
+  void _attach(ShellConnection connection) {
+    _startBelow();
+    _sticky.reset();
+    _connection = connection;
+    // It may have changed while the shell was opening.
+    connection.resize(_terminal.viewWidth, _terminal.viewHeight);
+    connection.output.listen((text) {
+      if (mounted) _terminal.write(text);
+    });
+    connection.done.then((end) {
+      if (!mounted) return;
+      _connection = null;
+      setState(() => _status = _ended(end));
+      _keepScreenOn();
+    });
+    setState(() => _status = const _Status(_Phase.open));
+    _keepScreenOn();
+    widget.onOpened?.call();
+    _takeFocus();
+  }
+
+  static bool get _touch =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
+
+  /// Unless the user is elsewhere: behind another tab, or in a dialog, where
+  /// what is typed next would go to the shell instead.
+  void _takeFocus() {
+    if (_visible && _onTop) _focus.requestFocus();
+  }
+
+  /// Whether nothing covers the page. It is in a navigator of its own, and
+  /// dialogs are in the one around that, so every one is looked at.
+  bool get _onTop {
+    var route = ModalRoute.of(context);
+    while (route != null) {
+      if (!route.isCurrent) return false;
+      final navigator = route.navigator;
+      route = navigator == null ? null : ModalRoute.of(navigator.context);
+    }
+    return true;
+  }
+
+  static _Status _ended(ShellEnd end) {
+    if (end.error case final error?) return _Status.failed(error);
+    if (end.lost) return const _Status(_Phase.ended, text: connectionLost);
+    return _Status(
+      _Phase.ended,
+      text: end.code == null ? 'Shell ended' : 'Shell ended (code ${end.code})',
+    );
+  }
+
+  /// Goes to a new line below everything on the screen. The last shell may have
+  /// been cut off inside a full-screen program, so its modes are undone too.
+  void _startBelow() {
+    _terminal
+      ..write('\x18') // ends an escape sequence that was cut off
+      ..useMainBuffer()
+      ..softResetTerminal();
+    final buffer = _terminal.buffer;
+    var last = buffer.height - 1;
+    while (last >= 0 && buffer.lines[last].getTrimmedLength() == 0) {
+      last--;
+    }
+    if (last < 0) return; // nothing there yet
+    final row = last - buffer.scrollBack + 1;
+    _terminal.write(row < 1 ? '\x1b[H' : '\x1b[$row;1H\r\n');
+  }
+
+  /// What was typed or pasted, and what the terminal answers by itself.
+  void _onInput(String text) {
+    final connection = _connection;
+    if (connection == null) return;
+    // A character is at least one byte, so most text needs no counting.
+    if (text.length > _maxInput ||
+        text.length * 3 > _maxInput && utf8.encode(text).length > _maxInput) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('That is more than 256 KiB. Nothing was sent.'),
+        ),
+      );
+      return;
+    }
+    connection.input(text);
+  }
+
+  /// The view does this itself for what is typed, but not for the extra keys.
+  void _toBottom() {
+    final view = _viewKey.currentState?.laidOutRenderTerminal;
+    if (view != null && _scroll.hasClients) _scroll.jumpTo(view.followOffset);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fontSize = ref.watch(terminalFontSizeProvider);
+    final fills = terminalFillsScreen(context);
+    final keysAlways = fills || defaultTargetPlatform == TargetPlatform.android;
+    // With the whole screen, the bar isn't there while a shell is open. Before
+    // that it covers the last lines, so that opening doesn't change the size;
+    // once the shell has ended they are worth reading, so it goes below them.
+    final covers = fills && _status.phase != _Phase.ended;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final bar = ConstrainedBox(
+          // On a phone's side, a long error leaves some of the terminal.
+          constraints: BoxConstraints(maxHeight: box.maxHeight / 2),
+          child: _bar(context, keysButton: !keysAlways),
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  PinchFont(child: _view(fontSize, padding: fills ? 4 : 8)),
+                  if (covers && _status.phase != _Phase.open)
+                    Align(alignment: Alignment.bottomCenter, child: bar),
+                ],
+              ),
+            ),
+            if (!covers) bar,
+            if (keysAlways || _keysAsked)
+              ExtraKeys(_terminal, onSent: _toBottom),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _view(double fontSize, {required double padding}) => TerminalView(
+    _terminal,
+    key: _viewKey,
+    scrollController: _scroll,
+    focusNode: _focus,
+    // Dark in both themes of the app: that is what programs expect.
+    theme: TerminalThemes.defaultTheme,
+    textStyle: TerminalStyle(fontFamily: 'JetBrainsMono', fontSize: fontSize),
+    padding: EdgeInsets.all(padding),
+    // No autocorrection, suggestions or learning on phone keyboards.
+    keyboardType: TextInputType.visiblePassword,
+    enableSuggestions: false,
+    deleteDetection: defaultTargetPlatform == TargetPlatform.android,
+  );
+
+  /// How the shell is doing, with a button for the extra keys if they aren't
+  /// always there. Next to other things on the page it is always there, so
+  /// that the terminal keeps its size when a shell opens.
+  Widget _bar(BuildContext context, {required bool keysButton}) {
+    final status = _status;
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 48),
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  children: [
+                    if (status.text.isNotEmpty)
+                      Semantics(liveRegion: true, child: Text(status.text)),
+                    if (status.canOpen)
+                      TextButton(
+                        key: const ValueKey('shell-connect'),
+                        onPressed: connect,
+                        child: Text(
+                          status.phase == _Phase.idle
+                              ? 'Open shell'
+                              : 'Reconnect',
+                        ),
+                      ),
+                    if (status.code case final code?)
+                      for (final action in widget.actions)
+                        if (action.code == code)
+                          TextButton(
+                            key: ValueKey('shell-action:$code'),
+                            onPressed: action.onTap,
+                            child: Text(action.label),
+                          ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (keysButton)
+            ExcludeFocus(
+              child: IconButton(
+                key: const ValueKey('extra-keys'),
+                tooltip: _keysAsked ? 'Hide extra keys' : 'Show extra keys',
+                isSelected: _keysAsked,
+                icon: const Icon(Icons.keyboard_outlined),
+                selectedIcon: const Icon(Icons.keyboard),
+                onPressed: () => setState(() => _keysAsked = !_keysAsked),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

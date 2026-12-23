@@ -57,6 +57,7 @@
             fileset = nixpkgs.lib.fileset.unions [
               ./frontend/lib
               ./frontend/web
+              ./frontend/assets
               ./frontend/pubspec.yaml
               ./frontend/pubspec.lock
               ./frontend/analysis_options.yaml

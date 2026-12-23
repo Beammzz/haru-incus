@@ -2,9 +2,9 @@
 id: guide-dev-setup
 type: guide
 status: active
-tags: [backend, frontend, flutter, nix, build]
+tags: [backend, frontend, flutter, android, apk, nix, build]
 updated: 2026-12-23
-summary: Nix dev shell, backend tests and cross builds, the Flutter app (tests, web build, API client), and the NixOS modules on a host.
+summary: Nix dev shell, backend tests and cross builds, the Flutter app (tests, web build, API client), the Android APK build, and the NixOS modules on a host.
 ---
 
 # Dev setup
@@ -34,7 +34,7 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
     After `docs/reference/openapi.json` changes: `dart run swagger_parser`; `dart run swagger_parser --check` says whether it is current. Never edit `lib/api/` by hand: fix the schema in the backend (utoipa attributes) instead.
 
 ## Build the Android app
-Built in an Incus container: Debian 13, x86_64, 2 cores, 4 GiB, about 20 GB of disk. Ours is `incus-ui-build` on `homelab`.
+Built in an Incus container: Debian 13, x86_64, 2 cores, 4 GiB, 20 GB of disk or more (ours used 12 GB after a few builds). Ours is `incus-ui-build` on `homelab`.
 The commands below run where `incus` reaches it, in a checkout of this repo (from another machine, send each command over ssh).
 
 1. Set up, once and again after a change to `tools/apk/setup.sh`. `--accept-licenses` accepts Google's
@@ -49,17 +49,20 @@ The commands below run where `incus` reaches it, in a checkout of this repo (fro
    `~/.gradle/gradle.properties` with limits that fit 4 GiB. It ends with `SETUP_OK` and can be run again.
 2. Build a commit:
    ```sh
-   git archive main | incus file push - incus-ui-build/home/build/source.tar --mode 0644
-   incus exec incus-ui-build -- su - build -c '/usr/local/lib/incus-ui-apk/build.sh source.tar'
+   git archive main | incus file push - incus-ui-build/home/build/source.tar --mode 0644 &&
+   incus exec incus-ui-build -- su - build -c '/usr/local/lib/incus-ui-apk/build.sh source.tar' &&
    incus file pull incus-ui-build/home/build/out/app-release.apk .
    ```
    It builds for arm64, checks the signature with `apksigner verify` and leaves the APK and its SHA-256 in `/home/build/out/`.
+   The APK holds arm64 libraries only (checked, like the version code), so a 32-bit phone refuses it instead of installing an app that can't start.
 3. After a build that was killed, look at `oom_kill` in the container's `/sys/fs/cgroup/memory.events`: not 0 means it needs more memory.
 
 - The APK is signed with the debug keystore of the container (`/home/build/.android/debug.keystore`), so each one installs over the last.
   With another keystore (a new container) the app has to be uninstalled first. Keep the keystore.
 - A new Flutter version: change the version and checksum in `setup.sh`, and take the SDK versions from
   `packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt` in that Flutter. Gradle's SDK auto-download is off, so a missing package fails the build.
+- A new Gradle version: change `distributionSha256Sum` in `frontend/android/gradle/wrapper/gradle-wrapper.properties` with `distributionUrl`,
+  to the value Gradle publishes at that URL plus `.sha256`.
 
 ## Deploy with the NixOS modules
 - The flake has `nixosModules.hub` (`services.incus-ui-hub`) and `nixosModules.agent` (`services.incus-ui-agent`); their packages default to this flake's
@@ -105,6 +108,6 @@ The commands below run where `incus` reaches it, in a checkout of this repo (fro
 - 2026-12-21: the hub serves the web build from `web_dir` with a strict CSP, so build it with `--no-web-resources-cdn`.
 - 2026-12-21: NixOS modules: the hub runs as a static `incus-ui` user (not DynamicUser), so `admin init` can run as the owner of its state;
   the agent unit has `ConditionPathExists` on `hub.toml` and enrollment stays a manual step. The web app is built in Nix from the committed lock.
+- 2026-12-21: the Dart client uses swagger_parser's `dio` client and `plain` models, so it needs no `build_runner` step.
 - 2026-12-22: the APK is built in a container, not through Nix: Flutter has no Android build tools for ARM Linux. It uses OpenJDK 21 because Debian 13
   has no 17 (the app still targets JVM 17). The command-line tools are checked against the SHA-1 in Google's package list, the only checksum it publishes.
-- 2026-12-21: the Dart client uses swagger_parser's `dio` client and `plain` models, so it needs no `build_runner` step.

@@ -39,6 +39,8 @@ dependencies:
   dio: ^5.11.1
   web_socket_channel: ^3.0.3
   flutter_secure_storage: ^11.2.0
+  xterm_plus: 4.1.0
+  wakelock_plus: ^1.8.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -67,6 +69,15 @@ flutter:
 
   # For details regarding adding assets from package dependencies, see
   # https://flutter.dev/to/asset-from-package
+
+  # The terminal's font: the web build has no monospace one, and the hub's CSP
+  # blocks Google's.
+  fonts:
+    - family: JetBrainsMono
+      fonts:
+        - asset: assets/fonts/JetBrainsMono-Regular.ttf
+        - asset: assets/fonts/JetBrainsMono-Bold.ttf
+          weight: 700
 
   # To add custom fonts to your application, add a fonts section here,
   # in this "flutter" section. Each entry in this list should have a
