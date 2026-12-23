@@ -460,6 +460,89 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/images": {
+      "get": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "Images a new container or VM can be created from",
+        "operationId": "listLinuxImages",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The images for the host's architecture, by system, then release (newest first) and variant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LinuxImage"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The image server's list can't be read (`registry_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances": {
       "post": {
         "tags": [
@@ -3261,6 +3344,63 @@
           "vm",
           "oci"
         ]
+      },
+      "LinuxImage": {
+        "type": "object",
+        "description": "A row of the image list.",
+        "required": [
+          "alias",
+          "os",
+          "release",
+          "variant",
+          "search",
+          "container",
+          "vm"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string",
+            "description": "What to create it from."
+          },
+          "cloud_alias": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same image with cloud-init."
+          },
+          "container": {
+            "type": "boolean",
+            "description": "Can be a container."
+          },
+          "os": {
+            "type": "string"
+          },
+          "release": {
+            "type": "string"
+          },
+          "search": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "All its aliases."
+          },
+          "variant": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The release's number, when `release` is a name (`13` for `trixie`)."
+          },
+          "vm": {
+            "type": "boolean",
+            "description": "Can be a virtual machine."
+          }
+        }
       },
       "LoginRequest": {
         "type": "object",

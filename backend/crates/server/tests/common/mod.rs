@@ -14,6 +14,7 @@ pub mod incus;
 pub mod oci;
 pub mod registry;
 pub mod tls;
+pub mod web;
 
 pub fn test_config() -> Config {
     static NEXT: AtomicUsize = AtomicUsize::new(0);

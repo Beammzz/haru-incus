@@ -29,6 +29,7 @@ use crate::clock::Clock;
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::events::{self, AppEvent};
+use crate::images::{self, Images};
 use crate::instances::cache::Cache;
 use crate::jobs::Jobs;
 use crate::oci::lock::Locks;
@@ -56,6 +57,8 @@ pub struct AppState {
     pub jobs: Arc<Jobs>,
     /// Asks the OCI registries for digests.
     pub oci: Arc<Registries>,
+    /// The image list of the public image server.
+    pub images: Arc<Images>,
     /// Keeps writes on an instance and its updates and rollbacks apart.
     pub locks: Arc<Locks>,
     /// How long a swapped-in container must keep running
@@ -96,6 +99,7 @@ impl AppState {
             jobs: Arc::new(Jobs::new(clock.clone(), changes.clone())),
             instances: Arc::new(Cache::new(changes.clone())),
             oci: Arc::default(),
+            images: Arc::new(Images::new(images::SERVER.parse().expect("a valid URL"))),
             locks: Arc::default(),
             swap_settle: swap::SETTLE,
             hook_wait: steps::HOOK_WAIT,
@@ -153,6 +157,7 @@ pub fn router(state: AppState) -> Router {
     }
     api.merge(events::routes())
         .merge(hosts::api::routes())
+        .merge(images::routes())
         .merge(instances::api::routes())
         .merge(jobs::routes())
         .merge(oci::routes())

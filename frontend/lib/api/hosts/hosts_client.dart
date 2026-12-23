@@ -9,6 +9,7 @@ import 'models/create_response.dart' as models show CreateResponse;
 import 'models/host_detail.dart' as models show HostDetail;
 import 'models/host_options.dart' as models show HostOptions;
 import 'models/host_summary.dart' as models show HostSummary;
+import 'models/linux_image.dart' as models show LinuxImage;
 
 class HostsClient {
   HostsClient(this._transport);
@@ -87,6 +88,44 @@ class HostsClient {
     return models.CreateResponse.fromJson(
       response.data as Map<String, Object?>,
     );
+  }
+
+  /// Images a new container or VM can be created from
+  Future<List<models.LinuxImage>> listLinuxImages({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "GET",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/json"},
+      validateStatus: (status) => status != null && (status == 200),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" + Uri.encodeComponent(host) + "/images",
+      options: _options,
+      cancelToken: cancelToken,
+    );
+    return (response.data as List<Object?>)
+        .map((item) => models.LinuxImage.fromJson(item as Map<String, Object?>))
+        .toList();
   }
 
   /// What a new instance on the host can use
