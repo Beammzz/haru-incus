@@ -24,6 +24,16 @@ runcmd:
 String edit(String text, List<String> path, Object? value) =>
     CloudConfig.parse(text).write(path, value).text;
 
+/// The text after a write to one row of a list.
+String editItem(
+  String text,
+  List<String> path,
+  int index,
+  Object? value, {
+  bool insert = false,
+}) =>
+    CloudConfig.parse(text).writeItem(path, index, value, insert: insert).text;
+
 /// Refused, with a message that has nothing of the text.
 Matcher refuses({List<String> without = const []}) => throwsA(
   isA<CloudEditRefused>().having(
@@ -196,6 +206,19 @@ timezone: UTC
       '#cloud-config\nfinal_message: |\n  done\n# tools\n# - htop\n'
       '# clock\ntimezone: UTC\n',
     );
+    // One inside brackets.
+    const list =
+        '#cloud-config\nruncmd:\n  - |\n    x\n'
+        '  - [ls, # l\n    # in\n    -l] # a\n';
+    for (final (value, written) in [
+      ('ls', 'ls # a\n'),
+      ('ls\n', '| # a\n    ls\n'),
+    ]) {
+      expect(
+        editItem(list, ['runcmd'], 1, value),
+        '#cloud-config\nruncmd:\n  - |\n    x\n# in\n  - $written',
+      );
+    }
   });
 
   test('a_hyphen_in_a_comment_is_no_dash', () {
@@ -283,6 +306,264 @@ runcmd:
       edit('#cloud-config\na: &x # a-b\n  # - c\n  - d\n  - e\n', ['a'], ['e']),
       '#cloud-config\na: &x # a-b\n  # - c\n  - e\n',
     );
+    expect(
+      edit('#cloud-config\na: &x\n  !!seq # - b\n  - d\n', ['a'], ['d', 'e']),
+      '#cloud-config\na: &x\n  !!seq # - b\n  - d\n  - e\n',
+    );
+  });
+
+  test('a_row_is_changed_by_its_place', () {
+    // Each entry of a list is a row: equal ones first, in the middle and last.
+    for (final (head, rows, tail) in [
+      (
+        'runcmd: # list\n',
+        [
+          '  # own\n  - a # 1\n',
+          '  - a # 2\n',
+          '\n  # own\n  - b # 3\n',
+          '  - a\n',
+          '  - "a" # 5\n',
+          '  # own\n  - a # 6\n',
+        ],
+        '# end\nhostname: a\n',
+      ),
+      (
+        'runcmd: [ # list\n',
+        [
+          '  # own\n  a, # 1\n',
+          '  b, # 2\n',
+          '  # own\n  a, # 3\n',
+          '  a, # 4\n',
+        ],
+        '] # end\n',
+      ),
+    ]) {
+      final start = '#cloud-config\n$head';
+      final text = '$start${rows.join()}$tail';
+      String changed(int index, String row) =>
+          '$start${([...rows]..[index] = row).join()}$tail';
+      for (final (i, row) in rows.indexed) {
+        expect(
+          editItem(text, ['runcmd'], i, 'z'),
+          changed(i, row.replaceFirst(RegExp(r'"a"|\b[ab]\b'), 'z')),
+        );
+        // All but its last line.
+        final rest = row.substring(
+          0,
+          row.lastIndexOf('\n', row.length - 2) + 1,
+        );
+        for (final empty in [null, '']) {
+          expect(editItem(text, ['runcmd'], i, empty), changed(i, rest));
+        }
+        final value = row.contains('b') ? 'b' : 'a';
+        expect(editItem(text, ['runcmd'], i, value), text);
+      }
+      for (var i = 0; i <= rows.length; i++) {
+        // The comment lines above a row are its own: a new row goes above them.
+        final row = head.contains('[') ? '  a,\n' : '  - a\n';
+        expect(
+          editItem(text, ['runcmd'], i, 'a', insert: true),
+          '$start${([...rows]..insert(i, row)).join()}$tail',
+        );
+        for (final empty in [null, '']) {
+          expect(editItem(text, ['runcmd'], i, empty, insert: true), text);
+        }
+      }
+      expect(
+        editItem(text, ['runcmd'], rows.length, 'a'),
+        editItem(text, ['runcmd'], rows.length, 'a', insert: true),
+      );
+      expect(editItem(text, ['runcmd'], rows.length, ''), text);
+      for (final index in [-1, rows.length + 1]) {
+        for (final insert in [true, false]) {
+          expect(
+            () => editItem(text, ['runcmd'], index, 'z', insert: insert),
+            throwsRangeError,
+          );
+        }
+      }
+    }
+  });
+
+  test('rows_are_inserted_in_other_forms', () {
+    String insert(String list, int index, [Object value = 'x']) => editItem(
+      '#cloud-config\n$list',
+      ['a'],
+      index,
+      value,
+      insert: true,
+    ).replaceFirst('#cloud-config\n', '');
+    const line = 'a: [b, c] # n\n';
+    expect(insert(line, 0), 'a: [x, b, c] # n\n');
+    expect(insert(line, 1), 'a: [b, x, c] # n\n');
+    expect(insert(line, 2), 'a: [b, c, x] # n\n');
+    const tight = 'a: [ b # b, b\n     , # n\n     # own\n     c ]\n';
+    expect(insert(tight, 0), tight.replaceFirst('b', 'x, b'));
+    expect(insert(tight, 1), tight.replaceFirst(', # n\n', ', # n\n     x,\n'));
+
+    const files = 'a:\n- |\n  # text\n# own\n- - b # b\n  - c\n-\n# own\n- d\n';
+    expect(insert(files, 1), files.replaceFirst('# own', '- x\n# own'));
+    expect(insert(files, 2), files.replaceFirst('-\n', '- x\n-\n'));
+    expect(insert(files, 3), files.replaceFirst('-\n#', '-\n- x\n#'));
+    expect(
+      insert(files, 0, {'path': 'p', 'content': 'c\nd\n'}),
+      files.replaceFirst('- |', '- path: p\n  content: |\n    c\n    d\n- |'),
+    );
+    expect(insert('', 0), 'a:\n  - x\n');
+    expect(insert('a: [] # n\n', 0), 'a: # n\n  - x\n');
+  });
+
+  test('a_row_is_typed_beside_an_equal_one', () {
+    const text =
+        '#cloud-config\npackages:\n  - vi # mine\n  - vim # 2\n'
+        '  - git\n  # own\n  - vim\n';
+    var config = CloudConfig.parse(text);
+    for (final typed in ['vim', 'vi', 'v', 'vi', 'vim', 'vimx']) {
+      config = config.writeItem(['packages'], 0, typed);
+      expect(config.text, text.replaceFirst('vi ', '$typed '));
+    }
+    // Cleared, and typed again in the blank row that is left on the screen.
+    for (final (index, row) in [
+      (0, '  - vi # mine\n'),
+      (1, '  - vim # 2\n'),
+      (2, '  - git\n'),
+    ]) {
+      config = CloudConfig.parse(text).writeItem(['packages'], index, '');
+      expect(config.text, text.replaceFirst(row, ''));
+      for (final typed in ['v', 'vi', 'vim']) {
+        config = config.writeItem(
+          ['packages'],
+          index,
+          typed,
+          insert: typed == 'v',
+        );
+        expect(config.text, text.replaceFirst(row, '  - $typed\n'));
+      }
+    }
+  });
+
+  test('equal_rows_of_other_kinds', () {
+    const blank = '#cloud-config\na:\n  - # 1\n  - # 2\n  -\n  - "" # 4\n';
+    expect(
+      editItem(blank, ['a'], 1, 'x'),
+      blank.replaceFirst('- # 2', '- x # 2'),
+    );
+    expect(editItem(blank, ['a'], 0, ''), blank.replaceFirst('  - # 1\n', ''));
+    expect(editItem(blank, ['a'], 3, 'x'), blank.replaceFirst('""', 'x'));
+    // Another kind of value leaves the comment of its row too.
+    expect(
+      editItem(blank, ['a'], 1, {'path': '/a'}),
+      blank.replaceFirst('- # 2', '- # 2\n    path: /a'),
+    );
+    expect(
+      editItem(blank, ['a'], 2, {'path': '/a'}),
+      blank.replaceFirst('  -\n', '  - path: /a\n'),
+    );
+
+    const file = '  - path: /a # p\n    content: x # c\n    defer: yes\n';
+    const files = '#cloud-config\nwrite_files:\n$file  # own\n$file$file';
+    final item = {'path': '/a', 'content': 'x', 'defer': true};
+    for (final (i, before) in [
+      (0, ''),
+      (1, '$file  # own\n'),
+      (2, '$file  # own\n$file'),
+    ]) {
+      final start = '#cloud-config\nwrite_files:\n$before';
+      String at(String row) =>
+          files.replaceRange(start.length, start.length + file.length, row);
+      expect(editItem(files, ['write_files'], i, item), files);
+      expect(editItem(files, ['write_files'], i, null), at(''));
+      expect(
+        editItem(files, ['write_files'], i, {...item, 'content': 'y\nz\n'}),
+        at(file.replaceFirst('x # c', '| # c\n      y\n      z')),
+      );
+      expect(
+        editItem(files, ['write_files'], i, {...item}..remove('content')),
+        at(file.replaceFirst('    content: x # c\n', '')),
+      );
+    }
+
+    const lists =
+        '#cloud-config\nruncmd:\n  - [ls, -l] # 1\n  - [ls, -l] # 2\n';
+    expect(
+      editItem(lists, ['runcmd'], 1, ['ls', '-a']),
+      lists.replaceFirst('-l] # 2', '"-a"] # 2'),
+    );
+    expect(
+      editItem(lists, ['runcmd'], 0, 'ls\n'),
+      lists.replaceFirst('[ls, -l] # 1', '| # 1\n    ls'),
+    );
+    const nested =
+        '#cloud-config\na:\n  # own\n  - - b\n    - c\n  # d\n  - d\n';
+    expect(
+      editItem(nested, ['a'], 0, 'x'),
+      nested.replaceFirst('- - b\n    - c\n', '- x\n'),
+    );
+    // The new row is the same as a removed line, but for its indent.
+    expect(
+      editItem('#cloud-config\na:\n  - - b\n    - c # c\n', ['a'], 0, 'c'),
+      '#cloud-config\na:\n  - c\n',
+    );
+  });
+
+  test('the_first_and_the_last_row', () {
+    for (final (text, first) in [
+      ('', 'a:\n  - x\n'),
+      ('a:\n', 'a:\n  - x\n'),
+      ('a: [] # none\n', 'a: # none\n  - x\n'),
+    ]) {
+      expect(
+        editItem('#cloud-config\n$text', ['a'], 0, 'x'),
+        '#cloud-config\n$first',
+      );
+      expect(
+        editItem('#cloud-config\n$text', ['a'], 0, null),
+        '#cloud-config\n$text',
+      );
+      expect(
+        () => editItem('#cloud-config\n$text', ['a'], 1, 'x'),
+        throwsRangeError,
+      );
+    }
+    const keys = '#cloud-config\nuser:\n  keys:\n    # own\n    - x # x\n';
+    expect(
+      editItem('#cloud-config\n', ['user', 'keys'], 0, 'x'),
+      '#cloud-config\nuser:\n  keys:\n    - x\n',
+    );
+    expect(
+      editItem(keys, ['user', 'keys'], 0, ''),
+      '#cloud-config\n    # own\n',
+    );
+    // What isn't a list, and what `write` refuses too.
+    for (final (text, path) in [
+      ('a: hunter2\n', ['a']),
+      ('a: hunter2\n', ['a', 'b']),
+      ('a: {hunter2: b}\n', ['a']),
+      ('a: &hunter2 [x]\nb: *hunter2\n', ['a']),
+      ('a: "hunter2\n', ['a']),
+    ]) {
+      expect(
+        () => editItem('#cloud-config\n$text', path, 0, 'x2'),
+        refuses(without: ['hunter2']),
+      );
+    }
+  });
+
+  test('a_whole_list_changes_as_little_as_it_can', () {
+    const reload = 'systemctl daemon-reload', start = 'systemctl start a';
+    const text = '#cloud-config\nruncmd:\n  - $reload\n  - $start # web\n';
+    const both = '$text  - $reload\n';
+    expect(
+      edit(both, ['runcmd'], ['systemctl', start, reload]),
+      both.replaceFirst(reload, 'systemctl'),
+    );
+    expect(
+      edit(both, ['runcmd'], [start, reload]),
+      both.replaceFirst('  - $reload\n', ''),
+    );
+    expect(edit(both, ['runcmd'], [reload, start]), text);
+    const rows = '#cloud-config\na:\n  - a\n  - b\n  - a # n\n';
+    expect(edit(rows, ['a'], ['z', 'b', 'a']), rows.replaceFirst('- a', '- z'));
   });
 
   test('lost_and_changed_comments_are_noticed', () {
@@ -949,7 +1230,7 @@ write_files:
     );
     expect(
       keys(lines, ['A', 'D', 'B', 'C']),
-      lines.replaceFirst('  B', '  D,\n  B'),
+      lines.replaceFirst('  # old', '  D,\n  # old'),
     );
 
     const tight = 'a: [ A, # laptop\n     B, # phone\n     C ] # k\n';

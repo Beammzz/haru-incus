@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:collection/collection.dart';
 import 'package:yaml/yaml.dart';
 
@@ -76,7 +74,7 @@ class YamlTextEdit {
             : _addKey(path, key, value);
       }
       for (final key in before.keys) {
-        if (!after.containsKey(key)) _remove(path, key);
+        if (!after.containsKey(key)) remove(path, key);
       }
     } else if (before is List && after is List && after.isNotEmpty) {
       _changeList(path, before, after);
@@ -93,6 +91,13 @@ class YamlTextEdit {
   ) {
     if (before.isEmpty && _isAloneInLine(path)) return _replace(path, after);
 
+    // Those at the end first: an equal one before them may be the changed one.
+    while (before.isNotEmpty &&
+        after.isNotEmpty &&
+        sameValues(before.last, after.last)) {
+      before = before.sublist(0, before.length - 1);
+      after = after.sublist(0, after.length - 1);
+    }
     bool has(List<Object?> list, int from, Object? item) =>
         list.skip(from).any((other) => sameValues(item, other));
 
@@ -101,22 +106,35 @@ class YamlTextEdit {
     while (b < before.length || n < after.length) {
       final isGone = b < before.length && !has(after, n, before[b]);
       final isNew = n < after.length && !has(before, b, after[n]);
-      if (isGone && isNew && _fits([...path, n], after[n])) {
-        _change([...path, n], before[b], after[n]);
+      if (isGone && isNew) {
+        changeItem(path, n, before[b], after[n]);
         b++;
         n++;
-      } else if (isGone && !isNew) {
-        _remove(path, n);
+      } else if (isGone) {
+        remove(path, n);
         b++;
-      } else if (!isGone &&
-          b < before.length &&
-          sameValues(before[b], after[n])) {
+      } else if (b < before.length && sameValues(before[b], after[n])) {
         b++;
         n++;
       } else {
-        _insertItem(path, n, after[n]);
+        insertItem(path, n, after[n]);
         n++;
       }
+    }
+  }
+
+  /// Turns the item [index] of the list at [path] from [before] into [after].
+  void changeItem(
+    List<Object?> path,
+    int index,
+    Object? before,
+    Object? after,
+  ) {
+    if (_fits(path, index, after)) {
+      _change([...path, index], before, after);
+    } else {
+      insertItem(path, index + 1, after);
+      remove(path, index);
     }
   }
 
@@ -128,14 +146,18 @@ class YamlTextEdit {
         !_nodeAt(path).span.text.contains('\n');
   }
 
-  /// Whether the item at [path] can become [value] where it is.
-  bool _fits(List<Object?> path, Object? value) {
-    final node = _nodeAt(path);
-    return switch (value) {
-      Map() when value.isNotEmpty => node is YamlMap,
-      List() when value.isNotEmpty => node is YamlList,
-      _ => node is YamlScalar || !_isBlock(node),
-    };
+  /// Whether the item [index] of the list at [path] can become [value] where it
+  /// is. A list or map would start below the dash then, not behind it: that is
+  /// only for a row with a comment, which has to stay.
+  bool _fits(List<Object?> path, int index, Object? value) {
+    final list = _nodeAt(path);
+    final node = _child(list, index);
+    if (!_isBlock(list)) return true;
+    final isSimple = node is YamlScalar || !_isBlock(node);
+    if (!_isFilled(value)) return isSimple;
+    return (value is Map ? node is YamlMap : node is YamlList) ||
+        isSimple &&
+            text.substring(_start(list, index), _lineAfter(node)).contains('#');
   }
 
   /// Puts [value] in the place of the whole value at [path].
@@ -190,7 +212,7 @@ class YamlTextEdit {
       }
       if (moveComments) {
         final next = _nextLine(end);
-        final last = _commentsEnd(next, 1);
+        final last = _commentsEnd(next, column + 1);
         final comments = _movedLeft(text.substring(next, last));
         text = text.replaceRange(next, last, comments);
       }
@@ -248,17 +270,22 @@ class YamlTextEdit {
     }
   }
 
-  void _insertItem(List<Object?> path, int index, Object? item) {
+  /// Right behind the item before, or above the comments of the first one.
+  void insertItem(List<Object?> path, int index, Object? item) {
     final list = _nodeAt(path) as YamlList;
     if (!_isBlock(list)) return _insertEntry(list, index, _inline(item));
-    final isLast = index == list.length;
-    final dash = _start(list, isLast ? index - 1 : index);
-    final column = dash - _lineStart(dash);
+    final dash = _start(list, 0);
+    var at = _lineStart(dash);
+    final column = dash - at;
     final lines = _lines([item]);
-    if (isLast) {
-      _insertLines(_lineAfter(list), column, lines);
+    if (index > 0) {
+      _insertLines(_lineAfter(list.nodes[index - 1]), column, lines);
     } else if (_startsLine(dash)) {
-      _insertLines(_lineStart(dash), column, lines);
+      final comment = RegExp(r'[ \t]*(?:#[^\n]*)?\r?\n');
+      while (comment.matchAsPrefix(text, _lineStart(at - 1)) != null) {
+        at = _lineStart(at - 1);
+      }
+      _insertLines(at, column, lines);
     } else {
       // Behind the dash of a list around it.
       final all = _indented([...lines, ''], column).join(_break).trimLeft();
@@ -266,7 +293,8 @@ class YamlTextEdit {
     }
   }
 
-  /// Adds [entry] to [parent], a list or map in brackets.
+  /// Adds [entry] to [parent], a list or map in brackets; to a map only as the
+  /// last one.
   void _insertEntry(YamlNode parent, int index, String entry) {
     final entries = _entries(parent);
     final close = parent.span.end.offset - 1;
@@ -276,10 +304,19 @@ class YamlTextEdit {
     }
     if (index < entries.length) {
       final (start, _) = entries[index];
-      final space = _startsLine(start)
-          ? '$_break${text.substring(_lineStart(start), start)}'
-          : ' ';
-      text = text.replaceRange(start, start, '$entry,$space');
+      // Behind the bracket, or the comma of the entry before.
+      final after = index == 0
+          ? text.indexOf('[', parent.span.start.offset) + 1
+          : RegExp(r'(?:\s|#[^\n]*\n)*,')
+                .matchAsPrefix(text, entries[index - 1].$2)!
+                .end;
+      if (_restOfLine.matchAsPrefix(text, after) == null) {
+        text = text.replaceRange(start, start, '$entry, ');
+      } else {
+        final at = _nextLine(after);
+        final indent = text.substring(_lineStart(start), start);
+        text = text.replaceRange(at, at, '$indent$entry,$_break');
+      }
       return;
     }
 
@@ -313,7 +350,7 @@ class YamlTextEdit {
   static Iterable<String> _indented(Iterable<String> lines, int column) =>
       lines.map((line) => line.isEmpty ? line : '${' ' * column}$line');
 
-  void _remove(List<Object?> path, Object? key) {
+  void remove(List<Object?> path, Object? key) {
     final parent = _nodeAt(path);
     final index = parent is YamlMap
         ? parent.nodes.keys.toList().indexOf(_keyNode(parent, key))
@@ -372,8 +409,8 @@ class YamlTextEdit {
     var to = _lineAfter(node);
     var comments = _commentsIn(from, to, node);
     if (moveComments) {
-      final end = _commentsEnd(to, max(1, start - from));
-      comments = _movedLeft(comments + text.substring(to, end));
+      final end = _commentsEnd(to, start - from + 1);
+      comments += _movedLeft(text.substring(to, end));
       to = end;
     }
     text = text.replaceRange(from, to, comments);
@@ -382,8 +419,8 @@ class YamlTextEdit {
   static String _movedLeft(String comments) =>
       comments.replaceAll(RegExp('^[ \\t]+(?=#)', multiLine: true), '');
 
-  /// The lines from [from] to [to] that are only a comment. [node] has all
-  /// texts there: a `#` in them is no comment.
+  /// The lines from [from] to [to] that are only a comment, moved to the left if
+  /// they have to be. [node] has all texts there: a `#` in them is no comment.
   String _commentsIn(int from, int to, YamlNode node) {
     final texts = textsIn(node, text);
     final comments = StringBuffer();
@@ -395,7 +432,7 @@ class YamlTextEdit {
         comments.write(comment[0]);
       }
     }
-    return '$comments';
+    return moveComments ? _movedLeft('$comments') : '$comments';
   }
 
   /// The end of the comment lines at [at] that are indented by [column] or more.
@@ -422,7 +459,7 @@ class YamlTextEdit {
     var dash = parent.span.start.offset;
     // The span starts at an anchor or a tag, if there is one.
     if (text[dash] != '-') {
-      dash = RegExp(r'[^\n]*\n(?:[ \t]*(?:#[^\n]*)?\r?\n)* *(?=-)')
+      dash = RegExp(r'[^\n]*\n(?:[ \t]*(?:[#&!][^\n]*)?\r?\n)* *(?=-)')
           .matchAsPrefix(text, dash)!
           .end;
     }

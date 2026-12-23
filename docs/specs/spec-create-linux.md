@@ -89,6 +89,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 - Values are read as cloud-init reads them (YAML 1.1): a bare `yes` is on. Text that would be read as something else (`yes`, `012`, `1:30`) is written in double quotes.
   Text with several lines becomes a `|` block, or stays one; in double quotes only where no block fits: inside `[ ]` or `{ }`, with control characters, or with a space at its start.
 - Comments stay when a field removes its key or a row, except one in the removed line itself. An indented one is moved to the left if it would get into a `|` block above. Each result is checked for it: a change that would lose or alter any other comment is refused.
+- A field changes a row of a list by its place, not by its value, so equal rows are told apart and all other rows stay as they are. Comment lines right above a row belong to it: a new row goes above them, behind the row before.
 - A YAML with an alias (`*name`) is shown in the fields, but a change from a field is refused: it could change the other places too.
 - A change from a field also puts a line break at the end of the text if there is none.
 - Load snippet replaces the text, and asks first if that would lose something typed. The copy isn't linked: later changes to the snippet don't touch instances or the open form.

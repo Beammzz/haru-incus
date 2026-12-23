@@ -41,7 +41,10 @@ typedef _Comment = ({String text, String line});
       final text = match[1]!;
       final start = source.indexOf('#', at + match.start);
       final line = source.lastIndexOf('\n', start) + 1;
-      comments.add((text: text, line: source.substring(line, start).trim()));
+      comments.add((
+        text: text,
+        line: source.substring(line, start).trimRight(),
+      ));
       rest.write(source.substring(done, start));
       done = start + text.length;
     }
@@ -57,7 +60,7 @@ typedef _Comment = ({String text, String line});
 
   final lines = <String, int>{};
   for (final line in '$rest'.split('\n')) {
-    lines.update(line.trim(), (count) => count + 1, ifAbsent: () => 1);
+    lines.update(line.trimRight(), (count) => count + 1, ifAbsent: () => 1);
   }
   return (comments, lines);
 }
