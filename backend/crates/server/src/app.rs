@@ -35,6 +35,7 @@ use crate::jobs::Jobs;
 use crate::oci::lock::Locks;
 use crate::oci::registry::Registries;
 use crate::oci::{steps, swap};
+use crate::packages::{self, Packages};
 use crate::{access_log, diag, hosts, instances, jobs, oci, shells};
 
 /// State shared by all handlers.
@@ -59,6 +60,8 @@ pub struct AppState {
     pub oci: Arc<Registries>,
     /// The image list of the public image server.
     pub images: Arc<Images>,
+    /// Asks the distros whether they have a package.
+    pub packages: Arc<Packages>,
     /// Keeps writes on an instance and its updates and rollbacks apart.
     pub locks: Arc<Locks>,
     /// How long a swapped-in container must keep running
@@ -100,6 +103,7 @@ impl AppState {
             instances: Arc::new(Cache::new(changes.clone())),
             oci: Arc::default(),
             images: Arc::new(Images::new(images::SERVER.parse().expect("a valid URL"))),
+            packages: Arc::new(Packages::new(Default::default())),
             locks: Arc::default(),
             swap_settle: swap::SETTLE,
             hook_wait: steps::HOOK_WAIT,
@@ -161,6 +165,7 @@ pub fn router(state: AppState) -> Router {
         .merge(instances::api::routes())
         .merge(jobs::routes())
         .merge(oci::routes())
+        .merge(packages::routes())
         .merge(shells::routes())
         .fallback(move |req: Request| {
             let web = web.clone();

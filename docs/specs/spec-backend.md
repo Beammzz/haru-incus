@@ -203,6 +203,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | POST | `/auth/reauth` | fresh TOTP for 10 min |
 | GET | `/hosts/{host}/options` | what the create form can pick from: pools, custom volumes, VM support, profiles, networks |
 | GET | `/hosts/{host}/images` | Linux images for the host's architecture, from images.linuxcontainers.org ([spec-create-linux](spec-create-linux.md)) |
+| GET | `/packages?os=&release=&arch=&name=` | whether a distro has these packages: `found`, `missing` or `unknown` ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/instances?host=` | instances across all hosts (or one host) |
 | POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (`image` comes with phase 5) |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
