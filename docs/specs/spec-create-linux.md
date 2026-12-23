@@ -61,6 +61,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 - What is sent is always one text, the instance's `cloud-init.user-data`. Fields and YAML are two views of it. A snippet is a saved copy of it.
 - Both update each other while typing (Harumi, 2026-12-23). Wide screens show them side by side; on phones they are two tabs, `Fields` and `YAML`.
   - Field to YAML: each change is written at once. An emptied field removes its key; a blank row isn't written.
+    Typed in again right away, it gets its old place and comments back.
   - YAML to fields: the fields follow as soon as the text is valid. While it isn't, as in the middle of a line, they keep their last values, are locked, and say which line is wrong.
     So a half-typed line never empties a field, and a field never writes into a broken text.
 - Fields read and write only the keys that have a field, and leave every other key, comment and the order as they are. Always shown:

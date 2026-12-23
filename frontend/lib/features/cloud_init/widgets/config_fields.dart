@@ -4,14 +4,59 @@ import '../../../core/form_fields.dart';
 import '../data/cloud_config.dart';
 import 'rewrite_text.dart';
 
-/// The top-level keys that have a field.
-const _withField = {'user', 'ssh_authorized_keys', 'packages'};
+enum _Kind { text, list }
+
+/// A setting that has a field.
+class _Setting {
+  const _Setting.text(this.name, this.path, this.label, {this.hint})
+    : kind = _Kind.text,
+      rowLabel = null;
+
+  const _Setting.list(this.name, this.path, this.label, {this.rowLabel})
+    : kind = _Kind.list,
+      hint = null;
+
+  /// Starts the keys of its widgets.
+  final String name;
+  final List<String> path;
+  final _Kind kind;
+  final String label;
+
+  /// What an empty text means.
+  final String? hint;
+
+  /// What one row of a list is.
+  final String? rowLabel;
+}
+
+const _settings = [
+  _Setting.text(
+    'ci-user',
+    ['user', 'name'],
+    'User name',
+    hint: "Empty: the image's own user",
+  ),
+  _Setting.list(
+    'ci-keys',
+    ['ssh_authorized_keys'],
+    'SSH keys',
+    rowLabel: 'SSH key',
+  ),
+  _Setting.list('ci-packages', ['packages'], 'Packages', rowLabel: 'Package'),
+];
 
 const _otherForm = 'Set in another way in the YAML.';
 
-/// Puts one value into the text, or takes its key away if it is empty. Returns
-/// false if that was refused: the fields then show again what the text has.
-typedef ConfigWriter = bool Function(List<String> path, Object? value);
+/// Puts the value of a setting into the text, or takes its key away if it is
+/// empty. [field] is what was typed in: the setting, or the row of a list.
+/// [empties] is set when nothing is left in it. Returns false if the change was
+/// refused: the fields then show again what the text has.
+typedef ConfigWriter = bool Function(
+  List<String> path,
+  Object? value, {
+  required Object field,
+  required bool empties,
+});
 
 /// The settings of [config] that have a field. They follow it, but what is
 /// typed in a field stays as it is while the text has the same value.
@@ -30,38 +75,27 @@ class ConfigFields extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final others = config.keys.where((key) => !_withField.contains(key));
+    final withField = {for (final setting in _settings) setting.path.first};
+    final others = config.keys.where((key) => !withField.contains(key));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 16,
       children: [
-        _TextSetting(
-          name: 'ci-user',
-          label: 'User name',
-          path: const ['user', 'name'],
-          hint: "Empty: the image's own user",
-          config: config,
-          locked: locked,
-          onWrite: onWrite,
-        ),
-        _ListSetting(
-          name: 'ci-keys',
-          title: 'SSH keys',
-          what: 'SSH key',
-          path: const ['ssh_authorized_keys'],
-          config: config,
-          locked: locked,
-          onWrite: onWrite,
-        ),
-        _ListSetting(
-          name: 'ci-packages',
-          title: 'Packages',
-          what: 'Package',
-          path: const ['packages'],
-          config: config,
-          locked: locked,
-          onWrite: onWrite,
-        ),
+        for (final setting in _settings)
+          switch (setting.kind) {
+            _Kind.text => _TextSetting(
+              setting,
+              config: config,
+              locked: locked,
+              onWrite: onWrite,
+            ),
+            _Kind.list => _ListSetting(
+              setting,
+              config: config,
+              locked: locked,
+              onWrite: onWrite,
+            ),
+          },
         if (others.isNotEmpty)
           Text(
             '${others.length} more '
@@ -88,36 +122,34 @@ bool _isReachable(CloudConfig config, List<String> path) {
 
 /// A setting that is one text.
 class _TextSetting extends StatelessWidget {
-  const _TextSetting({
-    required this.name,
-    required this.label,
-    required this.path,
-    required this.hint,
+  const _TextSetting(
+    this.setting, {
     required this.config,
     required this.locked,
     required this.onWrite,
   });
 
-  final String name;
-  final String label;
-  final List<String> path;
-  final String hint;
+  final _Setting setting;
   final CloudConfig config;
   final bool locked;
   final ConfigWriter onWrite;
 
   @override
   Widget build(BuildContext context) {
+    final path = setting.path;
     final value = config.read(path);
     final isKnown =
         _isReachable(config, path) && (value == null || value is String);
     return _FollowingField(
-      name: name,
-      label: label,
+      name: setting.name,
+      label: setting.label,
       value: value is String ? value : '',
-      helper: isKnown ? hint : _otherForm,
+      helper: isKnown ? setting.hint : _otherForm,
       enabled: isKnown && !locked,
-      onChanged: (text) => onWrite(path, text.trim()),
+      onChanged: (text) {
+        final value = text.trim();
+        onWrite(path, value, field: setting, empties: value.isEmpty);
+      },
     );
   }
 }
@@ -141,20 +173,14 @@ class _Row {
 
 /// A setting that is a list of texts.
 class _ListSetting extends StatefulWidget {
-  const _ListSetting({
-    required this.name,
-    required this.title,
-    required this.what,
-    required this.path,
+  const _ListSetting(
+    this.setting, {
     required this.config,
     required this.locked,
     required this.onWrite,
   });
 
-  final String name;
-  final String title;
-  final String what;
-  final List<String> path;
+  final _Setting setting;
   final CloudConfig config;
   final bool locked;
   final ConfigWriter onWrite;
@@ -165,7 +191,13 @@ class _ListSetting extends StatefulWidget {
 
 class _ListSettingState extends State<_ListSetting> {
   final _rows = <_Row>[];
+
+  /// While it isn't set, the rows are only hidden: `- 7zip` is a number while
+  /// it is typed.
   bool _isKnown = true;
+
+  /// The row that Add made last. It takes the focus when it is first shown.
+  _Row? _added;
 
   @override
   void initState() {
@@ -181,9 +213,12 @@ class _ListSettingState extends State<_ListSetting> {
 
   /// Show what the text has. Blank rows that aren't in it stay.
   void _follow() {
-    final value = widget.config.read(widget.path) ?? const <Object?>[];
+    final value = widget.config.read(widget.setting.path) ?? const <Object?>[];
     _isKnown = value is List && value.every((i) => i == null || i is String);
-    if (!_isKnown) return _rows.clear();
+    if (!_isKnown) {
+      _added = null;
+      return;
+    }
     final items = value as List;
     final inText = _rows.where((row) => row.isInText).toList();
     for (final (i, item) in items.indexed) {
@@ -206,7 +241,13 @@ class _ListSettingState extends State<_ListSetting> {
     final value = text.trim();
     if (row.isInText) items.removeAt(index);
     if (value.isNotEmpty) items.insert(index, value);
-    if (!widget.onWrite(widget.path, items)) return false;
+    final isWritten = widget.onWrite(
+      widget.setting.path,
+      items,
+      field: row,
+      empties: value.isEmpty,
+    );
+    if (!isWritten) return false;
     row
       ..item = value
       ..isInText = value.isNotEmpty;
@@ -238,39 +279,41 @@ class _ListSettingState extends State<_ListSetting> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final _ListSetting(:name, :what, :locked) = widget;
+    final _ListSetting(:setting, :locked) = widget;
+    final _Setting(:name, :rowLabel) = setting;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(widget.title, style: theme.textTheme.titleSmall),
+        Text(setting.label, style: theme.textTheme.titleSmall),
         const SizedBox(height: 8),
-        for (final (i, row) in _rows.indexed)
-          Padding(
-            key: row.id,
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: _FollowingField(
-                    name: '$name.$i',
-                    label: what,
-                    value: row.text,
-                    maxLines: 4,
-                    enabled: !locked,
-                    onChanged: (text) => _type(row, text),
+        if (_isKnown) ...[
+          for (final (i, row) in _rows.indexed)
+            Padding(
+              key: row.id,
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _FollowingField(
+                      name: '$name.$i',
+                      label: rowLabel!,
+                      value: row.text,
+                      maxLines: 4,
+                      enabled: !locked,
+                      takesFocus: row == _added,
+                      onChanged: (text) => _type(row, text),
+                    ),
                   ),
-                ),
-                IconButton(
-                  key: ValueKey('$name.$i.remove'),
-                  tooltip: 'Remove $what',
-                  icon: const Icon(Icons.close),
-                  onPressed: locked ? null : () => _remove(row),
-                ),
-              ],
+                  IconButton(
+                    key: ValueKey('$name.$i.remove'),
+                    tooltip: 'Remove $rowLabel',
+                    icon: const Icon(Icons.close),
+                    onPressed: locked ? null : () => _remove(row),
+                  ),
+                ],
+              ),
             ),
-          ),
-        if (_isKnown)
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
@@ -279,10 +322,10 @@ class _ListSettingState extends State<_ListSetting> {
               label: const Text('Add'),
               onPressed: locked
                   ? null
-                  : () => setState(() => _rows.add(_Row())),
+                  : () => setState(() => _rows.add(_added = _Row())),
             ),
-          )
-        else
+          ),
+        ] else
           Text(
             _otherForm,
             style: theme.textTheme.bodySmall?.copyWith(
@@ -305,9 +348,11 @@ class _FollowingField extends StatefulWidget {
     required this.onChanged,
     this.helper,
     this.maxLines = 1,
+    this.takesFocus = false,
   });
 
-  /// The key of the text field.
+  /// The key of the text field. It may change: a row moves up when one above it
+  /// is removed.
   final String name;
   final String label;
   final String value;
@@ -316,12 +361,25 @@ class _FollowingField extends StatefulWidget {
   final String? helper;
   final int maxLines;
 
+  /// Whether it has the focus from the start.
+  final bool takesFocus;
+
   @override
   State<_FollowingField> createState() => _FollowingFieldState();
 }
 
 class _FollowingFieldState extends State<_FollowingField> {
   late final _controller = TextEditingController(text: widget.value);
+  final _focus = FocusNode();
+
+  /// With it, the text field stays the same one when its name changes.
+  final _fieldKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.takesFocus) _focus.requestFocus();
+  }
 
   @override
   void didUpdateWidget(_FollowingField old) {
@@ -336,27 +394,32 @@ class _FollowingFieldState extends State<_FollowingField> {
   @override
   void dispose() {
     _controller.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => TextField(
+  Widget build(BuildContext context) => KeyedSubtree(
     key: ValueKey(widget.name),
-    controller: _controller,
-    enabled: widget.enabled,
-    decoration: fieldDecoration(widget.label, null).copyWith(
-      helperText: widget.helper,
-      helperMaxLines: 2,
-      // It can say why the field is off, so it isn't greyed out with it.
-      helperStyle: TextStyle(
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
+    child: TextField(
+      key: _fieldKey,
+      controller: _controller,
+      focusNode: _focus,
+      enabled: widget.enabled,
+      decoration: fieldDecoration(widget.label, null).copyWith(
+        helperText: widget.helper,
+        helperMaxLines: 2,
+        // It can say why the field is off, so it isn't greyed out with it.
+        helperStyle: TextStyle(
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
       ),
+      minLines: 1,
+      maxLines: widget.maxLines,
+      inputFormatters: [if (widget.maxLines > 1) const NoEnter()],
+      autocorrect: false,
+      enableSuggestions: false,
+      onChanged: widget.onChanged,
     ),
-    minLines: 1,
-    maxLines: widget.maxLines,
-    inputFormatters: [if (widget.maxLines > 1) const NoEnter()],
-    autocorrect: false,
-    enableSuggestions: false,
-    onChanged: widget.onChanged,
   );
 }

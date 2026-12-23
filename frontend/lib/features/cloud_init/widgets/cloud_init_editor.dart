@@ -11,6 +11,10 @@ typedef CloudTarget = ({String os, String release, String arch});
 /// From this width on, the fields and the YAML are side by side.
 const _twoColumnsWidth = 720.0;
 
+/// An edit that left nothing in [field]. [before] is what was there, and [text]
+/// what it became.
+typedef _Emptied = ({Object field, CloudConfig before, String text});
+
 /// A cloud-init text as fields and as YAML. Both show the same text and follow
 /// each other while one of them is typed in. [onChanged] gets every change.
 class CloudInitEditor extends StatefulWidget {
@@ -54,6 +58,10 @@ class _CloudInitEditorState extends State<CloudInitEditor>
 
   /// Why the last change of a field wasn't made.
   String? _refused;
+
+  /// Typing in the field again starts from the text before it. Else its key
+  /// would go to the end, without its comments.
+  _Emptied? _emptied;
 
   @override
   void initState() {
@@ -101,24 +109,37 @@ class _CloudInitEditorState extends State<CloudInitEditor>
     widget.onChanged(text);
   }
 
-  bool _write(List<String> path, Object? value) {
+  bool _write(
+    List<String> path,
+    Object? value, {
+    required Object field,
+    required bool empties,
+  }) {
+    var from = _config;
+    if (_emptied case (field: final last, :final before, :final text)
+        when !empties && last == field && text == _config.text) {
+      from = before;
+    }
     final CloudConfig config;
     try {
-      config = _config.write(path, value);
+      config = from.write(path, value);
     } on CloudEditRefused catch (refused) {
       setState(() => _refused = refused.message);
       return false;
     }
-    final isChanged = config.text != _config.text;
+    final before = _config;
     setState(() => _use(config));
-    if (isChanged) {
+    if (config.text != before.text) {
+      _emptied = empties
+          ? (field: field, before: before, text: config.text)
+          : null;
       _yaml.rewrite(config.text);
       widget.onChanged(config.text);
     }
     return true;
   }
 
-  /// Tab puts in two spaces. Shift + Tab still leaves the box.
+  /// Tab indents. Shift + Tab still leaves the box.
   KeyEventResult _onYamlKey(FocusNode _, KeyEvent event) {
     if (event is KeyUpEvent ||
         event.logicalKey != LogicalKeyboardKey.tab ||
@@ -129,22 +150,20 @@ class _CloudInitEditorState extends State<CloudInitEditor>
     if (_yaml.value.composing.isValid) {
       return KeyEventResult.skipRemainingHandlers;
     }
-    Actions.invoke(
-      _yamlFocus.context!,
-      ReplaceTextIntent(
-        _yaml.value,
-        '  ',
-        _yaml.selection,
-        SelectionChangedCause.keyboard,
-      ),
-    );
+    // As if it was typed.
+    _yamlFocus.context!
+        .findAncestorStateOfType<EditableTextState>()!
+        .userUpdateTextEditingValue(
+          _indented(_yaml.value),
+          SelectionChangedCause.keyboard,
+        );
     return KeyEventResult.handled;
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final fields = _pane(0, _fieldsKey, _fields(theme));
+    final fields = _pane(0, _fieldsKey, _fields());
     final yaml = _pane(1, _yamlKey, _yamlBox(theme));
     Widget tab(int index, Widget child) => Visibility(
       visible: _tabs.index == index,
@@ -154,6 +173,8 @@ class _CloudInitEditorState extends State<CloudInitEditor>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _message(theme),
+        const SizedBox(height: 16),
         LayoutBuilder(
           builder: (context, constraints) =>
               constraints.maxWidth >= _twoColumnsWidth
@@ -181,16 +202,6 @@ class _CloudInitEditorState extends State<CloudInitEditor>
                   ],
                 ),
         ),
-        if (widget.error case final error?) ...[
-          const SizedBox(height: 8),
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              error,
-              style: TextStyle(color: theme.colorScheme.error),
-            ),
-          ),
-        ],
       ],
     );
   }
@@ -206,34 +217,32 @@ class _CloudInitEditorState extends State<CloudInitEditor>
     child: child,
   );
 
-  Widget _fields(ThemeData theme) {
-    final problem = _config.problem?.message ?? _refused;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Semantics(
-          // Not for each half-typed line.
-          liveRegion: _refused != null,
-          child: Text(
-            // Always there, so that a problem doesn't push the fields down.
-            problem ?? 'The fields and the YAML are the same text.',
-            style: TextStyle(
-              color: problem == null
-                  ? theme.colorScheme.onSurfaceVariant
-                  : theme.colorScheme.error,
-            ),
-          ),
+  /// Always there, so that a problem doesn't push the rest down.
+  Widget _message(ThemeData theme) {
+    final important = _refused ?? widget.error;
+    final problem = important ?? _config.problem?.message;
+    return Semantics(
+      // Not for each half-typed line.
+      liveRegion: important != null,
+      child: Text(
+        problem ?? 'The fields and the YAML are the same text.',
+        style: TextStyle(
+          color: problem == null
+              ? theme.colorScheme.onSurfaceVariant
+              : theme.colorScheme.error,
         ),
-        const SizedBox(height: 16),
-        if (_readable case final config?)
-          ConfigFields(
-            config: config,
-            locked: _config.problem != null,
-            onWrite: _write,
-          ),
-      ],
+      ),
     );
   }
+
+  Widget _fields() => switch (_readable) {
+    null => const SizedBox(),
+    final config => ConfigFields(
+      config: config,
+      locked: _config.problem != null,
+      onWrite: _write,
+    ),
+  };
 
   Widget _yamlBox(ThemeData theme) => Focus(
     canRequestFocus: false,
@@ -261,6 +270,36 @@ class _CloudInitEditorState extends State<CloudInitEditor>
       // suggestions, though, some keyboards write only Latin letters.
       enableIMEPersonalizedLearning: false,
       onChanged: _typeYaml,
+    ),
+  );
+}
+
+/// [value] with two spaces at the cursor, or with the selected lines moved to
+/// the right by two.
+TextEditingValue _indented(TextEditingValue value) {
+  final TextEditingValue(:text, :selection) = value;
+  if (selection.isCollapsed) return value.replaced(selection, '  ');
+  final starts = <int>[];
+  var at = selection.start == 0
+      ? 0
+      : text.lastIndexOf('\n', selection.start - 1) + 1;
+  while (at < selection.end) {
+    final end = text.indexOf('\n', at);
+    // Blank lines stay blank.
+    if (end != at) starts.add(at);
+    if (end < 0) break;
+    at = end + 1;
+  }
+  int moved(int offset) =>
+      offset + 2 * starts.where((start) => start < offset).length;
+  return TextEditingValue(
+    text: starts.reversed.fold(
+      text,
+      (text, start) => text.replaceRange(start, start, '  '),
+    ),
+    selection: selection.copyWith(
+      baseOffset: moved(selection.baseOffset),
+      extentOffset: moved(selection.extentOffset),
     ),
   );
 }

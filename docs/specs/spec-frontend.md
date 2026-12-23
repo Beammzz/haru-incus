@@ -108,10 +108,12 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   an image it stays as it was. The text is kept in both cases. While it is on, the page is at most 1080 px wide.
 - The editor (`lib/features/cloud_init/`) shows one text as fields and as YAML: side by side when it is at least 720 px wide, else as two tabs.
   - The side that is typed in is never rewritten. A field's edit moves the cursor of the YAML along with the text; a field changes only when the text has another value than it shows.
-  - While the YAML can't be read, the fields keep their last values and are off, and the reason is above them. A text that never could be read shows only the reason.
+  - One line above both says what is wrong: a refused change, else what Create found, else why the YAML can't be read. While it can't, the fields keep their last values and are off; a text that
+    never could be read has no fields.
+  - A field that was emptied and is typed in again gets its key back where it was, with its comments, as long as nothing else was edited in between.
   - A key in another form turns off only its own field. A refused change puts the field back and says why.
   - Several lines pasted into a row of SSH keys or packages become a row each. Spaces around a value aren't written.
-  - In the YAML, Tab puts in two spaces and Shift + Tab leaves the box.
+  - In the YAML, Tab puts in two spaces, or indents the selected lines. Shift + Tab leaves the box.
 - Create checks the text by the hub's rules (`userDataError` in `lib/features/cloud_init/data/user_data.dart`). The header alone isn't sent. After success a snack bar says that setup goes on.
 - A profile with access to the host asks for a fresh code, as a host path does. Host, errors after the first Create, progress and failures are as in the OCI form.
 

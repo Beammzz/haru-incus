@@ -77,7 +77,19 @@ String yaml(WidgetTester tester) => shown(tester, 'ci-yaml');
 
 /// Whether the field takes typing.
 bool isOpen(WidgetTester tester, String key) =>
-    tester.widget<TextField>(field(key)).enabled ?? true;
+    tester
+        .widget<TextField>(
+          find.descendant(
+            of: field(key),
+            matching: find.byType(TextField),
+            matchRoot: true,
+          ),
+        )
+        .enabled ??
+    true;
+
+bool hasFocus(WidgetTester tester, String key) =>
+    input(tester, key).focusNode.hasFocus;
 
 Future<void> type(WidgetTester tester, String key, String text) async {
   await tester.enterText(field(key), text);
@@ -197,6 +209,8 @@ ssh_authorized_keys:
       expect(shown(tester, key), value);
       expect(isOpen(tester, key), isFalse);
     }
+    final remove = tester.widget<IconButton>(field('ci-packages.0.remove'));
+    expect(remove.onPressed, isNull);
     await tap(tester, 'ci-packages-add');
     await tap(tester, 'ci-packages.0.remove');
     expect(shown(tester, 'ci-packages.0'), 'git');
@@ -307,6 +321,83 @@ packages:
     expect(page.text, '#cloud-config\ntimezone: UTC\npackages:\n  - vim\n');
   });
 
+  group('typed again after it was emptied', () {
+    const text = '''
+#cloud-config
+# who logs in
+user:
+  # not root
+  name: ab # me
+# tools
+packages:
+  - git # dotfiles
+  - htop # look
+  - vim # edit
+timezone: UTC
+''';
+
+    /// Empties [key] with backspace and types [letters].
+    Future<void> retype(WidgetTester tester, String key, String letters) async {
+      await cursorAt(tester, key, shown(tester, key).length);
+      for (final end in [
+        for (var i = shown(tester, key).length; i > 0; i--) i,
+      ]) {
+        await type(tester, key, shown(tester, key).substring(0, end - 1));
+      }
+      for (final letter in letters.split('')) {
+        await press(tester, key, letter);
+      }
+    }
+
+    testWidgets('a_text_keeps_its_place_and_comments', (tester) async {
+      final page = await open(tester, text);
+      await retype(tester, 'ci-user', 'xy');
+      expect(page.text, text.replaceFirst('ab', 'xy'));
+      // And once more.
+      await retype(tester, 'ci-user', 'z');
+      expect(page.text, text.replaceFirst('ab', 'z'));
+    });
+
+    testWidgets('a_row_keeps_its_place_and_comments', (tester) async {
+      final page = await open(tester, text);
+      for (final (i, name) in ['git', 'htop', 'vim'].indexed) {
+        await retype(tester, 'ci-packages.$i', 'xy');
+        expect(page.text, text.replaceFirst(' $name ', ' xy '));
+        await retype(tester, 'ci-packages.$i', name);
+        expect(page.text, text);
+      }
+    });
+
+    testWidgets('the_only_row_keeps_its_key', (tester) async {
+      const only = '#cloud-config\npackages:\n  - git # dotfiles\nruncmd: []\n';
+      final page = await open(tester, only);
+      await retype(tester, 'ci-packages.0', 'xy');
+      expect(page.text, only.replaceFirst('git', 'xy'));
+    });
+
+    testWidgets('not_when_something_else_was_edited_since', (tester) async {
+      final page = await open(tester, text);
+      await type(tester, 'ci-user', '');
+      final without = page.text;
+      await type(tester, 'ci-yaml', without.replaceFirst('UTC', 'Asia/Tokyo'));
+      await type(tester, 'ci-user', 'xy');
+      expect(
+        page.text,
+        '${without.replaceFirst('UTC', 'Asia/Tokyo')}user:\n  name: xy\n',
+      );
+
+      // Nor for another field, which would bring the first one back.
+      await type(tester, 'ci-yaml', text);
+      await type(tester, 'ci-packages.0', '');
+      await type(tester, 'ci-packages.1', '');
+      await type(tester, 'ci-packages.0', 'xy');
+      expect(shown(tester, 'ci-packages.1'), '');
+      expect(page.text, isNot(contains('htop')));
+      expect(page.text, isNot(contains('git')));
+      expect(page.text, contains('- xy\n  - vim # edit\n'));
+    });
+  });
+
   testWidgets('blank_rows_stay_and_are_not_written', (tester) async {
     final page = await open(tester, '#cloud-config\npackages: [git, htop]\n');
     await tap(tester, 'ci-packages-add');
@@ -331,6 +422,44 @@ packages:
     expect(page.text, '#cloud-config\npackages:\n  - vim\n  -\n');
     await type(tester, 'ci-packages.1', 'htop');
     expect(page.text, '#cloud-config\npackages:\n  - vim\n  - htop\n');
+  });
+
+  testWidgets('add_puts_the_cursor_in_the_new_row', (tester) async {
+    await open(tester, '#cloud-config\npackages: [git]\n');
+    await tap(tester, 'ci-packages-add');
+    expect(hasFocus(tester, 'ci-packages.1'), isTrue);
+    await tap(tester, 'ci-packages-add');
+    expect(hasFocus(tester, 'ci-packages.2'), isTrue);
+    // Not again when the rows come back.
+    await tester.showKeyboard(field('ci-yaml'));
+    await type(tester, 'ci-yaml', '#cloud-config\npackages: [7]\n');
+    await type(tester, 'ci-yaml', '#cloud-config\npackages: [7zip]\n');
+    expect(hasFocus(tester, 'ci-yaml'), isTrue);
+  });
+
+  testWidgets('removing_a_row_above_keeps_the_cursor', (tester) async {
+    final page = await open(tester, '#cloud-config\npackages: [git, htop]\n');
+    await cursorAt(tester, 'ci-packages.1', 2);
+    await tap(tester, 'ci-packages.0.remove');
+    expect(shown(tester, 'ci-packages.0'), 'htop');
+    expect(hasFocus(tester, 'ci-packages.0'), isTrue);
+    expect(typing(tester, 'ci-packages.0').selection.extentOffset, 2);
+    // The keyboard still types there.
+    await press(tester, 'ci-packages.0', 'x');
+    expect(page.text, '#cloud-config\npackages: [htxop]\n');
+  });
+
+  testWidgets('a_name_that_starts_as_a_number_keeps_the_rows', (tester) async {
+    await open(tester, '#cloud-config\npackages:\n  - git\n  -');
+    await tap(tester, 'ci-packages-add');
+    await type(tester, 'ci-yaml', '#cloud-config\npackages:\n  - git\n  - 7');
+    expect(find.text(otherForm), findsOneWidget);
+    expect(field('ci-packages.0'), findsNothing);
+    await type(tester, 'ci-yaml', '#cloud-config\npackages:\n  - git\n  - 7z');
+    expect(find.text(otherForm), findsNothing);
+    expect(shown(tester, 'ci-packages.0'), 'git');
+    expect(shown(tester, 'ci-packages.1'), '7z');
+    expect(shown(tester, 'ci-packages.2'), '');
   });
 
   testWidgets('pasted_lines_become_rows', (tester) async {
@@ -504,6 +633,38 @@ mounts: []
     expect(page.text, '#cloud-config\nuser:\n  name: a\n');
   });
 
+  testWidgets('tab_indents_the_selected_lines', (tester) async {
+    final page = await open(tester, '#cloud-config\nuser:\nname: a\n\nb: c\n');
+    final text = page.text;
+    Future<void> select(int base, int extent) async {
+      await tester.showKeyboard(field('ci-yaml'));
+      typing(tester, 'ci-yaml').selection = TextSelection(
+        baseOffset: base,
+        extentOffset: extent,
+      );
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+
+    String selected() =>
+        typing(tester, 'ci-yaml').selection.textInside(yaml(tester));
+
+    // From inside one line to inside another; a blank line stays blank.
+    await select(text.indexOf('me: a'), text.indexOf(': c'));
+    const both = '#cloud-config\nuser:\n  name: a\n\n  b: c\n';
+    expect(page.text, both);
+    expect(selected(), 'me: a\n\n  b');
+    expect(hasFocus(tester, 'ci-yaml'), isTrue);
+
+    // Whole lines, selected upwards: not the one that it only starts.
+    await select(both.indexOf('\n  b') + 1, both.indexOf('  name'));
+    expect(page.text, both.replaceFirst('  name', '    name'));
+    expect(selected(), '    name: a\n\n');
+    final selection = typing(tester, 'ci-yaml').selection;
+    expect(selection.baseOffset, greaterThan(selection.extentOffset));
+  });
+
   testWidgets('a_text_from_outside_replaces_both_sides', (tester) async {
     final page = await open(tester, '#cloud-config\nuser: {name: harumi}\n');
     page.load('#cloud-config\npackages: [git]\n');
@@ -522,5 +683,9 @@ mounts: []
     expect(find.text('Too long.'), findsOneWidget);
     await tap(tester, 'ci-tab-yaml');
     expect(find.text('Too long.'), findsOneWidget);
+    // It is the only one.
+    await type(tester, 'ci-yaml', 'half');
+    expect(find.text('Too long.'), findsOneWidget);
+    expect(find.textContaining('Line 1'), findsNothing);
   });
 }
