@@ -59,7 +59,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - `incusUiInput` (`str`, default `"incus-ui"`): input name in `flake.nix` for the `incus-ui` scope.
 - `allowReboot` (`bool`, default `config.boot.kernel.enable`): enables `host.reboot` when `update.enable` is `true`. Hosts with `boot.kernel.enable = false` (manual boot-image flash) default to `false`; hosts with normal bootloaders or external boot hooks default to `true`.
 - `rebootNote` (`nullOr str`, default `null`): optional instructions shown in the UI when `allowReboot` is `false` and a reboot/reflash is needed.
-- `isHubHost` (`bool`, default `config.services.incus-ui-hub.enable`): automatically flags the host running the hub so rollout ordering needs no manual hub config (our call).
+- `isHubHost` (`bool`, default `config.services.incus-ui-hub.enable`, or `false` where the hub module isn't imported): automatically flags the host running the hub so rollout ordering needs no manual hub config (our call).
 - When `update.enable` is `true`, the agent unit adds `config.nix.package`, `pkgs.git`, `pkgs.coreutils`, and `config.systemd.package` to its `PATH`.
 
 ### `Hello` additions (`protocol` crate)

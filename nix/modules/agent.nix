@@ -7,10 +7,12 @@ self:
   config,
   lib,
   pkgs,
+  utils,
   ...
 }:
 let
   cfg = config.services.incus-ui-agent;
+  update = cfg.update;
   stateDir = "/var/lib/incus-ui-agent";
 in
 {
@@ -29,6 +31,76 @@ in
       type = lib.types.strMatching "[a-z_][a-z0-9_-]*";
       default = "root";
       description = "User whose login shell the host shell runs.";
+    };
+
+    update = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Whether the hub may update this host: build and switch to the NixOS
+          configuration in `flake`, roll back to an earlier generation, and
+          reboot. When off, the agent refuses all three.
+        '';
+      };
+
+      flake = lib.mkOption {
+        type = lib.types.str;
+        default = "/etc/nixos";
+        description = ''
+          Directory on this host with the `flake.nix` and `flake.lock` of its
+          NixOS configuration. An update writes the new `flake.lock` there once
+          the build has succeeded.
+        '';
+      };
+
+      target = lib.mkOption {
+        type = lib.types.str;
+        default = config.networking.hostName;
+        defaultText = lib.literalExpression "config.networking.hostName";
+        description = "Which `nixosConfigurations.<target>` of `flake` to build.";
+      };
+
+      incusUiInput = lib.mkOption {
+        type = lib.types.str;
+        default = "incus-ui";
+        description = ''
+          Name of the incus-ui input in `flake.nix`: the one input that an
+          update of only incus-ui changes.
+        '';
+      };
+
+      allowReboot = lib.mkOption {
+        type = lib.types.bool;
+        default = config.boot.kernel.enable;
+        defaultText = lib.literalExpression "config.boot.kernel.enable";
+        description = ''
+          Whether the hub may reboot this host; needs `update.enable`. Turn it
+          off where a new kernel takes more than a reboot, such as flashing a
+          boot image by hand.
+        '';
+      };
+
+      rebootNote = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "Flash the new boot image, then restart the phone.";
+        description = ''
+          What to do when a new kernel needs a reboot and `allowReboot` is off;
+          shown in the app.
+        '';
+      };
+
+      isHubHost = lib.mkOption {
+        type = lib.types.bool;
+        # A host with only the agent module doesn't have the hub's options.
+        default = config.services.incus-ui-hub.enable or false;
+        defaultText = lib.literalExpression "config.services.incus-ui-hub.enable or false";
+        description = ''
+          Whether the hub runs on this host. "Update all" uses it to choose when
+          this host's turn comes. It applies even when `update.enable` is off.
+        '';
+      };
     };
   };
 
@@ -54,18 +126,38 @@ in
       ];
       # Not enrolled yet: skip rather than start.
       unitConfig.ConditionPathExists = "${stateDir}/hub.toml";
+      # What an update runs. The agent hands its PATH on to the updater's unit.
+      path = lib.mkIf update.enable [
+        config.nix.package
+        pkgs.git
+        pkgs.coreutils
+        config.systemd.package
+      ];
       serviceConfig = {
-        ExecStart = lib.escapeShellArgs [
-          (lib.getExe cfg.package)
-          "run"
-          "--state-dir"
-          stateDir
-          "--shell-user"
-          cfg.shellUser
-          "--login-program"
-          # Not on the unit's PATH.
-          config.services.getty.loginProgram
-        ];
+        # Not `escapeShellArgs`: systemd would expand `%` and `$` in the note.
+        ExecStart = utils.escapeSystemdExecArgs (
+          [
+            (lib.getExe cfg.package)
+            "run"
+            "--state-dir"
+            stateDir
+            "--shell-user"
+            cfg.shellUser
+            "--login-program"
+            # Not on the unit's PATH.
+            config.services.getty.loginProgram
+          ]
+          ++ lib.optionals update.enable (
+            [
+              "--update-flake=${update.flake}"
+              "--update-target=${update.target}"
+              "--update-incus-ui-input=${update.incusUiInput}"
+            ]
+            ++ lib.optional update.allowReboot "--allow-reboot"
+            ++ lib.optional (update.rebootNote != null) "--reboot-note=${update.rebootNote}"
+          )
+          ++ lib.optional update.isHubHost "--is-hub-host"
+        );
         StateDirectory = "incus-ui-agent";
         StateDirectoryMode = "0700";
         Restart = "always";
