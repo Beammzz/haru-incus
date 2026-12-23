@@ -15,6 +15,7 @@
 *.jks
 *.keystore
 key.properties
+incus-ui-keys.tar*
 .env
 .env.*
 

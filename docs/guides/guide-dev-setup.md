@@ -77,12 +77,15 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   It never replaces a key: it refuses while `/home/build/keys/` exists.
 - Back it up, right after making it, to a place outside `homelab`. Run this on the machine that keeps the copy:
   ```sh
-  (umask 077; ssh homelab 'incus exec incus-ui-build -- tar -C /home/build -cf - keys' >incus-ui-keys.tar)
+  (umask 077; f=~/incus-ui-keys.tar
+  ssh homelab 'incus exec incus-ui-build -- tar -C /home/build -cf - keys' >"$f.new" &&
+    tar -tf "$f.new" keys/release.p12 keys/key.properties && mv "$f.new" "$f")
   ```
+  It must list `keys/release.p12` and `keys/key.properties`; if it fails, an earlier `~/incus-ui-keys.tar` is left as it was.
   The tar holds the key and its password in the clear: store it like a password, never in this repo.
-- Restore it in a new container, after `setup.sh` and instead of `keygen.sh`:
+- Restore it in a new container, after `setup.sh` and instead of `keygen.sh` (it does nothing if `/home/build/keys/` exists):
   ```sh
-  ssh homelab 'incus exec incus-ui-build -- su - build -c "tar -C /home/build -xpf -"' <incus-ui-keys.tar
+  ssh homelab 'incus exec incus-ui-build -- su - build -c "test ! -e /home/build/keys && tar -C /home/build -xpf -"' <~/incus-ui-keys.tar
   ```
 - Once, when moving from a debug-signed APK to this key: uninstall the app on each phone, install the new APK and sign in again.
   Android refuses an update signed with another key.
