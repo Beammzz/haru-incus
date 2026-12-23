@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
@@ -65,6 +66,7 @@ class _ImagePickerState extends State<ImagePicker> {
               .copyWith(
                 enabled: on,
                 helperText: hint,
+                helperMaxLines: 2,
                 suffixIcon: const Icon(Icons.search),
               ),
           child: Text(
@@ -94,12 +96,39 @@ class _ImageDialog extends StatefulWidget {
 class _ImageDialogState extends State<_ImageDialog> {
   String _query = '';
 
+  /// Of the picked row, or the first one if that isn't shown. With no row at
+  /// all it must not be used.
+  final _start = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _showStart());
+  }
+
+  @override
+  void dispose() {
+    _start.dispose();
+    super.dispose();
+  }
+
+  void _showStart() {
+    Scrollable.ensureVisible(_start.context!);
+  }
+
+  void _toList() {
+    _start.requestFocus();
+    _showStart();
+  }
+
   @override
   Widget build(BuildContext context) {
     final found = [
       for (final image in widget.images)
         if (image.matches(_query)) image,
     ];
+    final picked = found.indexWhere((i) => i.alias == widget.selected?.alias);
+    final start = picked < 0 ? 0 : picked;
     void pick(LinuxImage image) => Navigator.pop(context, image);
 
     final content = Semantics(
@@ -121,20 +150,29 @@ class _ImageDialogState extends State<_ImageDialog> {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: TextField(
-                    key: const ValueKey('image-search'),
-                    autofocus: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Search images',
-                    ),
-                    textInputAction: TextInputAction.search,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    onChanged: (text) => setState(() => _query = text),
-                    // Only when it is clear which one is meant.
-                    onSubmitted: (_) {
-                      if (found.length == 1) pick(found.single);
+                  child: CallbackShortcuts(
+                    bindings: {
+                      // Without a row, the focus would jump to the next one
+                      // that shows, in the middle of typing.
+                      if (found.isNotEmpty)
+                        const SingleActivator(LogicalKeyboardKey.arrowDown):
+                            _toList,
                     },
+                    child: TextField(
+                      key: const ValueKey('image-search'),
+                      autofocus: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Search images',
+                      ),
+                      textInputAction: TextInputAction.search,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      onChanged: (text) => setState(() => _query = text),
+                      // Only when it is clear which one is meant.
+                      onSubmitted: (_) {
+                        if (found.length == 1) pick(found.single);
+                      },
+                    ),
                   ),
                 ),
               ],
@@ -152,12 +190,18 @@ class _ImageDialogState extends State<_ImageDialog> {
                       ),
                     ),
                   )
-                : ListView.builder(
-                    itemCount: found.length,
-                    itemBuilder: (context, i) => ListTile(
-                      title: Text(found[i].title),
-                      selected: found[i].alias == widget.selected?.alias,
-                      onTap: () => pick(found[i]),
+                // Not built lazily, so that it can open at the picked row.
+                : SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        for (final (i, image) in found.indexed)
+                          ListTile(
+                            focusNode: i == start ? _start : null,
+                            title: Text(image.title),
+                            selected: i == picked,
+                            onTap: () => pick(image),
+                          ),
+                      ],
                     ),
                   ),
           ),

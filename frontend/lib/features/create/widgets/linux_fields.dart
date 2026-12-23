@@ -83,8 +83,9 @@ class LinuxFields extends ConsumerWidget {
 
   Widget _limits() {
     final vm = mode == CreateMode.vm;
-    // What Incus gives a VM without a limit.
-    String hint(String ofVm) => 'Empty: ${vm ? ofVm : 'no limit'}';
+    // Of the profile, else what Incus gives a VM without a limit.
+    String hint(String ofVm) =>
+        "Empty: the profile's limit, ${vm ? 'or $ofVm' : 'if it has one'}";
     final cpus = _number(
       'cpus',
       'CPUs',
@@ -146,7 +147,7 @@ class LinuxFields extends ConsumerWidget {
     decoration: fieldDecoration(
       label,
       errors[field],
-    ).copyWith(helperText: hint, helperMaxLines: 2),
+    ).copyWith(helperText: hint, helperMaxLines: 4),
     // Not only digits: 1.5 would become 15.
     keyboardType: TextInputType.number,
     autocorrect: false,

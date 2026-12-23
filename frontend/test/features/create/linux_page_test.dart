@@ -63,6 +63,22 @@ List<String> rows(WidgetTester tester) => [
 Finder inField(String key, String text) =>
     find.descendant(of: field(key), matching: find.text(text));
 
+/// The scrolling part of the open picker.
+final imageList = find.descendant(
+  of: find.byType(Dialog),
+  matching: find.ancestor(
+    of: find.byType(ListTile),
+    matching: find.byType(Scrollable),
+  ),
+);
+
+bool hasFocus(WidgetTester tester, String title) =>
+    Focus.of(tester.element(find.text(title).last)).hasPrimaryFocus;
+
+/// 40 images, `Alpine 3.0` first.
+FakeReply manyImages() =>
+    FakeReply(200, [for (var i = 0; i < 40; i++) linuxImage('Alpine', '3.$i')]);
+
 void main() {
   testWidgets('oci_form_is_first_and_unchanged', (tester) async {
     final hub = createHub()..hang('GET', imagesA);
@@ -82,6 +98,14 @@ void main() {
     expect(typed(tester, 'name'), 'app');
     expect(find.text('alpha'), findsOneWidget);
     await mode(tester, 'App image (OCI)');
+    for (final (key, text) in [
+      ('image', 'nginx'),
+      ('tag', '1.2'),
+      ('env.0.key', 'A'),
+      ('entrypoint', '/bin/app'),
+    ]) {
+      expect(typed(tester, key), text, reason: key);
+    }
 
     await tap(tester, 'submit');
     expect(hub.sent('POST', createA).single.json, {
@@ -105,7 +129,10 @@ void main() {
     final hub = createHub();
     final events = await openCreate(tester, hub);
     await mode(tester, 'Linux container');
-    expect(find.text('Empty: no limit'), findsNWidgets(3));
+    expect(
+      find.text("Empty: the profile's limit, if it has one"),
+      findsNWidgets(3),
+    );
     await type(tester, 'name', 'web1');
     await pickImage(tester, 'Debian 13 (trixie)');
     expect(inField('linux-image', 'Debian 13 (trixie)'), findsOneWidget);
@@ -133,8 +160,11 @@ void main() {
       );
     final events = await openCreate(tester, hub);
     await mode(tester, 'Virtual machine');
-    for (final hint in ['Empty: 1 CPU', 'Empty: 1 GiB', 'Empty: 10 GiB']) {
-      expect(find.text(hint), findsOneWidget);
+    for (final value in ['1 CPU', '1 GiB', '10 GiB']) {
+      expect(
+        find.text("Empty: the profile's limit, or $value"),
+        findsOneWidget,
+      );
     }
     await type(tester, 'name', 'vm1');
     await pickImage(tester, 'Alpine 3.22');
@@ -297,6 +327,78 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(inField('linux-image', 'Alpine 3.22'), findsOneWidget);
+  });
+
+  testWidgets('the_list_opens_at_the_picked_image', (tester) async {
+    final hub = createHub()..reply('GET', imagesA, manyImages());
+    await openCreate(tester, hub);
+    await mode(tester, 'Linux container');
+    await openPicker(tester);
+    await type(tester, 'image-search', '3.30');
+    await tester.tap(find.byType(ListTile));
+    await tester.pumpAndSettle();
+
+    await openPicker(tester);
+    final row = find.widgetWithText(ListTile, 'Alpine 3.30');
+    expect(row.hitTestable(), findsOneWidget);
+    // On from there, not from the top.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(hasFocus(tester, 'Alpine 3.30'), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(inField('linux-image', 'Alpine 3.31'), findsOneWidget);
+  });
+
+  testWidgets('arrow_down_goes_from_the_search_to_the_list', (tester) async {
+    await openCreate(tester, createHub());
+    await mode(tester, 'Linux container');
+    await openPicker(tester);
+    // Nothing to go to.
+    await type(tester, 'image-search', 'zz');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await type(tester, 'image-search', 'deb');
+    await tester.pumpAndSettle();
+    expect(hasFocus(tester, 'Debian 13 (trixie)'), isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(hasFocus(tester, 'Debian 13 (trixie)'), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(inField('linux-image', 'Debian 13 (trixie)'), findsOneWidget);
+  });
+
+  testWidgets('two_taps_on_create_send_one', (tester) async {
+    final hub = createHub();
+    final events = await openCreate(tester, hub);
+    await fillBasics(tester);
+    await tester.ensureVisible(field('submit'));
+    await tester.pump();
+    // Both before the next frame, which turns the button off.
+    await tester.tap(field('submit'));
+    await tester.tap(field('submit'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(hub.sent('POST', createA), hasLength(1));
+    await jobEnds(tester, events);
+  });
+
+  testWidgets('another_mode_starts_without_the_last_ones_errors', (
+    tester,
+  ) async {
+    final events = await openCreate(tester, createHub());
+    await fillBasics(tester);
+    await tap(tester, 'submit');
+    await jobEnds(tester, events, "created, but it didn't start: no such file");
+    expect(field('open-instance'), findsOneWidget);
+
+    await mode(tester, 'Linux container');
+    expect(find.textContaining("didn't start"), findsNothing);
+    expect(field('open-instance'), findsNothing);
+    expect(find.text('Pick an image.'), findsNothing);
+    await tap(tester, 'submit');
+    expect(find.text('Pick an image.'), findsOneWidget);
   });
 
   testWidgets('a_screen_reader_hears_the_field', (tester) async {
@@ -505,7 +607,7 @@ void main() {
     await mode(tester, 'Linux container');
     await openPicker(tester);
     expect(tester.getSize(find.byType(Dialog)), onItsSide);
-    expect(tester.getSize(find.byType(ListView)).height, greaterThan(300));
+    expect(tester.getSize(imageList).height, greaterThan(300));
   });
 
   testWidgets('phone_layout_fits', (tester) async {
@@ -536,10 +638,7 @@ void main() {
     tester.view.viewInsets = const FakeViewPadding(bottom: 350);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(
-      tester.getBottomLeft(find.byType(ListView)).dy,
-      lessThanOrEqualTo(450),
-    );
+    expect(tester.getBottomLeft(imageList).dy, lessThanOrEqualTo(450));
     tester.view.resetViewInsets();
     await tester.pumpAndSettle();
     await tester.tap(find.byType(ListTile).first);
