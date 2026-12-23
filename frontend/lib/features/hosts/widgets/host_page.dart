@@ -15,6 +15,7 @@ import '../../shell_layout/widgets/route_tabs.dart';
 import '../../terminal/data/shell_target.dart';
 import '../../terminal/widgets/terminal_bar.dart';
 import '../../terminal/widgets/terminal_pane.dart';
+import '../../updates/widgets/host_updates_tab.dart';
 import '../data/host_view.dart';
 import '../providers/hosts_provider.dart';
 import 'host_status.dart';
@@ -22,7 +23,8 @@ import 'host_status.dart';
 /// The tabs, by their name in the URL.
 enum HostTab implements PageTab {
   overview('Overview'),
-  shell('Shell');
+  shell('Shell'),
+  updates('Updates');
 
   const HostTab(this.label);
 
@@ -112,6 +114,8 @@ class HostPage extends ConsumerWidget {
                 ),
               ),
               if (tab == HostTab.overview) _Overview(host),
+              if (tab == HostTab.updates)
+                HostUpdatesTab(key: ValueKey(host.id), host: host),
             ],
           ),
         ),

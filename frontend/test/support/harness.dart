@@ -414,3 +414,20 @@ Future<void> pumpApp(
 /// Let a fake hub event travel through the socket, the bus and a rebuild.
 Future<void> deliver(WidgetTester tester) =>
     tester.pump(const Duration(milliseconds: 10));
+
+/// A row of `GET /api/v1/hosts/{host}/generations`.
+Map<String, Object?> hostGeneration(
+  int number, {
+  int createdAt = 1797742800,
+  bool current = false,
+  bool booted = false,
+  String? nixosVersion = '26.05.20261201.abc1234',
+}) => {
+  'number': number,
+  'system': '/nix/store/eeee-nixos-system-homelab-$number',
+  'created_at': createdAt,
+  'current': current,
+  'booted': booted,
+  'kernel': null,
+  'nixos_version': nixosVersion,
+};

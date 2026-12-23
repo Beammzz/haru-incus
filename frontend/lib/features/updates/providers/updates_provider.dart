@@ -54,6 +54,16 @@ class UpdatesController extends AsyncNotifier<UpdatesOverview> {
     refresh();
   }
 
+  /// Returns once the rollback runs.
+  Future<void> rollback(String hostId, int generation) async {
+    await _api.startHostRollback(
+      host: hostId,
+      body: HostRollbackRequest(generation: generation),
+      options: Options(receiveTimeout: const Duration(seconds: 60)),
+    );
+    refresh();
+  }
+
   /// "Update all", one host after the other.
   Future<void> startRollout(UpdateScope scope) async {
     await _api.startRollout(body: UpdateScopeRequest(scope: scope));

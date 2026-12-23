@@ -3,12 +3,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/ansi.dart';
-import '../../../core/api.dart';
-import '../../../core/reauth.dart';
 import '../data/update_view.dart';
 import '../providers/updates_provider.dart';
 import 'input_changes.dart';
 import 'log_box.dart';
+import 'start_from_dialog.dart';
 
 /// Shows what an update of [host] would change, build and download, and then
 /// offers to start it, unless [previewOnly].
@@ -48,12 +47,10 @@ class _PreviewDialog extends ConsumerStatefulWidget {
   ConsumerState<_PreviewDialog> createState() => _PreviewDialogState();
 }
 
-class _PreviewDialogState extends ConsumerState<_PreviewDialog> {
+class _PreviewDialogState extends ConsumerState<_PreviewDialog>
+    with StartFromDialog {
   late UpdatePreview? _preview = widget.known;
   Object? _error;
-
-  bool _starting = false;
-  Object? _startError;
 
   @override
   void initState() {
@@ -62,7 +59,7 @@ class _PreviewDialogState extends ConsumerState<_PreviewDialog> {
   }
 
   Future<void> _load() async {
-    setState(() => _error = _startError = null);
+    setState(() => _error = startError = null);
     try {
       final preview = await ref.read(updatePreviewCacheProvider.notifier).load((
         hostId: widget.host.hostId,
@@ -74,31 +71,13 @@ class _PreviewDialogState extends ConsumerState<_PreviewDialog> {
     }
   }
 
-  Future<void> _start() async {
+  Future<void> _start() {
     final host = widget.host;
     final updates = ref.read(updatesProvider.notifier);
-    setState(() {
-      _starting = true;
-      _startError = null;
-    });
-    var started = false;
-    Object? failure;
-    try {
-      started = await withFreshCode(
-        context,
-        ref,
-        () => updates.start(host.hostId, widget.scope),
-        reason: 'An update rebuilds ${host.hostName} and switches it over.',
-      );
-    } on Object catch (error) {
-      failure = error;
-    }
-    if (!mounted) return;
-    if (started) return Navigator.pop(context);
-    setState(() {
-      _starting = false;
-      _startError = failure;
-    });
+    return startAndClose(
+      () => updates.start(host.hostId, widget.scope),
+      reason: 'An update rebuilds ${host.hostName} and switches it over.',
+    );
   }
 
   @override
@@ -106,10 +85,8 @@ class _PreviewDialogState extends ConsumerState<_PreviewDialog> {
     final preview = _preview;
     final error = _error;
     final name = widget.host.hostName;
-    return PopScope(
-      // Else nobody hears why it didn't start.
-      canPop: !_starting,
-      child: AlertDialog(
+    return holdWhileStarting(
+      AlertDialog(
         title: Text(
           widget.previewOnly
               ? 'Preview of ${widget.scope.what} on $name'
@@ -126,7 +103,7 @@ class _PreviewDialogState extends ConsumerState<_PreviewDialog> {
                 _Preview(preview)
               else if (error != null) ...[
                 const Text("Couldn't find out what the update would do:"),
-                _Problem(error),
+                Problem(error),
               ] else ...[
                 const Text(
                   'Looking up what would be built and downloaded. This can '
@@ -134,54 +111,39 @@ class _PreviewDialogState extends ConsumerState<_PreviewDialog> {
                 ),
                 const LinearProgressIndicator(),
               ],
-              if (_startError case final error?) _Problem(error),
+              if (startError case final error?) Problem(error),
             ],
           ),
         ),
         actions: [
           TextButton(
             key: const ValueKey('close-preview'),
-            onPressed: _starting ? null : () => Navigator.pop(context),
+            onPressed: starting ? null : () => Navigator.pop(context),
             child: Text(widget.previewOnly ? 'Close' : 'Cancel'),
           ),
           if (error != null)
             TextButton(
               key: const ValueKey('retry-preview'),
-              onPressed: _starting ? null : _load,
+              onPressed: starting ? null : _load,
               child: const Text('Retry'),
             ),
           if (!widget.previewOnly)
             if (error != null)
               FilledButton(
                 key: const ValueKey('proceed-anyway'),
-                onPressed: _starting ? null : _start,
+                onPressed: starting ? null : _start,
                 child: const Text('Proceed anyway'),
               )
             else if (preview != null)
               FilledButton(
                 key: const ValueKey('confirm-update'),
-                onPressed: _starting ? null : _start,
+                onPressed: starting ? null : _start,
                 child: Text(widget.scope.action),
               ),
         ],
       ),
     );
   }
-}
-
-class _Problem extends StatelessWidget {
-  const _Problem(this.error);
-
-  final Object error;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-    liveRegion: true,
-    child: Text(
-      errorMessage(error),
-      style: TextStyle(color: Theme.of(context).colorScheme.error),
-    ),
-  );
 }
 
 class _Preview extends StatelessWidget {
