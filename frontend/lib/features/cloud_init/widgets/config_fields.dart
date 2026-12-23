@@ -47,14 +47,19 @@ const _settings = [
 
 const _otherForm = 'Set in another way in the YAML.';
 
-/// Puts the value of a setting into the text, or takes its key away if it is
-/// empty. [field] is what was typed in: the setting, or the row of a list.
-/// [empties] is set when nothing is left in it. Returns false if the change was
+/// A change of a text. With [again], [config] is the text from before the field
+/// was emptied, so what the field had is still in it.
+typedef ConfigChange = CloudConfig Function(
+  CloudConfig config, {
+  required bool again,
+});
+
+/// Makes [change], which is what was typed in [field]: a setting, or the row of
+/// a list. [empties] is set when nothing is left in it. Returns false if it was
 /// refused: the fields then show again what the text has.
 typedef ConfigWriter = bool Function(
-  List<String> path,
-  Object? value, {
-  required Object field,
+  Object field,
+  ConfigChange change, {
   required bool empties,
 });
 
@@ -148,7 +153,11 @@ class _TextSetting extends StatelessWidget {
       enabled: isKnown && !locked,
       onChanged: (text) {
         final value = text.trim();
-        onWrite(path, value, field: setting, empties: value.isEmpty);
+        onWrite(
+          setting,
+          (config, {required again}) => config.write(path, value),
+          empties: value.isEmpty,
+        );
       },
     );
   }
@@ -230,21 +239,20 @@ class _ListSettingState extends State<_ListSetting> {
   /// Writes what is typed in [row], and only that. If it is refused, the row
   /// is as before.
   bool _write(_Row row, String text) {
-    final items = [
-      for (final row in _rows)
-        if (row.isInText) row.item,
-    ];
+    // Its place in the text, which has no blank rows.
     final index = _rows
         .takeWhile((other) => other != row)
         .where((other) => other.isInText)
         .length;
     final value = text.trim();
-    if (row.isInText) items.removeAt(index);
-    if (value.isNotEmpty) items.insert(index, value);
     final isWritten = widget.onWrite(
-      widget.setting.path,
-      items,
-      field: row,
+      row,
+      (config, {required again}) => config.writeItem(
+        widget.setting.path,
+        index,
+        value,
+        insert: !row.isInText && !again,
+      ),
       empties: value.isEmpty,
     );
     if (!isWritten) return false;

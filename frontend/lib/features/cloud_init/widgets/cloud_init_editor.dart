@@ -109,20 +109,16 @@ class _CloudInitEditorState extends State<CloudInitEditor>
     widget.onChanged(text);
   }
 
-  bool _write(
-    List<String> path,
-    Object? value, {
-    required Object field,
-    required bool empties,
-  }) {
-    var from = _config;
-    if (_emptied case (field: final last, :final before, :final text)
-        when !empties && last == field && text == _config.text) {
-      from = before;
-    }
+  bool _write(Object field, ConfigChange change, {required bool empties}) {
+    final emptied = _emptied;
+    final again =
+        !empties &&
+        emptied != null &&
+        emptied.field == field &&
+        emptied.text == _config.text;
     final CloudConfig config;
     try {
-      config = from.write(path, value);
+      config = change(again ? emptied.before : _config, again: again);
     } on CloudEditRefused catch (refused) {
       setState(() => _refused = refused.message);
       return false;

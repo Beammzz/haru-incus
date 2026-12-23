@@ -424,6 +424,44 @@ timezone: UTC
     expect(page.text, '#cloud-config\npackages:\n  - vim\n  - htop\n');
   });
 
+  testWidgets('of_two_equal_rows_the_right_one_changes', (tester) async {
+    const text = '''
+#cloud-config
+packages:
+  # for work
+  - git # one
+  # for home
+  - git # two
+  # to watch
+  - htop
+''';
+    final page = await open(tester, text);
+    await type(tester, 'ci-packages.1', 'gitk');
+    expect(page.text, text.replaceFirst('git # two', 'gitk # two'));
+    await type(tester, 'ci-packages.1', 'git');
+    expect(page.text, text);
+    await type(tester, 'ci-packages.0', 'gitk');
+    expect(page.text, text.replaceFirst('git # one', 'gitk # one'));
+
+    for (final (row, gone) in [
+      ('ci-packages.0', '  - git # one\n'),
+      ('ci-packages.1', '  - git # two\n'),
+    ]) {
+      await type(tester, 'ci-yaml', text);
+      await tap(tester, '$row.remove');
+      expect(page.text, text.replaceFirst(gone, ''));
+      expect(shown(tester, 'ci-packages.0'), 'git');
+      expect(shown(tester, 'ci-packages.1'), 'htop');
+    }
+
+    // Emptied, and typed in again.
+    await type(tester, 'ci-yaml', text);
+    await type(tester, 'ci-packages.1', '');
+    expect(page.text, text.replaceFirst('  - git # two\n', ''));
+    await type(tester, 'ci-packages.1', 'vim');
+    expect(page.text, text.replaceFirst('git # two', 'vim # two'));
+  });
+
   testWidgets('add_puts_the_cursor_in_the_new_row', (tester) async {
     await open(tester, '#cloud-config\npackages: [git]\n');
     await tap(tester, 'ci-packages-add');
