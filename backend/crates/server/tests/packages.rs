@@ -19,9 +19,9 @@ mod common;
 use common::hub::Hub;
 use common::web::FakeWeb;
 
-const DEBIAN: &str = "/madison?package=git+htpo&s=trixie&a=amd64,all&f=json";
+const DEBIAN: &str = "/madison?package=git+htpo+apt&s=trixie&a=amd64,all&f=json";
 const UBUNTU: &str =
-    "/~ubuntu-archive/madison.cgi?package=git+htpo&s=noble,noble-updates&a=arm64,all&text=on";
+    "/~ubuntu-archive/madison.cgi?package=git+htpo+apt&s=noble,noble-updates&a=arm64,all&text=on";
 const MAIN: &str = "/alpine/v3.22/main/x86_64/APKINDEX.tar.gz";
 const COMMUNITY: &str = "/alpine/v3.22/community/x86_64/APKINDEX.tar.gz";
 
@@ -79,13 +79,15 @@ fn unknown(name: &str) -> Value {
     json!({"name": name, "state": "unknown"})
 }
 
-/// What Debian's madison answers for these packages.
+/// The line for `apt` in an Ubuntu reply.
+const APT: &str = " apt | 2.7.14build2 | noble | arm64\n";
+
+/// What Debian's madison answers for these packages of a release it knows, so
+/// `apt` is among them.
 fn madison(packages: &[(&str, &str)]) -> String {
-    if packages.is_empty() {
-        return "[]".into();
-    }
     let packages: serde_json::Map<String, Value> = packages
         .iter()
+        .chain(&[("apt", "3.0.3")])
         .map(|(name, version)| {
             let entry = json!({"stable": {*version: {"component": "main"}}});
             (name.to_string(), entry)
@@ -134,7 +136,7 @@ async fn debian_found_and_missing() {
     );
     // None of them.
     web.set(
-        "/madison?package=nope&s=trixie&a=amd64,all&f=json",
+        "/madison?package=nope+apt&s=trixie&a=amd64,all&f=json",
         StatusCode::OK,
         madison(&[]),
     );
@@ -144,7 +146,7 @@ async fn debian_found_and_missing() {
 #[tokio::test]
 async fn a_plus_in_a_name() {
     let (hub, web) = setup().await;
-    let asked = "/madison?package=g%2B%2B+git&s=trixie&a=amd64,all&f=json";
+    let asked = "/madison?package=g%2B%2B+git+apt&s=trixie&a=amd64,all&f=json";
     let reply = madison(&[("g++", "4:14.2.0-1"), ("git", "1:2.47.3-0")]);
     web.set(asked, StatusCode::OK, reply);
     assert_eq!(
@@ -160,7 +162,8 @@ async fn ubuntu_prefers_updates() {
         UBUNTU,
         StatusCode::OK,
         " git | 1:2.43.0-1ubuntu7   | noble         | arm64\n \
-         git | 1:2.43.0-1ubuntu7.5 | noble-updates | arm64\n",
+         git | 1:2.43.0-1ubuntu7.5 | noble-updates | arm64\n \
+         apt | 2.7.14build2 | noble | arm64\n",
     );
     let got = check(&hub, "Ubuntu", "noble", "aarch64", &["git", "htpo"]).await;
     assert_eq!(
@@ -408,7 +411,7 @@ async fn bad_names_are_400() {
 async fn only_names_are_sent() {
     let (hub, web) = setup().await;
     web.set(DEBIAN, StatusCode::OK, madison(&[]));
-    web.set(UBUNTU, StatusCode::OK, "");
+    web.set(UBUNTU, StatusCode::OK, APT);
     // A name asked twice is sent once and answered twice.
     let got = debian(&hub, &["git", "htpo", "git"]).await;
     assert_eq!(
@@ -423,9 +426,37 @@ async fn only_names_are_sent() {
         [
             format!("GET {DEBIAN}"),
             format!("GET {UBUNTU}"),
-            "GET /madison?package=vim&s=trixie&a=amd64,all&f=json".into(),
+            "GET /madison?package=vim+apt&s=trixie&a=amd64,all&f=json".into(),
         ]
     );
+}
+
+#[tokio::test]
+async fn apt_is_sent_once_and_answered_when_asked() {
+    let (hub, web) = setup().await;
+    let asked = "/madison?package=apt+htpo&s=trixie&a=amd64,all&f=json";
+    web.set(asked, StatusCode::OK, madison(&[]));
+    assert_eq!(
+        debian(&hub, &["apt", "htpo"]).await,
+        json!([found("apt", "3.0.3"), missing("htpo")])
+    );
+    assert_eq!(web.requests(), [format!("GET {asked}")]);
+}
+
+#[tokio::test]
+async fn a_release_the_lookup_does_not_know_is_unknown() {
+    let (hub, web) = setup().await;
+    let both = json!([unknown("git"), unknown("htpo")]);
+    // Both answer with nothing, not with an error.
+    web.set(DEBIAN, StatusCode::OK, "[]");
+    web.set(UBUNTU, StatusCode::OK, "");
+    for _ in 0..2 {
+        assert_eq!(debian(&hub, &["git", "htpo"]).await, both);
+        let got = check(&hub, "Ubuntu", "noble", "aarch64", &["git", "htpo"]).await;
+        assert_eq!(got, both);
+    }
+    // Not kept.
+    assert_eq!(web.requests().len(), 4);
 }
 
 #[tokio::test]

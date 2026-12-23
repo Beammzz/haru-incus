@@ -13,6 +13,9 @@ use crate::fetch::{Fetch, FetchError};
 
 const MAX_REPLY: usize = 1024 * 1024;
 const KEPT: Duration = Duration::from_secs(60 * 60);
+/// In every release, and asked along: a release the lookup doesn't know looks
+/// just like one without the packages.
+const ALWAYS_THERE: &str = "apt";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Distro {
@@ -67,13 +70,21 @@ impl Apt {
         if ask.is_empty() {
             return answers;
         }
-        match self.look_up(distro, release, arch, &ask).await {
+        let mut send = ask.clone();
+        if !send.contains(&ALWAYS_THERE) {
+            send.push(ALWAYS_THERE);
+        }
+        match self.look_up(distro, release, arch, &send).await {
             Ok(mut versions) => {
+                let known = versions.contains_key(ALWAYS_THERE);
                 let mut kept = self.kept.lock().unwrap();
                 let now = Instant::now();
                 kept.retain(|_, (_, until)| now < *until);
                 for name in ask {
                     let version = versions.remove(name);
+                    if version.is_none() && !known {
+                        continue;
+                    }
                     kept.insert(key(name), (version.clone(), now + KEPT));
                     answers.insert(name.to_owned(), version);
                 }
