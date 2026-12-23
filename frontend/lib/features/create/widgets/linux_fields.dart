@@ -28,6 +28,7 @@ class LinuxFields extends ConsumerWidget {
     required this.options,
     required this.errors,
     required this.onChanged,
+    this.onSnippetBusy,
   });
 
   final LinuxForm form;
@@ -37,6 +38,7 @@ class LinuxFields extends ConsumerWidget {
   final AsyncValue<HostOptions>? options;
   final Map<String, String> errors;
   final VoidCallback onChanged;
+  final ValueChanged<bool>? onSnippetBusy;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -88,6 +90,7 @@ class LinuxFields extends ConsumerWidget {
           const SizedBox(height: 8),
           SnippetMenu(
             text: form.userData,
+            onBusyChanged: onSnippetBusy,
             onLoad: (text) {
               form.userData = text;
               onChanged();

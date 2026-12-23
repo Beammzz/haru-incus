@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../support/fake_hub.dart';
 import '../../support/harness.dart';
+import '../auth/login_test.dart' show signIn;
 import 'create_page_test.dart' hide main;
 
 const imagesA = '/api/v1/hosts/h-a/images';
@@ -892,5 +893,111 @@ void main() {
     await tap(tester, 'submit');
     expect(find.textContaining('A whole number from'), findsNWidgets(3));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('create_with_invalid_fields_shows_summary_near_button', (
+    tester,
+  ) async {
+    await openCreate(tester, createHub(), size: narrow);
+    await mode(tester, 'Linux container');
+    await pickImage(tester, 'Debian 13 (trixie)');
+    await tap(tester, 'cloud-init');
+    await tap(tester, 'submit');
+    expect(field('form-errors'), findsOneWidget);
+    expect(tester.widget<Text>(field('form-errors')).data, contains('Name'));
+  });
+
+  testWidgets('expired_session_keeps_the_create_form_draft', (tester) async {
+    final hub = createHub()
+      ..reply(
+        'POST',
+        createA,
+        const FakeReply(401, {
+          'error': {'code': 'unauthorized', 'message': 'Expired'},
+        }),
+      );
+    await openCreate(tester, hub);
+    await mode(tester, 'Linux container');
+    await type(tester, 'name', 'web1');
+    await pickImage(tester, 'Debian 13 (trixie)');
+    await tap(tester, 'cloud-init');
+    await type(tester, 'ci-user', 'harumi');
+    await tap(tester, 'submit');
+    await tester.pumpAndSettle();
+
+    // Signed out: sign back in and return to /create.
+    expect(find.text('Sign in'), findsOneWidget);
+    hub
+      ..reply(
+        'POST',
+        '/api/v1/auth/login',
+        const FakeReply(200, {
+          'token': 'tok-2',
+          'user': {'id': 1, 'username': 'owner'},
+        }),
+      )
+      ..reply(
+        'GET',
+        '/api/v1/auth/me',
+        const FakeReply(200, {'id': 1, 'username': 'owner'}),
+      );
+    await signIn(tester);
+
+    expect(picked(tester), 'Linux container');
+    expect(typed(tester, 'name'), 'web1');
+    expect(typed(tester, 'ci-user'), 'harumi');
+  });
+
+  testWidgets('snippet_load_disables_create_while_loading', (tester) async {
+    final load = Completer<void>();
+    final hub = createHub()
+      ..reply(
+        'GET',
+        '/api/v1/cloud-init/snippets',
+        const FakeReply(200, [
+          {'id': 1, 'name': 'base', 'updated_at': 100},
+        ]),
+      )
+      ..reply(
+        'GET',
+        '/api/v1/cloud-init/snippets/1',
+        const FakeReply(200, {
+          'id': 1,
+          'name': 'base',
+          'text': '#cloud-config\npackages: [git]\n',
+          'updated_at': 100,
+        }),
+      )
+      ..hold('GET', '/api/v1/cloud-init/snippets/1', load.future);
+    await openCreate(tester, hub);
+    await mode(tester, 'Linux container');
+    await type(tester, 'name', 'web1');
+    await pickImage(tester, 'Debian 13 (trixie)');
+    await tap(tester, 'cloud-init');
+    await tap(tester, 'snippet-load');
+    await tester.tap(find.text('base'));
+    await tester.pump();
+
+    expect(tester.widget<FilledButton>(field('submit')).onPressed, isNull);
+    load.complete();
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(field('submit')).onPressed, isNotNull);
+  });
+
+  testWidgets('oci_profile_reauth_reason_mentions_profile', (tester) async {
+    final hub = createHub()
+      ..reply(
+        'POST',
+        createA,
+        const FakeReply(403, {
+          'error': {'code': 'reauth_required', 'message': 'Fresh TOTP needed'},
+        }),
+      );
+    await openCreate(tester, hub);
+    await fillBasics(tester);
+    await tap(tester, 'submit');
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('profile'), findsOneWidget);
   });
 }

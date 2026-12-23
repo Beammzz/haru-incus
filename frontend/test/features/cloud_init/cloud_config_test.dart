@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:incusui/features/cloud_init/data/cloud_config.dart';
+import 'package:incusui/features/cloud_init/data/user_data.dart';
 import 'package:incusui/features/cloud_init/data/yaml_comments.dart';
 
 const sample = '''
@@ -1536,5 +1537,33 @@ packages:
       CloudConfig.parse('#cloud-config\npackages: git\n').packageNames,
       isEmpty,
     );
+  });
+
+  test('trailing_spaces_on_header_are_accepted', () {
+    for (final text in [
+      '#cloud-config \npackages: [git]\n',
+      '#cloud-config\t \r\npackages: [git]\n',
+    ]) {
+      final config = CloudConfig.parse(text);
+      expect(config.problem, isNull, reason: text);
+      expect(userDataError(text), isNull, reason: text);
+    }
+    expect(userDataError('## template: jinja \t\r\n#cloud-config\n'), isNull);
+    expect(CloudConfig.parse('#cloud-config foo\n').problem, isNotNull);
+    expect(userDataError('#cloud-config foo\n'), isNotNull);
+  });
+
+  test('binary_tag_locks_fields_but_allows_create', () {
+    const text = '''
+#cloud-config
+write_files:
+  - path: /etc/bin
+    content: !!binary |
+      aGVsbG8=
+''';
+    final config = CloudConfig.parse(text);
+    expect(config.problem, isNotNull);
+    expect(config.problem!.blocksCreate, isFalse);
+    expect(userDataError(text), isNull);
   });
 }

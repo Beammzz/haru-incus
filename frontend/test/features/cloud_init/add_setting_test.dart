@@ -240,7 +240,7 @@ void main() {
     final page = await open(tester, text, width: phone);
     await add(tester, 'ntp');
     expect(page.text, text);
-    expect(find.textContaining("can't be added here"), findsOneWidget);
+    expect(find.textContaining("can't be added here"), findsAtLeastNWidgets(1));
     expect(field('ci-timezone'), findsOneWidget);
   });
 
@@ -301,7 +301,7 @@ write_files:
     final page = await open(tester, text);
     Future<void> refused(Future<void> Function() change) async {
       await change();
-      expect(find.textContaining('alias'), findsOneWidget);
+      expect(find.textContaining('alias'), findsAtLeastNWidgets(1));
       expect(page.text, text);
       expect(onOff(tester, 'package_upgrade').value, isTrue);
       expect(find.text('true'), findsOneWidget);
@@ -664,5 +664,17 @@ write_files:
     await openList(tester);
     expect(listed(tester), isNotEmpty);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('write_files_tab_goes_from_path_to_content_not_remove', (
+    tester,
+  ) async {
+    await open(tester, header);
+    await add(tester, 'write_files');
+    expect(hasFocus(tester, 'ci-write_files.0.path'), isTrue);
+    await type(tester, 'ci-write_files.0.path', '/etc/motd');
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(hasFocus(tester, 'ci-write_files.0.content'), isTrue);
   });
 }

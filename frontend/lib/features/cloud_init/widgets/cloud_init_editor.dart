@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -72,6 +74,19 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
   /// Why the last change of a field wasn't made.
   String? _refused;
 
+  /// True while the user is editing in the YAML box (clicked, typed, or
+  /// inserted an example). False when focus arrived by Tab or after Esc, so
+  /// Tab moves on to the next control instead of indenting.
+  bool _yamlEditing = false;
+
+  /// Own undo/redo stack for the YAML box: on the web Flutter leaves undo to
+  /// the browser's hidden textarea, which misses field edits, Tab indents and
+  /// inserted examples.
+  final _undo = <TextEditingValue>[];
+  final _redo = <TextEditingValue>[];
+  late TextEditingValue _lastYaml;
+  Timer? _undoTimer;
+
   /// The last change of the text, if it was one. Typing in the field again
   /// starts from the text before it. Else its key would go to the end, without
   /// its comments.
@@ -80,7 +95,20 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
   @override
   void initState() {
     super.initState();
+    _lastYaml = _yaml.value;
     _tabs = TabController(length: 2, vsync: this)..addListener(_onTab);
+    _yamlFocus.addListener(_onYamlFocus);
+  }
+
+  void _onYamlFocus() {
+    if (_yamlFocus.hasFocus) {
+      final byTab = HardwareKeyboard.instance.logicalKeysPressed.contains(
+        LogicalKeyboardKey.tab,
+      );
+      _yamlEditing = !byTab;
+    } else {
+      _yamlEditing = false;
+    }
   }
 
   void _onTab() {
@@ -96,14 +124,18 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
     super.didUpdateWidget(old);
     if (widget.text == old.text || widget.text == _config.text) return;
     // Another text, not a change of this one.
+    final before = _lastYaml;
     _readable = null;
     _emptied = null;
     _use(CloudConfig.parse(widget.text));
     _yaml.rewrite(widget.text);
+    _recordUndo(before, coalesce: false);
   }
 
   @override
   void dispose() {
+    _undoTimer?.cancel();
+    _yamlFocus.removeListener(_onYamlFocus);
     _yaml.dispose();
     _yamlFocus.dispose();
     for (final pane in _panes) {
@@ -113,14 +145,61 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
     super.dispose();
   }
 
+  void _recordUndo(TextEditingValue before, {required bool coalesce}) {
+    final now = _yaml.value;
+    _lastYaml = now;
+    if (before.text == now.text) return;
+    _redo.clear();
+    if (coalesce && _undoTimer != null) {
+      _undoTimer!.cancel();
+      _undoTimer = Timer(
+        const Duration(milliseconds: 500),
+        () => _undoTimer = null,
+      );
+      return;
+    }
+    _undoTimer?.cancel();
+    _undoTimer = coalesce
+        ? Timer(const Duration(milliseconds: 500), () => _undoTimer = null)
+        : null;
+    _undo.add(before);
+    if (_undo.length > 200) _undo.removeAt(0);
+  }
+
+  void _applySnapshot(TextEditingValue snapshot) {
+    _undoTimer?.cancel();
+    _undoTimer = null;
+    _emptied = null;
+    _yaml.value = snapshot;
+    _lastYaml = snapshot;
+    setState(() => _use(CloudConfig.parse(snapshot.text)));
+    widget.onChanged(snapshot.text);
+  }
+
+  void _showRefused(String message) {
+    setState(() => _refused = message);
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   void _use(CloudConfig config) {
     _config = config;
     if (config.problem == null) _readable = config;
-    _refused = null;
+    if (_refused != null) {
+      _refused = null;
+      ScaffoldMessenger.maybeOf(context)?.removeCurrentSnackBar();
+    }
   }
 
   void _typeYaml(String text) {
+    final before = _lastYaml;
+    _yamlEditing = true;
     _emptied = null;
+    _recordUndo(
+      before,
+      coalesce: (text.length - before.text.length).abs() <= 1,
+    );
     setState(() => _use(CloudConfig.parse(text)));
     widget.onChanged(text);
   }
@@ -132,14 +211,16 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
     try {
       config = change(again ? emptied.before : _config, again: again);
     } on CloudEditRefused catch (refused) {
-      setState(() => _refused = refused.message);
+      _showRefused(refused.message);
       return false;
     }
     final before = _config;
     setState(() => _use(config));
     if (config.text != before.text) {
+      final beforeYaml = _lastYaml;
       _emptied = empties ? (field: field, before: before) : null;
       _yaml.rewrite(config.text);
+      _recordUndo(beforeYaml, coalesce: false);
       widget.onChanged(config.text);
     }
     return true;
@@ -153,19 +234,23 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
       config = added;
       selection = TextSelection(baseOffset: start, extentOffset: end);
     } on CloudEditRefused catch (refused) {
-      setState(() => _refused = refused.message);
+      _showRefused(refused.message);
       return;
     }
+    final beforeYaml = _lastYaml;
     _emptied = null;
     setState(() => _use(config));
     _yaml.text = config.text;
+    _recordUndo(beforeYaml, coalesce: false);
     widget.onChanged(config.text);
     _tabs.index = 1;
     // On the other tab it can't have the focus yet.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _yamlFocus.requestFocus();
+      _yamlEditing = true;
       _yaml.selection = selection;
+      _lastYaml = _yaml.value;
       // All of it, or its start if there isn't room.
       _yamlText
         ..bringIntoView(selection.extent)
@@ -176,22 +261,53 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
   EditableTextState get _yamlText =>
       _yamlFocus.context!.findAncestorStateOfType<EditableTextState>()!;
 
-  /// Tab indents. Shift + Tab still leaves the box.
+  /// Tab indents while editing; Esc lets the next Tab leave. Ctrl+Z / Ctrl+Y
+  /// use our own history so field edits, Tab indents and examples undo cleanly.
   KeyEventResult _onYamlKey(FocusNode _, KeyEvent event) {
-    if (event is KeyUpEvent ||
-        event.logicalKey != LogicalKeyboardKey.tab ||
-        HardwareKeyboard.instance.isShiftPressed) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final keyboard = HardwareKeyboard.instance;
+    final primary = keyboard.isControlPressed || keyboard.isMetaPressed;
+    if (primary &&
+        !keyboard.isAltPressed &&
+        (key == LogicalKeyboardKey.keyZ || key == LogicalKeyboardKey.keyY)) {
+      if (_yaml.value.composing.isValid) {
+        return KeyEventResult.skipRemainingHandlers;
+      }
+      final isRedo = key == LogicalKeyboardKey.keyY || keyboard.isShiftPressed;
+      if (isRedo) {
+        if (_redo.isNotEmpty) {
+          _undo.add(_yaml.value);
+          _applySnapshot(_redo.removeLast());
+        }
+      } else {
+        if (_undo.isNotEmpty) {
+          _redo.add(_yaml.value);
+          _applySnapshot(_undo.removeLast());
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape && _yamlEditing) {
+      _yamlEditing = false;
+      return KeyEventResult.handled;
+    }
+    if (key != LogicalKeyboardKey.tab ||
+        keyboard.isShiftPressed ||
+        !_yamlEditing) {
       return KeyEventResult.ignored;
     }
     // While a word is composed, the key is for the input method.
     if (_yaml.value.composing.isValid) {
       return KeyEventResult.skipRemainingHandlers;
     }
+    final beforeYaml = _lastYaml;
     // As if it was typed.
     _yamlText.userUpdateTextEditingValue(
       _indented(_yaml.value),
       SelectionChangedCause.keyboard,
     );
+    _recordUndo(beforeYaml, coalesce: false);
     return KeyEventResult.handled;
   }
 
@@ -412,6 +528,7 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
   }
 
   Widget _yamlBox() => Focus(
+    key: const ValueKey('ci-yaml-focus'),
     canRequestFocus: false,
     skipTraversal: true,
     onKeyEvent: _onYamlKey,
@@ -422,6 +539,7 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
       decoration: const InputDecoration(
         labelText: 'YAML',
         alignLabelWithHint: true,
+        helperText: 'Tab indents while editing; Esc then Tab leaves.',
       ),
       style: codeStyle,
       minLines: 12,
@@ -431,6 +549,7 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
       // Often has secrets: keep them out of the keyboard's dictionary. Without
       // suggestions, though, some keyboards write only Latin letters.
       enableIMEPersonalizedLearning: false,
+      onTap: () => _yamlEditing = true,
       onChanged: _typeYaml,
     ),
   );

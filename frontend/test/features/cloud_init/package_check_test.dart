@@ -273,7 +273,7 @@ void main() {
     await tap(tester, 'ci-ssh-server');
     expect(
       find.text('The YAML has an alias (*). Edit it there.'),
-      findsOneWidget,
+      findsAtLeastNWidgets(1),
     );
   });
 

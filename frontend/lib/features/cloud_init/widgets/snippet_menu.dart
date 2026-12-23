@@ -11,12 +11,20 @@ import 'save_snippet.dart';
 
 /// "Load snippet" and "Save as snippet" for a cloud-init [text].
 class SnippetMenu extends ConsumerStatefulWidget {
-  const SnippetMenu({super.key, required this.text, required this.onLoad});
+  const SnippetMenu({
+    super.key,
+    required this.text,
+    required this.onLoad,
+    this.onBusyChanged,
+  });
 
   final String text;
 
   /// Gets a snippet's text, once it may take the place of [text].
   final ValueChanged<String> onLoad;
+
+  /// Called when loading a snippet starts or ends.
+  final ValueChanged<bool>? onBusyChanged;
 
   @override
   ConsumerState<SnippetMenu> createState() => _SnippetMenuState();
@@ -24,6 +32,7 @@ class SnippetMenu extends ConsumerStatefulWidget {
 
 class _SnippetMenuState extends ConsumerState<SnippetMenu> {
   bool _busy = false;
+  bool _fetching = false;
   String? _error;
 
   Future<void> _load() async {
@@ -34,12 +43,15 @@ class _SnippetMenuState extends ConsumerState<SnippetMenu> {
     if (picked == null || !mounted) return;
     setState(() {
       _busy = true;
+      _fetching = true;
       _error = null;
     });
+    widget.onBusyChanged?.call(true);
     try {
       final client = ref.read(apiProvider).cloudInit;
       final snippet = await client.getSnippet(id: picked.id);
       if (!mounted) return;
+      setState(() => _fetching = false);
       final last = ref.read(lastSnippetProvider);
       // As it is now: it may have been typed in while the snippet was read.
       if (widget.text != emptyCloudConfig && widget.text != last.value) {
@@ -60,7 +72,13 @@ class _SnippetMenuState extends ConsumerState<SnippetMenu> {
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      widget.onBusyChanged?.call(false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _fetching = false;
+        });
+      }
     }
   }
 
@@ -102,6 +120,10 @@ class _SnippetMenuState extends ConsumerState<SnippetMenu> {
           ),
         ],
       ),
+      if (_fetching) ...[
+        const SizedBox(height: 8),
+        const Text('Loading snippet…'),
+      ],
       if (_error case final error?) ...[
         const SizedBox(height: 8),
         Semantics(

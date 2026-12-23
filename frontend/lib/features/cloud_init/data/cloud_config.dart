@@ -9,12 +9,17 @@ const emptyCloudConfig = '#cloud-config\n';
 
 /// Why a text can't be shown as fields. [message] never has any of the text.
 class CloudProblem {
-  const CloudProblem(this.message, [this.line]);
+  const CloudProblem(this.message, [this.line, this.blocksCreate = true]);
 
-  CloudProblem.at(int line, String what) : this('Line $line: $what', line);
+  CloudProblem.at(int line, String what, {bool blocksCreate = true})
+    : this('Line $line: $what', line, blocksCreate);
 
   final String message;
   final int? line;
+
+  /// False when the hub may still accept the text (for example a script or a
+  /// YAML tag that Dart's parser doesn't know).
+  final bool blocksCreate;
 }
 
 /// A write to a [CloudConfig] changed nothing. [message] never has any of the
@@ -41,7 +46,11 @@ class CloudConfig {
   /// Never throws: what can't be read is a [problem].
   factory CloudConfig.parse(String text) {
     if (_script.hasMatch(text)) {
-      const problem = CloudProblem('This is a script. Edit it as YAML.');
+      const problem = CloudProblem(
+        'This is a script. Edit it as YAML.',
+        null,
+        false,
+      );
       return CloudConfig._broken(text, problem);
     }
     if (!_header.hasMatch(text)) {
@@ -239,8 +248,11 @@ class CloudConfig {
   }
 }
 
-final _script = RegExp(r'^(#!|##\s*template:\s*jinja)', caseSensitive: false);
-final _header = RegExp(r'^#cloud-config(\s|$)');
+final _script = RegExp(
+  r'^(#!|##\s*template:\s*jinja[ \t\r]*($|\n))',
+  caseSensitive: false,
+);
+final _header = RegExp(r'^#cloud-config[ \t\r]*($|\n)');
 
 String _firstLine(String text) => text.split('\n').first.trimRight();
 
@@ -263,6 +275,13 @@ CloudProblem _problemOf(String text, YamlException e) {
   final line = (e.span?.start.line ?? 0) + 1;
   if (e.message == 'Duplicate mapping key.') {
     return CloudProblem.at(line, 'this key is there twice.');
+  }
+  if (e.message.startsWith('Undefined tag')) {
+    return CloudProblem.at(
+      line,
+      'this YAML uses a tag that the fields cannot show. Edit it as YAML.',
+      blocksCreate: false,
+    );
   }
   final lines = text.split('\n');
   bool isGood(int count) {

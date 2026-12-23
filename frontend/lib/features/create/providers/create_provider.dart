@@ -4,6 +4,8 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/jobs.dart';
 import '../../../core/session.dart';
+import '../data/create_form.dart';
+import '../data/linux_form.dart';
 
 /// The registries the hub knows.
 final registriesProvider = FutureProvider.autoDispose<List<Registry>>((ref) {
@@ -54,3 +56,12 @@ class Creator {
 }
 
 final creatorProvider = Provider<Creator>(Creator.new);
+
+/// What the create form had typed when the session ended.
+typedef CreateDraft = ({CreateForm form, LinuxForm linux, CreateMode mode});
+
+/// Whose form it was.
+typedef CreateDraftKey = ({String? server, String user});
+
+/// Kept in memory only, and past the session, so it doesn't watch it.
+final createDraftsProvider = Provider((ref) => <CreateDraftKey, CreateDraft>{});

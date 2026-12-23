@@ -6,11 +6,11 @@ import 'cloud_config.dart';
 /// of the text. The rules: backend/crates/server/src/cloud_init/mod.rs.
 String? userDataError(String text) {
   if (utf8.encode(text).length > 64 * 1024) return 'At most 64 KiB.';
-  var first = text.split('\n').first;
-  if (first.endsWith('\r')) first = first.substring(0, first.length - 1);
+  final first = text.split('\n').first.replaceFirst(RegExp(r'[ \t\r]+$'), '');
   if (first.startsWith('#!') || first == '## template: jinja') return null;
   if (first != '#cloud-config') {
     return 'The first line must be #cloud-config, ## template: jinja or #!…';
   }
-  return CloudConfig.parse(text).problem?.message;
+  final problem = CloudConfig.parse(text).problem;
+  return problem != null && problem.blocksCreate ? problem.message : null;
 }

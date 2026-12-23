@@ -625,47 +625,56 @@ class _ListSettingState extends State<_ListSetting> {
                     ? 16
                     : 8,
               ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: setting.kind == SettingKind.files
-                        ? FileFields(
-                            key: row.field,
-                            name: '$name.$i',
-                            number: i + 1,
-                            file: row.item,
-                            locked: locked,
-                            takesFocus: row == _added,
-                            onChanged: (key, text) =>
-                                _typeInFile(row, key, text),
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              FollowingField(
+              child: FocusTraversalGroup(
+                policy: OrderedTraversalPolicy(),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: FocusTraversalOrder(
+                        order: const NumericFocusOrder(0),
+                        child: setting.kind == SettingKind.files
+                            ? FileFields(
                                 key: row.field,
                                 name: '$name.$i',
-                                label: rowLabel!,
-                                spoken: '$rowLabel ${i + 1}',
-                                value: row.text,
-                                helper: row.isText ? null : otherForm,
-                                maxLines: 4,
-                                takesEnter: row.text.contains('\n'),
-                                enabled: row.isText && !locked,
+                                number: i + 1,
+                                file: row.item,
+                                locked: locked,
                                 takesFocus: row == _added,
-                                onChanged: (text) => _type(row, text),
+                                onChanged: (key, text) =>
+                                    _typeInFile(row, key, text),
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  FollowingField(
+                                    key: row.field,
+                                    name: '$name.$i',
+                                    label: rowLabel!,
+                                    spoken: '$rowLabel ${i + 1}',
+                                    value: row.text,
+                                    helper: row.isText ? null : otherForm,
+                                    maxLines: 4,
+                                    takesEnter: row.text.contains('\n'),
+                                    enabled: row.isText && !locked,
+                                    takesFocus: row == _added,
+                                    onChanged: (text) => _type(row, text),
+                                  ),
+                                  ?packageMark(widget.marks, row.package),
+                                ],
                               ),
-                              ?packageMark(widget.marks, row.package),
-                            ],
-                          ),
-                  ),
-                  RemoveButton(
-                    name: '$name.$i.remove',
-                    what: '$rowLabel ${i + 1}',
-                    onPressed: locked ? null : () => _remove(row),
-                  ),
-                ],
+                      ),
+                    ),
+                    FocusTraversalOrder(
+                      order: const NumericFocusOrder(1),
+                      child: RemoveButton(
+                        name: '$name.$i.remove',
+                        what: '$rowLabel ${i + 1}',
+                        onPressed: locked ? null : () => _remove(row),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           CantCheck(widget.marks, _rows.map((row) => row.package)),

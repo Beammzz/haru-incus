@@ -7,6 +7,9 @@ import '../../../core/api.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/jobs.dart';
 import '../../../core/reauth.dart';
+import '../../../core/session.dart';
+import '../../auth/providers/auth_controller.dart';
+import '../../cloud_init/data/cloud_config.dart';
 import '../../hosts/data/host_view.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../../instances/data/instance_view.dart';
@@ -37,11 +40,42 @@ class CreatePage extends ConsumerStatefulWidget {
   ConsumerState<CreatePage> createState() => _CreatePageState();
 }
 
+CreateDraftKey? _createDraftKey(WidgetRef ref) {
+  final auth = ref.read(authProvider).value;
+  if (auth is! SignedIn) return null;
+  final server = ref.read(sessionProvider).serverUrl;
+  return (server: server, user: auth.user.username);
+}
+
+String _errorLabel(String key) {
+  if (key.startsWith('env')) return 'Environment';
+  if (key.startsWith('port')) return 'Ports';
+  if (key.startsWith('volume')) return 'Volumes';
+  return switch (key) {
+    'host' => 'Host',
+    'name' => 'Name',
+    'registry' => 'Registry',
+    'image' => 'Image',
+    'tag' => 'Tag',
+    'entrypoint' => 'Entrypoint',
+    'cpus' => 'CPUs',
+    'memory' => 'Memory',
+    'disk' => 'Disk',
+    'user_data' => 'Cloud-init',
+    _ => key,
+  };
+}
+
 class _CreatePageState extends ConsumerState<CreatePage> {
   /// Its host and name count in every mode.
-  final _form = CreateForm();
-  final _linux = LinuxForm();
-  var _mode = CreateMode.oci;
+  late final CreateForm _form;
+  late final LinuxForm _linux;
+  late CreateMode _mode;
+
+  // Read at the start, as dispose needs them and has no ref.
+  late final ProviderContainer _container;
+  late final Map<CreateDraftKey, CreateDraft> _drafts;
+  late final CreateDraftKey? _draftKey;
 
   /// Why the mode isn't the picked one any more.
   String? _modeChanged;
@@ -49,6 +83,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
   /// Errors show once Create was pressed.
   bool _tried = false;
   bool _busy = false;
+  bool _snippetBusy = false;
 
   /// The hub has taken the create, and its job runs.
   bool _accepted = false;
@@ -56,6 +91,45 @@ class _CreatePageState extends ConsumerState<CreatePage> {
 
   /// The instance that was made but didn't start.
   InstanceRef? _made;
+
+  @override
+  void initState() {
+    super.initState();
+    _container = ProviderScope.containerOf(context, listen: false);
+    _drafts = ref.read(createDraftsProvider);
+    _draftKey = _createDraftKey(ref);
+    final kept = _drafts.remove(_draftKey);
+    _form = kept?.form ?? CreateForm();
+    _linux = kept?.linux ?? LinuxForm();
+    _mode = kept?.mode ?? CreateMode.oci;
+  }
+
+  @override
+  void dispose() {
+    if (_draftKey case final key?) {
+      final signedOut = _container.read(authProvider).value is! SignedIn;
+      final hasInput =
+          _form.name.isNotEmpty ||
+          _form.image.isNotEmpty ||
+          _form.tag.isNotEmpty ||
+          _form.entrypoint.isNotEmpty ||
+          _form.env.isNotEmpty ||
+          _form.ports.isNotEmpty ||
+          _form.volumes.isNotEmpty ||
+          _linux.image != null ||
+          _linux.cpus.isNotEmpty ||
+          _linux.memory.isNotEmpty ||
+          _linux.disk.isNotEmpty ||
+          _linux.cloudInit ||
+          _linux.userData != emptyCloudConfig;
+      if (!_accepted && signedOut && hasInput) {
+        _drafts[key] = (form: _form, linux: _linux, mode: _mode);
+      } else {
+        _drafts.remove(key);
+      }
+    }
+    super.dispose();
+  }
 
   void _changed() => setState(() {});
 
@@ -117,7 +191,9 @@ class _CreatePageState extends ConsumerState<CreatePage> {
           },
         ),
         reason: oci
-            ? 'A host path gives the container access to files on the host.'
+            ? _form.volumes.any((v) => v.kind == VolumeKind.path)
+                  ? 'A host path gives the container access to files on the host.'
+                  : 'The default profile gives access to the host.'
             : 'This profile gives access to the host.',
       );
       if (done && mounted) {
@@ -245,6 +321,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                       gap,
                       TextFormField(
                         key: const ValueKey('name'),
+                        initialValue: _form.name,
                         decoration: fieldDecoration('Name', errors['name']),
                         autocorrect: false,
                         onChanged: (text) {
@@ -270,8 +347,22 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                           options: options,
                           errors: errors,
                           onChanged: _changed,
+                          onSnippetBusy: (busy) =>
+                              setState(() => _snippetBusy = busy),
                         ),
                       const SizedBox(height: 24),
+                      if (errors.isNotEmpty) ...[
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            key: const ValueKey('form-errors'),
+                            'Check the highlighted fields above: '
+                            '${{for (final k in errors.keys) _errorLabel(k)}.join(', ')}.',
+                            style: TextStyle(color: theme.colorScheme.error),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
                       if (_failure case final failure?) ...[
                         Semantics(
                           liveRegion: true,
@@ -306,7 +397,9 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                         alignment: Alignment.centerLeft,
                         child: FilledButton(
                           key: const ValueKey('submit'),
-                          onPressed: _busy || !ready ? null : _create,
+                          onPressed: _busy || _snippetBusy || !ready
+                              ? null
+                              : _create,
                           child: const Text('Create'),
                         ),
                       ),

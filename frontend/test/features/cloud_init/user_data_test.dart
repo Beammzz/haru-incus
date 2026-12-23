@@ -8,6 +8,7 @@ void main() {
     final longest = '#!/bin/sh\n${'#' * (64 * 1024 - 10)}';
     for (final text in [
       '#cloud-config',
+      '#cloud-config \n',
       '#cloud-config\r\nuser:\r\n  name: harumi\r\n',
       '#!/bin/sh\necho "a: ["\n',
       '## template: jinja\n#cloud-config\n{% if a %}[{% endif %}\n',
@@ -18,7 +19,6 @@ void main() {
     for (final (text, why) in [
       ('', header),
       ('packages: [git]\n', header),
-      ('#cloud-config \n', header),
       ('##template: jinja\n', header),
       ('#cloud-config\n- git\n', 'Line 2: expected "key: value".'),
       ('#cloud-config\na: 1\na: 2\n', 'Line 3: this key is there twice.'),

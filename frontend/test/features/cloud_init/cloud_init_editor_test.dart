@@ -37,11 +37,21 @@ class EditorPageState extends State<EditorPage> {
       theme: buildTheme(Brightness.light),
       home: Scaffold(
         body: SingleChildScrollView(
-          child: CloudInitEditor(
-            text: text,
-            error: widget.error,
-            target: widget.target,
-            onChanged: (changed) => setState(() => text = changed),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              CloudInitEditor(
+                text: text,
+                error: widget.error,
+                target: widget.target,
+                onChanged: (changed) => setState(() => text = changed),
+              ),
+              FilledButton(
+                key: const ValueKey('after-editor'),
+                onPressed: () {},
+                child: const Text('After'),
+              ),
+            ],
           ),
         ),
       ),
@@ -623,7 +633,7 @@ more: *all
     final page = await open(tester, text);
     Future<void> refused(Future<void> Function() change) async {
       await change();
-      expect(find.textContaining('alias'), findsOneWidget);
+      expect(find.textContaining('alias'), findsAtLeastNWidgets(1));
       expect(page.text, text);
       expect(yaml(tester), text);
       expect(shown(tester, 'ci-user'), '');
@@ -808,5 +818,100 @@ mounts: []
       expect(find.text('Too long.'), findsOneWidget);
       expect(find.textContaining('Line 1'), findsNothing);
     }
+  });
+
+  testWidgets('tab_through_form_leaves_yaml_unchanged', (tester) async {
+    final page = await open(tester, '#cloud-config\n');
+    await type(tester, 'ci-user', 'harumi');
+    const expected = '#cloud-config\nuser:\n  name: harumi\n';
+    expect(page.text, expected);
+
+    // Tabbing through the form must reach the button after the editor without
+    // modifying the YAML text.
+    var reached = false;
+    for (var i = 0; i < 15; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(page.text, expected, reason: 'after tab ${i + 1}');
+      final afterFocus = Focus.of(tester.element(find.text('After')))
+          .hasPrimaryFocus;
+      if (afterFocus) {
+        reached = true;
+        break;
+      }
+    }
+    expect(reached, isTrue);
+
+    // Clicking into YAML enables Tab indentation; Escape lets Tab leave again.
+    await cursorAt(tester, 'ci-yaml', '#cloud-config\nuser:\n'.length);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(hasFocus(tester, 'ci-yaml'), isFalse);
+    expect(page.text, expected);
+  });
+
+  testWidgets('refused_edit_shows_a_snack_bar', (tester) async {
+    await open(tester, '#cloud-config\na: &x [1]\nb: *x\n');
+    await type(tester, 'ci-user', 'harumi');
+    await tester.pump();
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.textContaining('alias'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('fixing_unknown_key_with_yaml_packages_keeps_focus', (
+    tester,
+  ) async {
+    final page = await open(
+      tester,
+      '#cloud-config\npakages: [[git, "1"], htpo]\n',
+      target: (os: 'Debian', release: 'trixie', version: '13', arch: 'x86_64'),
+    );
+    await tester.showKeyboard(field('ci-yaml'));
+    await tester.pump();
+    await type(
+      tester,
+      'ci-yaml',
+      '#cloud-config\npackages: [[git, "1"], htpo]\n',
+    );
+    expect(hasFocus(tester, 'ci-yaml'), isTrue);
+    expect(page.text, '#cloud-config\npackages: [[git, "1"], htpo]\n');
+  });
+
+  testWidgets('redo_and_undo_handle_tab_and_field_edits', (tester) async {
+    Future<void> redo(WidgetTester tester) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyY);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump(pause);
+    }
+
+    final page = await open(tester, '#cloud-config\nuser:\nname: a\n');
+    await cursorAt(tester, 'ci-yaml', '#cloud-config\nuser:\n'.length);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump(pause);
+    expect(page.text, '#cloud-config\nuser:\n  name: a\n');
+
+    await type(tester, 'ci-user', 'harumi');
+    await tester.pump(pause);
+    expect(page.text, '#cloud-config\nuser:\n  name: harumi\n');
+
+    await tester.showKeyboard(field('ci-yaml'));
+    await tester.pump();
+    await undo(tester);
+    expect(page.text, '#cloud-config\nuser:\n  name: a\n');
+    await undo(tester);
+    expect(page.text, '#cloud-config\nuser:\nname: a\n');
+    await redo(tester);
+    expect(page.text, '#cloud-config\nuser:\n  name: a\n');
+    await redo(tester);
+    expect(page.text, '#cloud-config\nuser:\n  name: harumi\n');
   });
 }
