@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,15 +8,43 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/confirm.dart';
 import '../../../core/unload.dart';
+import '../../auth/providers/auth_controller.dart';
 import '../../create/widgets/rows.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../data/cloud_config.dart';
 import '../providers/snippets_provider.dart';
 import 'cloud_init_editor.dart';
-import 'snippet_menu.dart';
+import 'save_snippet.dart';
 
 const _list = '/settings/snippets';
+
+/// Whether the open snippet page has changes that aren't saved.
+class UnsavedSnippet {
+  bool changed = false;
+
+  /// The question of [mayExitSnippetPage], while it is on screen.
+  Future<bool>? question;
+}
+
+final unsavedSnippetProvider = Provider((ref) => UnsavedSnippet());
+
+/// The `onExit` of the snippet page: covers Back and the menu. Nothing is
+/// asked without changes, or once signed out.
+FutureOr<bool> mayExitSnippetPage(BuildContext context, GoRouterState _) {
+  final container = ProviderScope.containerOf(context, listen: false);
+  final unsaved = container.read(unsavedSnippetProvider);
+  if (!unsaved.changed || container.read(authProvider).value is! SignedIn) {
+    return true;
+  }
+  // A second way out while the question is open waits for the same answer.
+  return unsaved.question ??= confirm(
+    context,
+    title: 'Leave without saving?',
+    text: 'Your changes to this snippet are lost.',
+    action: 'Leave',
+  ).whenComplete(() => unsaved.question = null);
+}
 
 /// `/settings/snippets/new` and `/settings/snippets/:id`: one snippet's name
 /// and text.

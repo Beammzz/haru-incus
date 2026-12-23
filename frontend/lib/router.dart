@@ -5,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 import 'features/auth/providers/auth_controller.dart';
 import 'features/auth/widgets/login_page.dart';
 import 'features/auth/widgets/settings_page.dart';
-import 'features/cloud_init/providers/snippets_provider.dart';
 import 'features/cloud_init/widgets/snippet_page.dart';
 import 'features/cloud_init/widgets/snippets_page.dart';
 import 'features/create/widgets/create_page.dart';

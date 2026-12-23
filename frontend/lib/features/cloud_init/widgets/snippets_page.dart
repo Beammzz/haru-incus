@@ -7,7 +7,7 @@ import '../../create/widgets/rows.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../providers/snippets_provider.dart';
-import 'snippet_menu.dart';
+import 'save_snippet.dart';
 
 /// `/settings/snippets`: the saved cloud-init texts.
 class SnippetsPage extends ConsumerWidget {
