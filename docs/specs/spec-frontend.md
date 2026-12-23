@@ -78,7 +78,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
 
 ## Create page
-- Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide.
+- Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide (1080 px with cloud-init).
 - A switch at the top: App image (OCI), first, then Linux container and Virtual machine. The page keeps host, name and mode; each kind has its own fields, and what was typed in them stays.
 - "Virtual machine" is off on a host that can't run VMs, with the reason. If it was picked and the host changes to such a one, the mode becomes Linux container and a line says why.
 
@@ -92,18 +92,29 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Under Volumes, always: data outside a volume doesn't move to the new version on update.
 - After the first Create the fields show their errors, by the hub's rules (`lib/features/create/data/create_form.dart`, [spec-backend](spec-backend.md#oci)).
 - Env values, the entrypoint and a volume's source and path keep pasted line breaks, a trailing one too, so they are refused, never silently removed.
-  Enter adds none: a single typed line break is dropped (`NoEnter` in `lib/features/create/widgets/rows.dart`).
+  Enter adds none: a single typed line break is dropped (`NoEnter` in `lib/core/form_fields.dart`).
 - A host that goes offline stays picked, with everything typed; Create then shows the hub's error.
 - A host path asks for a fresh 6-digit code first and says why (`lib/core/reauth.dart`); Cancel creates nothing. A wrong code clears the field and focuses it again.
 - While the job runs, Create is disabled. "Downloading and creating…" shows once the hub has taken the create (`202`), only a bar before that. Success opens the instance; a failure shows its message and keeps the form.
   "created, but it didn't start" also offers to open the instance. Leaving the page doesn't stop the job; if it then fails, a snack bar says so.
 
 ### Linux form
-- What it is for and how it goes on: [spec-create-linux](spec-create-linux.md). Built so far: everything but cloud-init.
+- What it is for and how it goes on: [spec-create-linux](spec-create-linux.md). Not built yet: "Add setting", snippets and the package check.
 - The image list is read only when a Linux mode is picked, so the OCI form never waits for it. A failed read offers a retry. Create is off until the list and the host's options are there.
 - The picker lists only images for the mode ("Debian 13 (trixie)"; the variant behind when it isn't `default`). All words of the search must be in the title or an alias. On phones it fills the screen.
 - Another host or mode keeps the picked image if it is there and fits, else clears it. A profile or network that the host lacks goes back to `default` and "As in the profile".
 - Limits are whole numbers and only sent when given; memory goes out in MiB. A hint says what empty means.
+- Cloud-init is a switch, off at first; it can be turned on only for an image with `cloud_alias`, which is then sent as `alias`. Picking one without it turns it off and says why; without
+  an image it stays as it was. The text is kept in both cases. While it is on, the page is at most 1080 px wide.
+- The editor (`lib/features/cloud_init/`) shows one text as fields and as YAML: side by side when it is at least 720 px wide, else as two tabs.
+  - The side that is typed in is never rewritten. A field's edit moves the cursor of the YAML along with the text; a field changes only when the text has another value than it shows.
+  - One line above both says what is wrong: a refused change, else what Create found, else why the YAML can't be read. While it can't, the fields keep their last values and are off; a text that
+    never could be read has no fields.
+  - A field that was emptied and is typed in again gets its key back where it was, with its comments, as long as nothing else was edited in between.
+  - A key in another form turns off only its own field. A refused change puts the field back and says why.
+  - Several lines pasted into a row of SSH keys or packages become a row each. Spaces around a value aren't written.
+  - In the YAML, Tab puts in two spaces, or indents the selected lines. Shift + Tab leaves the box.
+- Create checks the text by the hub's rules (`userDataError` in `lib/features/cloud_init/data/user_data.dart`). The header alone isn't sent. After success a snack bar says that setup goes on.
 - A profile with access to the host asks for a fresh code, as a host path does. Host, errors after the first Create, progress and failures are as in the OCI form.
 
 ## OCI update and roll back

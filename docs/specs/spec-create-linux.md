@@ -46,14 +46,14 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
              htpo: not in Debian 13 |
   Timezone   [Asia/Bangkok   v]  x  | packages: [git, htpo]
   [+ Add setting v]                 | timezone: Asia/Bangkok
-  1 more is in the YAML: apt        | apt: ...
+  1 more setting is in the YAML: apt| apt: ...
 [Create]
 ```
 - Another host reads its images, profiles and networks again. A picked image or profile that the new host doesn't have is cleared; all else stays.
 - The switch keeps host and name. OCI is first and works as before.
 - "Virtual machine" is off on a host that can't run VMs, with the reason.
 - Image: one row per system and release, newest first inside a system. Special variants (desktop, `openrc`, `zfs`, `tinycloud`, ...) are rows of their own.
-  The app takes the matching cloud variant (`cloud` for `default`, `cloud+zfs` for `default+zfs`) when Cloud-init is on. If the image has none, the switch is off with the reason.
+  The app takes the matching cloud variant (`cloud` for `default`, `cloud+zfs` for `default+zfs`) when Cloud-init is on. If the image has none, the switch is off with the reason, and the text is kept.
 - Limits: a hint shows what empty means: the profile's limit, or without one what Incus gives a VM (1 CPU, 1 GiB of memory and a 10 GiB disk). A container then has no limit.
 - After success the instance page opens. With cloud-init on, a snack bar says that setup goes on inside and that `cloud-init status --wait` in the Terminal shows when it is done.
 
@@ -61,6 +61,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 - What is sent is always one text, the instance's `cloud-init.user-data`. Fields and YAML are two views of it. A snippet is a saved copy of it.
 - Both update each other while typing (Harumi, 2026-12-23). Wide screens show them side by side; on phones they are two tabs, `Fields` and `YAML`.
   - Field to YAML: each change is written at once. An emptied field removes its key; a blank row isn't written.
+    Typed in again right away, it gets its old place and comments back.
   - YAML to fields: the fields follow as soon as the text is valid. While it isn't, as in the middle of a line, they keep their last values, are locked, and say which line is wrong.
     So a half-typed line never empties a field, and a field never writes into a broken text.
 - Fields read and write only the keys that have a field, and leave every other key, comment and the order as they are. Always shown:

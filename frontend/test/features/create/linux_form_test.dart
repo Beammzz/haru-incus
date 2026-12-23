@@ -190,4 +190,13 @@ void main() {
     final sent = form.toRequest('vm1', CreateMode.vm).toJson() as Map;
     expect(sent['memory_mib'], 512);
   });
+
+  test('user_data_counts_only_while_cloud_init_is_on', () {
+    final form = valid()..userData = 'half';
+    expect(form.errors(CreateMode.container), isEmpty);
+    final request = form.toRequest('a', CreateMode.vm) as CreateInstanceImage;
+    expect(request.userData, isNull);
+    form.cloudInit = true;
+    expect(form.errors(CreateMode.container).keys, ['user_data']);
+  });
 }
