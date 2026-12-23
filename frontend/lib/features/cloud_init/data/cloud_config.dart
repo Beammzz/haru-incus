@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:yaml/yaml.dart';
 
+import 'yaml_comments.dart';
 import 'yaml_edits.dart';
 
 const emptyCloudConfig = '#cloud-config\n';
@@ -16,7 +17,8 @@ class CloudProblem {
   final int? line;
 }
 
-/// [CloudConfig.write] changed nothing. [message] never has any of the text.
+/// A write to a [CloudConfig] changed nothing. [message] never has any of the
+/// text.
 class CloudEditRefused implements Exception {
   const CloudEditRefused(this.message);
 
@@ -113,11 +115,61 @@ class CloudConfig {
   /// they are passed back unchanged. Null, '' and an empty list remove the key,
   /// and the map around it if that becomes empty.
   ///
+  /// To change one row of a list use [writeItem]: here it is only a guess which
+  /// of two equal rows was meant.
+  ///
   /// A changed text ends with a line break. Throws [CloudEditRefused].
   CloudConfig write(List<String> path, Object? value) {
     if (problem case final problem?) throw CloudEditRefused(problem.message);
     final empty = value == '' || value is List && value.isEmpty;
     final values = _changed(_values, path, empty ? null : value);
+    return _edited(values, (edit) => edit.apply(_values, values));
+  }
+
+  /// This text with [value], as for [write], in the row [index] of the list at
+  /// [path]. Null and '' remove the row, and the last one the key. With [insert],
+  /// or behind the last row, it is a new row: right behind the row before, above
+  /// the comment lines of the next. Null and '' change nothing then.
+  ///
+  /// Throws [RangeError] for an index that isn't in the list or right behind it,
+  /// and [CloudEditRefused].
+  CloudConfig writeItem(
+    List<String> path,
+    int index,
+    Object? value, {
+    bool insert = false,
+  }) {
+    if (problem case final problem?) throw CloudEditRefused(problem.message);
+    final rows = read(path) ?? const <Object?>[];
+    if (rows is! List<Object?>) {
+      throw const CloudEditRefused('This is set in another way in the YAML.');
+    }
+    RangeError.checkValueInInterval(index, 0, rows.length, 'index');
+    final isNew = insert || index == rows.length;
+    final isEmpty = value == null || value == '';
+    if (isNew && isEmpty) return this;
+    final changed = [
+      ...rows.take(index),
+      if (!isEmpty) value,
+      ...rows.skip(isNew ? index : index + 1),
+    ];
+    if (rows.isEmpty || changed.isEmpty) return write(path, changed);
+    return _edited(_changed(_values, path, changed), (edit) {
+      if (isNew) {
+        edit.insertItem(path, index, value);
+      } else if (isEmpty) {
+        edit.remove(path, index);
+      } else {
+        edit.changeItem(path, index, rows[index], value);
+      }
+    });
+  }
+
+  /// This text after [change], which has to give it exactly [values].
+  CloudConfig _edited(
+    Map<Object?, Object?> values,
+    void Function(YamlTextEdit edit) change,
+  ) {
     if (sameValues(values, _values)) return this;
     if (_hasAlias) {
       throw const CloudEditRefused('The YAML has an alias (*). Edit it there.');
@@ -135,11 +187,13 @@ class CloudConfig {
           text,
           useBlocks: useBlocks,
           moveComments: moveComments,
-        )..apply(_values, values);
+        );
+        change(edit);
         final result = CloudConfig.parse(edit.text);
         if (result.problem == null &&
             sameValues(result._values, values) &&
-            _firstLine(result.text) == _firstLine(text)) {
+            _firstLine(result.text) == _firstLine(text) &&
+            keepsComments(text, result.text)) {
           return result;
         }
       } catch (_) {
