@@ -5,6 +5,7 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/form_fields.dart';
 import '../../cloud_init/data/cloud_target.dart';
 import '../../cloud_init/widgets/cloud_init_editor.dart';
+import '../../cloud_init/widgets/snippet_menu.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../data/create_form.dart';
 import '../data/linux_form.dart';
@@ -84,6 +85,14 @@ class LinuxFields extends ConsumerWidget {
         const SizedBox(height: 8),
         _cloudInit(),
         if (form.cloudInit) ...[
+          const SizedBox(height: 8),
+          SnippetMenu(
+            text: form.userData,
+            onLoad: (text) {
+              form.userData = text;
+              onChanged();
+            },
+          ),
           const SizedBox(height: 8),
           CloudInitEditor(
             text: form.userData,

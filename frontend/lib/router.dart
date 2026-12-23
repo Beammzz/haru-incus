@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'features/auth/providers/auth_controller.dart';
 import 'features/auth/widgets/login_page.dart';
 import 'features/auth/widgets/settings_page.dart';
+import 'features/cloud_init/widgets/snippet_page.dart';
+import 'features/cloud_init/widgets/snippets_page.dart';
 import 'features/create/widgets/create_page.dart';
 import 'features/hosts/widgets/host_page.dart';
 import 'features/hosts/widgets/hosts_page.dart';
@@ -17,8 +19,9 @@ import 'features/terminal/providers/open_shells.dart';
 const _home = '/instances';
 
 /// `/login`, `/instances`, `/create`, `/hosts`, `/hosts/:h`,
-/// `/hosts/:h/instances/:n`, `/settings`. Signed out, everything goes to
-/// `/login` (remembering where it was going); `/splash` while auth loads.
+/// `/hosts/:h/instances/:n`, `/settings`, `/settings/snippets` with `/new` and
+/// `/:id`. Signed out, everything goes to `/login` (remembering where it was
+/// going); `/splash` while auth loads.
 final routerProvider = Provider<GoRouter>((ref) {
   final authChanged = ValueNotifier<int>(0);
   ref.listen(authProvider, (_, _) => authChanged.value++);
@@ -89,6 +92,31 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: '/settings',
             pageBuilder: (_, _) =>
                 const NoTransitionPage(child: SettingsPage()),
+          ),
+          GoRoute(
+            path: '/settings/snippets',
+            pageBuilder: (_, _) =>
+                const NoTransitionPage(child: SnippetsPage()),
+          ),
+          GoRoute(
+            path: '/settings/snippets/new',
+            onExit: mayExitSnippetPage,
+            pageBuilder: (_, _) => const NoTransitionPage(
+              key: ValueKey('snippet:new'),
+              child: SnippetPage(),
+            ),
+          ),
+          GoRoute(
+            path: '/settings/snippets/:id',
+            onExit: mayExitSnippetPage,
+            pageBuilder: (_, state) {
+              // No snippet has the id 0: the hub says so.
+              final id = int.tryParse(state.pathParameters['id']!) ?? 0;
+              return NoTransitionPage(
+                key: ValueKey('snippet:$id'),
+                child: SnippetPage(id: id),
+              );
+            },
           ),
         ],
       ),
