@@ -801,6 +801,99 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/generations": {
+      "get": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "List a host's NixOS generations",
+        "operationId": "listHostGenerations",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The generations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HostGeneration"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or its agent is too old (`agent_too_old`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The agent failed (`agent_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The host did not answer in time (`timeout`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/images": {
       "get": {
         "tags": [
@@ -2355,6 +2448,196 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/reboot": {
+      "post": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Reboot a host",
+        "operationId": "rebootHost",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No fresh TOTP code (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), updates are not set up on it (`not_configured`), reboot is off (`reboot_disabled`), or a rollout or a run is in the way (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/rollback": {
+      "post": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Roll a host back to an earlier generation",
+        "operationId": "startHostRollback",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostRollbackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No fresh TOTP code (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or generation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), updates are not set up on it (`not_configured`), or a rollout or another run is in the way (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The agent refused for another reason (`agent_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/shell": {
       "get": {
         "tags": [
@@ -2425,6 +2708,236 @@
           },
           "403": {
             "description": "Cookie without the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/update": {
+      "post": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Update a host",
+        "operationId": "startHostUpdate",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateScopeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No fresh TOTP code (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), updates are not set up on it (`not_configured`), or a rollout or another run is in the way (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The agent refused for another reason (`agent_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/update/preview": {
+      "post": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Show what an update would build and download",
+        "operationId": "previewHostUpdate",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateScopeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The dry build",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatePreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), updates are not set up on it (`not_configured`), or its agent is busy (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The dry build failed (`agent_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The host did not answer in time (`timeout`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2794,6 +3307,266 @@
           },
           "401": {
             "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/updates": {
+      "get": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Update status of every host",
+        "operationId": "listUpdates",
+        "responses": {
+          "200": {
+            "description": "Hosts by name, and the rollouts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatesOverview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/updates/check": {
+      "post": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Check for updates in the background",
+        "operationId": "checkUpdates",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckUpdatesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Checking"
+          },
+          "400": {
+            "description": "Bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or its agent is too old (`agent_too_old`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/updates/rollout": {
+      "post": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Update all hosts, one at a time",
+        "operationId": "startRollout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateScopeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No fresh TOTP code (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A rollout, update or rollback is already running, or no host has an update (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/updates/runs/{id}": {
+      "get": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Show an update or rollback run with its log",
+        "operationId": "getUpdateRun",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Run id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateRunDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such run",
             "content": {
               "application/json": {
                 "schema": {
@@ -3196,6 +3969,18 @@
         ],
         "description": "A message to the app."
       },
+      "CheckUpdatesRequest": {
+        "type": "object",
+        "properties": {
+          "host_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Check this host only; without it, every online host with updates enabled."
+          }
+        }
+      },
       "ConfigEntry": {
         "type": "object",
         "required": [
@@ -3462,7 +4247,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,\n`csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,\n`not_updatable`, `host_offline`, `incus_error`, `timeout`, `busy`,\n`image_not_found`, `registry_error`, `internal`, ..."
+            "description": "One of a fixed list: `unauthorized`, `bad_credentials`, `rate_limited`,\n`csrf`, `reauth_required`, `bad_request`, `not_found`, `conflict`,\n`not_updatable`, `host_offline`, `incus_error`, `timeout`, `busy`,\n`image_not_found`, `registry_error`, `not_configured`,\n`reboot_disabled`, `agent_too_old`, `agent_error`, `internal`, ..."
           },
           "message": {
             "type": "string"
@@ -3478,6 +4263,52 @@
         "properties": {
           "error": {
             "$ref": "#/components/schemas/ErrorBody"
+          }
+        }
+      },
+      "FlakeInputStatus": {
+        "type": "object",
+        "description": "Comparison of one root flake input between the lock on disk and a fresh lock.",
+        "required": [
+          "name",
+          "current_rev",
+          "current_date",
+          "latest_rev",
+          "latest_date",
+          "update_available"
+        ],
+        "properties": {
+          "current_date": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "current_rev": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_date": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "latest_rev": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "update_available": {
+            "type": "boolean"
           }
         }
       },
@@ -3575,6 +4406,51 @@
         ],
         "description": "A host in detail."
       },
+      "HostGeneration": {
+        "type": "object",
+        "description": "One NixOS system generation on a host.",
+        "required": [
+          "number",
+          "system",
+          "created_at",
+          "current",
+          "booted",
+          "kernel",
+          "nixos_version"
+        ],
+        "properties": {
+          "booted": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "kernel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nixos_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "system": {
+            "type": "string"
+          }
+        }
+      },
       "HostOptions": {
         "type": "object",
         "required": [
@@ -3620,6 +4496,20 @@
               "$ref": "#/components/schemas/VolumeOption"
             },
             "description": "Custom filesystem volumes, by pool then name."
+          }
+        }
+      },
+      "HostRollbackRequest": {
+        "type": "object",
+        "properties": {
+          "generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The generation to switch to; without it, the newest one that is not\ncurrent.",
+            "minimum": 0
           }
         }
       },
@@ -3774,6 +4664,151 @@
           },
           "update_enabled": {
             "type": "boolean"
+          }
+        }
+      },
+      "HostUpdateSummary": {
+        "type": "object",
+        "description": "Update status and latest run metadata for one managed host.",
+        "required": [
+          "host_id",
+          "host_name",
+          "online",
+          "is_hub_host",
+          "agent_too_old",
+          "configured",
+          "checking",
+          "check_error",
+          "checked_at",
+          "flake",
+          "target",
+          "incus_ui_input",
+          "current_system",
+          "booted_kernel",
+          "current_kernel",
+          "reboot_needed",
+          "allow_reboot",
+          "reboot_note",
+          "inputs",
+          "incus_ui_update",
+          "any_update",
+          "active_run",
+          "last_run"
+        ],
+        "properties": {
+          "active_run": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateRunSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agent_too_old": {
+            "type": "boolean"
+          },
+          "allow_reboot": {
+            "type": "boolean"
+          },
+          "any_update": {
+            "type": "boolean"
+          },
+          "booted_kernel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "check_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checked_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "checking": {
+            "type": "boolean"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "current_kernel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "current_system": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flake": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "host_name": {
+            "type": "string"
+          },
+          "incus_ui_input": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "incus_ui_update": {
+            "type": "boolean"
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FlakeInputStatus"
+            }
+          },
+          "is_hub_host": {
+            "type": "boolean"
+          },
+          "last_run": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateRunSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "reboot_needed": {
+            "type": "boolean"
+          },
+          "reboot_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -4209,6 +5244,17 @@
           }
         }
       },
+      "RolloutStarted": {
+        "type": "object",
+        "required": [
+          "rollout_id"
+        ],
+        "properties": {
+          "rollout_id": {
+            "type": "string"
+          }
+        }
+      },
       "RolloutState": {
         "type": "string",
         "description": "Lifecycle state of a multi-host update rollout.",
@@ -4267,6 +5313,17 @@
           },
           "state": {
             "$ref": "#/components/schemas/RolloutState"
+          }
+        }
+      },
+      "RunStarted": {
+        "type": "object",
+        "required": [
+          "run_id"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "string"
           }
         }
       },
@@ -4481,6 +5538,137 @@
           }
         }
       },
+      "UpdatePreview": {
+        "type": "object",
+        "description": "Result of an on-demand dry-build preview for a host and scope.",
+        "required": [
+          "scope",
+          "inputs",
+          "to_build",
+          "to_fetch",
+          "download_size",
+          "unpacked_size",
+          "raw_output"
+        ],
+        "properties": {
+          "download_size": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FlakeInputStatus"
+            }
+          },
+          "raw_output": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/UpdateScope"
+          },
+          "to_build": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "to_fetch": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unpacked_size": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateRunDetail": {
+        "type": "object",
+        "description": "Full record for a host update or rollback run, including the stored log tail.",
+        "required": [
+          "id",
+          "host_id",
+          "rollout_id",
+          "kind",
+          "scope",
+          "state",
+          "previous_system",
+          "target_system",
+          "message",
+          "started_at",
+          "finished_at",
+          "log"
+        ],
+        "properties": {
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/UpdateRunKind"
+          },
+          "log": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previous_system": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rollout_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "$ref": "#/components/schemas/UpdateRunState"
+          },
+          "target_system": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdateRunKind": {
         "type": "string",
         "description": "Kind of host update run.",
@@ -4582,6 +5770,54 @@
           "incus_ui",
           "all"
         ]
+      },
+      "UpdateScopeRequest": {
+        "type": "object",
+        "required": [
+          "scope"
+        ],
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/UpdateScope"
+          }
+        }
+      },
+      "UpdatesOverview": {
+        "type": "object",
+        "description": "Response payload for `GET /api/v1/updates`.",
+        "required": [
+          "hosts",
+          "active_rollout",
+          "last_rollout"
+        ],
+        "properties": {
+          "active_rollout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RolloutSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostUpdateSummary"
+            }
+          },
+          "last_rollout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RolloutSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "User": {
         "type": "object",
@@ -4688,6 +5924,10 @@
     {
       "name": "packages",
       "description": "Whether a distro has a package"
+    },
+    {
+      "name": "updates",
+      "description": "NixOS updates of the hosts"
     },
     {
       "name": "events",

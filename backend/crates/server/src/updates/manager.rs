@@ -1,12 +1,10 @@
 //! Update check cache, persistent run watcher, dry-build preview, rollback,
 //! reboot, and sequential multi-host rollout orchestration.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::http::StatusCode;
 use protocol::RpcError;
 use serde::Deserialize;
 use serde_json::json;
@@ -54,8 +52,6 @@ pub const MAX_LOG_BYTES: usize = 512 * 1024;
 
 /// The first protocol version with the update ops.
 const UPDATES_SINCE: u32 = 3;
-
-const ROLLOUT_ACTIVE: &str = "a rollout is already running";
 
 /// Configurable timings for [`Updates`] (lowered by integration tests).
 #[derive(Debug, Clone, Copy)]
@@ -479,13 +475,8 @@ impl Updates {
             )
             .await
             .map_err(map_rpc_error)?;
-        serde_json::from_value(val).map_err(|e| {
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "agent_error",
-                format!("invalid preview reply: {e}"),
-            )
-        })
+        serde_json::from_value(val)
+            .map_err(|e| ApiError::agent_error(format!("invalid preview reply: {e}")))
     }
 
     /// Start a detached flake update on `host_id` and begin watching its logs and status.
@@ -601,7 +592,7 @@ impl Updates {
         self.refuse_during_rollout().await?;
         let claim = self.claim_rollout()?;
         if store::any_active_run(&self.db).await? {
-            return Err(conflict("an update or rollback is already running"));
+            return Err(ApiError::RUN_ACTIVE);
         }
 
         let hosts = self.list_db_hosts().await?;
@@ -611,9 +602,7 @@ impl Updates {
             select_rollout_order(&hosts, &live, &inner.checks, scope)
         };
         if ordered_ids.is_empty() {
-            return Err(conflict(
-                "no online update-enabled hosts have updates available",
-            ));
+            return Err(ApiError::NOTHING_TO_ROLL_OUT);
         }
 
         let rollout_id = generate_id("rollout")?;
@@ -655,13 +644,8 @@ impl Updates {
             )
             .await
             .map_err(map_rpc_error)?;
-        serde_json::from_value(val).map_err(|e| {
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "agent_error",
-                format!("invalid generations reply: {e}"),
-            )
-        })
+        serde_json::from_value(val)
+            .map_err(|e| ApiError::agent_error(format!("invalid generations reply: {e}")))
     }
 
     /// Schedule a reboot on `host_id` via a tracked background job.
@@ -669,18 +653,10 @@ impl Updates {
         let view = self.require_v3_online_host(host_id).await?;
         let hello = view.hello.as_ref().ok_or(ApiError::HOST_OFFLINE)?;
         if !hello.update_enabled {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "not_configured",
-                "updates are not configured on this host",
-            ));
+            return Err(ApiError::NOT_CONFIGURED);
         }
         if !hello.allow_reboot {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "reboot_disabled",
-                "reboot is disabled on this host",
-            ));
+            return Err(ApiError::REBOOT_DISABLED);
         }
         let _claim = self.claim_host(host_id, false).await?;
         let reg = self.registry.clone();
@@ -1294,18 +1270,14 @@ impl Updates {
         }
         let proto = view.hello.as_ref().map_or(0, |h| h.protocol_version);
         if proto < UPDATES_SINCE {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "agent_too_old",
-                "this host's agent is too old for updates; update it",
-            ));
+            return Err(ApiError::AGENT_TOO_OLD);
         }
         Ok(view)
     }
 
     async fn refuse_during_rollout(&self) -> Result<(), ApiError> {
         if store::active_rollout(&self.db).await?.is_some() {
-            return Err(conflict(ROLLOUT_ACTIVE));
+            return Err(ApiError::ROLLOUT_ACTIVE);
         }
         Ok(())
     }
@@ -1325,9 +1297,7 @@ impl Updates {
             .await?
             .is_some()
         {
-            return Err(conflict(
-                "an update or rollback is already running on this host",
-            ));
+            return Err(ApiError::HOST_RUN_ACTIVE);
         }
         Ok(claim)
     }
@@ -1341,12 +1311,10 @@ impl Updates {
     ) -> Result<StartGuard<'_>, ApiError> {
         let mut inner = self.inner.lock().unwrap();
         if inner.rollout_running && !for_rollout {
-            return Err(conflict(ROLLOUT_ACTIVE));
+            return Err(ApiError::ROLLOUT_ACTIVE);
         }
         if !inner.starting_hosts.insert(host_id.to_owned()) {
-            return Err(conflict(
-                "an update or rollback is already starting on this host",
-            ));
+            return Err(ApiError::HOST_RUN_STARTING);
         }
         Ok(StartGuard {
             updates: self,
@@ -1357,10 +1325,10 @@ impl Updates {
     fn claim_rollout(self: &Arc<Self>) -> Result<RolloutGuard, ApiError> {
         let mut inner = self.inner.lock().unwrap();
         if inner.rollout_running {
-            return Err(conflict(ROLLOUT_ACTIVE));
+            return Err(ApiError::ROLLOUT_ACTIVE);
         }
         if !inner.starting_hosts.is_empty() {
-            return Err(conflict("an update or rollback is already starting"));
+            return Err(ApiError::RUN_STARTING);
         }
         inner.rollout_running = true;
         Ok(RolloutGuard {
@@ -1500,32 +1468,16 @@ async fn uncancelled<T: Send + 'static>(
         .map_err(|e| ApiError::internal(format!("starting an update task: {e}")))?
 }
 
-fn conflict(message: &'static str) -> ApiError {
-    api_err(StatusCode::CONFLICT, "conflict", message)
-}
-
-fn api_err(
-    status: StatusCode,
-    code: &'static str,
-    message: impl Into<Cow<'static, str>>,
-) -> ApiError {
-    ApiError {
-        status,
-        code,
-        message: message.into(),
-    }
-}
-
 fn map_rpc_error(err: RpcError) -> ApiError {
     match err.code.as_str() {
         "host_offline" => ApiError::HOST_OFFLINE,
         "timeout" => ApiError::HOST_TIMEOUT,
-        "busy" => api_err(StatusCode::CONFLICT, "conflict", err.message),
-        "not_configured" => api_err(StatusCode::CONFLICT, "not_configured", err.message),
-        "reboot_disabled" => api_err(StatusCode::CONFLICT, "reboot_disabled", err.message),
-        "not_found" => api_err(StatusCode::NOT_FOUND, "not_found", err.message),
-        "agent_too_old" => api_err(StatusCode::CONFLICT, "agent_too_old", err.message),
-        _ => api_err(StatusCode::BAD_GATEWAY, "agent_error", err.message),
+        "busy" => ApiError::conflict(err.message),
+        "not_configured" => ApiError::NOT_CONFIGURED.with_message(err.message),
+        "reboot_disabled" => ApiError::REBOOT_DISABLED.with_message(err.message),
+        "not_found" => ApiError::not_found(err.message),
+        "agent_too_old" => ApiError::AGENT_TOO_OLD.with_message(err.message),
+        _ => ApiError::agent_error(err.message),
     }
 }
 

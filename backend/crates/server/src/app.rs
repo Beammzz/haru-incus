@@ -37,7 +37,7 @@ use crate::oci::lock::Locks;
 use crate::oci::registry::Registries;
 use crate::oci::{steps, swap};
 use crate::packages::{self, Packages};
-use crate::updates::Updates;
+use crate::updates::{self, Updates};
 use crate::{access_log, diag, hosts, instances, jobs, oci, shells};
 
 /// State shared by all handlers.
@@ -182,6 +182,7 @@ pub fn router(state: AppState) -> Router {
         .merge(packages::routes())
         .merge(shells::routes())
         .merge(snippets::routes())
+        .merge(updates::api::routes())
         .fallback(move |req: Request| {
             let web = web.clone();
             async move { fallback(web, req).await }

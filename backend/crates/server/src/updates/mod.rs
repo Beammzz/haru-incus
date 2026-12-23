@@ -1,6 +1,7 @@
 //! Host NixOS flake updates: check cache, persistent run watcher, rollouts,
 //! dry-build preview, generations, and reboot orchestration.
 
+pub mod api;
 pub mod manager;
 pub mod store;
 

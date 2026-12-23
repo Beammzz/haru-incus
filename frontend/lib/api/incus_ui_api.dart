@@ -13,7 +13,8 @@ import 'exports.dart'
         JobsClient,
         PackagesClient,
         RegistriesClient,
-        ShellsClient;
+        ShellsClient,
+        UpdatesClient;
 
 export 'exports.dart';
 
@@ -45,4 +46,5 @@ final class IncusUiApi {
     _client,
   );
   late final clients.ShellsClient shells = clients.ShellsClient(_client);
+  late final clients.UpdatesClient updates = clients.UpdatesClient(_client);
 }

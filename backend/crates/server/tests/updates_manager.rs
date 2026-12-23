@@ -4,50 +4,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use protocol::{AgentMsg, Hello, PROTOCOL_VERSION};
+use protocol::AgentMsg;
 use serde_json::{Value, json};
 use server::agents::registry::Registry;
 use server::agents::rpc::LinkTiming;
 use server::clock::Clock;
 use server::events::AppEvent;
 use server::hosts::status::HostStatus;
-use server::updates::{
-    MAX_LOG_BYTES, RolloutState, UpdateRunState, UpdateScope, UpdateTiming, Updates, store,
-};
+use server::updates::{MAX_LOG_BYTES, RolloutState, UpdateRunState, UpdateScope, Updates, store};
 use tokio::sync::broadcast;
 
 mod common;
 
 use common::hub::{Hub, TestAgent, res_ok};
 use common::tls::AgentCert;
-
-fn fast_timing(verify_timeout: Duration) -> UpdateTiming {
-    UpdateTiming {
-        poll_interval: Duration::from_millis(20),
-        verify_timeout,
-        check_interval: Duration::from_secs(30 * 60),
-        check_timeout: Duration::from_secs(5),
-        preview_timeout: Duration::from_secs(5),
-        status_timeout: Duration::from_secs(2),
-        start_timeout: Duration::from_secs(1),
-    }
-}
-
-async fn setup_hub(verify_timeout: Duration) -> Hub {
-    let mut hub = Hub::new().await;
-    let updates = Arc::new(
-        Updates::new(
-            hub.state.db.clone(),
-            hub.state.registry.clone(),
-            hub.state.jobs.clone(),
-            hub.state.clock.clone(),
-            hub.state.changes.clone(),
-        )
-        .with_timing(fast_timing(verify_timeout)),
-    );
-    hub.state.updates = updates;
-    hub
-}
+use common::updates::{
+    check_reply, connect_host, connect_v2, fast_timing, res_err, setup_hub, update_hello,
+};
 
 /// The same database and events under a new registry, listener and manager, as
 /// after a restart of the hub process. The caller drops the old agents and
@@ -76,87 +49,6 @@ async fn restart_hub(mut hub: Hub, verify_timeout: Duration) -> Hub {
         .with_timing(fast_timing(verify_timeout)),
     );
     hub
-}
-
-fn update_hello(hostname: &str, is_hub_host: bool, system: &str, kernel: &str) -> Hello {
-    Hello {
-        agent_version: "0.2.0".into(),
-        protocol_version: PROTOCOL_VERSION,
-        hostname: hostname.into(),
-        arch: "aarch64".into(),
-        os: "NixOS 26.05".into(),
-        kernel: "6.12.0".into(),
-        incus_version: "6.20".into(),
-        system: Some(system.into()),
-        booted_kernel: Some(kernel.into()),
-        current_kernel: Some(kernel.into()),
-        update_enabled: true,
-        allow_reboot: true,
-        reboot_note: None,
-        is_hub_host,
-    }
-}
-
-async fn connect_host(
-    hub: &Hub,
-    host_id: &str,
-    cert: &AgentCert,
-    name: &str,
-    is_hub_host: bool,
-    system: &str,
-    kernel: &str,
-) -> TestAgent {
-    let mut agent = hub.raw_agent(cert).await;
-    agent
-        .send(&AgentMsg::Hello(update_hello(
-            name,
-            is_hub_host,
-            system,
-            kernel,
-        )))
-        .await;
-    hub.wait_status(host_id, HostStatus::Online).await;
-    agent
-}
-
-fn check_reply(
-    current_system: &str,
-    kernel: &str,
-    incus_ui_update: bool,
-    other_update: bool,
-) -> Value {
-    let mut inputs = vec![json!({
-        "name": "incus-ui",
-        "current_rev": "aaaa",
-        "current_date": 1700000000,
-        "latest_rev": if incus_ui_update { "bbbb" } else { "aaaa" },
-        "latest_date": if incus_ui_update { 1700003600 } else { 1700000000 },
-        "update_available": incus_ui_update,
-    })];
-    inputs.push(json!({
-        "name": "nixpkgs",
-        "current_rev": "1111",
-        "current_date": 1700000000,
-        "latest_rev": if other_update { "2222" } else { "1111" },
-        "latest_date": if other_update { 1700003600 } else { 1700000000 },
-        "update_available": other_update,
-    }));
-    json!({
-        "configured": true,
-        "flake": "/etc/nixos",
-        "target": "host",
-        "incus_ui_input": "incus-ui",
-        "current_system": current_system,
-        "booted_kernel": kernel,
-        "current_kernel": kernel,
-        "reboot_needed": false,
-        "allow_reboot": true,
-        "reboot_note": null,
-        "inputs": inputs,
-        "incus_ui_update": incus_ui_update,
-        "any_update": incus_ui_update || other_update,
-        "checked_at": 1700003600,
-    })
 }
 
 async fn wait_for_event<T>(
@@ -1290,16 +1182,6 @@ async fn online_host(hub: &Hub, name: &str) -> (String, AgentCert, TestAgent) {
     (host_id, cert, agent)
 }
 
-/// Connect as an agent from before updates existed, on `system`.
-async fn connect_v2(hub: &Hub, host_id: &str, cert: &AgentCert, system: &str) -> TestAgent {
-    let mut hello = common::hub::hello(2);
-    hello.system = Some(system.into());
-    let mut agent = hub.raw_agent(cert).await;
-    agent.send(&AgentMsg::Hello(hello)).await;
-    hub.wait_status(host_id, HostStatus::Online).await;
-    agent
-}
-
 /// Close the agent's link and wait until the hub has noticed.
 async fn drop_link(hub: &Hub, host_id: &str, agent: TestAgent) {
     drop(agent);
@@ -1313,18 +1195,6 @@ async fn expect_op(agent: &mut TestAgent, op: &str) -> (u64, Value) {
     let (id, got, args) = agent.req().await;
     assert_eq!(got, op, "{args}");
     (id, args)
-}
-
-fn res_err(id: u64, code: &str, message: &str) -> AgentMsg {
-    AgentMsg::Res {
-        id,
-        ok: false,
-        data: None,
-        error: Some(protocol::RpcError {
-            code: code.into(),
-            message: message.into(),
-        }),
-    }
 }
 
 /// A `host.update.status` reply without new log output.

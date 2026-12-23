@@ -3,6 +3,8 @@
 import '../hosts/models/host_status.dart';
 import '../instances/models/instance_summary.dart';
 import '../jobs/models/job.dart';
+import '../updates/models/rollout_summary.dart';
+import '../updates/models/update_run_summary.dart';
 import 'app_event_host_removed_type.dart';
 import 'app_event_host_stats_data.dart';
 import 'app_event_host_stats_type.dart';
@@ -16,8 +18,6 @@ import 'app_event_update_log_type.dart';
 import 'app_event_update_rollout_type.dart';
 import 'app_event_update_run_type.dart';
 import 'app_event_update_status_type.dart';
-import 'rollout_summary.dart';
-import 'update_run_summary.dart';
 
 /// A host's status changed (same shape as `status` in `GET /hosts`).
 class AppEventHostStatus implements AppEvent {

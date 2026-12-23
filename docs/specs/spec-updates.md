@@ -121,7 +121,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 ### REST API (`/api/v1`) and events
 | Method | Path | Auth | Does |
 |---|---|---|---|
-| `GET` | `/updates` | `AuthUser` | `{hosts: [HostUpdateSummary], active_rollout?: RolloutSummary}` |
+| `GET` | `/updates` | `AuthUser` | `{hosts: [HostUpdateSummary], active_rollout?: RolloutSummary, last_rollout?: RolloutSummary}` |
 | `POST` | `/updates/check` | `AuthUser` | `{host_id?}` → `202` trigger background update check |
 | `POST` | `/updates/rollout` | `FreshAuthUser` | `{scope: incus_ui\|all}` → `202 {rollout_id}` |
 | `GET` | `/updates/runs/{id}` | `AuthUser` | `UpdateRunDetail` (metadata + full stored log) |
@@ -130,6 +130,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 | `POST` | `/hosts/{host}/rollback` | `FreshAuthUser` | `{generation?: u32}` → `202 {run_id}` |
 | `GET` | `/hosts/{host}/generations` | `AuthUser` | `[HostGeneration]` (live from agent) |
 | `POST` | `/hosts/{host}/reboot` | `FreshAuthUser` | `202 {job_id}` (calls `host.reboot`, marks success once sent) |
+- Errors: an unknown host, run or generation is `404 not_found`. `409` is `host_offline`, `agent_too_old` (protocol < 3), `not_configured`, `reboot_disabled` or `conflict` (something is in the way, or the agent is `busy`). Any other agent failure is `502 agent_error`, and no answer in time is `504 timeout` (but see "Starting a run").
 - New `AppEvent` variants on `/api/v1/events`: `update.status` (`host_id`), `update.run` (`run`), `update.log` (`run_id`, `host_id`, `chunk`), `update.rollout` (`rollout`).
 
 ## App (Flutter: web + Android)
