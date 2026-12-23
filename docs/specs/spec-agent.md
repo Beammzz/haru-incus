@@ -152,6 +152,7 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
   | anything else, an exec without an exit code included | `incus_error` |
 
 - The console (`POST .../console`, `type: "console"`) has the same two sockets and no exit code. A second one is a `500` "This console is already connected. Force is required to take it over."; `force: true` drops the first.
+  Incus drops what is typed on a console right after `opened`, until its own side is ready: about 1 s in the VM test, on Incus 7.0.2.
 
 ## Host shell
 - `login -f` and not a shell started by the agent itself. Compared in a NixOS VM (2026-12-22):

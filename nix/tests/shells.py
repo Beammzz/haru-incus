@@ -35,9 +35,10 @@ ANSI = re.compile(
 )
 
 
-def sh(command, check=True):
+def sh(command, exits=(0,)):
+    """What `command` prints. It must exit with one of `exits`."""
     done = subprocess.run(command, shell=True, text=True, capture_output=True)
-    assert done.returncode == 0 or not check, f"{command}: {done.stderr}{done.stdout}"
+    assert done.returncode in exits, f"{command}: {done.returncode} {done.stderr}{done.stdout}"
     return done.stdout
 
 
@@ -48,16 +49,17 @@ def line(pattern, text):
     return found
 
 
-def wait(what, seconds, found):
-    """Poll until `found()`; gives the seconds it took."""
-    start = time.monotonic()
-    while not found():
+def wait(what, seconds, found, start=None):
+    """Poll until `found()`; gives the seconds it took, since `start` if given."""
+    start = start or time.monotonic()
+    while True:
+        done = found()
         took = time.monotonic() - start
         assert took < seconds, f"{what}: not within {seconds} s"
+        if done:
+            print(f"{what}: {took:.2f} s")
+            return took
         time.sleep(0.05)
-    took = time.monotonic() - start
-    print(f"{what}: {took:.2f} s")
-    return took
 
 
 def gone(pid):
@@ -65,7 +67,12 @@ def gone(pid):
 
 
 def running(command):
-    return sh(f"pgrep -xf '{command}'", check=False).split()
+    return sh(f"pgrep -xf '{command}'", exits=(0, 1)).split()
+
+
+def printed(pid):
+    """The bytes it has written so far."""
+    return int(line(r"wchar: (\d+)", open(f"/proc/{pid}/io").read())[1])
 
 
 def api(method, path, body=None, token=TOKEN):
@@ -188,7 +195,10 @@ class Shell:
         return int(line(r"pid-(\d+)", self.run("echo pid-$$"))[1])
 
     def close(self):
+        """Gives the time before: this waits up to 3 s for the hub's answer."""
+        start = time.monotonic()
         self.ws.close()
+        return start
 
 
 def sizes(shell, cols, rows):
@@ -207,7 +217,7 @@ def check_fresh_code():
     sh(f"sudo -u incus-ui sqlite3 {STATE}/incus-ui.db 'UPDATE sessions SET fresh_until = 0'")
     for host in [HOST, "nope"]:
         assert Shell("shell", host=host, open=False).refused() == "reauth_required"
-    assert not sh(opened, check=False)
+    assert not sh(opened, exits=(1,))
     reauth()
     Shell("shell").close()
     assert sh(opened)
@@ -231,15 +241,16 @@ def check_host():
     sessions = pts_sessions()
     print("while it is open:", sessions)
     assert [(s["user"], s["tty"]) for s in sessions] == [("root", tty)]
-    shell.close()
-    wait("the shell after a close", 5, lambda: gone(pid))
-    wait("its login session after a close", 15, lambda: not pts_sessions())
+    closed = shell.close()
+    wait("the shell after a close", 5, lambda: gone(pid), closed)
+    wait("its login session after a close", 15, lambda: not pts_sessions(), closed)
 
     shell = Shell("shell")
+    typed = time.monotonic()
     shell.type("exit 3\n")
     # `login` always exits with 0, so there is no code to tell.
     assert shell.end() == {"type": "exit", "code": None}
-    wait("the login session after an exit", 15, lambda: not pts_sessions())
+    wait("the login session after an exit", 15, lambda: not pts_sessions(), typed)
 
 
 def check_survivors():
@@ -261,8 +272,8 @@ def check_survivors():
 
     wait("the trap", 20, ignores_hangup)
     tmux.close()
-    shell.close()
-    took = wait("a shell that ignores the hangup", 30, lambda: gone(pid))
+    closed = shell.close()
+    took = wait("a shell that ignores the hangup", 30, lambda: gone(pid), closed)
     # The agent's limit is 10 s. Sooner, and it was the hangup after all.
     assert 9 < took < 13, took
     log = sh("journalctl -u incus-ui-agent -o cat")
@@ -279,8 +290,9 @@ def check_survivors():
     wait("online again", 60, lambda: host_state() == ["online"])
     both_live()
     print("with tmux and the job left:", pts_sessions())
+    killed = time.monotonic()
     sh("tmux kill-server; pkill -xf 'sleep 4242'")
-    wait("the login sessions once those have ended", 15, lambda: not pts_sessions())
+    wait("the login sessions once those have ended", 15, lambda: not pts_sessions(), killed)
 
 
 def check_logout():
@@ -291,16 +303,20 @@ def check_logout():
     pids = [reads.pid(), stuck.pid()]
     stuck.type("yes\n")
     wait("yes", 10, lambda: running("yes"))
-    time.sleep(5)
-    # Still there: it waits for the client.
-    pids += map(int, running("yes"))
-    assert len(pids) == 3 and not any(map(gone, pids)), pids
+    [yes] = map(int, running("yes"))
+
+    def stands_still():
+        before = printed(yes)
+        time.sleep(3)
+        return printed(yes) == before
+
+    # All that was printed since fills the way to the client, up to `yes`.
+    wait("yes can't print any more", 60, stands_still)
+    pids.append(yes)
+    assert not any(map(gone, pids)), pids
     start = time.monotonic()
     api("POST", "/auth/logout", token=token)
-    wait("both shells after the answer to the logout", 2, lambda: all(map(gone, pids)))
-    took = time.monotonic() - start
-    print(f"with the logout itself: {took:.2f} s")
-    assert took < 2, took
+    wait("both shells after a logout", 2, lambda: all(map(gone, pids)), start)
     while isinstance(last := reads.next(), bytes):
         pass
     assert last == 1008, last
@@ -318,8 +334,8 @@ def check_instance():
     shell = Shell("instances/web/shell?kind=exec")
     shell.type("sleep 12345\n")
     wait("a program in the instance", 20, lambda: running("sleep 12345"))
-    shell.close()
-    wait("that program after a close", 5, lambda: not running("sleep 12345"))
+    closed = shell.close()
+    wait("that program after a close", 5, lambda: not running("sleep 12345"), closed)
 
 
 def check_unread():
@@ -364,7 +380,7 @@ def check_console():
     print("the console that was taken over:", first.end())
     second.wake()
     second.run("true")
-    second.close()
+    closed = second.close()
 
     def free():
         third = Shell("instances/web/shell?kind=console", open=False)
@@ -373,7 +389,7 @@ def check_console():
         assert answer == {"type": "opened"} or answer["code"] == "console_busy", answer
         return answer == {"type": "opened"}
 
-    wait("a console after a close", 5, free)
+    wait("a console after a close", 5, free, closed)
 
 
 def check_refusals():
@@ -406,8 +422,8 @@ def check_logs():
     assert "host shell" in everything
     for secret in [TYPED, SHOWN, "in-42-tmux", TOKEN]:
         assert secret not in everything, f"{secret} is in the journal"
-        found = sh(f"grep -rlF -e {secret} {STATE} /var/lib/incus-ui-agent", check=False)
-        assert not found, f"{secret} is in {found}"
+        # 1 is "not found"; a directory that can't be read gives 2.
+        sh(f"grep -rlF -e {secret} {STATE} /var/lib/incus-ui-agent", exits=(1,))
 
 
 if __name__ == "__main__":

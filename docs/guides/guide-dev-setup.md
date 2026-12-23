@@ -19,8 +19,8 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
 - Lint: `cd backend && cargo clippy --all-targets -- -D warnings`
 - Native build: `nix build .#hub .#agent` (runs the tests); the web app: `nix build .#web` (`flutter build web --no-web-resources-cdn` from the committed `pubspec.lock`)
 - After `frontend/pubspec.lock` changes, regenerate the JSON copy Nix reads and commit it: `cd frontend && nix shell nixpkgs#yq -c yq . pubspec.lock > pubspec.lock.json`
-- VM test of the NixOS modules (hub + agent + Incus on one node, enroll, host `online`): `nix build .#checks.aarch64-linux.modules -L`
-  (needs KVM; on an x86_64 machine use `checks.x86_64-linux.modules`). `nix flake check --no-build` evaluates everything.
+- VM test of the NixOS modules (hub + agent + Incus on one node, enroll, host `online`, then shells on the host and in a container): `nix build .#checks.aarch64-linux.modules -L`
+  (on an x86_64 machine `checks.x86_64-linux.modules`; not run there yet). Without KVM it runs in emulation, in about 5 minutes once the packages are built. `nix flake check --no-build` evaluates everything.
 - GitHub Actions (`.github/workflows/ci.yml`) runs the format, lint and test gates of both parts and the web build on each push to `main` and each pull request.
   It doesn't run the VM test and deploys nothing. Actions are pinned by commit.
 - Cross builds, no emulation needed: `nix build .#hub-aarch64 .#agent-aarch64` and `.#hub-x86_64 .#agent-x86_64`

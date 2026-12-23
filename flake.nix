@@ -95,8 +95,9 @@
         agent = import ./nix/modules/agent.nix self;
       };
 
-      # VM test: hub + agent + Incus on one node, enroll, the host goes online.
-      # Only build it for the machine's own arch (it needs KVM).
+      # VM test: hub + agent + Incus on one node, enroll, the host goes online,
+      # shells on the host and in a container. Only build it for the machine's
+      # own arch. It works without KVM, in emulation (about 5 minutes).
       checks = forAllSystems (pkgs: {
         modules = pkgs.testers.runNixOSTest (import ./nix/tests/modules.nix self);
       });
