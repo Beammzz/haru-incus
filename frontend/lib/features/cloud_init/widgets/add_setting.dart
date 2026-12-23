@@ -31,12 +31,8 @@ class _AddSettingDialogState extends State<AddSettingDialog> {
   }
 
   bool _isFound(Setting setting) {
-    final Setting(:key, :label, :systems) = setting;
-    if (widget.os != null &&
-        systems.isNotEmpty &&
-        !systems.contains(widget.os)) {
-      return false;
-    }
+    final Setting(:key, :label) = setting;
+    if (widget.os case final os? when !setting.fits(os)) return false;
     final text = '$label $key'.toLowerCase();
     return _query.toLowerCase().split(RegExp(r'\s+')).every(text.contains);
   }
@@ -96,11 +92,10 @@ class _AddSettingDialogState extends State<AddSettingDialog> {
   }
 
   String _about(Setting setting) {
-    final Setting(:key, :help, :systems) = setting;
+    final Setting(:key, :help) = setting;
     return [
       '$key: $help',
-      if (widget.os == null && systems.isNotEmpty)
-        'Only for ${systems.join(', ')}.',
+      ?setting.limit(widget.os),
       if (widget.used.contains(key)) 'Already added.',
     ].join(' ');
   }

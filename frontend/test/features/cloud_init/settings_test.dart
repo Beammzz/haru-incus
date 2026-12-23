@@ -38,7 +38,15 @@ void main() {
       expect(example, startsWith('# '), reason: key);
       expect(example, endsWith('\n'), reason: key);
       final lines = example.trimRight().split('\n');
-      expect(lines.length, lessThanOrEqualTo(12), reason: key);
+      final most = key == 'wireguard' ? 13 : 12;
+      expect(lines.length, lessThanOrEqualTo(most), reason: key);
+    }
+  });
+
+  // Which ones is for tool/check_cloud_init.py.
+  test('systems_have_images', () {
+    for (final Setting(:key, :systems) in settings) {
+      expect(imageSystems, containsAll(systems), reason: key);
     }
   });
 

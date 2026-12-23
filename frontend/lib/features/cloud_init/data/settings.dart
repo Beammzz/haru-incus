@@ -67,7 +67,7 @@ class Setting {
   final SettingGroup group;
   final SettingKind kind;
 
-  /// The images it is for, as `LinuxImage.os`. Empty: all.
+  /// Those of [imageSystems] on which cloud-init doesn't skip it. Empty: all.
   final List<String> systems;
 
   /// See [valueOf].
@@ -76,12 +76,43 @@ class Setting {
   /// A text that can have several lines.
   final bool isLong;
 
-  /// At most 12 lines. The first is a comment on what to change.
+  /// At most 12 lines, 13 for WireGuard. The first is a comment on what to change.
   final String? example;
+
+  bool fits(String os) => systems.isEmpty || systems.contains(os);
+
+  /// Where it works, for an image with [os] or without an image. Null: there.
+  String? limit(String? os) {
+    if (os != null) return fits(os) ? null : 'Cloud-init skips this on $os.';
+    if (systems.isEmpty) return null;
+    final others = imageSystems.where((system) => !fits(system));
+    return others.length < systems.length
+        ? 'Not for ${others.join(', ')}.'
+        : 'Only for ${systems.join(', ')}.';
+  }
 
   /// What [choice] is in the text.
   static Object valueOf(String choice) => bool.tryParse(choice) ?? choice;
 }
+
+const _redHat = ['Almalinux', 'Centos', 'Oracle', 'Rockylinux'];
+const _debian = ['Debian', 'Devuan', 'Kali'];
+const _ubuntu = ['Mint', 'Ubuntu'];
+
+const _linux = [
+  ..._redHat,
+  ..._debian,
+  ..._ubuntu,
+  'Alpine',
+  'Archlinux',
+  'Cachyos',
+  'Fedora',
+  'Openeuler',
+  'Opensuse',
+];
+
+/// The systems that have images with cloud-init, as `LinuxImage.os`.
+const imageSystems = [..._linux, 'Freebsd'];
 
 /// Our own list. After a change, or a new cloud-init release, run
 /// `tool/check_cloud_init.py`.
@@ -92,6 +123,7 @@ const settings = <Setting>[
     'Lets in the public keys of an account: gh:name for GitHub, lp:name for '
         'Launchpad.',
     group: SettingGroup.users,
+    systems: [..._debian, ..._ubuntu, 'Alpine'],
     kind: SettingKind.list,
   ),
   Setting(
@@ -127,7 +159,7 @@ users:
   - default
   - name: alice
     groups: [sudo]  # wheel on Fedora, Alpine and others
-    shell: /bin/bash
+    shell: /bin/bash  # /bin/ash on Alpine
     sudo: ALL=(ALL) NOPASSWD:ALL
     ssh_authorized_keys:
       - ssh-ed25519 AAAA... alice@example.com
@@ -198,7 +230,7 @@ ssh_keys:
     'APT sources',
     'Adds package sources, a mirror or a proxy for APT.',
     group: SettingGroup.packages,
-    systems: ['Debian', 'Ubuntu', 'Devuan', 'Kali', 'Mint'],
+    systems: [..._debian, ..._ubuntu],
     example: r'''
 # Change the name, the address and the key of the source.
 apt:
@@ -230,7 +262,7 @@ apk_repos:
     'YUM repositories',
     'Adds package repositories for dnf and yum.',
     group: SettingGroup.packages,
-    systems: ['Almalinux', 'Rockylinux', 'Centos', 'Oracle', 'Fedora'],
+    systems: [..._redHat, 'Fedora', 'Openeuler'],
     example: '''
 # Change the name and the addresses.
 yum_repos:
@@ -263,6 +295,7 @@ zypper:
     'Snaps',
     'Runs snap commands, such as installing a snap.',
     group: SettingGroup.packages,
+    systems: _ubuntu,
     example: '''
 # Change the snap. The image needs snapd.
 snap:
@@ -275,7 +308,7 @@ snap:
     'Ubuntu Pro',
     'Attaches the system to an Ubuntu Pro subscription.',
     group: SettingGroup.packages,
-    systems: ['Ubuntu'],
+    systems: _ubuntu,
     example: '''
 # Put in your token from ubuntu.com/pro. It is stored readable.
 ubuntu_pro:
@@ -344,6 +377,7 @@ ubuntu_pro:
     'Write /etc/resolv.conf',
     'Lets cloud-init write the DNS servers given in resolv_conf.',
     group: SettingGroup.system,
+    systems: ['Alpine'],
     kind: SettingKind.onOff,
   ),
   Setting.example(
@@ -361,6 +395,15 @@ manage_etc_hosts: localhost
     'Keyboard',
     'Sets the keyboard layout of the console.',
     group: SettingGroup.system,
+    systems: [
+      ..._debian,
+      ..._ubuntu,
+      'Alpine',
+      'Archlinux',
+      'Cachyos',
+      'Fedora',
+      'Opensuse',
+    ],
     example: '''
 # Change the layout. Alpine needs a variant too.
 keyboard:
@@ -373,6 +416,16 @@ keyboard:
     'Time servers',
     'Installs and sets up a time client; a container has the time of its host.',
     group: SettingGroup.system,
+    systems: [
+      ..._redHat,
+      ..._debian,
+      ..._ubuntu,
+      'Alpine',
+      'Fedora',
+      'Freebsd',
+      'Openeuler',
+      'Opensuse',
+    ],
     example: '''
 # Change the servers, or leave them out for those of the system.
 ntp:
@@ -386,6 +439,14 @@ ntp:
     'CA certificates',
     'Makes the system trust more certificate authorities.',
     group: SettingGroup.system,
+    systems: [
+      ..._redHat,
+      ..._debian,
+      ..._ubuntu,
+      'Alpine',
+      'Fedora',
+      'Opensuse',
+    ],
     example: '''
 # Put in the certificate. Several are a list.
 ca_certs:
@@ -401,6 +462,7 @@ ca_certs:
     'DNS servers',
     'Sets the DNS servers and search domains in /etc/resolv.conf.',
     group: SettingGroup.system,
+    systems: ['Alpine'],
     example: '''
 # Change the addresses. It only works with manage_resolv_conf: true.
 resolv_conf:
@@ -415,6 +477,7 @@ resolv_conf:
     'Swap file',
     'Makes a swap file; only a virtual machine can have its own.',
     group: SettingGroup.system,
+    systems: _linux,
     example: '''
 # Change the size.
 swap:
@@ -433,10 +496,12 @@ swap:
   Setting.example(
     'mounts',
     'Mounts',
-    'Adds lines to /etc/fstab and mounts them.',
+    'Adds lines to /etc/fstab, for disks that the instance has already.',
     group: SettingGroup.storage,
+    systems: _linux,
     example: '''
 # Change the device, the path, the type and the options, in that order.
+# It needs a second disk, which a new instance doesn't have.
 mounts:
   - [/dev/sdb1, /data, ext4, "defaults,nofail", "0", "2"]
 ''',
@@ -444,10 +509,12 @@ mounts:
   Setting.example(
     'disk_setup',
     'Partitions',
-    'Makes partitions on another disk.',
+    "Makes partitions on a second disk, which a new instance doesn't have.",
     group: SettingGroup.storage,
+    systems: _linux,
     example: '''
 # Change the disk. With overwrite: true it loses what is on it.
+# It needs a second disk, which a new instance doesn't have.
 disk_setup:
   /dev/sdb:
     table_type: gpt
@@ -458,10 +525,12 @@ disk_setup:
   Setting.example(
     'fs_setup',
     'File systems',
-    'Makes file systems on partitions.',
+    "Makes file systems on a second disk, which a new instance doesn't have.",
     group: SettingGroup.storage,
+    systems: _linux,
     example: '''
 # Change the partition and the name. "mounts" mounts it.
+# It needs a second disk, which a new instance doesn't have.
 fs_setup:
   - device: /dev/sdb1
     filesystem: ext4
@@ -485,6 +554,7 @@ growpart:
     'WireGuard',
     'Sets up WireGuard tunnels.',
     group: SettingGroup.network,
+    systems: _ubuntu,
     example: '''
 # Change the keys, addresses and server. They are stored readable.
 wireguard:
@@ -494,6 +564,7 @@ wireguard:
       content: |
         [Interface]
         PrivateKey = your-private-key
+        Address = 192.0.2.2/24
         [Peer]
         PublicKey = key-of-the-server
         Endpoint = vpn.example.com:51820
@@ -551,9 +622,8 @@ output:
     'Sends the system log to another server.',
     group: SettingGroup.other,
     example: '''
-# Change the server. @@ is TCP, @ is UDP.
+# Change the server. @@ is TCP, @ is UDP. The image needs rsyslog.
 rsyslog:
-  install_rsyslog: true
   remotes:
     main: "*.* @@log.example.com:514"
 ''',
@@ -569,8 +639,8 @@ ansible:
   install_method: distro
   package_name: ansible
   pull:
-    - url: https://git.example.com/setup.git
-      playbook_names: [site.yml]
+    url: https://git.example.com/setup.git
+    playbook_name: site.yml
 ''',
   ),
   Setting.example(
@@ -620,7 +690,7 @@ chef:
     'Landscape',
     'Registers the system with Landscape.',
     group: SettingGroup.other,
-    systems: ['Ubuntu'],
+    systems: _ubuntu,
     example: '''
 # Change the account and the name of the system.
 landscape:

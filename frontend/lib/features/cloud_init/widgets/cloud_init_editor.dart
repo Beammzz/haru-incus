@@ -38,7 +38,13 @@ class CloudInitEditor extends StatefulWidget {
 
 class _CloudInitEditorState extends State<CloudInitEditor>
     with SingleTickerProviderStateMixin {
-  late final _yaml = TextEditingController(text: widget.text);
+  /// With a cursor from the start: undo skips a text that has none.
+  late final _yaml = TextEditingController.fromValue(
+    TextEditingValue(
+      text: widget.text,
+      selection: TextSelection.collapsed(offset: widget.text.length),
+    ),
+  );
   final _yamlFocus = FocusNode();
   late final TabController _tabs;
 
@@ -154,8 +160,15 @@ class _CloudInitEditorState extends State<CloudInitEditor>
       if (!mounted) return;
       _yamlFocus.requestFocus();
       _yaml.selection = selection;
+      // All of it, or its start if there isn't room.
+      _yamlText
+        ..bringIntoView(selection.extent)
+        ..bringIntoView(selection.base);
     });
   }
+
+  EditableTextState get _yamlText =>
+      _yamlFocus.context!.findAncestorStateOfType<EditableTextState>()!;
 
   /// Tab indents. Shift + Tab still leaves the box.
   KeyEventResult _onYamlKey(FocusNode _, KeyEvent event) {
@@ -169,12 +182,10 @@ class _CloudInitEditorState extends State<CloudInitEditor>
       return KeyEventResult.skipRemainingHandlers;
     }
     // As if it was typed.
-    _yamlFocus.context!
-        .findAncestorStateOfType<EditableTextState>()!
-        .userUpdateTextEditingValue(
-          _indented(_yaml.value),
-          SelectionChangedCause.keyboard,
-        );
+    _yamlText.userUpdateTextEditingValue(
+      _indented(_yaml.value),
+      SelectionChangedCause.keyboard,
+    );
     return KeyEventResult.handled;
   }
 

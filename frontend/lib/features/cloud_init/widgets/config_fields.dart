@@ -208,14 +208,21 @@ class _ConfigFieldsState extends State<ConfigFields> {
               (keys.contains(setting.key) || _empty.contains(setting.key)))
             KeyedSubtree(
               key: _places.putIfAbsent(setting.key, GlobalKey.new),
-              child: _field(
-                _Setting.of(setting),
-                isAdded: setting.key == _added,
-                remove: RemoveButton(
-                  name: 'ci-${setting.key}-remove',
-                  what: setting.label,
-                  onPressed: locked ? null : () => _remove(setting),
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _field(
+                    _Setting.of(setting),
+                    isAdded: setting.key == _added,
+                    remove: RemoveButton(
+                      name: 'ci-${setting.key}-remove',
+                      what: setting.label,
+                      onPressed: locked ? null : () => _remove(setting),
+                    ),
+                  ),
+                  if (setting.limit(widget.os) case final limit?)
+                    Text(limit, style: theme.textTheme.bodySmall),
+                ],
               ),
             ),
         Align(
@@ -572,6 +579,7 @@ class _ListSettingState extends State<_ListSetting> {
                         ? FileFields(
                             key: row.field,
                             name: '$name.$i',
+                            number: i + 1,
                             file: row.item,
                             locked: locked,
                             takesFocus: row == _added,
@@ -582,6 +590,7 @@ class _ListSettingState extends State<_ListSetting> {
                             key: row.field,
                             name: '$name.$i',
                             label: rowLabel!,
+                            spoken: '$rowLabel ${i + 1}',
                             value: row.text,
                             helper: row.isText ? null : otherForm,
                             maxLines: 4,
@@ -593,7 +602,7 @@ class _ListSettingState extends State<_ListSetting> {
                   ),
                   RemoveButton(
                     name: '$name.$i.remove',
-                    what: rowLabel!,
+                    what: '$rowLabel ${i + 1}',
                     onPressed: locked ? null : () => _remove(row),
                   ),
                 ],
