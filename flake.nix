@@ -10,6 +10,8 @@
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
+      version = (nixpkgs.lib.importTOML ./backend/Cargo.toml).workspace.package.version;
+
       # What the build sees: the cargo workspace and the file its tests read.
       src = nixpkgs.lib.fileset.toSource {
         root = ./.;
@@ -23,7 +25,7 @@
       mkPackage = p: { crate, bin, doCheck }:
         p.rustPlatform.buildRustPackage {
           pname = bin;
-          version = "1.0.1";
+          inherit version;
           inherit src;
           # The workspace is in `backend/`; the source also holds the committed
           # OpenAPI file, which a test compares with the generated one.
@@ -51,7 +53,7 @@
       mkWeb = p:
         p.flutter.buildFlutterApplication {
           pname = "incus-ui-web";
-          version = "1.0.1";
+          inherit version;
           src = nixpkgs.lib.fileset.toSource {
             root = ./frontend;
             fileset = nixpkgs.lib.fileset.unions [
@@ -67,6 +69,36 @@
           targetFlutterPlatform = "web";
           flutterBuildFlags = [ "--no-web-resources-cdn" ];
         };
+
+      # The files of the GitHub release of this version, by name, with their
+      # hashes. The release workflow writes it, on the branch `stable` only
+      # (docs/specs/spec-releases.md). Elsewhere everything is built from source.
+      release =
+        let file = ./nix/release.json;
+        in if builtins.pathExists file then nixpkgs.lib.importJSON file else { version = null; };
+      isRelease = release.version == version;
+      asset = p: name:
+        p.fetchurl {
+          url = "https://github.com/Beammzz/haru-incus/releases/download/v${version}/${name}";
+          hash = release.assets.${name};
+        };
+
+      # A static binary of the release, as it is.
+      mkReleased = p: { bin, ... }:
+        p.stdenvNoCC.mkDerivation {
+          pname = bin;
+          inherit version;
+          src = asset p "${bin}-${p.stdenv.hostPlatform.system}";
+          dontUnpack = true;
+          dontFixup = true;
+          installPhase = "install -Dm755 $src $out/bin/${bin}";
+          meta.mainProgram = bin;
+        };
+      mkReleasedWeb = p:
+        p.runCommand "incus-ui-web-${version}" { } ''
+          mkdir $out
+          tar -xzf ${asset p "incus-ui-web.tar.gz"} -C $out
+        '';
     in
     {
       packages = forAllSystems (pkgs:
@@ -79,10 +111,14 @@
           # Native build, tests run.
           hub = mkPackage pkgs (hub // { doCheck = true; });
           agent = mkPackage pkgs (agent // { doCheck = true; });
-          # The same without the tests: what the NixOS modules install, as a
-          # host builds it on every update.
+          # The same without the tests.
           hub-nocheck = mkPackage pkgs (hub // { doCheck = false; });
           agent-nocheck = mkPackage pkgs (agent // { doCheck = false; });
+          # What the NixOS modules install: the release's files on `stable`, else
+          # built from source.
+          hub-release = if isRelease then mkReleased pkgs hub else mkPackage pkgs (hub // { doCheck = false; });
+          agent-release = if isRelease then mkReleased pkgs agent else mkPackage pkgs (agent // { doCheck = false; });
+          web-release = if isRelease then mkReleasedWeb pkgs else mkWeb pkgs;
           # The same files for every arch.
           web = mkWeb pkgs;
           # Cross builds: tests are not run, the result may not execute here.
@@ -93,8 +129,7 @@
         });
 
       # NixOS modules: `services.incus-ui-hub` and `services.incus-ui-agent`.
-      # Their packages default to this flake's builds for the host's system,
-      # without the tests (`hub-nocheck`, `agent-nocheck`).
+      # Their packages default to `hub-release`, `agent-release` and `web-release`.
       nixosModules = {
         hub = import ./nix/modules/hub.nix self;
         agent = import ./nix/modules/agent.nix self;

@@ -3,7 +3,7 @@ id: guide-dev-setup
 type: guide
 status: active
 tags: [backend, frontend, flutter, android, apk, nix, build]
-updated: 2026-12-23
+updated: 2026-12-24
 summary: Nix dev shell, backend tests and cross builds, the Flutter app (tests, web build, API client), the Android APK build, and the NixOS modules on a host.
 ---
 
@@ -17,12 +17,12 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
 - Dev shell (cargo, clippy, rustfmt, rust-analyzer, flutter, sqlite): `nix develop` (sets `FLUTTER_ROOT`, so plain `dart run` works in `frontend/`)
 - Tests: `cd backend && cargo test`
 - Lint: `cd backend && cargo clippy --all-targets -- -D warnings`
-- Native build: `nix build .#hub .#agent` (runs the tests; `.#hub-nocheck .#agent-nocheck`, which the NixOS modules install, don't); the web app: `nix build .#web` (`flutter build web --no-web-resources-cdn` from the committed `pubspec.lock`)
+- Native build: `nix build .#hub .#agent` (runs the tests; `.#hub-nocheck .#agent-nocheck` don't); the web app: `nix build .#web` (`flutter build web --no-web-resources-cdn` from the committed `pubspec.lock`)
 - After `frontend/pubspec.lock` changes, regenerate the JSON copy Nix reads and commit it: `cd frontend && nix shell nixpkgs#yq -c yq . pubspec.lock > pubspec.lock.json`
 - VM test of the NixOS modules (hub + agent + Incus on one node, enroll, host `online`, then shells on the host and in a container, then an update of a flake that can't be built, in the git repository of a normal user): `nix build .#checks.aarch64-linux.modules -L`
-  (on an x86_64 machine `checks.x86_64-linux.modules`; not run there yet). Without KVM it runs in emulation, in about 5 minutes once the packages are built. `nix flake check --no-build` evaluates everything.
+  (on an x86_64 machine `checks.x86_64-linux.modules`). Without KVM it runs in emulation, in about 5 minutes once the packages are built. `nix flake check --no-build` evaluates everything.
 - GitHub Actions (`.github/workflows/ci.yml`) runs the format, lint and test gates of both parts and the web build on each push to `main` and each pull request.
-  It doesn't run the VM test and deploys nothing. Actions are pinned by commit.
+  `release.yml` runs the VM test on both arches and makes the releases ([spec-releases](../specs/spec-releases.md)): merging a new version into `main` publishes it. Actions are pinned by commit.
 - Cross builds, no emulation needed: `nix build .#hub-aarch64 .#agent-aarch64` and `.#hub-x86_64 .#agent-x86_64`
 - Check the target: `nix shell nixpkgs#file -c file result*/bin/*` must say `ARM aarch64` or `x86-64`
 - Flake outputs exist for `x86_64-linux` and `aarch64-linux` dev machines. The target arch of the machine itself builds natively.
@@ -94,10 +94,10 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   set `INCUS_UI_KEY_PROPERTIES` to the absolute path of a `key.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`).
 
 ## Deploy with the NixOS modules
-- The flake has `nixosModules.hub` (`services.incus-ui-hub`) and `nixosModules.agent` (`services.incus-ui-agent`); their packages default to this flake's
-  `hub`, `agent` and `web` for the host's system. In the host's flake, add the input (a local checkout or the GitHub repo):
+- The flake has `nixosModules.hub` (`services.incus-ui-hub`) and `nixosModules.agent` (`services.incus-ui-agent`); on the branch `stable`
+  they download the released files, elsewhere they build from source ([spec-releases](../specs/spec-releases.md)). In the host's flake, add the input:
   ```nix
-  inputs.incus-ui.url = "git+file:///home/me/src/incus-ui?ref=main";   # or github:Beammzz/haru-incus
+  inputs.incus-ui.url = "github:Beammzz/haru-incus/stable";   # or a checkout: "git+file:///home/me/src/incus-ui?ref=main"
   # in the host's nixosSystem: modules = [ incus-ui.nixosModules.hub incus-ui.nixosModules.agent ./configuration.nix ];
   ```
   `git+file:` sees only committed files of that ref. Then `nix flake update incus-ui` and rebuild after each change.
@@ -142,7 +142,7 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   `agent_urls` entry it can reach, so open the agent port on the LAN interface (`enp1s0` here, use your own) as well as `wt0` when a LAN URL is listed.
   Both options add per-interface firewall rules only, never a global port. `settings.diag = true` turns on the reverse proxy diagnostics (`/diag`, behind sign-in).
   `settings` is written to `/etc/incus-ui/config.toml` (see `Config` for the keys). `data_dir` is fixed to `/var/lib/incus-ui` and `web_dir`
-  defaults to the `web` package (`null` serves no web app). The service `incus-ui` runs as the system user `incus-ui`, hardened
+  defaults to the `web-release` package (`null` serves no web app). The service `incus-ui` runs as the system user `incus-ui`, hardened
   (`ProtectSystem=strict`, no capabilities, IPv4/IPv6/unix sockets only), and restarts every 5 s if, say, the NetBird IP isn't up yet.
   Make the user once: `sudo -u incus-ui incus-ui admin init --config /etc/incus-ui/config.toml`.
 - Agent (every host, the hub's too; needs `virtualisation.incus.enable`): `services.incus-ui-agent.enable = true;` (`shellUser` defaults to `root`).

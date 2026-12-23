@@ -23,9 +23,9 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      # The host builds it on every update: without the tests.
-      default = self.packages.${system}.hub-nocheck;
-      defaultText = lib.literalExpression "incus-ui.packages.\${system}.hub-nocheck";
+      # Downloaded on the branch `stable`, else built without the tests.
+      default = self.packages.${system}.hub-release;
+      defaultText = lib.literalExpression "incus-ui.packages.\${system}.hub-release";
       description = "The hub package (binary `incus-ui`).";
     };
 
@@ -64,8 +64,8 @@ in
           };
           web_dir = lib.mkOption {
             type = lib.types.nullOr lib.types.path;
-            default = self.packages.${system}.web;
-            defaultText = lib.literalExpression "incus-ui.packages.\${system}.web";
+            default = self.packages.${system}.web-release;
+            defaultText = lib.literalExpression "incus-ui.packages.\${system}.web-release";
             description = "The Flutter web build to serve at `/`; null serves no web app.";
           };
         };
