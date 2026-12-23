@@ -132,6 +132,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   The hub has to read the profile for this, so this check comes last, after the host is known to be online. No host has such a profile today.
 - **Snippets:** a table `cloud_init_snippets` (id, unique name, text, updated_at) and
   `GET, POST /cloud-init/snippets`, `GET, PUT, DELETE /cloud-init/snippets/{id}`. The list has no texts. Same checks as `user_data`.
+  The name is trimmed, 1 to 60 characters without control characters; a taken one is `409 conflict`.
 
 ## Constraints
 - The app can't read the image server itself: the web app's CSP allows only the hub.

@@ -26,6 +26,7 @@ use crate::agents::rpc::LinkTiming;
 use crate::auth::limiter::Limiter;
 use crate::auth::{self, guard};
 use crate::clock::Clock;
+use crate::cloud_init::snippets;
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::events::{self, AppEvent};
@@ -162,6 +163,7 @@ pub fn router(state: AppState) -> Router {
         .merge(jobs::routes())
         .merge(oci::routes())
         .merge(shells::routes())
+        .merge(snippets::routes())
         .fallback(move |req: Request| {
             let web = web.clone();
             async move { fallback(web, req).await }

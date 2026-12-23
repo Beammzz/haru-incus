@@ -1,6 +1,8 @@
 //! Cloud-init's user data: the text that sets up an instance on its first
 //! start. It can hold passwords and keys, so no error quotes it.
 
+pub mod snippets;
+
 use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::{Marker, TScalarStyle};
 
