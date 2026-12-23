@@ -103,6 +103,11 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
 
   /// Runs while a key on the bar may still have been meant for the shell.
   Timer? _typing;
+
+  /// Whether the shell ended while the window wasn't in front. Nothing has the
+  /// focus then, so where it goes is seen to on the way back.
+  bool _endedAway = false;
+  late final AppLifecycleListener _app;
   final _viewKey = GlobalKey<TerminalViewState>();
   final _scroll = ScrollController();
   final _sticky = StickyKeys();
@@ -139,6 +144,12 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   @override
   void initState() {
     super.initState();
+    _app = AppLifecycleListener(
+      onResume: () {
+        if (_endedAway) _toButton();
+        _endedAway = false;
+      },
+    );
     if (widget.autoStart) {
       _status = _connecting;
       // After the first layout, which gives the terminal its size.
@@ -172,6 +183,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     _screen.ask(this, on: false);
     _sticky.dispose();
     _scroll.dispose();
+    _app.dispose();
     _typing?.cancel();
     _button.dispose();
     _barFocus.dispose();
@@ -263,19 +275,28 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     if (_visible && _onTop) _focus.requestFocus();
   }
 
-  /// There is no shell (any more), and [status] says why. The terminal keeps
-  /// every key to itself, so the focus goes on to the bar's first button. Not
-  /// on a phone: there a finger does it.
+  /// There is no shell (any more), and [status] says why.
   void _noShell(_Status status) {
     setState(() => _status = status);
+    final app = WidgetsBinding.instance.lifecycleState;
+    _endedAway = app != null && app != AppLifecycleState.resumed;
+    if (!_endedAway) _toButton();
+  }
+
+  /// The terminal keeps every key to itself, so without a shell the focus goes
+  /// on to the bar's first button. Not on a phone: there a finger does it.
+  void _toButton() {
     if (_touch) return;
-    // Once the button is there.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_status.canOpen || !_focus.hasFocus) return;
-      if (!_visible || !_onTop) return;
-      _button.requestFocus();
-      _waitForPause();
-    });
+    // Once the button is there, and the window has its focus back.
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (!mounted || !_status.canOpen || !_focus.hasFocus) return;
+        if (!_visible || !_onTop) return;
+        // What is selected can only be copied from here. Tab goes on.
+        if (_selection.selection?.isCollapsed ?? true) _button.requestFocus();
+        _waitForPause();
+      })
+      ..ensureVisualUpdate();
   }
 
   void _waitForPause() {
@@ -294,10 +315,14 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     return KeyEventResult.handled;
   }
 
-  /// Tab leaves a terminal without a shell. An open one gets every key.
+  /// Tab leaves a terminal without a shell, unless it was still meant for the
+  /// shell. An open one gets every key.
   KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (!_status.canOpen) return KeyEventResult.ignored;
+    final typing = _typing?.isActive ?? false;
+    if (typing) _waitForPause();
     final keys = HardwareKeyboard.instance;
-    if (!_status.canOpen ||
+    if (typing ||
         event is! KeyDownEvent ||
         event.logicalKey != LogicalKeyboardKey.tab ||
         keys.isControlPressed ||
@@ -428,7 +453,8 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
 
   /// To a screen reader it is one thing, which brings up the keyboard. The
   /// view's own tap would select a line instead. It isn't said to be a text
-  /// field: a browser would then type into one of its own.
+  /// field. On the web, Flutter types only into those while a screen reader is
+  /// on, so what is typed there probably doesn't arrive (not tried).
   Widget _view(double fontSize, {required double padding}) => ListenableBuilder(
     listenable: _focus,
     builder: (context, view) => Semantics(
@@ -440,22 +466,30 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
       onTap: () => _viewKey.currentState?.requestKeyboard(),
       child: view,
     ),
-    child: TerminalView(
-      _terminal,
-      key: _viewKey,
-      controller: _selection,
-      scrollController: _scroll,
-      focusNode: _focus,
-      onKeyEvent: _onKey,
-      onPaste: _paste,
-      // Dark in both themes of the app: that is what programs expect.
-      theme: TerminalThemes.defaultTheme,
-      textStyle: TerminalStyle(fontFamily: 'JetBrainsMono', fontSize: fontSize),
-      padding: EdgeInsets.all(padding),
-      // No autocorrection, suggestions or learning on phone keyboards.
-      keyboardType: TextInputType.visiblePassword,
-      enableSuggestions: false,
-      deleteDetection: defaultTargetPlatform == TargetPlatform.android,
+    child: Listener(
+      // The view takes the focus only from a click, not from a drag that starts
+      // at once, and what that selects couldn't be copied then.
+      onPointerDown: _touch ? null : (_) => _focus.requestFocus(),
+      child: TerminalView(
+        _terminal,
+        key: _viewKey,
+        controller: _selection,
+        scrollController: _scroll,
+        focusNode: _focus,
+        onKeyEvent: _onKey,
+        onPaste: _paste,
+        // Dark in both themes of the app: that is what programs expect.
+        theme: TerminalThemes.defaultTheme,
+        textStyle: TerminalStyle(
+          fontFamily: 'JetBrainsMono',
+          fontSize: fontSize,
+        ),
+        padding: EdgeInsets.all(padding),
+        // No autocorrection, suggestions or learning on phone keyboards.
+        keyboardType: TextInputType.visiblePassword,
+        enableSuggestions: false,
+        deleteDetection: defaultTargetPlatform == TargetPlatform.android,
+      ),
     ),
   );
 

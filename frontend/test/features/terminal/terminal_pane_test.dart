@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -110,18 +111,53 @@ Future<void> _pause(WidgetTester tester) =>
 
 const _linux = TargetPlatformVariant({TargetPlatform.linux});
 
-/// What the device's clipboard says to a read.
-void _clipboard(WidgetTester tester, String Function() read) {
+/// What the device's clipboard says to a read. What is written to it goes to
+/// [copied].
+void _clipboard(
+  WidgetTester tester,
+  String Function() read, {
+  List<String>? copied,
+}) {
   final messenger = tester.binding.defaultBinaryMessenger;
-  Future<Object?> answer(MethodCall call) async => switch (call.method) {
-    'Clipboard.getData' => {'text': read()},
-    'Clipboard.hasStrings' => {'value': true},
-    _ => null,
-  };
+  Future<Object?> answer(MethodCall call) async {
+    switch (call.method) {
+      case 'Clipboard.setData':
+        final data = call.arguments as Map<Object?, Object?>;
+        copied?.add(data['text']! as String);
+      case 'Clipboard.getData':
+        return {'text': read()};
+      case 'Clipboard.hasStrings':
+        return {'value': true};
+    }
+    return null;
+  }
+
   messenger.setMockMethodCallHandler(SystemChannels.platform, answer);
   addTearDown(
     () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
   );
+}
+
+Future<void> _ctrlShiftC(WidgetTester tester) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pumpAndSettle();
+}
+
+/// Selects the start of the first line, without holding the mouse still first.
+Future<void> _drag(WidgetTester tester) async {
+  final from =
+      tester.getTopLeft(find.byType(TerminalView)) + const Offset(10, 16);
+  final mouse = await tester.startGesture(from, kind: PointerDeviceKind.mouse);
+  for (var i = 0; i < 5; i++) {
+    await mouse.moveBy(const Offset(20, 0));
+  }
+  await mouse.up();
+  await mouse.removePointer();
+  await tester.pump();
 }
 
 Future<void> _ctrlV(WidgetTester tester) async {
@@ -836,6 +872,82 @@ void main() {
       expect(_focused(), isFalse);
       expect(_on('shell-connect'), !back);
     }
+  }, variant: _linux);
+
+  testWidgets('a_quick_drag_after_the_end_can_be_copied', (tester) async {
+    final copied = <String>[];
+    _clipboard(tester, () => '', copied: copied);
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    shells.last.print('hello world, this is the output');
+    await _end(tester, shells);
+    expect(_on('shell-connect'), isTrue);
+    await _drag(tester);
+    await _ctrlShiftC(tester);
+    expect(copied.single, startsWith('hello'));
+  }, variant: _linux);
+
+  testWidgets('a_selection_from_before_the_end_can_be_copied', (tester) async {
+    final copied = <String>[];
+    _clipboard(tester, () => '', copied: copied);
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    shells.last.print('hello world, this is the output');
+    await tester.pumpAndSettle();
+    await _drag(tester);
+    await _end(tester, shells);
+    await _ctrlShiftC(tester);
+    expect(copied.single, startsWith('hello'));
+  }, variant: _linux);
+
+  testWidgets('tab_leads_from_a_selection_to_the_button', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    shells.last.print('hello world, this is the output');
+    await tester.pumpAndSettle();
+    await _drag(tester);
+    await _end(tester, shells);
+    expect(_focused(), isTrue);
+    // Still meant for the shell, as is the Enter after it.
+    for (final key in [LogicalKeyboardKey.tab, LogicalKeyboardKey.enter]) {
+      await tester.sendKeyEvent(key);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(_focused(), isTrue);
+    expect(shells.all, hasLength(1));
+    await _pause(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(_on('shell-connect'), isTrue);
+  }, variant: _linux);
+
+  testWidgets('the_end_behind_another_window_moves_the_focus_later', (
+    tester,
+  ) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    await _end(tester, shells);
+    expect(_on('shell-connect'), isFalse);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(_on('shell-connect'), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(shells.all, hasLength(1));
+
+    // Only once: a terminal that was clicked since then keeps the focus.
+    await tester.tap(find.byType(TerminalView));
+    await tester.pump(const Duration(seconds: 1));
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pumpAndSettle();
+    }
+    expect(_focused(), isTrue);
   }, variant: _linux);
 
   testWidgets('the_end_takes_no_focus_from_a_dialog', (tester) async {

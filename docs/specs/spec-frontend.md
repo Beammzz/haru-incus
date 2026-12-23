@@ -135,9 +135,10 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - The terminal takes the focus when a shell opens, unless it is behind another tab or a dialog. On a phone (Android, iOS) that brings up the keyboard, as a new shell is there to type in.
   Coming back to the tab gives the focus back, but not on a phone: there one mostly comes back to read, and a tap brings up the keyboard.
 - When the shell ends or is refused while the terminal has the focus, the focus goes to the bar's first button (Reconnect), and the next Tab to the one after it. Not on a phone, and never out of a dialog. After Reconnect the terminal has it again.
+  - If the window isn't in front at that moment, it happens when it is again. While something is selected the focus stays, so that it can be copied; Tab then leads to the button.
   - Someone may still be typing, so keys on the bar do nothing until none was pressed for 0.7 s, and a key that is held down never presses a button.
   - Tab and Shift-Tab leave a terminal without a shell. An open one gets every key.
-- For a screen reader the terminal is one thing, "Terminal, web1", and activating it brings up the keyboard. What is on the screen isn't read out.
+- For a screen reader the terminal is one thing, "Terminal, web1", and on Android activating it brings up the keyboard (the web: see the known limits). What is on the screen isn't read out.
 - Opening gives up after 20 s. A failed upgrade and a lost connection ask `GET /auth/me`, so an expired session goes to sign-in.
 - One paste or key sends at most 256 KiB, in messages of at most 64 KiB; a larger one is refused whole, with a snack bar.
   A paste for which the browser doesn't give out the clipboard says so in a snack bar too.
@@ -154,6 +155,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   - A network that dies without closing the connection is noticed only when the operating system notices. Until then the shell looks open.
   - A real Ctrl-V pastes, so vim's block mode needs the Ctrl of the extra keys.
   - What is typed in the first second of a console may be lost.
+  - With a screen reader on the web, what is typed probably doesn't reach the shell: Flutter then takes text only from semantic text fields, and the terminal isn't one. Not tried.
 
 ## Live updates
 - An open instance page reads itself again on `instance.changed`, on `instance.updated` and when its host comes back online.
