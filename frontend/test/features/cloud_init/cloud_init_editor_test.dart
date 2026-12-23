@@ -14,10 +14,11 @@ Finder field(String key) => find.byKey(ValueKey(key));
 
 /// The editor in a page that keeps the text, as the create form does.
 class EditorPage extends StatefulWidget {
-  const EditorPage(this.text, {super.key, this.error});
+  const EditorPage(this.text, {super.key, this.error, this.target});
 
   final String text;
   final String? error;
+  final CloudTarget? target;
 
   @override
   State<EditorPage> createState() => EditorPageState();
@@ -36,6 +37,7 @@ class EditorPageState extends State<EditorPage> {
         child: CloudInitEditor(
           text: text,
           error: widget.error,
+          target: widget.target,
           onChanged: (changed) => setState(() => text = changed),
         ),
       ),
@@ -51,11 +53,12 @@ Future<EditorPageState> open(
   String text, {
   double width = wide,
   String? error,
+  CloudTarget? target,
 }) async {
   resize(tester, width);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(EditorPage(text, error: error));
+  await tester.pumpWidget(EditorPage(text, error: error, target: target));
   return tester.state(find.byType(EditorPage));
 }
 

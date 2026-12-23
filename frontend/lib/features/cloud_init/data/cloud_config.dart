@@ -165,6 +165,31 @@ class CloudConfig {
     });
   }
 
+  /// This text with [example], a setting with comments, below it after a blank
+  /// line. It is at [start] to [end], without its last line break.
+  ///
+  /// Throws [CloudEditRefused], also if the text has that setting already.
+  ({CloudConfig config, int start, int end}) insert(String example) {
+    if (problem case final problem?) throw CloudEditRefused(problem.message);
+    final lineBreak = text.contains('\r\n') ? '\r\n' : '\n';
+    final added = example.trimRight().replaceAll('\n', lineBreak);
+    final values = {
+      ..._values,
+      ...CloudConfig.parse('$emptyCloudConfig$example')._values,
+    };
+    final above = text.endsWith('\n') ? text : '$text$lineBreak';
+    final hasBlank = above.endsWith('\n$lineBreak');
+    // A blank line behind a `|+` block would be one of its own.
+    for (final gap in [if (!hasBlank) lineBreak, '']) {
+      final start = above.length + gap.length;
+      final config = CloudConfig.parse('$above$gap$added$lineBreak');
+      if (config.problem == null && sameValues(config._values, values)) {
+        return (config: config, start: start, end: start + added.length);
+      }
+    }
+    throw const CloudEditRefused("This can't be added here. Edit the YAML.");
+  }
+
   /// This text after [change], which has to give it exactly [values].
   CloudConfig _edited(
     Map<Object?, Object?> values,

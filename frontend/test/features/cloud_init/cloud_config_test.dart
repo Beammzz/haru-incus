@@ -1448,6 +1448,65 @@ timezone: UTC
     }
   });
 
+  group('insert', () {
+    const example = '# Change it.\nntp:\n  servers: [ntp.example.com]\n';
+
+    test('goes_last_after_a_blank_line', () {
+      for (final (text, start) in [
+        ('#cloud-config\n', '#cloud-config\n\n'),
+        ('#cloud-config', '#cloud-config\n\n'),
+        ('#cloud-config\na: 1', '#cloud-config\na: 1\n\n'),
+        ('#cloud-config\na: 1\n\n', '#cloud-config\na: 1\n\n'),
+        ('#cloud-config\na: |\n  b\n', '#cloud-config\na: |\n  b\n\n'),
+        ('#cloud-config\na: |\n  b', '#cloud-config\na: |\n  b\n\n'),
+        // Another blank line would be one of the text above.
+        ('#cloud-config\na: |+\n  b\n', '#cloud-config\na: |+\n  b\n'),
+        (
+          '#cloud-config\na: &x 1\nb: *x\n',
+          '#cloud-config\na: &x 1\nb: *x\n\n',
+        ),
+        ('#cloud-config\na:\n  - 1 # b', '#cloud-config\na:\n  - 1 # b\n\n'),
+      ]) {
+        final before = CloudConfig.parse(text);
+        final (:config, start: from, :end) = before.insert(example);
+        expect(config.text, '$start$example', reason: text);
+        expect(config.problem, isNull);
+        expect(config.keys, [...before.keys, 'ntp']);
+        for (final key in before.keys) {
+          expect(config.read([key]), before.read([key]), reason: text);
+        }
+        expect(config.text.substring(from, end), example.trimRight());
+      }
+    });
+
+    test('with_windows_line_breaks', () {
+      final (:config, :start, :end) = CloudConfig.parse(
+        '#cloud-config\r\na: 1\r\n',
+      ).insert(example);
+      final added = example.replaceAll('\n', '\r\n');
+      expect(config.text, '#cloud-config\r\na: 1\r\n\r\n$added');
+      expect(config.text.substring(start, end), added.trimRight());
+    });
+
+    test('is_refused_where_it_would_break_the_text', () {
+      for (final text in [
+        '',
+        '#!/bin/sh\n',
+        '#cloud-config\na: [1\n',
+        '#cloud-config\n{a: 1}\n',
+        '#cloud-config\n  a: 1\n',
+        '#cloud-config\na: 1\n...\n',
+        '#cloud-config\nntp: {}\n',
+      ]) {
+        expect(
+          () => CloudConfig.parse(text).insert(example),
+          throwsA(isA<CloudEditRefused>()),
+          reason: text,
+        );
+      }
+    });
+  });
+
   test('keys', () {
     expect(CloudConfig.parse(sample).keys, ['packages', 'timezone', 'runcmd']);
     expect(CloudConfig.parse(emptyCloudConfig).keys, isEmpty);

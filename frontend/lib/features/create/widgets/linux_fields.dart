@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/form_fields.dart';
 import '../../cloud_init/widgets/cloud_init_editor.dart';
+import '../../hosts/providers/hosts_provider.dart';
 import '../data/create_form.dart';
 import '../data/linux_form.dart';
 import '../providers/create_provider.dart';
@@ -86,6 +87,7 @@ class LinuxFields extends ConsumerWidget {
           CloudInitEditor(
             text: form.userData,
             error: errors['user_data'],
+            target: _target(ref),
             onChanged: (text) {
               form.userData = text;
               onChanged();
@@ -94,6 +96,15 @@ class LinuxFields extends ConsumerWidget {
         ],
       ],
     );
+  }
+
+  /// The architecture is empty until the host's agent has told it.
+  CloudTarget? _target(WidgetRef ref) {
+    final image = form.image;
+    if (image == null) return null;
+    final hosts = ref.watch(hostsProvider).value ?? const <HostSummary>[];
+    final host = hosts.where((host) => host.id == hostId).firstOrNull;
+    return (os: image.os, release: image.release, arch: host?.arch ?? '');
   }
 
   Widget _cloudInit() {

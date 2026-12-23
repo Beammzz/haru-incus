@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:incusui/features/cloud_init/widgets/cloud_init_editor.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../support/fake_hub.dart';
@@ -628,6 +629,29 @@ void main() {
       'user_data': '#cloud-config\nuser:\n  name: harumi\n',
     });
     await jobEnds(tester, events);
+  });
+
+  testWidgets('the_settings_fit_the_picked_image', (tester) async {
+    await openCreate(tester, createHub());
+    await mode(tester, 'Linux container');
+    await pickImage(tester, 'Debian 13 (trixie)');
+    await tap(tester, 'cloud-init');
+    for (final (image, has, hasNot) in [
+      ('Debian 13 (trixie)', 'apt', 'apk_repos'),
+      ('Alpine 3.22', 'apk_repos', 'apt'),
+    ]) {
+      await pickImage(tester, image);
+      final editor = tester.widget<CloudInitEditor>(
+        find.byType(CloudInitEditor),
+      );
+      expect(editor.target?.arch, 'aarch64');
+      await tap(tester, 'ci-add-setting');
+      await tester.pumpAndSettle();
+      expect(field('setting-$has'), findsOneWidget);
+      expect(field('setting-$hasNot'), findsNothing);
+      await tap(tester, 'setting-close');
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('switched_off_the_text_is_kept_and_not_sent', (tester) async {

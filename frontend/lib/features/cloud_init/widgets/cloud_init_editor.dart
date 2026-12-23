@@ -2,8 +2,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/cloud_config.dart';
+import '../data/settings.dart';
 import 'config_fields.dart';
 import 'rewrite_text.dart';
+import 'setting_field.dart';
 
 /// The image that a text is for.
 typedef CloudTarget = ({String os, String release, String arch});
@@ -131,6 +133,30 @@ class _CloudInitEditorState extends State<CloudInitEditor>
     return true;
   }
 
+  void _insert(String example) {
+    final CloudConfig config;
+    final TextSelection selection;
+    try {
+      final (config: added, :start, :end) = _config.insert(example);
+      config = added;
+      selection = TextSelection(baseOffset: start, extentOffset: end);
+    } on CloudEditRefused catch (refused) {
+      setState(() => _refused = refused.message);
+      return;
+    }
+    _emptied = null;
+    setState(() => _use(config));
+    _yaml.text = config.text;
+    widget.onChanged(config.text);
+    _tabs.index = 1;
+    // On the other tab it can't have the focus yet.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _yamlFocus.requestFocus();
+      _yaml.selection = selection;
+    });
+  }
+
   /// Tab indents. Shift + Tab still leaves the box.
   KeyEventResult _onYamlKey(FocusNode _, KeyEvent event) {
     if (event is KeyUpEvent ||
@@ -156,7 +182,14 @@ class _CloudInitEditorState extends State<CloudInitEditor>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final fields = _pane(0, _fieldsKey, _fields());
-    final yaml = _pane(1, _yamlKey, _yamlBox(theme));
+    final yaml = _pane(
+      1,
+      _yamlKey,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [?_unknownKeys(theme), _yamlBox()],
+      ),
+    );
     Widget tab(int index, Widget child) => Visibility(
       visible: _tabs.index == index,
       maintainState: true,
@@ -232,11 +265,32 @@ class _CloudInitEditorState extends State<CloudInitEditor>
     final config => ConfigFields(
       config: config,
       locked: _config.problem != null,
+      os: widget.target?.os,
       onWrite: _write,
+      onInsert: _insert,
     ),
   };
 
-  Widget _yamlBox(ThemeData theme) => Focus(
+  /// Cloud-init skips them. Not for a key that is half-typed.
+  Widget? _unknownKeys(ThemeData theme) {
+    final unknown = {...?_readable?.keys}.difference(knownKeys);
+    if (unknown.isEmpty) return null;
+    final names = unknown.map((key) => '`$key`').join(', ');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Semantics(
+        liveRegion: true,
+        child: Text(
+          unknown.length == 1
+              ? "$names isn't a cloud-init setting."
+              : "$names aren't cloud-init settings.",
+          style: TextStyle(color: theme.colorScheme.error),
+        ),
+      ),
+    );
+  }
+
+  Widget _yamlBox() => Focus(
     canRequestFocus: false,
     skipTraversal: true,
     onKeyEvent: _onYamlKey,
@@ -248,12 +302,7 @@ class _CloudInitEditorState extends State<CloudInitEditor>
         labelText: 'YAML',
         alignLabelWithHint: true,
       ),
-      style: const TextStyle(
-        fontFamily: 'JetBrainsMono',
-        fontSize: 13,
-        // No ligatures: `::` stays two letters.
-        fontFeatures: [FontFeature.disable('calt')],
-      ),
+      style: codeStyle,
       minLines: 12,
       maxLines: null,
       keyboardType: TextInputType.multiline,
