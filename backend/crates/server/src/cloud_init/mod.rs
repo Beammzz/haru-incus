@@ -1,6 +1,8 @@
 //! Cloud-init's user data: the text that sets up an instance on its first
 //! start. It can hold passwords and keys, so no error quotes it.
 
+use std::collections::HashSet;
+
 use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::{Marker, TScalarStyle};
 
@@ -26,18 +28,30 @@ pub fn check(text: &str) -> Result<(), String> {
     check_yaml(text)
 }
 
-/// Whether the YAML is one mapping, or empty. Only its events are read: a tree
-/// would expand the aliases, and take a stack frame for each level.
+/// Whether the YAML is one mapping without a key given twice, or empty. Only its
+/// events are read: a tree would expand the aliases, and take a stack frame for
+/// each level.
 fn check_yaml(text: &str) -> Result<(), String> {
     // Never with the parser's own text, which can quote the YAML.
-    let invalid = |mark: &Marker| {
+    let at = |mark: &Marker, why: &str| {
         let (line, column) = (mark.line(), mark.col() + 1);
-        format!("line {line}, column {column}: not valid YAML")
+        format!("line {line}, column {column}: {why}")
     };
+    let invalid = |mark: &Marker| at(mark, "not valid YAML");
     let too_deep = || "nested too deeply".to_owned();
-    let lines: Vec<&str> = text.split('\n').collect();
+    // For each line, its first tab if that is in the indent, and the indent's end.
+    let tabs: Vec<Option<(usize, usize)>> = text
+        .split('\n')
+        .map(|line| {
+            let mut indent = line.chars().take_while(|c| c.is_whitespace());
+            let end = indent.clone().count();
+            Some((indent.position(|c| c == '\t')?, end))
+        })
+        .collect();
     let mut parser = Parser::new_from_str(text);
     let (mut depth, mut documents) = (0, 0);
+    // In the root mapping, a key and a value take turns.
+    let (mut keys, mut is_key) = (HashSet::new(), true);
     loop {
         let (event, mark) = parser.next_token().map_err(|e| {
             // Its own limit, met while it looks ahead inside `[` or `{`.
@@ -47,6 +61,15 @@ fn check_yaml(text: &str) -> Result<(), String> {
                 invalid(e.marker())
             }
         })?;
+        if depth == 1 && event != Event::MappingEnd {
+            if let Event::Scalar(key, ..) = &event
+                && is_key
+                && !keys.insert(key.clone())
+            {
+                return Err(at(&mark, "given twice"));
+            }
+            is_key = !is_key;
+        }
         let is_root = depth == 0;
         let fits_root = match event {
             Event::StreamEnd => return Ok(()),
@@ -78,9 +101,9 @@ fn check_yaml(text: &str) -> Result<(), String> {
             return Err(too_deep());
         }
         // This parser lets some tabs pass as indent; cloud-init's doesn't.
-        let line = lines.get(mark.line() - 1).copied().unwrap_or_default();
-        let mut before = line.chars().take(mark.col());
-        if before.clone().all(char::is_whitespace) && before.any(|c| c == '\t') {
+        if let Some(Some((tab, end))) = tabs.get(mark.line() - 1)
+            && (tab + 1..=*end).contains(&mark.col())
+        {
             return Err(invalid(&mark));
         }
     }
@@ -104,6 +127,8 @@ mod tests {
             "#cloud-config\r\nuser:\r\n  name: harumi\r\n",
             "#cloud-config\n{\"packages\": [\"git\"]}",
             "#cloud-config\nwrite_files:\n- path: /a\n  content: |\n    a: [\n    \tb\n",
+            // Only the settings themselves have to differ.
+            "#cloud-config\na: &x {b: b, c: c}\nb: a\nc: *x\nd: [a, a]\ne:\n",
             "#!/bin/sh\necho 'a: ['\n",
             "#!/bin/sh\r\n",
             "## template: jinja\n#cloud-config\n{% if a %}[{% endif %}\n",
@@ -147,6 +172,15 @@ mod tests {
                 "#cloud-config\nuser: harumi\npackages: git]\nb: c: d\n",
                 "line 4, column 5: not valid YAML",
             ),
+            // cloud-init would take the last one without a word.
+            (
+                "#cloud-config\nuser: a\nruncmd: [user, user]\n\"user\": b\n",
+                "line 4, column 1: given twice",
+            ),
+            (
+                "#cloud-config\n{a: {b: 1}, c: [], a: 2}\n",
+                "line 2, column 20: given twice",
+            ),
             (
                 "#cloud-config\na: *nobody\n",
                 "line 2, column 4: not valid YAML",
@@ -171,6 +205,7 @@ mod tests {
             "#cloud-config\npassword: \"hunter2\\q\"",
             "#cloud-config\npassword: !hunter2!x y",
             "#cloud-config\nhunter2: [",
+            "#cloud-config\nhunter2: 1\nhunter2: 2",
         ] {
             let why = check(text).unwrap_err();
             assert!(!why.contains("hunter2"), "{text:?}: {why}");
@@ -194,6 +229,15 @@ mod tests {
             let ten = vec![format!("*a{}", i - 1); 10].join(", ");
             text += &format!("a{i}: &a{i} [{ten}]\n");
         }
+        let began = Instant::now();
+        assert_eq!(check(&text), Ok(()));
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_wide_indent_is_read_once() {
+        let (indent, items) = (" ".repeat(32_000), "a,".repeat(15_000));
+        let text = format!("#cloud-config\na: [\n{indent}{items}]\n");
         let began = Instant::now();
         assert_eq!(check(&text), Ok(()));
         assert!(began.elapsed() < Duration::from_secs(1));

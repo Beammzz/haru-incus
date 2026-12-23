@@ -17,7 +17,7 @@ use crate::incus;
 use crate::instances::detail::unix_seconds;
 use crate::instances::target::{self, ActionResponse};
 use crate::oci::steps::{NEW_FOR, PREVIOUS_OF, Target, config_value, is_version};
-use crate::oci::update::hide_env;
+use crate::oci::update::hide_secrets;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Snapshot {
@@ -187,7 +187,7 @@ async fn run_restore(mut target: Target, name: String, snap: String) -> Result<(
         .call("GET", &path, None)
         .await
         .map_err(|e| e.to_string())?;
-    hide_env(&mut target, &record);
+    hide_secrets(&mut target, &record);
     if let Some(why) = is_a_version(&name, &record) {
         return Err(why);
     }

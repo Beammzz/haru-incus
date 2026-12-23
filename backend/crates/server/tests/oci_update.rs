@@ -647,6 +647,21 @@ async fn busy_instance_is_waited_for() {
     assert_eq!(t.incus.instances(), BTreeMap::new());
 }
 
+/// Also when a hidden text has a word of what Incus says about it.
+#[tokio::test]
+async fn hidden_words_dont_stop_the_wait() {
+    let t = setup().await;
+    let mut target = t.target();
+    target.hide_text("runcmd:\n- busy\n- running\n- already stopped\n");
+    for (change, method, path, text) in &changes(&t.incus.instance("web")) {
+        for _ in 0..3 {
+            t.incus.fail_next(method, path, text);
+        }
+        let result = target.ensure(change).await;
+        assert_eq!(result.map(drop), Ok(()), "{change:?}");
+    }
+}
+
 /// Other tests run beside one that captures, and may log a line first.
 #[test]
 fn a_line_first_logged_by_another_thread_is_captured() {
