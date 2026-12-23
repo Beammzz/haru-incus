@@ -51,6 +51,7 @@ jobs:
     needs: version
     if: needs.version.outputs.build == 'true'
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { arch: aarch64, runner: ubuntu-24.04-arm }
@@ -97,6 +98,7 @@ jobs:
     name: NixOS modules (${{ matrix.arch }})
     needs: [version, static, web]
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { arch: aarch64, runner: ubuntu-24.04-arm }
