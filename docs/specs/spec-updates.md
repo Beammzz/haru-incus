@@ -71,7 +71,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
   - `current_kernel: Option<String>` (target of `/run/current-system/kernel`, or fallback `/run/current-system/kernel-modules` when `kernel` is absent; `booted_kernel` uses the same fallback under `/run/booted-system/`).
 
 ### Agent runner and ops
-- Runner subcommand: `incus-ui-agent apply-update ...` (internal CLI subcommand), launched by the agent via `systemd-run --unit=incus-ui-update-<run_id> --collect --no-block -- <self-exe> apply-update ...`.
+- Runner subcommand: `incus-ui-agent apply-update ...` (internal CLI subcommand), launched by the agent via `systemd-run --unit=incus-ui-update-<run_id> --collect --no-block --setenv=PATH=<agent's PATH> -- <self-exe> apply-update ...`. The transient unit doesn't inherit the agent's environment, so its `PATH` is passed on (left out if unset); that is where the runner finds `nix`, `nix-env` and `git`.
 - State on disk under `<state_dir>/updates/`:
   - `<run_id>.log` (combined stdout/stderr of nix + switch commands)
   - `<run_id>.json` (atomically replaced: `{run_id, kind, scope?, state: running|succeeded|failed, started_at, finished_at?, previous_system?, target_system?, exit_code?, error?}`)

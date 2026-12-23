@@ -114,6 +114,8 @@ fn apply_ctx(
     })
 }
 
+/// Like the real one, it gives the unit none of its own environment, only the
+/// `PATH` set with `--setenv` (here behind the fake tools).
 fn write_fake_systemd_run(bin_dir: &Path, args_log: &Path) {
     let script = bin_dir.join("systemd-run");
     write_executable(
@@ -123,29 +125,27 @@ fn write_fake_systemd_run(bin_dir: &Path, args_log: &Path) {
 set -eu
 printf '%s\n---\n' "$*" >> "{args_log}"
 unit=""
-for arg in "$@"; do
-    case "$arg" in
-        --unit=*) unit="${{arg#--unit=}}" ;;
-    esac
-done
+unit_path="{bin_dir}"
 while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--" ]; then
-        shift
-        break
-    fi
+    case "$1" in
+        --unit=*) unit="${{1#--unit=}}" ;;
+        --setenv=PATH=*) unit_path="$unit_path:${{1#--setenv=PATH=}}" ;;
+        --)
+            shift
+            break
+            ;;
+    esac
     shift
 done
-PATH="{bin_dir}:$PATH"
-export PATH
 if [ -n "$unit" ]; then
     runfile="{bin_dir}/${{unit}}.running"
     : > "$runfile"
     (
         trap 'rm -f "$runfile"' EXIT
-        "$@"
+        env -i PATH="$unit_path" "$@"
     ) </dev/null >/dev/null 2>&1 &
 else
-    nohup "$@" </dev/null >/dev/null 2>&1 &
+    nohup env -i PATH="$unit_path" "$@" </dev/null >/dev/null 2>&1 &
 fi
 exit 0
 "#,
@@ -516,6 +516,12 @@ exit 1
     );
     assert!(sd_args.contains("--collect"), "{sd_args}");
     assert!(sd_args.contains("--no-block"), "{sd_args}");
+    // The unit doesn't inherit it, and finds `nix`, `nix-env` and `git` there.
+    let path = std::env::var("PATH").unwrap();
+    assert!(
+        sd_args.contains(&format!("--setenv=PATH={path} -- ")),
+        "{sd_args}"
+    );
 
     // Verify `--` separator in nix flake update and nix build.
     let nix_calls = std::fs::read_to_string(&nix_log).unwrap();

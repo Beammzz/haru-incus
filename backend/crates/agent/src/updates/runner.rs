@@ -555,8 +555,13 @@ async fn launch_detached(
     let mut cmd = Command::new(&tools.systemd_run);
     cmd.arg(format!("--unit={}", unit_name(&status.run_id)))
         .arg("--collect")
-        .arg("--no-block")
-        .arg("--")
+        .arg("--no-block");
+    // A transient service gets the service manager's environment, not ours, so
+    // hand on the PATH that has `nix`, `nix-env` and `git`.
+    if let Some(path) = std::env::var_os("PATH") {
+        cmd.arg(flag_arg("--setenv=PATH", path));
+    }
+    cmd.arg("--")
         .arg(&exe)
         .args(sub_args.drain(..))
         .stdin(Stdio::null())
