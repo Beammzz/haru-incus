@@ -336,6 +336,18 @@ void main() {
     await _end(tester, shells);
   });
 
+  testWidgets('a_long_press_without_a_finger_sends_one', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    // As a screen reader does it.
+    tester.semantics.longPress(find.semantics.byLabel('Up'));
+    await tester.pump(const Duration(seconds: 10));
+    expect(shells.last.typed, '\x1b[A');
+    await _end(tester, shells);
+    semantics.dispose();
+  });
+
   testWidgets('row_is_hidden_on_wide_until_asked', (tester) async {
     final shells = FakeShells();
     await _openPage(tester, shells: shells, size: wide);
@@ -428,6 +440,11 @@ void main() {
       find.text('Console. In an OCI container, Ctrl-C stops the app.'),
       findsOneWidget,
     );
+    await _tap(tester, _key('shell-kind'));
+    await _tap(tester, find.text('Shell'));
+    expect(find.text('Close the console?'), findsOneWidget);
+    expect(find.text('What runs in the instance goes on.'), findsOneWidget);
+    await _tap(tester, find.text('Cancel'));
     await _end(tester, shells);
   });
 

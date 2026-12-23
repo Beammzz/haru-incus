@@ -6,6 +6,7 @@ import 'package:incusui/app.dart';
 import 'package:incusui/core/api.dart';
 import 'package:incusui/core/events.dart';
 import 'package:incusui/core/session.dart';
+import 'package:incusui/core/unload.dart';
 import 'package:incusui/features/terminal/providers/screen_awake.dart';
 
 import 'fake_events.dart';
@@ -195,7 +196,8 @@ FakeHub signedOutHub() => signedInHub()
   );
 
 /// Start the app against [hub], [events] and [shells] at [size]. What the
-/// device is told about its screen goes to [screen].
+/// device is told about its screen goes to [screen], and whether the browser is
+/// to ask before its page goes to [unload].
 Future<void> pumpApp(
   WidgetTester tester, {
   required FakeHub hub,
@@ -205,6 +207,7 @@ Future<void> pumpApp(
   AuthMode mode = AuthMode.cookie,
   SessionStore? store,
   List<bool>? screen,
+  List<bool>? unload,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
@@ -222,6 +225,7 @@ Future<void> pumpApp(
           (ref) => createDio(ref)..interceptors.add(hub),
         ),
         keepScreenOnProvider.overrideWithValue((on) async => screen?.add(on)),
+        askBeforeUnloadProvider.overrideWithValue((on) => unload?.add(on)),
         hubSocketConnectorProvider.overrideWithValue(
           (uri, {bearer}) => uri.path.endsWith('/shell')
               ? shell.connect(uri, bearer: bearer)

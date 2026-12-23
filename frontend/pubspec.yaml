@@ -72,6 +72,8 @@ flutter:
 
   # The terminal's font: the web build has no monospace one, and the hub's CSP
   # blocks Google's.
+  assets:
+    - assets/fonts/OFL.txt
   fonts:
     - family: JetBrainsMono
       fonts:

@@ -135,8 +135,9 @@ class ShellConnection {
       opened.close().ignore();
       throw const ShellCancelled();
     }
-    openShells.add();
-    opened.done.then((_) => openShells.remove()).ignore();
+    final console = target.console;
+    openShells.add(console: console);
+    opened.done.then((_) => openShells.remove(console: console)).ignore();
     return opened;
   }
 
