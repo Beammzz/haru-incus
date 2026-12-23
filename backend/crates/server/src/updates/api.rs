@@ -40,7 +40,10 @@ pub struct UpdateScopeRequest {
     scope: UpdateScope,
 }
 
+/// Unknown fields are refused: a misspelled `generation` must not become a
+/// rollback to the default one.
 #[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HostRollbackRequest {
     /// The generation to switch to; without it, the newest one that is not
     /// current.
@@ -59,6 +62,11 @@ pub struct RolloutStarted {
 
 fn body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     body.map(|Json(b)| b).map_err(|_| ApiError::BAD_UPDATE_BODY)
+}
+
+fn scope(body: Result<Json<UpdateScopeRequest>, JsonRejection>) -> Result<UpdateScope, ApiError> {
+    body.map(|Json(b)| b.scope)
+        .map_err(|_| ApiError::BAD_SCOPE_BODY)
 }
 
 /// `GET /api/v1/updates` → `{hosts, active_rollout, last_rollout}`. Every
@@ -133,7 +141,7 @@ pub async fn rollout(
     _user: FreshAuthUser,
     req: Result<Json<UpdateScopeRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<RolloutStarted>), ApiError> {
-    let rollout_id = state.updates.start_rollout(body(req)?.scope).await?;
+    let rollout_id = state.updates.start_rollout(scope(req)?).await?;
     Ok((StatusCode::ACCEPTED, Json(RolloutStarted { rollout_id })))
 }
 
@@ -189,7 +197,7 @@ pub async fn preview(
     Path(host): Path<String>,
     req: Result<Json<UpdateScopeRequest>, JsonRejection>,
 ) -> Result<Json<UpdatePreview>, ApiError> {
-    let scope = body(req)?.scope;
+    let scope = scope(req)?;
     Ok(Json(state.updates.preview(&host, scope).await?))
 }
 
@@ -220,7 +228,7 @@ pub async fn update(
     Path(host): Path<String>,
     req: Result<Json<UpdateScopeRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<RunStarted>), ApiError> {
-    let scope = body(req)?.scope;
+    let scope = scope(req)?;
     let run_id = state.updates.start_update(&host, scope, None).await?;
     Ok((StatusCode::ACCEPTED, Json(RunStarted { run_id })))
 }

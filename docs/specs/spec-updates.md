@@ -114,16 +114,18 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - `update_rollouts`: `id`, `scope` (`incus_ui`|`all`), `state` (`running`|`succeeded`|`failed`), `host_ids` (JSON array in execution order), `current_index`, `message`, `started_at`, `finished_at`.
 
 ### Orchestration
-- **Check cache:** In-memory per host. Background poller checks online update-enabled hosts every 30 min (skipping hosts with an active run) and once shortly after a host comes online if never checked. `POST /api/v1/updates/check` triggers an immediate background refresh (for one host or all online hosts) and emits `update.status` as each finishes.
+- **Check cache:** In-memory per host. Background poller checks online update-enabled hosts every 30 min (skipping hosts with an active run) and once shortly after a host comes online if never checked. `POST /api/v1/updates/check` triggers an immediate background refresh (for one host or all online hosts) and emits `update.status` as each finishes. The hub waits 310 s, so that the agent's own timeout message wins.
 - **Starting a run:** The run is stored as `running` before the agent is asked to start it. If the host isn't connected or the agent refuses, the row is deleted and the error returned. If the answer is lost (the link drops or the call times out), the start still returns its `run_id`: the watcher finds out what became of it, and a rollout waits for that same run instead of starting another.
 - **Run watcher:** Polls `host.update.status` every 1 s while a run is active, appends new log bytes to SQLite, and broadcasts `update.log`.
-  - Tolerates agent disconnects during `switch-to-configuration` (waits up to 3 min for reconnect).
+  - While the last known state is `running`, the agent may be out of reach for up to 30 min: the build goes on without the hub. While `verifying`, and for an agent that answers but doesn't know the run, it is 3 min.
+  - The final state of a run or rollout, and what is read to go on with an active one, is tried again at growing intervals (up to 30 s) until the database takes it, so that none stays active with nobody at it.
   - **Health check:** Once the runner reports `succeeded` with `target_system`, the run enters `verifying` and must observe `current_system == target_system` from an online agent within 3 min (updating the registry's cached `system` and `current_kernel` so `GET /hosts/{id}` stays accurate even when the agent didn't restart). Otherwise marks the run `failed`.
   - An agent from before updates (protocol 2, for example after a rollback to an old generation) can't report the run: it is verified by the `system` in that agent's `hello` instead, within the same 3 min.
   - **Hub restart recovery:** On hub startup, any `running` or `verifying` runs and `running` rollouts in SQLite are automatically resumed, logs from the stored `log_offset`.
 - **"Update all" rollout order:**
   - Selects online, update-enabled hosts that currently have an available update for the requested `scope` (returns `409 conflict` if none have updates available or a rollout/update is already running).
   - Order: if `scope == "incus_ui"`, or if `scope == "all"` and the hub host has an `incus_ui` update, the hub host (`is_hub_host`) goes **first** (its build finishes while the hub stays up, and switching it first brings any new `PROTOCOL_VERSION` online before other hosts switch). Otherwise the hub host goes **last**. Remaining hosts run alphabetically by name.
+  - A host whose agent is `busy` (a preview may take 3 min) is tried again for up to 4 min, then the rollout fails and says so. A manual start is refused at once.
   - Runs strictly one host at a time, stopping at the first failure. Manual updates, rollbacks and reboots get `409 conflict` until it ends, and it isn't started while one of the first two is starting or running.
 
 ### REST API (`/api/v1`) and events
@@ -133,9 +135,9 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 | `POST` | `/updates/check` | `AuthUser` | `{host_id?}` → `202` trigger background update check |
 | `POST` | `/updates/rollout` | `FreshAuthUser` | `{scope: incus_ui\|all}` → `202 {rollout_id}` |
 | `GET` | `/updates/runs/{id}` | `AuthUser` | `UpdateRunDetail` (metadata + full stored log) |
-| `POST` | `/hosts/{host}/update/preview` | `AuthUser` | `{scope: incus_ui\|all}` → `200 UpdatePreview` (on-demand dry build, 180 s timeout) |
+| `POST` | `/hosts/{host}/update/preview` | `AuthUser` | `{scope: incus_ui\|all}` → `200 UpdatePreview` (on-demand dry build; the agent has 180 s, the hub waits 190 s so that the agent's own message wins) |
 | `POST` | `/hosts/{host}/update` | `FreshAuthUser` | `{scope: incus_ui\|all}` → `202 {run_id}` |
-| `POST` | `/hosts/{host}/rollback` | `FreshAuthUser` | `{generation?: u32}` → `202 {run_id}` |
+| `POST` | `/hosts/{host}/rollback` | `FreshAuthUser` | `{generation?: u32}`, no other field → `202 {run_id}` |
 | `GET` | `/hosts/{host}/generations` | `AuthUser` | `[HostGeneration]` (live from agent) |
 | `POST` | `/hosts/{host}/reboot` | `FreshAuthUser` | `202 {job_id}` (calls `host.reboot`, marks success once sent) |
 - Errors: an unknown host, run or generation is `404 not_found`. `409` is `host_offline`, `agent_too_old` (protocol < 3), `not_configured`, `reboot_disabled` or `conflict` (something is in the way, or the agent is `busy`). Any other agent failure is `502 agent_error`, and no answer in time is `504 timeout` (but see "Starting a run").

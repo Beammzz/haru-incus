@@ -172,7 +172,13 @@ impl ApiError {
     pub const BAD_UPDATE_BODY: Self = Self::new(
         StatusCode::BAD_REQUEST,
         "bad_request",
-        "expected a JSON body with the documented fields; scope is \"incus_ui\" or \"all\"",
+        "expected a JSON body with the documented fields only",
+    );
+    /// The same for a body with a `scope`.
+    pub const BAD_SCOPE_BODY: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "expected {\"scope\": \"incus_ui\"|\"all\"}",
     );
     pub const AGENT_TOO_OLD: Self = Self::new(
         StatusCode::CONFLICT,

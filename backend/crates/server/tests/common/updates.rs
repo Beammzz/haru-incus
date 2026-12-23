@@ -16,6 +16,8 @@ pub fn fast_timing(verify_timeout: Duration) -> UpdateTiming {
     UpdateTiming {
         poll_interval: Duration::from_millis(20),
         verify_timeout,
+        unreachable_timeout: Duration::from_secs(30),
+        busy_timeout: Duration::from_secs(30),
         check_interval: Duration::from_secs(30 * 60),
         check_timeout: Duration::from_secs(5),
         preview_timeout: Duration::from_secs(5),
@@ -25,6 +27,10 @@ pub fn fast_timing(verify_timeout: Duration) -> UpdateTiming {
 }
 
 pub async fn setup_hub(verify_timeout: Duration) -> Hub {
+    setup_hub_with(fast_timing(verify_timeout)).await
+}
+
+pub async fn setup_hub_with(timing: UpdateTiming) -> Hub {
     let mut hub = Hub::new().await;
     let updates = Arc::new(
         Updates::new(
@@ -34,7 +40,7 @@ pub async fn setup_hub(verify_timeout: Duration) -> Hub {
             hub.state.clock.clone(),
             hub.state.changes.clone(),
         )
-        .with_timing(fast_timing(verify_timeout)),
+        .with_timing(timing),
     );
     hub.state.updates = updates;
     hub

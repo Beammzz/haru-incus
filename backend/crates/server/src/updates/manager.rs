@@ -31,10 +31,11 @@ use super::{
 
 /// Interval between background update checks for online, update-enabled hosts.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
-/// Hub-side RPC timeout for `host.update.check` (agent allows 60 s).
-pub const CHECK_RPC_TIMEOUT: Duration = Duration::from_secs(70);
-/// Hub-side RPC timeout for `host.update.preview` (agent allows 180 s).
-pub const PREVIEW_RPC_TIMEOUT: Duration = Duration::from_secs(180);
+/// Hub-side RPC timeout for `host.update.check` (agent allows 5 min).
+pub const CHECK_RPC_TIMEOUT: Duration = Duration::from_secs(310);
+/// Hub-side RPC timeout for `host.update.preview` (agent allows 180 s, and says
+/// more about it than we can).
+pub const PREVIEW_RPC_TIMEOUT: Duration = Duration::from_secs(190);
 /// Hub-side RPC timeout for `host.update.start` and `host.rollback`.
 pub const START_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// Hub-side RPC timeout for `host.update.status`.
@@ -45,8 +46,14 @@ pub const GENERATIONS_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 pub const REBOOT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the watcher polls `host.update.status`.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
-/// How long to tolerate disconnects or wait for `current_system == target_system`.
+/// How long to wait for `current_system == target_system`, for an agent that
+/// knows the run, and for a rollout's next host to come online.
 pub const VERIFY_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+/// How long a host may be out of reach while an update runs there: the build
+/// goes on without the hub.
+pub const UNREACHABLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long a rollout waits for a busy host. A preview there may take 3 min.
+pub const BUSY_TIMEOUT: Duration = Duration::from_secs(4 * 60);
 /// Maximum size of a run's stored log tail in SQLite (512 KiB).
 pub const MAX_LOG_BYTES: usize = 512 * 1024;
 
@@ -58,6 +65,8 @@ const UPDATES_SINCE: u32 = 3;
 pub struct UpdateTiming {
     pub poll_interval: Duration,
     pub verify_timeout: Duration,
+    pub unreachable_timeout: Duration,
+    pub busy_timeout: Duration,
     pub check_interval: Duration,
     pub check_timeout: Duration,
     pub preview_timeout: Duration,
@@ -70,6 +79,8 @@ impl Default for UpdateTiming {
         Self {
             poll_interval: POLL_INTERVAL,
             verify_timeout: VERIFY_TIMEOUT,
+            unreachable_timeout: UNREACHABLE_TIMEOUT,
+            busy_timeout: BUSY_TIMEOUT,
             check_interval: CHECK_INTERVAL,
             check_timeout: CHECK_RPC_TIMEOUT,
             preview_timeout: PREVIEW_RPC_TIMEOUT,
@@ -193,27 +204,46 @@ impl Updates {
         // Subscribe before checking online hosts so no connect event is missed.
         let events = self.registry.subscribe();
         let this = self.clone();
+        // On its own: it goes on until it could read what there is to resume.
+        tokio::spawn(async move { this.resume_unfinished().await });
+        let this = self.clone();
         tokio::spawn(async move {
-            this.resume_unfinished().await;
             this.check_unchecked_online().await;
             this.run_checker(events).await;
         });
     }
 
     async fn resume_unfinished(self: &Arc<Self>) {
-        match store::list_active_runs(&self.db).await {
-            Ok(runs) => {
-                for run in runs {
-                    self.spawn_watcher(run.id);
-                }
-            }
-            Err(e) => tracing::warn!("updates: failed to load active runs on startup: {e:#}"),
+        let runs = self.until_done("loading the active runs", || {
+            store::list_active_runs(&self.db)
+        });
+        for run in runs.await {
+            self.spawn_watcher(run.id);
         }
+        let rollout = self.until_done("loading the active rollout", || {
+            store::active_rollout(&self.db)
+        });
+        if let Some(rollout) = rollout.await {
+            self.spawn_rollout(rollout.id);
+        }
+    }
 
-        match store::active_rollout(&self.db).await {
-            Ok(Some(rollout)) => self.spawn_rollout(rollout.id),
-            Ok(None) => {}
-            Err(e) => tracing::warn!("updates: failed to load active rollout on startup: {e:#}"),
+    /// Repeat `attempt` until the database does it, at growing intervals. For
+    /// what an active run or rollout depends on: given up, it would stay active
+    /// with nobody at it, and block every other one until the hub restarts.
+    async fn until_done<T, F>(&self, what: &str, mut attempt: impl FnMut() -> F) -> T
+    where
+        F: Future<Output = anyhow::Result<T>>,
+    {
+        let longest = self.timing.poll_interval * 30;
+        let mut pause = self.timing.poll_interval;
+        loop {
+            match attempt().await {
+                Ok(done) => return done,
+                Err(e) => tracing::warn!("updates: {what} failed, trying again: {e:#}"),
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(longest);
         }
     }
 
@@ -706,13 +736,12 @@ impl Updates {
             updates: self,
             run_id: &run_id,
         };
-        let detail = match store::get_run(&self.db, &run_id).await {
-            Ok(Some(d)) => d,
-            Ok(None) => return,
-            Err(e) => {
-                tracing::warn!("updates: failed to load run {run_id}: {e:#}");
-                return;
-            }
+        let loading = format!("loading run {run_id}");
+        let Some(detail) = self
+            .until_done(&loading, || store::get_run(&self.db, &run_id))
+            .await
+        else {
+            return;
         };
         if !detail.state.is_active() {
             return;
@@ -721,15 +750,13 @@ impl Updates {
         let host_id = detail.host_id;
         let mut state = detail.state;
         let mut target_system = detail.target_system;
-        let mut log_offset = match store::log_offset(&self.db, &run_id).await {
-            Ok(offset) => offset,
-            Err(e) => {
-                tracing::warn!("updates: failed to load the log offset of {run_id}: {e:#}");
-                return;
-            }
-        };
+        let mut log_offset = self
+            .until_done(&loading, || store::log_offset(&self.db, &run_id))
+            .await;
         let mut unstored_since: Option<Instant> = None;
         let mut unreachable_since: Option<Instant> = None;
+        // Since the agent first said that it doesn't know the run.
+        let mut unknown_since: Option<Instant> = None;
         let mut verifying_since: Option<Instant> =
             (state == UpdateRunState::Verifying).then(Instant::now);
 
@@ -747,12 +774,13 @@ impl Updates {
             match reply {
                 Err(err) => {
                     if is_transient_rpc_error(&err) {
-                        let now = Instant::now();
-                        let since = *unreachable_since.get_or_insert(now);
-                        let expired = now.duration_since(since) >= self.timing.verify_timeout
-                            || verifying_since.is_some_and(|v| {
-                                now.duration_since(v) >= self.timing.verify_timeout
-                            });
+                        let unreachable = unreachable_since.get_or_insert_with(Instant::now);
+                        // A build goes on without us, and may well outlast a
+                        // long time offline.
+                        let expired = match verifying_since {
+                            Some(since) => since.elapsed() >= self.timing.verify_timeout,
+                            None => unreachable.elapsed() >= self.timing.unreachable_timeout,
+                        };
                         if expired {
                             let msg = match state {
                                 UpdateRunState::Verifying => {
@@ -801,6 +829,7 @@ impl Updates {
                     }
                 }
                 Ok(val) => {
+                    unreachable_since = None;
                     let parsed: AgentStatusReply = match serde_json::from_value(val) {
                         Ok(p) => p,
                         Err(e) => {
@@ -849,7 +878,6 @@ impl Updates {
 
                     // Drain remaining log bytes before transitioning terminal states.
                     if parsed.truncated && had_chunk && stored {
-                        unreachable_since = None;
                         continue;
                     }
                     // Ask for the same output again, but don't let a log that
@@ -858,14 +886,13 @@ impl Updates {
                         && unstored_since.get_or_insert_with(Instant::now).elapsed()
                             < self.timing.verify_timeout
                     {
-                        unreachable_since = None;
                         tokio::time::sleep(self.timing.poll_interval).await;
                         continue;
                     }
 
                     match parsed.run {
                         Some(r) => {
-                            unreachable_since = None;
+                            unknown_since = None;
                             let new_target =
                                 r.target_system.is_some() && r.target_system != target_system;
                             if new_target {
@@ -957,12 +984,10 @@ impl Updates {
                                 self.succeed_run(&run_id, host_id, target).await;
                                 return;
                             }
-                            let now = Instant::now();
-                            let since = *unreachable_since.get_or_insert(now);
-                            if now.duration_since(since) >= self.timing.verify_timeout
-                                || verifying_since.is_some_and(|v| {
-                                    now.duration_since(v) >= self.timing.verify_timeout
-                                })
+                            let unknown = unknown_since.get_or_insert_with(Instant::now);
+                            if unknown.elapsed() >= self.timing.verify_timeout
+                                || verifying_since
+                                    .is_some_and(|v| v.elapsed() >= self.timing.verify_timeout)
                             {
                                 self.finish_run(
                                     &run_id,
@@ -1041,34 +1066,31 @@ impl Updates {
         message: Option<&str>,
     ) {
         let finished_at = unix(self.clock.now());
-        match store::update_run_progress(
-            &self.db,
-            run_id,
-            state,
-            None,
-            target_system,
-            message,
-            Some(finished_at),
-        )
-        .await
-        {
-            Ok(Some(run)) => {
-                self.emit(AppEvent::UpdateRun { run });
-                self.run_changed.notify_waiters();
-            }
-            Ok(None) => {}
-            Err(e) => tracing::warn!("updates: failed to persist final state for {run_id}: {e:#}"),
+        let written = self
+            .until_done(&format!("storing the end of run {run_id}"), || {
+                store::update_run_progress(
+                    &self.db,
+                    run_id,
+                    state,
+                    None,
+                    target_system,
+                    message,
+                    Some(finished_at),
+                )
+            })
+            .await;
+        if let Some(run) = written {
+            self.emit(AppEvent::UpdateRun { run });
+            self.run_changed.notify_waiters();
         }
     }
 
     async fn run_rollout(self: &Arc<Self>, rollout_id: String, _claim: RolloutGuard) {
-        let Some(rollout) = (match store::get_rollout(&self.db, &rollout_id).await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!("updates: failed to load rollout {rollout_id}: {e:#}");
-                return;
-            }
-        }) else {
+        let loading = format!("loading rollout {rollout_id}");
+        let Some(rollout) = self
+            .until_done(&loading, || store::get_rollout(&self.db, &rollout_id))
+            .await
+        else {
             return;
         };
         if rollout.state != RolloutState::Running {
@@ -1093,20 +1115,11 @@ impl Updates {
                 self.emit(AppEvent::UpdateRollout { rollout: updated });
             }
 
-            let existing =
-                match store::latest_run_for_rollout_host(&self.db, &rollout_id, host_id).await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        self.finish_rollout(
-                            &rollout_id,
-                            RolloutState::Failed,
-                            idx,
-                            Some(&format!("database error: {e}")),
-                        )
-                        .await;
-                        return;
-                    }
-                };
+            let existing = self
+                .until_done(&loading, || {
+                    store::latest_run_for_rollout_host(&self.db, &rollout_id, host_id)
+                })
+                .await;
 
             let run_id = match existing {
                 Some(run) if run.state == UpdateRunState::Succeeded => {
@@ -1144,10 +1157,10 @@ impl Updates {
             };
 
             match self.wait_for_run(&run_id).await {
-                Ok(Some(run)) if run.state == UpdateRunState::Succeeded => {
+                Some(run) if run.state == UpdateRunState::Succeeded => {
                     idx += 1;
                 }
-                Ok(Some(run)) => {
+                Some(run) => {
                     let msg = run
                         .message
                         .unwrap_or_else(|| format!("update failed on host {host_id}"));
@@ -1155,22 +1168,12 @@ impl Updates {
                         .await;
                     return;
                 }
-                Ok(None) => {
+                None => {
                     self.finish_rollout(
                         &rollout_id,
                         RolloutState::Failed,
                         idx,
                         Some("update run disappeared"),
-                    )
-                    .await;
-                    return;
-                }
-                Err(e) => {
-                    self.finish_rollout(
-                        &rollout_id,
-                        RolloutState::Failed,
-                        idx,
-                        Some(&format!("database error: {e}")),
                     )
                     .await;
                     return;
@@ -1189,35 +1192,54 @@ impl Updates {
         rollout_id: &str,
     ) -> Result<String, ApiError> {
         let mut offline_since: Option<Instant> = None;
+        let mut busy_since: Option<Instant> = None;
         loop {
-            match self
+            let err = match self
                 .start_update(host_id, scope, Some(rollout_id.to_owned()))
                 .await
             {
                 Ok(run_id) => return Ok(run_id),
-                Err(err) if err.code == "host_offline" => {
-                    let since = *offline_since.get_or_insert_with(Instant::now);
+                Err(err) => err,
+            };
+            match err.code {
+                "host_offline" => {
+                    let since = offline_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= self.timing.verify_timeout {
                         return Err(err);
                     }
                     tokio::time::sleep(self.timing.poll_interval).await;
                 }
-                Err(err) => return Err(err),
+                // The agent is busy, such as with a preview.
+                "conflict" => {
+                    let since = busy_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= self.timing.busy_timeout {
+                        let message =
+                            format!("gave up waiting, the host is still busy: {}", err.message);
+                        return Err(err.with_message(message));
+                    }
+                    // Every attempt writes to the database.
+                    tokio::time::sleep(self.timing.poll_interval * 5).await;
+                }
+                _ => return Err(err),
             }
         }
     }
 
-    async fn wait_for_run(&self, run_id: &str) -> anyhow::Result<Option<UpdateRunDetail>> {
+    async fn wait_for_run(&self, run_id: &str) -> Option<UpdateRunDetail> {
+        let loading = format!("loading run {run_id}");
         loop {
             let notified = self.run_changed.notified();
-            match store::get_run(&self.db, run_id).await? {
+            match self
+                .until_done(&loading, || store::get_run(&self.db, run_id))
+                .await
+            {
                 Some(run) if run.state.is_active() => {
                     tokio::select! {
                         () = notified => {}
                         () = tokio::time::sleep(self.timing.poll_interval) => {}
                     }
                 }
-                other => return Ok(other),
+                other => return other,
             }
         }
     }
@@ -1230,21 +1252,20 @@ impl Updates {
         message: Option<&str>,
     ) {
         let finished_at = unix(self.clock.now());
-        match store::update_rollout(
-            &self.db,
-            rollout_id,
-            state,
-            current_index,
-            message,
-            Some(finished_at),
-        )
-        .await
-        {
-            Ok(Some(rollout)) => self.emit(AppEvent::UpdateRollout { rollout }),
-            Ok(None) => {}
-            Err(e) => {
-                tracing::warn!("updates: failed to persist final state for {rollout_id}: {e:#}")
-            }
+        let written = self
+            .until_done(&format!("storing the end of rollout {rollout_id}"), || {
+                store::update_rollout(
+                    &self.db,
+                    rollout_id,
+                    state,
+                    current_index,
+                    message,
+                    Some(finished_at),
+                )
+            })
+            .await;
+        if let Some(rollout) = written {
+            self.emit(AppEvent::UpdateRollout { rollout });
         }
     }
 

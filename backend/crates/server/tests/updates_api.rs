@@ -483,3 +483,29 @@ async fn reboot_is_refused_when_not_configured_or_disabled() {
     let reply = send(&hub, &path(&disabled, "reboot"), None).await;
     assert_error(&reply, StatusCode::CONFLICT, "reboot_disabled");
 }
+
+#[tokio::test]
+async fn a_bad_body_is_refused_without_naming_fields_it_does_not_have() {
+    let hub = hub().await;
+    let (host, _, _agent) = online_host(&hub, "homelab").await;
+    let rollback = path(&host, "rollback");
+    for (url, body, names_scope) in [
+        // Misspelled: must not roll back to the default generation.
+        (rollback.as_str(), json!({"generaton": 3}), false),
+        (&rollback, json!({"generation": "3"}), false),
+        ("/api/v1/updates/check", json!({"host_id": 3}), false),
+        (
+            "/api/v1/updates/rollout",
+            json!({"scope": "everything"}),
+            true,
+        ),
+        (&path(&host, "update"), json!({}), true),
+        (&path(&host, "update/preview"), json!({}), true),
+    ] {
+        let reply = hub.post(url, body).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, "bad_request");
+        let message = reply.1["error"]["message"].as_str().unwrap();
+        assert_eq!(message.contains("scope"), names_scope, "{url}: {message}");
+    }
+    assert_eq!(listed(&hub, &host).await["last_run"], Value::Null);
+}

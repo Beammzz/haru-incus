@@ -4501,6 +4501,7 @@
       },
       "HostRollbackRequest": {
         "type": "object",
+        "description": "Unknown fields are refused: a misspelled `generation` must not become a\nrollback to the default one.",
         "properties": {
           "generation": {
             "type": [
@@ -4511,7 +4512,8 @@
             "description": "The generation to switch to; without it, the newest one that is not\ncurrent.",
             "minimum": 0
           }
-        }
+        },
+        "additionalProperties": false
       },
       "HostStatus": {
         "oneOf": [

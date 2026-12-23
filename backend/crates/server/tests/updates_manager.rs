@@ -11,7 +11,10 @@ use server::agents::rpc::LinkTiming;
 use server::clock::Clock;
 use server::events::AppEvent;
 use server::hosts::status::HostStatus;
-use server::updates::{MAX_LOG_BYTES, RolloutState, UpdateRunState, UpdateScope, Updates, store};
+use server::updates::{
+    MAX_LOG_BYTES, RolloutState, RolloutSummary, UpdateRunKind, UpdateRunState, UpdateRunSummary,
+    UpdateScope, UpdateTiming, Updates, store,
+};
 use tokio::sync::broadcast;
 
 mod common;
@@ -19,7 +22,8 @@ mod common;
 use common::hub::{Hub, TestAgent, res_ok};
 use common::tls::AgentCert;
 use common::updates::{
-    check_reply, connect_host, connect_v2, fast_timing, res_err, setup_hub, update_hello,
+    check_reply, connect_host, connect_v2, fast_timing, res_err, setup_hub, setup_hub_with,
+    update_hello,
 };
 
 /// The same database and events under a new registry, listener and manager, as
@@ -1692,4 +1696,302 @@ async fn a_rollout_and_a_reboot_are_refused_while_a_run_is_starting() {
     expect_conflict(updates.start_rollout(UpdateScope::IncusUi)).await;
     expect_conflict(updates.reboot(&phone)).await;
     assert!(updates.summary().await.unwrap().last_rollout.is_none());
+}
+
+async fn sql(hub: &Hub, statements: &'static str) {
+    sqlx::raw_sql(statements)
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
+}
+
+/// Longer than a few attempts at anything.
+async fn a_while() {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+/// Start an update that the agent takes, and return its run.
+async fn started_run(hub: &Hub, host_id: &str, agent: &mut TestAgent) -> String {
+    let start = spawn_update(hub, host_id);
+    let (id, _) = expect_op(agent, "host.update.start").await;
+    agent.send(&res_ok(id, json!({}))).await;
+    start.await.unwrap().unwrap()
+}
+
+/// Start a rollout to `host_id` alone.
+async fn started_rollout(hub: &Hub, host_id: &str, agent: &mut TestAgent) -> String {
+    run_check_for_host(hub, host_id, agent, OLD, KERNEL, true, false).await;
+    let updates = &hub.state.updates;
+    updates.start_rollout(UpdateScope::IncusUi).await.unwrap()
+}
+
+/// Wait until the newest rollout ends, and return it.
+async fn ended_rollout(hub: &Hub) -> RolloutSummary {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let rollout = store::last_rollout(&hub.state.db).await.unwrap().unwrap();
+            if rollout.state != RolloutState::Running {
+                return rollout;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the rollout did not end within 5 s")
+}
+
+#[tokio::test]
+async fn the_end_of_a_run_is_written_as_soon_as_that_works() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
+    let run_id = started_run(&hub, &host_id, &mut agent).await;
+    sql(
+        &hub,
+        "CREATE TRIGGER no_end BEFORE UPDATE OF state ON host_update_runs \
+         WHEN NEW.finished_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'no space'); END",
+    )
+    .await;
+    let (id, _) = expect_op(&mut agent, "host.update.status").await;
+    agent
+        .send(&res_ok(id, status_reply("failed", None, OLD)))
+        .await;
+    a_while().await;
+    let run = hub.state.updates.get_run(&run_id).await.unwrap().unwrap();
+    assert_eq!(run.state, UpdateRunState::Running);
+
+    sql(&hub, "DROP TRIGGER no_end").await;
+    let run = ended_run(&hub, &run_id).await;
+    assert_eq!(run.state, UpdateRunState::Failed);
+    assert_eq!(run.message.as_deref(), Some("build failed"));
+    // The host can be updated again, without a restart of the hub.
+    started_run(&hub, &host_id, &mut agent).await;
+}
+
+#[tokio::test]
+async fn the_end_of_a_rollout_is_written_as_soon_as_that_works() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
+    started_rollout(&hub, &host_id, &mut agent).await;
+    let (id, _) = expect_op(&mut agent, "host.update.start").await;
+    sql(
+        &hub,
+        "CREATE TRIGGER no_end BEFORE UPDATE OF state ON update_rollouts \
+         WHEN NEW.finished_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'no space'); END",
+    )
+    .await;
+    agent.send(&res_err(id, "start_failed", "no systemd")).await;
+    a_while().await;
+
+    sql(&hub, "DROP TRIGGER no_end").await;
+    let rollout = ended_rollout(&hub).await;
+    assert_eq!(rollout.state, RolloutState::Failed);
+    assert_eq!(rollout.message.as_deref(), Some("no systemd"));
+    started_run(&hub, &host_id, &mut agent).await;
+}
+
+/// Breaks all that is read before the first poll, one after the other.
+#[tokio::test]
+async fn a_run_that_cannot_be_loaded_is_watched_as_soon_as_it_can() {
+    for (broken, repaired) in [
+        (
+            "ALTER TABLE host_update_runs RENAME TO away",
+            "ALTER TABLE away RENAME TO host_update_runs",
+        ),
+        (
+            "ALTER TABLE host_update_runs RENAME COLUMN log_offset TO away",
+            "ALTER TABLE host_update_runs RENAME COLUMN away TO log_offset",
+        ),
+    ] {
+        let hub = setup_hub(Duration::from_secs(5)).await;
+        let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
+        let start = spawn_update(&hub, &host_id);
+        let (id, _) = expect_op(&mut agent, "host.update.start").await;
+        sql(&hub, broken).await;
+        agent.send(&res_ok(id, json!({}))).await;
+        let run_id = start.await.unwrap().unwrap();
+        a_while().await;
+        sql(&hub, repaired).await;
+
+        let poll = expect_op(&mut agent, "host.update.status");
+        let poll = tokio::time::timeout(Duration::from_secs(5), poll).await;
+        let (_, args) = poll.expect("nothing watches the run");
+        assert_eq!(args["run_id"], run_id);
+    }
+}
+
+#[tokio::test]
+async fn a_hub_that_cannot_read_its_runs_at_startup_resumes_them_later() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
+    let rollout = RolloutSummary {
+        id: "rollout-1".into(),
+        scope: UpdateScope::IncusUi,
+        state: RolloutState::Running,
+        host_ids: vec![host_id.clone()],
+        current_index: 0,
+        message: None,
+        started_at: 1,
+        finished_at: None,
+    };
+    store::insert_rollout(&hub.state.db, &rollout)
+        .await
+        .unwrap();
+    let run = UpdateRunSummary {
+        id: "run-1".into(),
+        host_id,
+        rollout_id: Some(rollout.id),
+        kind: UpdateRunKind::Update,
+        scope: Some(UpdateScope::IncusUi),
+        state: UpdateRunState::Running,
+        previous_system: None,
+        target_system: None,
+        message: None,
+        started_at: 1,
+        finished_at: None,
+    };
+    store::insert_run(&hub.state.db, &run).await.unwrap();
+    sql(
+        &hub,
+        "ALTER TABLE host_update_runs RENAME TO away; \
+         ALTER TABLE update_rollouts RENAME TO away_too",
+    )
+    .await;
+    hub.state.updates.spawn();
+    a_while().await;
+    sql(
+        &hub,
+        "ALTER TABLE away RENAME TO host_update_runs; \
+         ALTER TABLE away_too RENAME TO update_rollouts",
+    )
+    .await;
+
+    let agent = tokio::spawn(async move {
+        loop {
+            let (id, op, _) = agent.req().await;
+            let reply = match op.as_str() {
+                "host.update.status" => status_reply("succeeded", Some(NEW), NEW),
+                "host.update.check" => check_reply(NEW, KERNEL, false, false),
+                other => panic!("unexpected {other}"),
+            };
+            agent.send(&res_ok(id, reply)).await;
+        }
+    });
+    assert_eq!(ended_rollout(&hub).await.state, RolloutState::Succeeded);
+    agent.abort();
+}
+
+#[tokio::test]
+async fn a_rollout_outlives_a_database_that_cannot_be_read_for_a_moment() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
+    started_rollout(&hub, &host_id, &mut agent).await;
+    let (id, _) = expect_op(&mut agent, "host.update.start").await;
+    agent.send(&res_ok(id, json!({}))).await;
+    let (id, _) = expect_op(&mut agent, "host.update.status").await;
+
+    sql(&hub, "ALTER TABLE host_update_runs RENAME TO away").await;
+    a_while().await;
+    sql(&hub, "ALTER TABLE away RENAME TO host_update_runs").await;
+    agent
+        .send(&res_ok(id, status_reply("succeeded", Some(NEW), NEW)))
+        .await;
+    let rollout = ended_rollout(&hub).await;
+    assert_eq!(
+        (rollout.state, rollout.message),
+        (RolloutState::Succeeded, None)
+    );
+}
+
+#[tokio::test]
+async fn a_rollout_waits_for_a_busy_host() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
+    started_rollout(&hub, &host_id, &mut agent).await;
+    for _ in 0..3 {
+        let (id, _) = expect_op(&mut agent, "host.update.start").await;
+        agent.send(&res_err(id, "busy", "preview running")).await;
+    }
+    let (id, _) = expect_op(&mut agent, "host.update.start").await;
+    agent.send(&res_ok(id, json!({}))).await;
+    let (id, _) = expect_op(&mut agent, "host.update.status").await;
+    agent
+        .send(&res_ok(id, status_reply("succeeded", Some(NEW), NEW)))
+        .await;
+    assert_eq!(ended_rollout(&hub).await.state, RolloutState::Succeeded);
+    assert_eq!(run_count(&hub).await, 1);
+}
+
+#[tokio::test]
+async fn a_rollout_gives_up_on_a_host_that_stays_busy() {
+    let hub = setup_hub_with(UpdateTiming {
+        busy_timeout: Duration::from_millis(150),
+        ..fast_timing(Duration::from_secs(5))
+    })
+    .await;
+    let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
+    started_rollout(&hub, &host_id, &mut agent).await;
+    let agent = tokio::spawn(async move {
+        loop {
+            let (id, _) = expect_op(&mut agent, "host.update.start").await;
+            agent.send(&res_err(id, "busy", "preview running")).await;
+        }
+    });
+    let rollout = ended_rollout(&hub).await;
+    agent.abort();
+    assert_eq!(rollout.state, RolloutState::Failed);
+    assert_eq!(
+        rollout.message.as_deref(),
+        Some("gave up waiting, the host is still busy: preview running")
+    );
+    assert_eq!(run_count(&hub).await, 0);
+}
+
+#[tokio::test]
+async fn a_host_offline_for_long_during_a_build_keeps_its_run() {
+    let hub = setup_hub(Duration::from_millis(100)).await;
+    let (host_id, cert, mut agent) = online_host(&hub, "homelab").await;
+    let run_id = started_run(&hub, &host_id, &mut agent).await;
+    let (id, _) = expect_op(&mut agent, "host.update.status").await;
+    agent
+        .send(&res_ok(id, status_reply("running", None, OLD)))
+        .await;
+    drop_link(&hub, &host_id, agent).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let mut agent = connect_host(&hub, &host_id, &cert, "homelab", false, OLD, KERNEL).await;
+    // It may not know the run for a moment: that time is counted on its own.
+    let (id, _) = expect_op(&mut agent, "host.update.status").await;
+    let mut unknown = status_reply("running", None, OLD);
+    unknown["run"] = Value::Null;
+    agent.send(&res_ok(id, unknown)).await;
+    let (id, _) = expect_op(&mut agent, "host.update.status").await;
+    agent
+        .send(&res_ok(id, status_reply("succeeded", Some(NEW), NEW)))
+        .await;
+    let run = ended_run(&hub, &run_id).await;
+    assert_eq!((run.state, run.message), (UpdateRunState::Succeeded, None));
+}
+
+#[tokio::test]
+async fn a_host_that_does_not_come_back_fails_its_run() {
+    // While it builds, and while the new system is verified.
+    for (state, unreachable, verify) in [("running", 200, 5000), ("succeeded", 5000, 200)] {
+        let hub = setup_hub_with(UpdateTiming {
+            unreachable_timeout: Duration::from_millis(unreachable),
+            ..fast_timing(Duration::from_millis(verify))
+        })
+        .await;
+        let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
+        let run_id = started_run(&hub, &host_id, &mut agent).await;
+        let (id, _) = expect_op(&mut agent, "host.update.status").await;
+        agent
+            .send(&res_ok(id, status_reply(state, Some(NEW), OLD)))
+            .await;
+        expect_op(&mut agent, "host.update.status").await;
+        drop_link(&hub, &host_id, agent).await;
+        let gone = std::time::Instant::now();
+        let run = ended_run(&hub, &run_id).await;
+        assert_eq!(run.state, UpdateRunState::Failed);
+        assert!(gone.elapsed() < Duration::from_secs(3), "{state}");
+    }
 }

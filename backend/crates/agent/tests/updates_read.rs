@@ -277,6 +277,14 @@ async fn a_check_may_take_five_minutes() {
     }
 }
 
+/// Else the hub's `timeout` hides what the agent has to say about its own.
+#[test]
+fn the_hub_waits_longer_than_the_agent_works() {
+    let hub = server::updates::UpdateTiming::default();
+    assert!(hub.check_timeout > agent::updates::CHECK_TIMEOUT);
+    assert!(hub.preview_timeout > agent::updates::PREVIEW_TIMEOUT);
+}
+
 #[tokio::test]
 async fn check_unconfigured_returns_configured_false() {
     let root = fixture_root();
