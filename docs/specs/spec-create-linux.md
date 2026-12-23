@@ -111,11 +111,12 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 
 ## Hub
 - **Image list:** the hub reads `https://images.linuxcontainers.org/streams/v1/images.json` (1.3 MB, 313 images on 2026-12-23), keeps it in memory for 6 h, and reads it on the first request, not at start.
-  If a read fails, the old list is used; with no list it is `502 registry_error`. At most 16 MiB, 30 s, no redirects.
+  Requests during a read share it. An old list is answered at once while it is read again; a failed read keeps it and is tried again after 5 min.
+  Without a list a request waits up to 20 s, under the app's own 30 s, then or on a failed read gets `502 registry_error`; the read goes on. At most 16 MiB, 30 s, no redirects.
 - `GET /hosts/{host}/images` → the images for that host's architecture: `{alias, os, release, version?, variant, search, container, vm, cloud_alias?}`. `version` is `13` for `trixie`.
 - `GET /hosts/{host}/options` also gets `vms: bool`, `no_vms_reason?`, `profiles: [name]` and `networks: [name]` (managed ones).
   - `vms` is true when Incus's `environment.driver` has `qemu`. Incus finds that out once, when it starts: `/dev/kvm`, `vhost_vsock`, `/dev/vsock` and a working QEMU.
-  - The reason is the text of Incus's own warning "Instance type not operational" (`/1.0/warnings`), such as "KVM support is missing (no /dev/kvm)"; without one the app says "This host can't run VMs".
+  - The reason is the text of Incus's own warning "Instance type not operational" (`/1.0/warnings`, not the one about `lxc`), such as "KVM support is missing (no /dev/kvm)"; without one, or if that read fails, the hub gives "This host can't run VMs".
   - Read when the form picks a host, and again by the hub before it creates a VM. Not at enroll or connect, and on no timer.
 - `POST /hosts/{host}/instances` also takes
   `{kind: "image", name, type: container|vm, alias, cpus?, memory_mib?, disk_gib?, profile, network?, user_data?}`.

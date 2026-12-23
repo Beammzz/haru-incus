@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -29,11 +31,29 @@ android {
         versionName = flutter.versionName
     }
 
+    // The release key stays outside the repo: INCUS_UI_KEY_PROPERTIES names a file that describes it
+    // (tools/apk/keygen.sh writes one). Without the variable the debug key signs, so `flutter run --release` works.
+    val keyPropertiesPath: String? = System.getenv("INCUS_UI_KEY_PROPERTIES")
+    if (keyPropertiesPath != null) {
+        val keyPropertiesFile = file(keyPropertiesPath)
+        if (!keyPropertiesFile.isFile) {
+            throw GradleException("INCUS_UI_KEY_PROPERTIES: no such file: $keyPropertiesPath")
+        }
+        val keyProperties = Properties().apply { keyPropertiesFile.inputStream().use { load(it) } }
+        fun required(name: String): String =
+            keyProperties.getProperty(name)?.takeIf { it.isNotBlank() }
+                ?: throw GradleException("$keyPropertiesPath has no $name")
+        signingConfigs.create("release") {
+            storeFile = file(required("storeFile"))
+            storePassword = required("storePassword")
+            keyAlias = required("keyAlias")
+            keyPassword = required("keyPassword")
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (keyPropertiesPath == null) "debug" else "release")
         }
     }
 }

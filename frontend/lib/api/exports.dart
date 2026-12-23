@@ -21,6 +21,7 @@ export 'hosts/models/host_status_offline_state.dart';
 export 'hosts/models/host_status_online_state.dart';
 export 'hosts/models/host_status_pending_state.dart';
 export 'hosts/models/host_summary.dart';
+export 'hosts/models/linux_image.dart';
 export 'hosts/models/volume_option.dart';
 export 'instances/instances_client.dart';
 export 'instances/models/action.dart';

@@ -201,7 +201,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET, POST | `/hosts` | list hosts with status / add a host `{name}` → enrollment token + install command |
 | GET, DELETE | `/hosts/{host}` | host detail with cached `host.info` / forget host (fresh TOTP; drops its pinned agent cert) |
 | POST | `/auth/reauth` | fresh TOTP for 10 min |
-| GET | `/hosts/{host}/options` | storage pools and custom volumes (for the create form; profiles and networks come with phase 5) |
+| GET | `/hosts/{host}/options` | what the create form can pick from: pools, custom volumes, VM support, profiles, networks |
+| GET | `/hosts/{host}/images` | Linux images for the host's architecture, from images.linuxcontainers.org ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/instances?host=` | instances across all hosts (or one host) |
 | POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (`image` comes with phase 5) |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
@@ -326,7 +327,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `502 registry_error` (unreachable, or an unexpected reply).
 - `GET /api/v1/registries` (signed in) → `[{name}]`, by name.
 - Before a pull, cached images of the same repo at another digest are deleted on the host (only `cached: true` ones), see the decision below.
-- `GET /api/v1/hosts/{host}/options` → `{pools: [name], volumes: [{pool, name, used_by: [instance]}]}`, read live: custom filesystem volumes only.
+- `GET /api/v1/hosts/{host}/options` → `{pools: [name], volumes: [{pool, name, used_by: [instance]}], vms, no_vms_reason?, profiles: [name], networks: [name]}`,
+  read live: custom filesystem volumes and managed networks only, `default` first among the profiles. For `vms` see [spec-create-linux](spec-create-linux.md).
 - `POST /api/v1/hosts/{host}/instances` (signed in, normal CSRF rules) → `202 {job_id}`, body
   `{kind: "oci", name, registry, image, tag, env: [{key, value}], ports: [{protocol: tcp|udp, host, container}], volumes: [{kind: new|existing|path, pool?, source, path}], entrypoint?}`.
   All lists are required, may be empty. A refusal is `400 bad_request` naming the field. Order: body and names, fresh TOTP, unknown host, offline host.
