@@ -1118,3 +1118,115 @@ async fn reboot_refuses_not_configured_reboot_disabled_and_busy_and_schedules_wh
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+#[tokio::test]
+async fn hyphen_prefixed_run_id_and_idents_parse_and_succeed() {
+    let root = fixture_root();
+    let state_dir = temp_dir("state-hyphen");
+    let flake = setup_flake_dir("flake-hyphen");
+    let bin_dir = temp_dir("bin-hyphen");
+    let store_dir = temp_dir("store-hyphen");
+    let switch_log = bin_dir.join("switch.log");
+    let systemd_log = bin_dir.join("systemd-run.log");
+    let unit_state = bin_dir.join("unit-state");
+    let reboot_log = bin_dir.join("reboot.log");
+    let new_lock = bin_dir.join("new.lock");
+    std::fs::write(&new_lock, new_lock_json()).unwrap();
+
+    let sys1 = make_store_system(&store_dir, "sys-hyphen-1", &switch_log, &root);
+    let sys2 = make_store_system(&store_dir, "sys-hyphen-2", &switch_log, &root);
+    let profiles = root.join("nix/var/nix/profiles");
+    std::fs::create_dir_all(&profiles).unwrap();
+    symlink(&sys1, profiles.join("system-1-link")).unwrap();
+    symlink(&sys2, profiles.join("system-2-link")).unwrap();
+    symlink("system-2-link", profiles.join("system")).unwrap();
+
+    write_fake_systemd_run(&bin_dir, &systemd_log);
+    write_fake_systemctl(&bin_dir, &unit_state, &reboot_log);
+    write_executable(&bin_dir.join("nix-env"), "#!/bin/sh\nexit 0\n");
+    write_executable(
+        &bin_dir.join("nix"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+if [ "$1" = "flake" ] && [ "$2" = "update" ]; then
+    out=""
+    prev=""
+    for arg in "$@"; do
+        if [ "$prev" = "--output-lock-file" ]; then out="$arg"; fi
+        prev="$arg"
+    done
+    cp "{new_lock}" "$out"
+    exit 0
+fi
+if [ "$1" = "build" ]; then
+    printf '%s\n' "{sys2}"
+    exit 0
+fi
+if [ "$1" = "store" ] && [ "$2" = "diff-closures" ]; then
+    exit 0
+fi
+exit 1
+"#,
+            new_lock = new_lock.display(),
+            sys2 = sys2.display(),
+        ),
+    );
+
+    let cfg = UpdateConfig {
+        flake: flake.clone(),
+        target: "-homelab".into(),
+        incus_ui_input: "-incus-ui".into(),
+        allow_reboot: false,
+        reboot_note: None,
+    };
+    let ctx = apply_ctx(root.clone(), state_dir.clone(), Some(cfg), &bin_dir);
+
+    let start_reply = unwrap_ok(
+        link::handle(
+            &ctx,
+            1,
+            "host.update.start",
+            json!({ "run_id": "-hyphen-run", "scope": "incus_ui" }),
+        )
+        .await,
+    );
+    assert_eq!(start_reply["run_id"], "-hyphen-run");
+    let update_status = wait_for_finish(&ctx, "-hyphen-run").await;
+    let update_run = update_status.run.unwrap();
+    assert_eq!(
+        update_run.state,
+        RunState::Succeeded,
+        "run={update_run:?} log={}",
+        update_status.log_chunk
+    );
+
+    let rb_reply = unwrap_ok(
+        link::handle(
+            &ctx,
+            2,
+            "host.rollback",
+            json!({ "run_id": "-hyphen-rb", "generation": 1 }),
+        )
+        .await,
+    );
+    assert_eq!(rb_reply["run_id"], "-hyphen-rb");
+    let rb_status = wait_for_finish(&ctx, "-hyphen-rb").await;
+    let rb_run = rb_status.run.unwrap();
+    assert_eq!(
+        rb_run.state,
+        RunState::Succeeded,
+        "run={rb_run:?} log={}",
+        rb_status.log_chunk
+    );
+
+    let sd_args = std::fs::read_to_string(&systemd_log).unwrap();
+    assert!(sd_args.contains("--run-id=-hyphen-run"), "{sd_args}");
+    assert!(sd_args.contains("--target=-homelab"), "{sd_args}");
+    assert!(sd_args.contains("--incus-ui-input=-incus-ui"), "{sd_args}");
+    assert!(sd_args.contains("--run-id=-hyphen-rb"), "{sd_args}");
+
+    for d in [root, state_dir, flake, bin_dir, store_dir] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

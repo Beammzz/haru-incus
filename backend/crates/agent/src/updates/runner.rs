@@ -410,6 +410,13 @@ pub(crate) fn tail_log(
     (chunk, next_offset, truncated)
 }
 
+fn flag_arg(flag: &str, value: impl AsRef<std::ffi::OsStr>) -> OsString {
+    let mut arg = OsString::from(flag);
+    arg.push("=");
+    arg.push(value);
+    arg
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn launch_update(
     state_dir: &Path,
@@ -437,24 +444,18 @@ pub(crate) async fn launch_update(
         UpdateScope::IncusUi => "incus_ui",
         UpdateScope::All => "all",
     };
+    // Pass values with `--flag=<value>` so clap never parses hyphen-prefixed IDs,
+    // Nix identifiers, or paths as separate options.
     let mut sub_args = vec![
         OsString::from("apply-update"),
-        OsString::from("--state-dir"),
-        state_dir.as_os_str().to_os_string(),
-        OsString::from("--run-id"),
-        OsString::from(run_id),
-        OsString::from("--kind"),
-        OsString::from("update"),
-        OsString::from("--scope"),
-        OsString::from(scope_arg),
-        OsString::from("--flake"),
-        cfg.flake.as_os_str().to_os_string(),
-        OsString::from("--target"),
-        OsString::from(&cfg.target),
-        OsString::from("--incus-ui-input"),
-        OsString::from(&cfg.incus_ui_input),
-        OsString::from("--root"),
-        root.as_os_str().to_os_string(),
+        flag_arg("--state-dir", state_dir),
+        flag_arg("--run-id", run_id),
+        flag_arg("--kind", "update"),
+        flag_arg("--scope", scope_arg),
+        flag_arg("--flake", &cfg.flake),
+        flag_arg("--target", &cfg.target),
+        flag_arg("--incus-ui-input", &cfg.incus_ui_input),
+        flag_arg("--root", root),
     ];
     launch_detached(
         state_dir,
@@ -491,16 +492,11 @@ pub(crate) async fn launch_rollback(
     };
     let mut sub_args = vec![
         OsString::from("apply-update"),
-        OsString::from("--state-dir"),
-        state_dir.as_os_str().to_os_string(),
-        OsString::from("--run-id"),
-        OsString::from(run_id),
-        OsString::from("--kind"),
-        OsString::from("rollback"),
-        OsString::from("--generation"),
-        OsString::from(generation.to_string()),
-        OsString::from("--root"),
-        root.as_os_str().to_os_string(),
+        flag_arg("--state-dir", state_dir),
+        flag_arg("--run-id", run_id),
+        flag_arg("--kind", "rollback"),
+        flag_arg("--generation", generation.to_string()),
+        flag_arg("--root", root),
     ];
     launch_detached(
         state_dir,
