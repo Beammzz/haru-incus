@@ -79,9 +79,18 @@ pub fn parse(json: &[u8]) -> Result<Catalog, FetchError> {
     struct List {
         products: BTreeMap<String, Value>,
     }
-    let list: List = serde_json::from_slice(json).map_err(|_| FetchError::BadReply)?;
+    let list: List = serde_json::from_slice(json).map_err(|err| {
+        tracing::warn!("image list: {err}");
+        FetchError::BadReply
+    })?;
+    let listed = list.products.len();
     let mut products: Vec<Product> = list.products.into_values().filter_map(product).collect();
+    let skipped = listed - products.len();
+    if skipped > 0 {
+        tracing::warn!("image list: {skipped} of {listed} products skipped");
+    }
     if products.is_empty() {
+        tracing::warn!("image list: no image in it");
         return Err(FetchError::BadReply);
     }
     products.sort_by_cached_key(|p| {
