@@ -38,32 +38,56 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
 Built in an Incus container: Debian 13, x86_64, 2 cores, 4 GiB, 20 GB of disk or more (ours used 12 GB after a few builds). Ours is `incus-ui-build` on `homelab`.
 The commands below run where `incus` reaches it, in a checkout of this repo (from another machine, send each command over ssh).
 
-1. Set up, once and again after a change to `tools/apk/setup.sh`. `--accept-licenses` accepts Google's
+1. Set up, once and again after a change to a script in `tools/apk/`. `--accept-licenses` accepts Google's
    [Android SDK licences](https://developer.android.com/studio/terms) for the packages the script installs: read them first. Without it the script does nothing.
    ```sh
-   for f in setup.sh build.sh; do
+   for f in setup.sh build.sh keygen.sh; do
      incus file push - "incus-ui-build/usr/local/lib/incus-ui-apk/$f" --create-dirs --mode 0755 < "tools/apk/$f"
    done
    incus exec incus-ui-build -- /usr/local/lib/incus-ui-apk/setup.sh --accept-licenses
    ```
    As root it installs the Debian packages and makes the user `build`, which gets Flutter, the SDK (exact versions, listed in the script) and
    `~/.gradle/gradle.properties` with limits that fit 4 GiB. It ends with `SETUP_OK` and can be run again.
-2. Build a commit:
+2. Make the signing key, once: see [Signing key](#signing-key). `build.sh` fails without it.
+3. Build a commit:
    ```sh
    git archive main | incus file push - incus-ui-build/home/build/source.tar --mode 0644 &&
    incus exec incus-ui-build -- su - build -c '/usr/local/lib/incus-ui-apk/build.sh source.tar' &&
    incus file pull incus-ui-build/home/build/out/app-release.apk .
    ```
-   It builds for arm64, checks the signature with `apksigner verify` and leaves the APK and its SHA-256 in `/home/build/out/`.
+   It builds for arm64, checks that the release key signed it (`apksigner verify` against `tools/apk/release-cert.sha256`) and leaves the APK and its SHA-256 in `/home/build/out/`.
    The APK holds arm64 libraries only (checked, like the version code), so a 32-bit phone refuses it instead of installing an app that can't start.
-3. After a build that was killed, look at `oom_kill` in the container's `/sys/fs/cgroup/memory.events`: not 0 means it needs more memory.
+4. After a build that was killed, look at `oom_kill` in the container's `/sys/fs/cgroup/memory.events`: not 0 means it needs more memory.
 
-- The APK is signed with the debug keystore of the container (`/home/build/.android/debug.keystore`), so each one installs over the last.
-  With another keystore (a new container) the app has to be uninstalled first. Keep the keystore.
 - A new Flutter version: change the version and checksum in `setup.sh`, and take the SDK versions from
   `packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt` in that Flutter. Gradle's SDK auto-download is off, so a missing package fails the build.
 - A new Gradle version: change `distributionSha256Sum` in `frontend/android/gradle/wrapper/gradle-wrapper.properties` with `distributionUrl`,
   to the value Gradle publishes at that URL plus `.sha256`.
+
+## Signing key
+The APK is signed with its own key, in `/home/build/keys/` of the build container (readable by `build` only):
+`release.p12` and `key.properties`, which holds the password. Each APK installs over the last one only while the key stays the same.
+Why: [spec-apk-signing](../specs/spec-apk-signing.md).
+
+- Make it, once:
+  ```sh
+  incus exec incus-ui-build -- su - build -c /usr/local/lib/incus-ui-apk/keygen.sh
+  ```
+  It prints only the certificate's SHA-256. Put that line, and nothing else, into `tools/apk/release-cert.sha256` and commit it (it is public).
+  It never replaces a key: it refuses while `/home/build/keys/` exists.
+- Back it up, right after making it, to a place outside `homelab`. Run this on the machine that keeps the copy:
+  ```sh
+  (umask 077; ssh homelab 'incus exec incus-ui-build -- tar -C /home/build -cf - keys' >incus-ui-keys.tar)
+  ```
+  The tar holds the key and its password in the clear: store it like a password, never in this repo.
+- Restore it in a new container, after `setup.sh` and instead of `keygen.sh`:
+  ```sh
+  ssh homelab 'incus exec incus-ui-build -- su - build -c "tar -C /home/build -xpf -"' <incus-ui-keys.tar
+  ```
+- Once, when moving from a debug-signed APK to this key: uninstall the app on each phone, install the new APK and sign in again.
+  Android refuses an update signed with another key.
+- `flutter run --release` elsewhere still signs with that machine's debug key. To sign with another key,
+  set `INCUS_UI_KEY_PROPERTIES` to the absolute path of a `key.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`).
 
 ## Deploy with the NixOS modules
 - The flake has `nixosModules.hub` (`services.incus-ui-hub`) and `nixosModules.agent` (`services.incus-ui-agent`); their packages default to this flake's
