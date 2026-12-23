@@ -1519,7 +1519,11 @@ async fn a_start_whose_systemd_run_timed_out_is_settled_by_its_status() {
 
 #[tokio::test]
 async fn the_lock_on_disk_is_the_reference_of_an_update() {
-    let host = FakeHost::new("reference");
+    let mut host = FakeHost::new("reference");
+    // Nix follows a link in `--flake`, but refuses one in this option.
+    let real = host.flake.canonicalize().unwrap();
+    host.flake = host.bin.join("linked-flake");
+    std::os::unix::fs::symlink(&real, &host.flake).unwrap();
     let calls = host.bin.join("calls");
     host.fake_nix(
         &host.system("sys", true, 0),
@@ -1534,7 +1538,7 @@ async fn the_lock_on_disk_is_the_reference_of_an_update() {
 
     let calls = std::fs::read_to_string(&calls).unwrap();
     let locks: Vec<&str> = calls.lines().filter(|l| l.starts_with("flake ")).collect();
-    let reference = format!("--reference-lock-file {}/flake.lock", host.flake.display());
+    let reference = format!("--reference-lock-file {}/flake.lock", real.display());
     assert_eq!(locks.len(), 3, "{calls}");
     assert!(locks.iter().all(|l| l.contains(&reference)), "{calls}");
 }

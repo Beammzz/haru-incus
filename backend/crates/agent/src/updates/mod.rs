@@ -544,8 +544,8 @@ pub(crate) fn flake_update_args(
     ];
     // Nix doesn't see a lock that git doesn't track, and would then lock every
     // input anew, also when asked to update only one.
-    let current = flake.join("flake.lock");
-    if current.exists() {
+    // It refuses a path with a symlink in it here, unlike in `--flake`.
+    if let Ok(current) = flake.join("flake.lock").canonicalize() {
         args.push(OsString::from("--reference-lock-file"));
         args.push(current.into_os_string());
     }

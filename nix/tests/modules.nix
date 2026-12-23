@@ -12,6 +12,8 @@ let
   # The flake is in a subdirectory of its owner's repository.
   repoDir = "/home/alice/config";
   flakeDir = "${repoDir}/nixos";
+  # What the agent is given: a link to it, as `/etc/nixos` often is.
+  flakeLink = "/home/alice/nixos";
   buildError = "the test's flake was evaluated";
 in
 {
@@ -149,7 +151,7 @@ in
       specialisation.updates.configuration = {
         services.incus-ui-agent.update = {
           enable = true;
-          flake = flakeDir;
+          flake = flakeLink;
         };
         nix.settings.substituters = lib.mkForce [ ];
       };
@@ -294,6 +296,7 @@ in
             return machine.succeed(f"su alice -c {shlex.quote(command)}")
 
         alice("mkdir -p ${flakeDir} && cp /etc/test-flake.nix ${flakeDir}/flake.nix")
+        alice("ln -s ${flakeDir} ${flakeLink}")
         lock = json.dumps({"nodes": {"root": {}}, "root": "root", "version": 7})
         alice(f"printf %s '{lock}' > ${flakeDir}/flake.lock")
         alice(
