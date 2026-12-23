@@ -102,13 +102,15 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   | Debian | `api.ftp-master.debian.org/madison`, JSON, several names at once, about 1 s |
   | Ubuntu | `people.canonical.com/~ubuntu-archive/madison.cgi`, text, several names at once, about 1 s. Release and `-updates` |
   | Alpine | no lookup, so the hub reads `APKINDEX.tar.gz` of `main` and `community` (2.6 MB, 26,000 packages) and keeps only names and versions |
+- Debian and Ubuntu answer nothing for a release they don't know, so the hub asks for `apt` too; without it in the answer, a name that isn't there is "can't check".
 - The hub keeps answers for 1 h and an Alpine index for 6 h. A name must look like a package name before it is sent.
 - Later, one function each: Fedora 44 and newer (`mdapi.fedoraproject.org`, one name per request) and Arch on x86 (`archlinux.org/packages/search/json`).
   AlmaLinux, Rocky and CentOS have no lookup that was found.
 
 ## Hub
 - **Image list:** the hub reads `https://images.linuxcontainers.org/streams/v1/images.json` (1.3 MB, 313 images on 2026-12-23), keeps it in memory for 6 h, and reads it on the first request, not at start.
-  If a read fails, the old list is used; with no list it is `502 registry_error`. At most 16 MiB, 30 s, no redirects.
+  Requests during a read share it. An old list is answered at once while it is read again; a failed read keeps it and is tried again after 5 min.
+  Without a list a request waits up to 20 s, under the app's own 30 s, then or on a failed read gets `502 registry_error`; the read goes on. At most 16 MiB, 30 s, no redirects.
 - `GET /hosts/{host}/images` → the images for that host's architecture: `{alias, os, release, version?, variant, search, container, vm, cloud_alias?}`. `version` is `13` for `trixie`.
 - `GET /hosts/{host}/options` also gets `vms: bool`, `no_vms_reason?`, `profiles: [name]` and `networks: [name]` (managed ones).
   - `vms` is true when Incus's `environment.driver` has `qemu`. Incus finds that out once, when it starts: `/dev/kvm`, `vhost_vsock`, `/dev/vsock` and a working QEMU.

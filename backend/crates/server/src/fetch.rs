@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use reqwest::{Client, StatusCode, redirect};
-use url::Url;
+use url::{Position, Url};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchError {
@@ -36,31 +36,50 @@ pub struct Fetch {
 }
 
 impl Fetch {
-    /// The body of `url`, at most `max` bytes, all within `timeout`.
+    /// The body of `url`, at most `max` bytes, all within `timeout`. Why it
+    /// failed is logged here.
     pub async fn get(
         &self,
         url: &Url,
         max: usize,
         timeout: Duration,
     ) -> Result<Vec<u8>, FetchError> {
+        self.read(url, max, timeout).await.map_err(|(err, cause)| {
+            // Without the query.
+            tracing::warn!("fetch {}: {cause}", &url[..Position::AfterPath]);
+            err
+        })
+    }
+
+    /// [`Fetch::get`], with the cause of a failure.
+    async fn read(
+        &self,
+        url: &Url,
+        max: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, (FetchError, String)> {
         let request = self.client()?.get(url.clone()).timeout(timeout);
         let mut res = request.send().await.map_err(unreachable)?;
-        match res.status() {
-            StatusCode::OK => {}
-            StatusCode::NOT_FOUND => return Err(FetchError::NotFound),
-            _ => return Err(FetchError::BadReply),
+        let status = res.status();
+        if status != StatusCode::OK {
+            let err = if status == StatusCode::NOT_FOUND {
+                FetchError::NotFound
+            } else {
+                FetchError::BadReply
+            };
+            return Err((err, format!("status {status}")));
         }
         let mut body = Vec::new();
         while let Some(chunk) = res.chunk().await.map_err(unreachable)? {
             if body.len() + chunk.len() > max {
-                return Err(FetchError::TooLarge);
+                return Err((FetchError::TooLarge, format!("over {max} bytes")));
             }
             body.extend_from_slice(&chunk);
         }
         Ok(body)
     }
 
-    fn client(&self) -> Result<&Client, FetchError> {
+    fn client(&self) -> Result<&Client, (FetchError, String)> {
         if let Some(client) = self.client.get() {
             return Ok(client);
         }
@@ -75,8 +94,8 @@ impl Fetch {
     }
 }
 
-/// Log why, since the error the user gets doesn't say.
-fn unreachable(err: reqwest::Error) -> FetchError {
-    tracing::warn!("fetch: {:#}", anyhow::Error::new(err));
-    FetchError::Unreachable
+fn unreachable(err: reqwest::Error) -> (FetchError, String) {
+    // The URL, which may have a query, is not repeated.
+    let cause = format!("{:#}", anyhow::Error::new(err.without_url()));
+    (FetchError::Unreachable, cause)
 }
