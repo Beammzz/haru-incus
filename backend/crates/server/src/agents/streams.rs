@@ -1,6 +1,6 @@
 //! Streams over an agent link: each is one program on the host (an instance's
-//! shell or console). [`Streams`] is the link's side, [`AgentStream`] the side
-//! of whoever opened it.
+//! shell or console, or a shell on the host itself). [`Streams`] is the link's
+//! side, [`AgentStream`] the side of whoever opened it.
 //!
 //! Reading the link never waits for a stream: what the agent sends goes into a
 //! queue per stream, and the window bounds what can be in it.

@@ -3,8 +3,8 @@ id: spec-updates
 type: spec
 status: active
 tags: [updates, nix, agent, deploy, rollout]
-updated: 2026-12-20
-summary: Update button in the UI: hosts switch to prebuilt NixOS systems from a binary cache, one at a time, hub last.
+updated: 2026-12-23
+summary: Update button in the UI: hosts switch to prebuilt NixOS systems from a binary cache, one at a time.
 ---
 
 # Updates from the UI
@@ -38,9 +38,10 @@ summary: Update button in the UI: hosts switch to prebuilt NixOS systems from a 
 - Integrity comes from Nix: agents accept only paths signed by the cache key in `trusted-public-keys`.
 
 ## "Update all" order
-- Hosts without the hub first, one at a time, stopping at the first failure. The hub's own host goes last.
-- The hub accepts agents running the current protocol version or one older, so a half-done rollout never
-  cuts a host off. Hub version N+1 must still speak N.
+- One host at a time, stopping at the first failure.
+- The hub accepts agents running its own protocol version or one older, never a newer one. Hub version N+1 must still speak N.
+- So if the release raises `PROTOCOL_VERSION`, the hub's own host goes first, and is rolled back last: an agent that is newer than its hub is refused,
+  and its host shows `error`. Otherwise the hub's own host goes last.
 
 ## Kernel changes
 - If the new `kernel` differs from the running one, the UI shows "reboot needed" after the switch.

@@ -19,7 +19,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `axum` + `tokio`, `rustls` (mTLS listener for agents), `reqwest` (registry digest checks only).
 - `sqlx` (SQLite) with migrations. `argon2`, `totp-rs`, `rcgen` (hub cert), `utoipa` (OpenAPI), `tracing`.
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
-- `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc), `incus` (typed calls over `incus.request`),
+- `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
   `hosts`, `instances` (cache, model, API), `oci`, `jobs`, `api/*`.
 
 ## Config and state

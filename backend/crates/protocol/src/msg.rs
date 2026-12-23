@@ -68,7 +68,8 @@ pub enum HubMsg {
         args: Value,
     },
     /// `args` by `kind`: `{instance, command, cols, rows}` for `incus.exec`,
-    /// `{instance, cols, rows, force}` for `incus.console`.
+    /// `{instance, cols, rows, force}` for `incus.console`, `{cols, rows}` for
+    /// `host.shell`.
     StreamOpen {
         stream_id: u32,
         kind: String,

@@ -72,6 +72,8 @@ The commands below run where `incus` reaches it, in a checkout of this repo (fro
   # in the host's nixosSystem: modules = [ incus-ui.nixosModules.hub incus-ui.nixosModules.agent ./configuration.nix ];
   ```
   `git+file:` sees only committed files of that ref. Then `nix flake update incus-ui` and rebuild after each change.
+- Order: if the release raises `PROTOCOL_VERSION` (`backend/crates/protocol/src/lib.rs`), deploy the hub before the agents and roll it back after them:
+  a hub refuses agents newer than itself. Deploy over SSH or in `tmux`, not in a host shell of the app: the agent's restart ends that shell.
 - Hub (one host):
   ```nix
   services.incus-ui-hub = {

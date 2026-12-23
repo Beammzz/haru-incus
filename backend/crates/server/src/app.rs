@@ -70,8 +70,8 @@ pub struct AppState {
     /// Changes the hub makes itself (jobs, instance cache), for the event
     /// stream. Agent and host events come from `registry.subscribe()`.
     pub changes: broadcast::Sender<AppEvent>,
-    /// How often an event socket is pinged ([`events::PING_EVERY`]; tests
-    /// lower it).
+    /// How often an open socket (events, shells) is pinged
+    /// ([`events::PING_EVERY`]; tests lower it).
     pub ping_every: Duration,
     /// Token hashes of the sessions that signed out, so their open sockets end
     /// at once.
