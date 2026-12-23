@@ -721,9 +721,12 @@ mounts: []
     expect(find.text('Too long.'), findsOneWidget);
     await tap(tester, 'ci-tab-yaml');
     expect(find.text('Too long.'), findsOneWidget);
-    // It is the only one.
+    // It is the only one, also when the text can't be read.
     await type(tester, 'ci-yaml', 'half');
-    expect(find.text('Too long.'), findsOneWidget);
-    expect(find.textContaining('Line 1'), findsNothing);
+    for (final tab in ['ci-tab-yaml', 'ci-tab-fields']) {
+      await tap(tester, tab);
+      expect(find.text('Too long.'), findsOneWidget);
+      expect(find.textContaining('Line 1'), findsNothing);
+    }
   });
 }
