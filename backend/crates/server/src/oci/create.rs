@@ -18,6 +18,7 @@ use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::images;
 use crate::images::create::CreateImage;
+use crate::incus;
 use crate::instances::detail::ConfigEntry;
 use crate::instances::target::{self, ActionResponse};
 use crate::oci;
@@ -297,6 +298,7 @@ async fn run(
     image: ImageRef,
     server: String,
     url: Url,
+    profile: Value,
 ) -> Result<(), String> {
     let digest = target
         .state
@@ -306,10 +308,6 @@ async fn run(
         .map_err(|e| e.to_string())?;
     let config = req.config();
     target.hide_secrets(&config);
-    let profile = target
-        .call("GET", "/1.0/profiles/default", None)
-        .await
-        .map_err(|e| e.to_string())?;
     if let Some(config) = profile["config"].as_object() {
         target.hide_secrets(config);
     }
@@ -359,7 +357,7 @@ async fn run(
         (status = 403, description = "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
         (status = 409, description = "The host is not online (`host_offline`), or an update or rollback needs that name (`conflict`)", body = ErrorResponse),
-        (status = 502, description = "For an image: its list can't be read (`registry_error`), or Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message), or, for an image, its list can't be read (`registry_error`)", body = ErrorResponse),
     ),
 )]
 pub async fn create(
@@ -385,9 +383,13 @@ pub async fn create(
         return Err(ApiError::REAUTH_REQUIRED);
     }
     target::check_host(&state, &host).await?;
+    let profile = incus::get(&state.registry, &host, "/1.0/profiles/default").await?;
+    if images::create::gives_host_access(&profile) && !user.fresh {
+        return Err(ApiError::REAUTH_REQUIRED);
+    }
 
     let target = Target::new(state.clone(), host.clone());
     let name = req.name.clone();
-    let job = run(target, req, image, server, url);
+    let job = run(target, req, image, server, url, profile);
     target::spawn_write(&state, "instance.create", &host, &name, job)
 }

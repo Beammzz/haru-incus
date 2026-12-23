@@ -11,10 +11,11 @@ use crate::auth::extract::AuthUser;
 use crate::cloud_init;
 use crate::error::ApiError;
 use crate::images::SERVER;
-use crate::incus::{self, IncusError};
+use crate::images::catalog::Product;
+use crate::incus;
 use crate::instances::target::{self, ActionResponse};
 use crate::oci::options::vm_support;
-use crate::oci::steps::{Target, config_value};
+use crate::oci::steps::{Target, config_value, is_lost};
 
 #[derive(Deserialize, ToSchema, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -75,8 +76,8 @@ impl CreateImage {
     }
 
     /// The body of Incus's create. `root` is the name and device of the
-    /// profile's root disk.
-    fn body(&self, root: Option<(&String, &Value)>) -> Value {
+    /// profile's root disk; `nic` is the device key of its `eth0` NIC.
+    fn body(&self, root: Option<(&String, &Value)>, nic: &str, image: &Product) -> Value {
         let mut config = Map::new();
         if let Some(cpus) = self.cpus {
             config.insert("limits.cpu".into(), cpus.to_string().into());
@@ -95,8 +96,17 @@ impl CreateImage {
             devices.insert(name.clone(), disk);
         }
         if let Some(network) = &self.network {
-            let nic = json!({"type": "nic", "name": "eth0", "network": network});
-            devices.insert("eth0".into(), nic);
+            let device = json!({"type": "nic", "name": "eth0", "network": network});
+            devices.insert(nic.into(), device);
+        }
+        if self.kind == ImageType::Vm {
+            if image.requirements.get("secureboot").map(String::as_str) == Some("false") {
+                config.insert("security.secureboot".into(), "false".into());
+            }
+            if image.requirements.get("cdrom_agent").map(String::as_str) == Some("true") {
+                let agent = json!({"type": "disk", "source": "agent:config"});
+                devices.insert("agent".into(), agent);
+            }
         }
         json!({
             "name": self.name,
@@ -121,50 +131,68 @@ fn disks(profile: &Value) -> impl Iterator<Item = (&String, &Value)> {
     devices.filter(|(_, device)| device["type"] == "disk")
 }
 
+/// The key of the profile's `eth0` NIC, so overriding its network replaces
+/// that device instead of adding a second one.
+fn nic_key(profile: &Value) -> &str {
+    let devices = profile["devices"].as_object().into_iter().flatten();
+    devices
+        .filter(|(_, device)| device["type"] == "nic")
+        .find(|(key, device)| *key == "eth0" || device["name"] == "eth0")
+        .map(|(key, _)| key.as_str())
+        .unwrap_or("eth0")
+}
+
 /// Whether an instance with this profile can reach into the host, which is as
-/// strong as a host shell.
-fn gives_host_access(profile: &Value) -> bool {
+/// strong as a host shell. Devices that aren't known to be harmless count.
+pub fn gives_host_access(profile: &Value) -> bool {
     let privileged = config_value(profile, "security.privileged").to_lowercase();
     let mut config = profile["config"].as_object().into_iter().flatten();
+    let mut devices = profile["devices"].as_object().into_iter().flatten();
     // What Incus takes for true.
     matches!(privileged.as_str(), "true" | "1" | "yes" | "on")
-        || config.any(|(key, _)| key.starts_with("raw."))
-        || disks(profile).any(|(_, disk)| {
-            let source = disk["source"].as_str();
-            source.is_some_and(|source| source.starts_with('/'))
-        })
+        || config.any(|(key, _)| opens_host(key))
+        || devices.any(|(_, device)| !is_harmless(device))
 }
 
-/// Add what the image of a VM asks for, without which Incus refuses to start it.
-async fn meet_requirements(target: &Target, instance: &str) -> Result<(), IncusError> {
-    let record = target.call("GET", instance, None).await?;
-    let (mut config, mut devices) = (Map::new(), Map::new());
-    if config_value(&record, "image.requirements.secureboot") == "false" {
-        config.insert("security.secureboot".into(), "false".into());
-    }
-    if config_value(&record, "image.requirements.cdrom_agent") == "true" {
-        let agent = json!({"type": "disk", "source": "agent:config"});
-        devices.insert("agent".into(), agent);
-    }
-    if !config.is_empty() || !devices.is_empty() {
-        let body = json!({"config": config, "devices": devices});
-        target.call("PATCH", instance, Some(body)).await?;
-    }
-    Ok(())
+/// Whether the config key can open the host, whatever its value.
+fn opens_host(key: &str) -> bool {
+    // An `idmap.base` of 0 makes the container's root the host's.
+    matches!(key, "linux.kernel_modules" | "security.idmap.base")
+        || [
+            "raw.",
+            "security.syscalls.intercept.",
+            "security.bpffs.delegate_",
+        ]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
 }
 
-/// The `instance.create` job. A failure before the start removes the instance.
-async fn run(target: Target, name: String, is_vm: bool, body: Value) -> Result<(), String> {
+fn is_harmless(device: &Value) -> bool {
+    let text = |key: &str| device[key].as_str().unwrap_or_default();
+    match text("type") {
+        "nic" | "none" => true,
+        "disk" => !text("source").starts_with('/'),
+        // Not a unix socket, which can be that of Incus.
+        "proxy" => ["listen", "connect"]
+            .iter()
+            .all(|end| text(end).starts_with("tcp:") || text(end).starts_with("udp:")),
+        _ => false,
+    }
+}
+
+/// The `instance.create` job.
+async fn run(target: Target, name: String, body: Value) -> Result<(), String> {
     // Not cleaned up if this fails: the name may be someone else's.
     target
         .call("POST", "/1.0/instances", Some(body))
         .await
-        .map_err(|e| e.to_string())?;
-    let instance = format!("/1.0/instances/{name}");
-    if is_vm && let Err(e) = meet_requirements(&target, &instance).await {
-        target.discard(&instance).await;
-        return Err(e.to_string());
-    }
+        .map_err(|e| {
+            if is_lost(&e) {
+                format!("{e} (the instance may still have been created)")
+            } else {
+                e.to_string()
+            }
+        })?;
     target.first_start(&name).await
 }
 
@@ -211,13 +239,13 @@ pub async fn create(
         return Err(ApiError::REAUTH_REQUIRED);
     }
 
-    let body = req.body(root);
+    let body = req.body(root, nic_key(profile), image);
     let mut target = Target::new(state.clone(), host.to_owned());
     for config in [&profile["config"], &body["config"]] {
         if let Some(config) = config.as_object() {
             target.hide_secrets(config);
         }
     }
-    let job = run(target, req.name.clone(), is_vm, body);
+    let job = run(target, req.name.clone(), body);
     target::spawn_write(state, "instance.create", host, &req.name, job)
 }

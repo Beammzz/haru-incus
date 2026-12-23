@@ -336,7 +336,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   read live: custom filesystem volumes and managed networks only, `default` first among the profiles. For `vms` see [spec-create-linux](spec-create-linux.md).
 - `POST /api/v1/hosts/{host}/instances` (signed in, normal CSRF rules) → `202 {job_id}`, body
   `{kind: "oci", name, registry, image, tag, env: [{key, value}], ports: [{protocol: tcp|udp, host, container}], volumes: [{kind: new|existing|path, pool?, source, path}], entrypoint?}`.
-  All lists are required, may be empty. A refusal is `400 bad_request` naming the field. Order: body and names, fresh TOTP, unknown host, offline host.
+  All lists are required, may be empty. A refusal is `400 bad_request` naming the field. Order: body and names, fresh TOTP for a host path, unknown host, offline host, fresh TOTP for a `default` profile that opens the host ([rules](spec-create-linux.md#hub)).
   - `name`: 1–59 letters, digits, `-` (room for `-old`, `-new`), starts with a letter, no `-` at the end.
   - `env`: key `[A-Za-z_][A-Za-z0-9_.-]*`, no duplicates; value without control characters but tab. Values never reach a log line or job message:
     Incus quotes them in some errors, so they are replaced with `***` in its texts, and so are those of the profile `default`.
@@ -346,14 +346,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `volumes`: `source` is a volume name (`[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, `pool` needed, same rule) or for `path` an absolute host path;
     `path` is absolute and not `/`; no `..` in either; no duplicate `path`.
   - `entrypoint`: as typed, into `oci.entrypoint`; blank counts as none.
-- Create job (`instance.create`): digest → read the profile `default` (for its env values) → drop stale cached images → create stopped, with env, entrypoint and ports, profile `default`, source
+- Create job (`instance.create`): digest → drop stale cached images → create stopped, with env, entrypoint and ports, profile `default`, source
   `{type: image, mode: pull, protocol: oci, server: <registries.url>, alias}` → write `defaults` → new volumes, owned by the image's `oci.uid`/`oci.gid`
   (`initial.uid`, `initial.gid`) → `PATCH` the volume devices in → start (`timeout: 30`, its own request). A failure before the start deletes the
   instance, then the volumes made here, and reports the first error; a failed create itself deletes nothing (the name may be taken by another).
   A failed start keeps everything: "created, but it didn't start: …".
   A create cut off by a lost link can leave a stopped container of that name; the user deletes it.
   - Ports: proxy devices `port-<proto>-<host port>`, `tcp:0.0.0.0:H` → `tcp:127.0.0.1:C`. Volumes: disk devices `vol-<n>`; a host path gets `shift: "true"`.
-  - Mounting a host path is as strong as a host shell, so it needs a fresh TOTP.
+  - Mounting a host path is as strong as a host shell, so it needs a fresh TOTP. So does a `default` profile that opens the host. The hub reads that profile before the job, once for this and for its env values.
   - Stale images: `cached`, type `oci`, same server and repo (short Docker names get `library/`), `id` not ending in the digest. A failure is ignored.
 - Checked on Incus 7.0.2 (btrfs, a phone kernel): a volume without `initial.*` is root:root 0711, so uid 1000 gets "Permission denied";
   with `initial.uid`/`gid` it can write. A `shift: "true"` host path mounts and is writable; files keep the container's uid on the host.

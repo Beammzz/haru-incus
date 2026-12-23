@@ -102,14 +102,21 @@ fn answer(script: &Script, call: &Call) -> (u16, Value) {
     }
 }
 
-fn product(aliases: &str, arch: &str, variant: &str, ftypes: &[&str]) -> Value {
+fn product(
+    aliases: &str,
+    arch: &str,
+    variant: &str,
+    ftypes: &[&str],
+    requirements: Value,
+) -> Value {
     let items: serde_json::Map<String, Value> = ftypes
         .iter()
         .map(|f| (f.to_string(), json!({"ftype": f})))
         .collect();
     json!({
         "aliases": aliases, "arch": arch, "os": "Debian", "release": "trixie",
-        "variant": variant, "versions": {"20261218_01:52": {"items": items}},
+        "variant": variant, "requirements": requirements,
+        "versions": {"20261218_01:52": {"items": items}},
     })
 }
 
@@ -118,12 +125,19 @@ async fn setup(script: Script) -> Env {
     let mut env = env(incus(move |call| answer(&script, call))).await;
     let web = FakeWeb::new().await;
     let both = ["squashfs", "disk-kvm.img"];
+    let empty = json!({});
     let list = json!({"products": {
-        "a": product("debian/trixie/default,debian/13", "arm64", "default", &both),
-        "b": product("debian/trixie/cloud,debian/13/cloud", "arm64", "cloud", &both),
-        "c": product("debian/trixie/openrc", "arm64", "openrc", &["squashfs"]),
-        "d": product("debian/trixie/desktop", "arm64", "desktop", &["disk-kvm.img"]),
-        "e": product("debian/trixie/x86", "amd64", "x86", &both),
+        "a": product("debian/trixie/default,debian/13", "arm64", "default", &both, empty.clone()),
+        "b": product("debian/trixie/cloud,debian/13/cloud", "arm64", "cloud", &both, json!({
+            "secureboot": "false",
+            "cdrom_agent": "true",
+        })),
+        "c": product("debian/trixie/openrc", "arm64", "openrc", &["squashfs"], empty.clone()),
+        "d": product("debian/trixie/desktop", "arm64", "desktop", &["disk-kvm.img"], empty.clone()),
+        "e": product("debian/trixie/x86", "amd64", "x86", &both, empty.clone()),
+        "f": product("alpine/3.22/default", "arm64", "default", &both, json!({"secureboot": "false"})),
+        "g": product("almalinux/9/default", "arm64", "default", &both, json!({"cdrom_agent": "true"})),
+        "h": product("ubuntu/noble/default", "arm64", "default", &both, json!({"secureboot": "true"})),
     }});
     web.set("/streams/v1/images.json", StatusCode::OK, list.to_string());
     env.hub.state.images = Arc::new(Images::new(web.url.clone()));
@@ -226,17 +240,10 @@ async fn container_with_everything() {
     assert_eq!(body_of(&env, "PUT", STATE), [start]);
 }
 
-/// An image that needs both: one `PATCH`.
+/// An image that needs both: sent in the create body, no PATCH needed.
 #[tokio::test]
 async fn vm_with_everything() {
-    let env = setup(Script {
-        config: json!({
-            "image.requirements.secureboot": "false",
-            "image.requirements.cdrom_agent": "true",
-        }),
-        ..Script::default()
-    })
-    .await;
+    let env = setup(Script::default()).await;
     let mut body = everything();
     body["type"] = "vm".into();
     created(&env, body).await;
@@ -247,20 +254,14 @@ async fn vm_with_everything() {
             "GET /1.0/profiles?recursion=1",
             "POST /1.0/instances",
             "GET /1.0/operations/create/wait?timeout=30",
-            "GET /1.0/instances/web",
-            "PATCH /1.0/instances/web",
             "PUT /1.0/instances/web/state",
             "GET /1.0/operations/start/wait?timeout=30",
         ]
     );
-    assert_eq!(body_of(&env, "POST", INSTANCES), [full("virtual-machine")]);
-    assert_eq!(
-        body_of(&env, "PATCH", INSTANCE),
-        [json!({
-            "config": {"security.secureboot": "false"},
-            "devices": {"agent": {"type": "disk", "source": "agent:config"}},
-        })]
-    );
+    let mut expected = full("virtual-machine");
+    expected["config"]["security.secureboot"] = "false".into();
+    expected["devices"]["agent"] = json!({"type": "disk", "source": "agent:config"});
+    assert_eq!(body_of(&env, "POST", INSTANCES), [expected]);
 }
 
 #[tokio::test]
@@ -280,44 +281,62 @@ async fn blank_limits_are_left_out() {
     }
 }
 
-/// The `PATCH`es of a `kind` whose image set `config`.
-async fn patches(kind: &str, config: Value) -> Vec<Value> {
-    let env = setup(Script {
-        config,
-        ..Script::default()
-    })
-    .await;
-    created(&env, with(json!({"type": kind}))).await;
-    body_of(&env, "PATCH", INSTANCE)
+/// The create body of a `kind` for `alias`.
+async fn create_body(kind: &str, alias: &str) -> Value {
+    let env = setup(Script::default()).await;
+    created(&env, with(json!({"type": kind, "alias": alias}))).await;
+    body_of(&env, "POST", INSTANCES).pop().unwrap()
 }
 
 #[tokio::test]
 async fn secure_boot_goes_off_when_the_image_says_so() {
-    let off = json!({"image.requirements.secureboot": "false"});
-    let config = json!({"config": {"security.secureboot": "false"}, "devices": {}});
-    assert_eq!(patches("vm", off).await, [config]);
-    let on = json!({"image.requirements.secureboot": "true"});
-    assert_eq!(patches("vm", on).await, [] as [Value; 0]);
-    assert_eq!(patches("vm", json!({})).await, [] as [Value; 0]);
+    let off = create_body("vm", "alpine/3.22/default").await;
+    assert_eq!(off["config"], json!({"security.secureboot": "false"}));
+    assert_eq!(off["devices"], json!({}));
+    let on = create_body("vm", "ubuntu/noble/default").await;
+    assert_eq!(on["config"], json!({}));
+    let none = create_body("vm", "debian/13").await;
+    assert_eq!(none["config"], json!({}));
 }
 
 #[tokio::test]
 async fn rhel_vm_gets_the_agent_disk() {
-    let agent = json!({"image.requirements.cdrom_agent": "true"});
-    let disk = json!({"agent": {"type": "disk", "source": "agent:config"}});
+    let body = create_body("vm", "almalinux/9/default").await;
+    assert_eq!(body["config"], json!({}));
     assert_eq!(
-        patches("vm", agent).await,
-        [json!({"config": {}, "devices": disk})]
+        body["devices"],
+        json!({"agent": {"type": "disk", "source": "agent:config"}})
     );
 }
 
 #[tokio::test]
 async fn a_container_gets_neither() {
-    let both = json!({
-        "image.requirements.secureboot": "false",
-        "image.requirements.cdrom_agent": "true",
+    let body = create_body("container", "debian/13/cloud").await;
+    assert_eq!(body["config"], json!({}));
+    assert_eq!(body["devices"], json!({}));
+}
+
+#[tokio::test]
+async fn network_overrides_a_nic_with_another_key() {
+    let lan = json!({
+        "name": "lan",
+        "config": {},
+        "devices": {
+            "disk0": {"type": "disk", "path": "/", "pool": "default"},
+            "lan": {"type": "nic", "name": "eth0", "network": "br0"},
+        },
     });
-    assert_eq!(patches("container", both).await, [] as [Value; 0]);
+    let env = setup(Script {
+        profiles: json!([lan]),
+        ..Script::default()
+    })
+    .await;
+    created(&env, with(json!({"profile": "lan", "network": "incusbr1"}))).await;
+    let body = body_of(&env, "POST", INSTANCES).pop().unwrap();
+    assert_eq!(
+        body["devices"],
+        json!({"lan": {"type": "nic", "name": "eth0", "network": "incusbr1"}})
+    );
 }
 
 /// Everything is wrong at first, and each step puts right what the one before
@@ -469,39 +488,81 @@ async fn vm_on_a_host_without_kvm() {
 
 #[tokio::test]
 async fn a_profile_with_host_access_needs_a_fresh_code() {
-    let path = json!({"srv": {"type": "disk", "source": "/srv", "path": "/srv"}});
-    let volume = json!({"srv": {"type": "disk", "source": "srv", "pool": "p", "path": "/srv"}});
+    let config = |key: &str, value: &str| profile(key, json!({key: value}), json!({}));
+    let device = |name: &str, device: Value| profile(name, json!({}), json!({"x": device}));
+    let proxy = |name: &str, listen: &str, connect: &str| {
+        let proxy = json!({"type": "proxy", "listen": listen, "connect": connect});
+        device(name, proxy)
+    };
+    let mut strong = vec![
+        config("security.privileged", "true"),
+        // Incus takes these too.
+        profile("one", json!({"security.privileged": "1"}), json!({})),
+        profile("upper", json!({"security.privileged": "TRUE"}), json!({})),
+        config("raw.lxc", "lxc.apparmor.profile=unconfined"),
+        config("security.syscalls.intercept.mount", "true"),
+        config("linux.kernel_modules", "nbd"),
+        config("security.idmap.base", "0"),
+        config("security.bpffs.delegate_progs", "any"),
+        device(
+            "path",
+            json!({"type": "disk", "source": "/srv", "path": "/srv"}),
+        ),
+        proxy("listen", "unix:/run/a.sock", "tcp:127.0.0.1:80"),
+        proxy(
+            "connect",
+            "tcp:127.0.0.1:80",
+            "unix:/var/lib/incus/unix.socket",
+        ),
+        device("no-ends", json!({"type": "proxy"})),
+        device("no-type", json!({"source": "a"})),
+    ];
+    for kind in [
+        "unix-block",
+        "unix-char",
+        "unix-hotplug",
+        "pci",
+        "usb",
+        "gpu",
+        "tpm",
+        "infiniband",
+        "from-the-future",
+    ] {
+        strong.push(device(kind, json!({"type": kind})));
+    }
+    let plain = [
+        config("security.nesting", "true"),
+        profile(
+            "not-privileged",
+            json!({"security.privileged": "false"}),
+            json!({}),
+        ),
+        device(
+            "volume",
+            json!({"type": "disk", "source": "srv", "pool": "p", "path": "/srv"}),
+        ),
+        device("none", json!({"type": "none"})),
+        proxy("ports", "tcp:0.0.0.0:80", "udp:127.0.0.1:80"),
+    ];
+    let names =
+        |profiles: &[Value]| -> Vec<Value> { profiles.iter().map(|p| p["name"].clone()).collect() };
+    let (strong_names, plain_names) = (names(&strong), names(&plain));
     let env = setup(Script {
-        profiles: json!([
-            profile("path", json!({}), path),
-            profile(
-                "privileged",
-                json!({"security.privileged": "true"}),
-                json!({})
-            ),
-            // Incus takes these too.
-            profile("one", json!({"security.privileged": "1"}), json!({})),
-            profile("upper", json!({"security.privileged": "TRUE"}), json!({})),
-            profile(
-                "raw",
-                json!({"raw.lxc": "lxc.apparmor.profile=unconfined"}),
-                json!({})
-            ),
-            profile("plain", json!({"security.privileged": "false"}), volume),
-        ]),
+        profiles: strong.into_iter().chain(plain).collect(),
         ..Script::default()
     })
     .await;
     env.hub.clock.advance(STALE);
-    let strong = ["path", "privileged", "one", "upper", "raw"];
-    for name in strong {
+    for name in &strong_names {
         let body = with(json!({"profile": name}));
         let (status, reply) = env.hub.post(&url(&env.host), body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {reply}");
         assert_eq!(reply["error"]["code"], "reauth_required", "{name}");
     }
     assert!(lines(&env).iter().all(|l| l.starts_with("GET ")));
-    created(&env, with(json!({"profile": "plain"}))).await;
+    for name in plain_names {
+        created(&env, with(json!({"profile": name}))).await;
+    }
 
     let secret = totp_rs::Secret::try_from_base32("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
     let totp = totp_rs::Builder::new().with_secret(secret).build().unwrap();
@@ -512,7 +573,7 @@ async fn a_profile_with_host_access_needs_a_fresh_code() {
         .post("/api/v1/auth/reauth", json!({"totp": code}))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
-    for name in strong {
+    for name in strong_names {
         created(&env, with(json!({"profile": name}))).await;
     }
 }
@@ -536,23 +597,29 @@ async fn failed(
 }
 
 #[tokio::test]
-async fn a_failure_before_the_start_deletes_it() {
-    let (message, sent) = failed("vm", ("PATCH", INSTANCE, "Bad patch")).await;
-    assert_eq!(message, "Bad patch");
-    assert_eq!(
-        sent[2..],
-        [
-            "GET /1.0/instances/web",
-            "PATCH /1.0/instances/web",
-            "DELETE /1.0/instances/web"
-        ]
-    );
-    let (message, sent) = failed("vm", ("GET", INSTANCE, "No record")).await;
-    assert_eq!(message, "No record");
-    assert_eq!(
-        sent[2..],
-        ["GET /1.0/instances/web", "DELETE /1.0/instances/web"]
-    );
+async fn a_lost_link_on_create_says_it_may_exist() {
+    let fake_down = incus(|call| match (call.method.as_str(), call.path.as_str()) {
+        ("GET", PROFILES) => sync(json!([profile("default", json!({}), json!({}))])),
+        ("POST", INSTANCES) => (
+            503,
+            json!({"type": "error", "error": "shutting down", "error_code": 503}),
+        ),
+        other => panic!("unexpected {other:?}"),
+    });
+    let mut env = env(fake_down).await;
+    let web = FakeWeb::new().await;
+    let both = ["squashfs", "disk-kvm.img"];
+    let list = json!({"products": {
+        "a": product("debian/trixie/default,debian/13", "arm64", "default", &both, json!({})),
+    }});
+    web.set("/streams/v1/images.json", StatusCode::OK, list.to_string());
+    env.hub.state.images = Arc::new(Images::new(web.url.clone()));
+
+    let job = create(&env, request()).await;
+    assert_eq!(job["state"], "failure");
+    let message = job["message"].as_str().unwrap();
+    assert!(message.contains("may still have been created"), "{message}");
+    assert!(!lines(&env).iter().any(|l| l.starts_with("DELETE")));
 }
 
 /// The name may be someone else's.
@@ -606,16 +673,10 @@ async fn user_data_never_reaches_a_message_or_log() {
         run(vec![("GET", START_WAIT, start)]).await,
         "created, but it didn't start: bad ***, ***, ***"
     );
-    // Removing the instance fails too, which is logged.
-    let message = run(vec![
-        ("GET", INSTANCE, "no record"),
-        ("DELETE", INSTANCE, r#"busy: chpasswd: {a: \"psst\"}"#),
-    ])
-    .await;
-    assert_eq!(message, "no record");
+    let chpasswd = r#"busy: chpasswd: {a: \"psst\"}"#;
+    assert_eq!(run(vec![("POST", INSTANCES, chpasswd)]).await, "busy: ***");
 
     let log = logs.text();
-    assert!(log.contains("busy: ***"), "{log}");
     for secret in ["hunter2", "AAAAkey", "psst", "of-the-profile", "from-the"] {
         assert!(!log.contains(secret), "{secret}: {log}");
     }

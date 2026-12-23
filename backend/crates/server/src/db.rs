@@ -63,6 +63,8 @@ pub async fn open_in_memory() -> anyhow::Result<SqlitePool> {
 
 async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     sqlx::migrate!("./migrations")
+        // Those of a later release, so that it can be rolled back to this one.
+        .set_ignore_missing(true)
         .run(pool)
         .await
         .context("running migrations")

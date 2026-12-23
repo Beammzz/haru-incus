@@ -79,7 +79,8 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   ```sh
   (umask 077; f=~/incus-ui-keys.tar
   ssh homelab 'incus exec incus-ui-build -- tar -C /home/build -cf - keys' >"$f.new" &&
-    tar -tf "$f.new" keys/release.p12 keys/key.properties && mv "$f.new" "$f")
+    tar -tf "$f.new" keys/release.p12 keys/key.properties && mv "$f.new" "$f" ||
+    { rm -f "$f.new"; echo 'No backup made' >&2; false; })
   ```
   It must list `keys/release.p12` and `keys/key.properties`; if it fails, an earlier `~/incus-ui-keys.tar` is left as it was.
   The tar holds the key and its password in the clear: store it like a password, never in this repo.
@@ -102,6 +103,25 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   `git+file:` sees only committed files of that ref. Then `nix flake update incus-ui` and rebuild after each change.
 - Order: if the release raises `PROTOCOL_VERSION` (`backend/crates/protocol/src/lib.rs`), deploy the hub before the agents and roll it back after them:
   a hub refuses agents newer than itself. Deploy over SSH or in `tmux`, not in a host shell of the app: the agent's restart ends that shell.
+- Before a deploy that brings a new file in `backend/crates/server/migrations/`, copy the hub's database, on its host as root:
+  ```sh
+  systemctl stop incus-ui
+  mkdir -m 700 /root/incus-ui-before && cp -a /var/lib/incus-ui/incus-ui.db* /root/incus-ui-before/   # with -wal and -shm, if there
+  ```
+  It holds the password hash and the TOTP secret: delete it once the new version has proved itself.
+- Going back over a migration. From 0.5 on, a hub opens a database that a later one has migrated. 0.4 doesn't: it refuses the one of 0.5 (migration 3) and restarts for ever. Two ways:
+  - Restore the copy (what changed since is lost, sign-ins too), then deploy the old version:
+    ```sh
+    systemctl stop incus-ui
+    rm -f /var/lib/incus-ui/incus-ui.db* && cp -a /root/incus-ui-before/incus-ui.db* /var/lib/incus-ui/
+    ```
+  - Or, from 0.5 to 0.4 only, keep the newer data and lose the snippets. Then deploy the old version:
+    ```sh
+    systemctl stop incus-ui
+    nix shell nixpkgs#sqlite -c sqlite3 /var/lib/incus-ui/incus-ui.db \
+      'DROP TABLE cloud_init_snippets; DELETE FROM _sqlx_migrations WHERE version = 3;'
+    chown incus-ui: /var/lib/incus-ui/incus-ui.db*
+    ```
 - Hub (one host):
   ```nix
   services.incus-ui-hub = {

@@ -38,6 +38,8 @@ pub struct Product {
     pub vm: bool,
     /// A `cloud` or `cloud+X` variant, which has cloud-init.
     pub cloud: bool,
+    /// `requirements` from the image list (`secureboot`, `cdrom_agent`, ...).
+    pub requirements: BTreeMap<String, String>,
     arch: String,
     aliases: Vec<String>,
     os: String,
@@ -58,6 +60,8 @@ struct Entry {
     os: String,
     release: String,
     variant: String,
+    #[serde(default)]
+    requirements: BTreeMap<String, Value>,
     versions: BTreeMap<String, Value>,
 }
 
@@ -124,10 +128,16 @@ fn product(value: Value) -> Option<Product> {
     if aliases.is_empty() || !(container || vm) {
         return None;
     }
+    let requirements = entry
+        .requirements
+        .into_iter()
+        .filter_map(|(k, v)| Some((k, v.as_str()?.to_owned())))
+        .collect();
     Some(Product {
         container,
         vm,
         cloud: entry.variant == "cloud" || entry.variant.starts_with("cloud+"),
+        requirements,
         arch: entry.arch,
         aliases,
         os: entry.os,
@@ -314,6 +324,22 @@ mod tests {
         assert!(!catalog.find("x86_64", "debian/13").unwrap().cloud);
         assert!(catalog.find("aarch64", "debian/13").is_none());
         assert!(catalog.find("x86_64", "debian/12").is_none());
+    }
+
+    #[test]
+    fn requirements_are_read() {
+        let mut alpine = debian("trixie", "13", "default");
+        alpine["requirements"] = json!({"secureboot": "false", "cdrom_agent": "true", "n": 1});
+        let catalog = catalog(&[alpine]);
+        let found = catalog.find("x86_64", "debian/13").unwrap();
+        assert_eq!(
+            found.requirements.get("secureboot").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            found.requirements.get("cdrom_agent").map(String::as_str),
+            Some("true")
+        );
     }
 
     #[test]

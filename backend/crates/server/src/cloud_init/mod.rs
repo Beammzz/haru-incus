@@ -19,8 +19,11 @@ pub fn check(text: &str) -> Result<(), String> {
     if text.len() > MAX {
         return Err("at most 64 KiB".into());
     }
-    let first = text.split('\n').next().unwrap_or_default();
-    let first = first.strip_suffix('\r').unwrap_or(first);
+    let first = text
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches([' ', '\t', '\r']);
     if first.starts_with("#!") || first == "## template: jinja" {
         return Ok(());
     }
@@ -122,6 +125,8 @@ mod tests {
         for text in [
             "#cloud-config",
             "#cloud-config\n",
+            "#cloud-config \n",
+            "#cloud-config\t \r\n",
             "#cloud-config\n# nothing yet\n",
             "#cloud-config\n---\n",
             "#cloud-config\n---\n...\n",
@@ -134,6 +139,7 @@ mod tests {
             "#!/bin/sh\necho 'a: ['\n",
             "#!/bin/sh\r\n",
             "## template: jinja\n#cloud-config\n{% if a %}[{% endif %}\n",
+            "## template: jinja \t\r\n#cloud-config\n",
         ] {
             assert_eq!(check(text), Ok(()), "{text:?}");
         }
@@ -151,7 +157,6 @@ mod tests {
             ("\n#cloud-config\n", header),
             (" #cloud-config\n", header),
             ("#cloud-config-archive\n- a\n", header),
-            ("#cloud-config \n", header),
             ("#cloud-config\n- git\n", root),
             ("#cloud-config\n[git]\n", root),
             ("#cloud-config\ngit\n", root),
