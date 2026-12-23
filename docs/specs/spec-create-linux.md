@@ -113,7 +113,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 - `GET /hosts/{host}/images` → the images for that host's architecture: `{alias, os, release, version?, variant, search, container, vm, cloud_alias?}`. `version` is `13` for `trixie`.
 - `GET /hosts/{host}/options` also gets `vms: bool`, `no_vms_reason?`, `profiles: [name]` and `networks: [name]` (managed ones).
   - `vms` is true when Incus's `environment.driver` has `qemu`. Incus finds that out once, when it starts: `/dev/kvm`, `vhost_vsock`, `/dev/vsock` and a working QEMU.
-  - The reason is the text of Incus's own warning "Instance type not operational" (`/1.0/warnings`), such as "KVM support is missing (no /dev/kvm)"; without one the app says "This host can't run VMs".
+  - The reason is the text of Incus's own warning "Instance type not operational" (`/1.0/warnings`, not the one about `lxc`), such as "KVM support is missing (no /dev/kvm)"; without one, or if that read fails, the hub gives "This host can't run VMs".
   - Read when the form picks a host, and again by the hub before it creates a VM. Not at enroll or connect, and on no timer.
 - `POST /hosts/{host}/instances` also takes
   `{kind: "image", name, type: container|vm, alias, cpus?, memory_mib?, disk_gib?, profile, network?, user_data?}`.
