@@ -135,9 +135,11 @@ class ShellConnection {
       opened.close().ignore();
       throw const ShellCancelled();
     }
-    final console = target.console;
-    openShells.add(console: console);
-    opened.done.then((_) => openShells.remove(console: console)).ignore();
+    final ShellTarget(:console, :name) = target;
+    openShells.add(console: console, name: name);
+    opened.done
+        .then((_) => openShells.remove(console: console, name: name))
+        .ignore();
     return opened;
   }
 

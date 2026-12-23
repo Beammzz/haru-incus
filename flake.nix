@@ -51,7 +51,7 @@
       mkWeb = p:
         p.flutter.buildFlutterApplication {
           pname = "incus-ui-web";
-          version = "0.4.1";
+          version = "0.4.2";
           src = nixpkgs.lib.fileset.toSource {
             root = ./frontend;
             fileset = nixpkgs.lib.fileset.unions [

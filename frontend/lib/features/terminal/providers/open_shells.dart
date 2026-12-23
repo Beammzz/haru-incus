@@ -10,8 +10,8 @@ import '../../auth/providers/auth_controller.dart';
 
 /// How many shells are connected, consoles included.
 class OpenShells extends Notifier<int> {
-  /// How many of them are consoles.
-  int _consoles = 0;
+  /// Each one: whether it is a console, and its instance (null for a host).
+  final _open = <({bool console, String? name})>[];
 
   /// The question of [mayLeaveShell], while it is on screen.
   Future<bool>? _question;
@@ -19,15 +19,26 @@ class OpenShells extends Notifier<int> {
   @override
   int build() => 0;
 
-  void add({required bool console}) => _change(1, console);
-
-  void remove({required bool console}) => _change(-1, console);
-
-  void _change(int by, bool console) {
+  void add({required bool console, String? name}) {
     if (!ref.mounted) return;
-    if (console) _consoles += by;
-    state += by;
+    _open.add((console: console, name: name));
+    state = _open.length;
   }
+
+  void remove({required bool console, String? name}) {
+    if (!ref.mounted) return;
+    _open.remove((console: console, name: name));
+    state = _open.length;
+  }
+
+  /// What is open, in a few words; null when nothing is.
+  String? get summary => switch (_open) {
+    [] => null,
+    [(console: true, :final name)] => 'Console open: $name',
+    [(console: false, name: final name?)] => 'Shell open: $name',
+    [_] => 'Host shell open',
+    _ => '${_open.length} shells open',
+  };
 
   /// Whether nothing would be lost, or nobody is there to be asked.
   bool get _free => state == 0 || ref.read(authProvider).value is! SignedIn;
@@ -35,7 +46,7 @@ class OpenShells extends Notifier<int> {
   /// A second way out while the question is open waits for the same answer.
   Future<bool> _ask(BuildContext context) {
     // A console is only looked at: closing it stops nothing.
-    final onlyConsoles = _consoles == state;
+    final onlyConsoles = _open.every((shell) => shell.console);
     return _question ??= confirm(
       context,
       title: onlyConsoles ? 'Close the console?' : 'Close the shell?',

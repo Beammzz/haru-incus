@@ -152,7 +152,12 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   - The row is always there with the whole screen and on Android. Elsewhere a keyboard button in the bar shows it, since a browser keeps keys such as Ctrl-W for itself.
 - Two fingers change the font size from 8 to 24, in whole steps, for all terminals until the app closes. They do nothing else: `xterm_plus`'s own pinch (7 to 17) and its two-finger scrolling are off.
 - The screen stays on while a connected shell is on screen, and no longer (`lib/features/terminal/providers/screen_awake.dart`). A browser forgets that when its page is hidden, so it is asked again after.
+- Android, another app in front: while a shell or console is open, a notification ("Shell open: web1") keeps the app running (`shell_notification.dart`, `ShellService.kt`), and tapping it leads back.
+  Without it, Android 14 and newer freeze the app after some 10 s and end its connections ([cached apps freezer](https://source.android.com/docs/core/perf/cached-apps-freezer)); the shell then ends after the hub's 5 minutes.
+  - A foreground service of type `specialUse`: `dataSync` may run only 6 hours a day. Swiping the app away ends it, and the shell.
+  - The first shell asks once for the right to show notifications. When that is refused the service still runs, unseen.
 - Known limits:
+  - Android can still end a shell in the background: with the screen off for long (Doze), or by a maker's own battery saving. `tmux` survives that.
   - A network that dies without closing the connection is noticed only when the operating system notices. Until then the shell looks open.
   - A real Ctrl-V pastes, so vim's block mode needs the Ctrl of the extra keys.
   - What is typed in the first second of a console may be lost.

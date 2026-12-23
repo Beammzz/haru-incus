@@ -298,7 +298,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - A VM without `incus-agent` gives `agent_unavailable`, and the UI offers the console. It comes after the opening, see spec-agent.
 - `console_busy`: someone else has the console open; `force=true` takes it over.
 - A shell ends at once when its session is signed out, and within 5 s when the session's row is deleted or expires, also when the client has stopped reading.
-- The hub pings every 20 s, so idle proxies don't cut the socket. A client that is silent, pongs included, or doesn't read keeps its shell for 5 minutes (a phone showing another app); one send may be stuck for as long.
+- The hub pings every 20 s, so idle proxies don't cut the socket. A client that is silent, pongs included, or doesn't read keeps its shell for 5 minutes (a phone without a network for a moment); one send may be stuck for as long.
   A closed socket ends it at once. There is no reattach (Harumi, 2026-12-22).
 - Host shells need a fresh TOTP, checked at the opening only and before the host is looked up, and close after 1 hour without input from the app (`idle`).
   Freshness is read from the session's row after the upgrade, not taken from the request. A session that isn't fresh gets the same `reauth_required` for every host, known, online or not, and the agent isn't asked.
