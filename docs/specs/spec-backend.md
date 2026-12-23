@@ -61,7 +61,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - CSRF: cookie-authenticated writes (not GET/HEAD/OPTIONS) must carry `X-Incus-UI: 1`, else `403 csrf`.
   Any cookie request (so also WebSocket upgrades) with an `Origin` whose scheme, host and port differ from `public_origin` is `403 csrf`. Bearer requests skip both checks.
 - Fresh TOTP: `POST /api/v1/auth/reauth {totp}` → `204`, marks the session fresh for 10 min. Opening a host shell needs it
-  (`FreshAuthUser` extractor, else `403 reauth_required`). Wrong, reused or malformed codes are `401 bad_credentials`.
+  (checked after the upgrade, see Shells); routes with the `FreshAuthUser` extractor answer `403 reauth_required` without it. Wrong, reused or malformed codes are `401 bad_credentials`.
 - Rate limits (`429 rate_limited`), sliding 15 min windows on the hub clock, in memory (a restart clears them):
   - Login: 5 failures per client IP, 20 in total. An IP with a successful login in the last 30 days skips the total
     cap (still 5 per IP), so a flood from elsewhere cannot lock the owner out. Known-good set: at most 1,000, oldest dropped.
@@ -217,7 +217,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/jobs/{id}` | job status |
 | WS | `/events` | event stream |
 | WS | `.../{name}/shell?kind=exec|console&force=&cols=&rows=` | instance terminal, see [Shells](#shells) |
-| WS | `/hosts/{host}/shell?cols=&rows=` | host terminal (needs a fresh TOTP; phase 4) |
+| WS | `/hosts/{host}/shell?cols=&rows=` | host terminal (needs a fresh TOTP), see [Shells](#shells) |
 - OpenAPI (`utoipa`, annotations next to the handlers, list in `server/src/openapi.rs`): `incus-ui openapi` prints it. The committed copy is
   `docs/reference/openapi.json` and the Dart client is generated from it. After changing a route or a type run
   `cargo run -p server --bin incus-ui -- openapi > ../docs/reference/openapi.json` in `backend/`; the test `openapi_file_is_current` fails otherwise.
@@ -275,14 +275,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Tests: `diag_routes_do_not_exist_by_default`, `diag_routes_need_a_session_when_on`, `echo_closes_on_a_message_over_1_mib`.
 
 ## Shells
-Instance shells are built; host shells are not yet: [plan-phase-4-shell](../plans/plan-phase-4-shell.md). Code: `shells/` (route, relay) and `agents/streams.rs`.
+`GET /api/v1/hosts/{host}/instances/{name}/shell` for instances, `GET /api/v1/hosts/{host}/shell` for the host itself. Code: `shells/` (routes, relay) and `agents/streams.rs`.
 - App side: WS, one per shell, `?kind=exec|console` (instances only), `force=false`, and `cols=80&rows=24` for the first size, each 1 to 1000. Binary frames are terminal bytes both ways, at most 64 KiB from the app. Text frames are JSON:
   the app sends `{"type":"resize","cols":N,"rows":N}`; the hub sends `{"type":"opened"}` first, then at the end `{"type":"exit","code":N}` (`null` when there is none)
   or `{"type":"error","code":"...","message":"..."}`, and closes with `1000`. A resize out of range and any other text from the app are ignored; a message over 64 KiB ends the shell with Close `1009`.
   A Close from the app is answered.
 - Browsers hide the status and body of a failed upgrade. So only `401`, `403 csrf` and `400` (not an upgrade, bad query) come before it, as for `/events`. All other refusals are an `error` message after it:
   - from the hub: `reauth_required`, `bad_request` (name), `not_found`, `host_offline`, `agent_too_old` (protocol version 1), `busy`.
-    Checked in this order: name, host, online, then the session once more, so no shell starts for one that has just been signed out; then the agent;
+    Checked in this order: for a host shell a fresh session, then the name, the host, online, then the session once more (for a host shell its freshness too), so no shell starts for one that has just been signed out; then the agent;
   - at any time: `host_offline` when the link is lost, replaced or removed (at once), `protocol_error` when the agent sends more than its window;
   - from the agent: `not_running`, `not_found`, `console_busy`, `agent_unavailable`, `no_shell`, `busy`, `incus_error`, ...
 - Hub side: each app shell opens one agent stream (`incus.exec`, `incus.console` or `host.shell`, see [spec-agent](spec-agent.md))
@@ -301,11 +301,15 @@ Instance shells are built; host shells are not yet: [plan-phase-4-shell](../plan
 - The hub pings every 20 s, so idle proxies don't cut the socket. A client that is silent, pongs included, or doesn't read keeps its shell for 5 minutes (a phone showing another app); one send may be stuck for as long.
   A closed socket ends it at once. There is no reattach (Harumi, 2026-12-22).
 - Host shells need a fresh TOTP, checked at the opening only and before the host is looked up, and close after 1 hour without input from the app (`idle`).
+  Freshness is read from the session's row after the upgrade, not taken from the request. A session that isn't fresh gets the same `reauth_required` for every host, known, online or not, and the agent isn't asked.
+  Only binary messages count as input: output, resizes and pongs don't.
   Programs that make the terminal answer by itself, such as a repeated cursor position query, count as input.
 - Shells in privileged containers, or ones with a host path, ask for no code, although they can reach the host (Harumi, 2026-12-22).
-- The hub logs each open and close (kind, host, instance, session id, duration, exit or error code; for host shells the client IP too), never the content.
-  Besides the codes above, `error` can be `client_closed`, `client_silent`, `session_ended`, `too_large` (a message over 64 KiB) or `internal` (a panic). An instance shell refused before the agent is asked is only in the access log.
+- The hub logs each open and close (kind, host, instance, session id, duration, exit or error code; for host shells the client IP too, see Auth), never the content.
+  A host shell that is refused after the upgrade is logged as "shell refused" with the same fields, but the host's id as the client gave it instead of its name. One refused before it is in the access log, with IP and code.
+  Besides the codes above, `error` can be `client_closed`, `client_silent`, `session_ended`, `too_large` (a message over 64 KiB) or `internal` (a panic). An instance shell refused before the agent is asked is only in the access log, as `101`.
   `RUST_LOG` can't turn on `tungstenite` at `trace`: it logs whole frames and handshakes.
+- The flake's VM test opens these shells with the real `login` and Incus (`nix/tests/shells.py`): host shell, and exec and console of a container. Instances that are VMs aren't in it.
 
 ## OCI
 - Only containers made by incus-ui can be updated: they carry `user.incusui.image` (`docker.io/library/redis:7`), `user.incusui.digest` and

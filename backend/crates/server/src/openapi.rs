@@ -59,6 +59,7 @@ impl Modify for Security {
         crate::oci::rollback::rollback,
         crate::events::events,
         crate::shells::instance_shell,
+        crate::shells::host_shell,
         crate::diag::page,
         crate::diag::headers,
         crate::diag::echo,

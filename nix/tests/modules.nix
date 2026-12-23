@@ -1,7 +1,8 @@
 # NixOS VM test: the hub and agent modules on one node with Incus. Make the
 # user with `admin init` (driven through a pty), sign in with password + TOTP,
 # add a host, enroll the agent with its token, start it, and wait until the
-# hub lists the host as online.
+# hub lists the host as online. Then open shells on the host and in a small
+# container, as the app does (shells.py).
 self:
 { ... }:
 let
@@ -14,7 +15,10 @@ in
   nodes.machine =
     { pkgs, ... }:
     let
-      python = pkgs.python3.withPackages (ps: [ ps.pexpect ]);
+      python = pkgs.python3.withPackages (ps: [
+        ps.pexpect
+        ps.websocket-client
+      ]);
       # RFC 6238 code (SHA-1, 6 digits, 30 s) for a base32 secret, made in the
       # VM so the driver's clock doesn't matter.
       totp = ''
@@ -60,6 +64,34 @@ in
         p.expect(pexpect.EOF)
         open(out, "w").write(secret)
       '';
+      shellTest = pkgs.writeShellScriptBin "shell-test" ''
+        exec ${python}/bin/python3 ${./shells.py} "$@"
+      '';
+      # An Incus image made of busybox alone, so nothing has to be fetched. Its
+      # init keeps a shell on the console.
+      tinyImage =
+        let
+          busybox = "${pkgs.pkgsStatic.busybox}/bin/busybox";
+        in
+        pkgs.runCommand "tiny-image.tar.gz" { } ''
+          mkdir -p rootfs/{bin,dev,etc,proc,root,run,sbin,sys,tmp,var}
+          cp ${busybox} rootfs/bin/busybox
+          for applet in $(${busybox} --list); do
+            [ "$applet" = busybox ] || ln -s busybox "rootfs/bin/$applet"
+          done
+          ln -s ../bin/busybox rootfs/sbin/init
+          echo "::respawn:-/bin/sh" > rootfs/etc/inittab
+          echo "root:x:0:0:root:/root:/bin/sh" > rootfs/etc/passwd
+          echo "root:x:0:" > rootfs/etc/group
+          cat > metadata.yaml <<EOF
+          architecture: ${pkgs.stdenv.hostPlatform.parsed.cpu.name}
+          creation_date: 1
+          properties:
+            description: busybox
+          EOF
+          tar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@1 \
+            -czf $out metadata.yaml rootfs
+        '';
     in
     {
       imports = [
@@ -69,6 +101,25 @@ in
 
       virtualisation.memorySize = 2048;
       virtualisation.incus.enable = true;
+      # No network: the instance needs none.
+      virtualisation.incus.preseed = {
+        storage_pools = [
+          {
+            name = "default";
+            driver = "dir";
+          }
+        ];
+        profiles = [
+          {
+            name = "default";
+            devices.root = {
+              type = "disk";
+              path = "/";
+              pool = "default";
+            };
+          }
+        ];
+      };
       networking.nftables.enable = true;
 
       services.incus-ui-hub = {
@@ -89,11 +140,18 @@ in
       };
       services.incus-ui-agent.enable = true;
 
+      # `login` prints it before it starts the shell.
+      users.motd = "motd of the test";
+      environment.etc."tiny-image.tar.gz".source = tinyImage;
+
       environment.systemPackages = [
         adminInit
         totpCode
         pkgs.curl
         pkgs.jq
+        pkgs.sqlite
+        pkgs.tmux
+        shellTest
       ];
     };
 
@@ -168,5 +226,31 @@ in
         hosts = json.loads(machine.succeed(f"curl -sf {api}/hosts {auth}"))
         assert hosts[0]["id"] == host["host_id"], hosts
         assert hosts[0]["incus_version"] not in (None, "unknown"), hosts
+
+    with subtest("a small container"):
+        machine.wait_for_unit("incus-preseed.service")
+        machine.succeed("incus image import /etc/tiny-image.tar.gz --alias tiny")
+        machine.succeed("incus launch tiny web")
+        machine.succeed("incus exec web -- true")
+
+    # For shells.py.
+    login = json.dumps({"username": "${username}", "password": "${password}"})
+    machine.succeed(f"printf %s '{login}' > /root/login.json")
+    machine.succeed(f"printf %s '{token}' > /root/token")
+    machine.succeed(f"printf %s '{host['host_id']}' > /root/host-id")
+    for check in [
+        "fresh_code",
+        "host",
+        "survivors",
+        "logout",
+        "instance",
+        "unread",
+        "console",
+        "refusals",
+        # Last: it looks at what the others left in the journal.
+        "logs",
+    ]:
+        with subtest(f"shells: {check}"):
+            print(machine.succeed(f"shell-test {check} 2>&1"))
   '';
 }

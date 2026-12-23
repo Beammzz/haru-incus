@@ -1,15 +1,17 @@
-//! Terminals for the app over WebSockets: an instance's shell or console. Each
-//! is one stream on the host's agent. What is typed and shown is never logged.
+//! Terminals for the app over WebSockets: an instance's shell or console, or a
+//! root shell on a host itself. Each is one stream on the host's agent. What is
+//! typed and shown is never logged.
 
 pub mod relay;
 
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::get;
@@ -19,10 +21,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 
+use crate::access_log::cut;
 use crate::agents::rpc;
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
 use crate::auth::guard::{SessionCheck, SessionGuard, app_query, app_socket, guarded};
+use crate::client_ip;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::model::Kind;
 use crate::instances::target;
@@ -32,16 +36,21 @@ use crate::shells::relay::{Ended, Limits, MAX_CLIENT_MESSAGE, SIZES, refuse, rel
 /// doesn't read: a phone that shows another app.
 pub const SILENCE: Duration = Duration::from_secs(5 * 60);
 
+/// How long a host shell may go without typing: a root shell left open.
+pub const HOST_IDLE: Duration = Duration::from_secs(60 * 60);
+
 const LOGIN_SHELL: &str = "command -v bash >/dev/null && exec bash -l || exec sh -l";
 /// For OCI containers: a login shell reads `/etc/profile`, which replaces the
 /// `PATH` set by the image.
 const PLAIN_SHELL: &str = "command -v bash >/dev/null && exec bash || exec sh";
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/hosts/{host}/instances/{name}/shell",
-        get(instance_shell),
-    )
+    Router::new()
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/shell",
+            get(instance_shell),
+        )
+        .route("/api/v1/hosts/{host}/shell", get(host_shell))
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
@@ -60,6 +69,20 @@ struct ShellQuery {
     /// Take the console over from whoever has it open.
     #[serde(default)]
     force: bool,
+    /// Width of the terminal.
+    #[serde(default = "default_cols")]
+    #[param(minimum = 1, maximum = 1000, default = 80)]
+    cols: u16,
+    /// Height of the terminal.
+    #[serde(default = "default_rows")]
+    #[param(minimum = 1, maximum = 1000, default = 24)]
+    rows: u16,
+}
+
+/// The size again: serde can't flatten numbers out of a query string.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct HostShellQuery {
     /// Width of the terminal.
     #[serde(default = "default_cols")]
     #[param(minimum = 1, maximum = 1000, default = 80)]
@@ -113,17 +136,72 @@ async fn instance_shell(
     query: Result<Query<ShellQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let ws = app_socket(&headers, ws)?;
-    let query = app_query(query)?;
-    if !SIZES.contains(&query.cols) || !SIZES.contains(&query.rows) {
+    let ShellQuery {
+        kind,
+        force,
+        cols,
+        rows,
+    } = app_query(query)?;
+    let of = Of::Instance { name, kind, force };
+    upgrade(ws, state, &headers, user, host, of, (cols, rows))
+}
+
+/// `GET /api/v1/hosts/{host}/shell`: the same for a root shell on the host
+/// itself. It needs a fresh session, which is a message too when it isn't.
+#[utoipa::path(
+    get,
+    path = "/api/v1/hosts/{host}/shell",
+    operation_id = "hostShell",
+    summary = "Shell on a host itself, by default as root (WebSocket)",
+    tag = "shells",
+    security(("bearer" = []), ("cookie" = [])),
+    params(("host" = String, Path, description = "Host id"), HostShellQuery),
+    responses(
+        (status = 101, description = "Switching protocols: the same messages as for an instance's \
+            shell. Without a TOTP code in the last 10 minutes the only one is an `error` with the code \
+            `reauth_required`: send a code to `/api/v1/auth/reauth` and open it again. Closed with the \
+            error `idle` after 1 hour without a binary message from the app."),
+        (status = 400, description = "Not a WebSocket upgrade, or a bad query", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "Cookie without the right Origin", body = ErrorResponse),
+    ),
+)]
+async fn host_shell(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(host): Path<String>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+    query: Result<Query<HostShellQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let ws = app_socket(&headers, ws)?;
+    let HostShellQuery { cols, rows } = app_query(query)?;
+    let ip = client_ip::resolve(peer.ip(), &headers, &state.config.trusted_proxies);
+    let of = Of::Host { ip };
+    upgrade(ws, state, &headers, user, host, of, (cols, rows))
+}
+
+/// The last checks that a browser can't be told about, then the upgrade.
+fn upgrade(
+    ws: WebSocketUpgrade,
+    state: AppState,
+    headers: &HeaderMap,
+    user: AuthUser,
+    host: String,
+    of: Of,
+    size: (u16, u16),
+) -> Result<Response, ApiError> {
+    if !SIZES.contains(&size.0) || !SIZES.contains(&size.1) {
         return Err(ApiError::BAD_QUERY);
     }
-    let guard = SessionGuard::new(&state, &headers)?;
+    let guard = SessionGuard::new(&state, headers)?;
     let wanted = Wanted {
         session: guard.session(),
         session_id: user.session_id,
         host,
-        name,
-        query,
+        of,
+        size,
     };
     Ok(ws
         .max_message_size(MAX_CLIENT_MESSAGE)
@@ -139,9 +217,23 @@ async fn instance_shell(
 struct Wanted {
     session: SessionCheck,
     session_id: i64,
+    /// The host's id, as the app gave it.
     host: String,
-    name: String,
-    query: ShellQuery,
+    of: Of,
+    /// Columns and rows.
+    size: (u16, u16),
+}
+
+/// Whose shell it is.
+#[derive(Clone)]
+enum Of {
+    Instance {
+        name: String,
+        kind: ShellKind,
+        force: bool,
+    },
+    /// The host's own, for the client at `ip`.
+    Host { ip: IpAddr },
 }
 
 /// Check, open and relay. `guarded` may drop this at any await.
@@ -149,36 +241,20 @@ async fn serve<S>(socket: &mut S, state: AppState, wanted: Wanted)
 where
     S: Stream<Item = Result<Message, axum::Error>> + Sink<Message> + Unpin,
 {
-    let Wanted {
-        session,
-        session_id,
-        host,
-        name,
-        query,
-    } = wanted;
-    // In a task of its own: the pool loses the connection of a dropped query.
-    let checked = tokio::spawn({
-        let (state, host, name) = (state.clone(), host.clone(), name.clone());
-        async move { target::check(&state, &host, &name).await }
-    });
-    let checked = checked.await.unwrap_or_else(|e| Err(ApiError::internal(e)));
-    let host_name = match checked {
-        Ok(host_name) => host_name,
-        Err(e) => return refuse(socket, &rpc::error(e.code, e.message)).await,
-    };
-    let (kind, args) = agent_stream(&state, &host, &name, &query);
-    // Last, so no shell starts for a session that has just been signed out.
-    match session.is_live().await {
-        Ok(true) => {}
+    let mut log = ShellLog::new(&wanted);
+    let host_name = match check(&state, &wanted).await {
+        Ok(Some(host_name)) => host_name,
         // The guard sees the same and closes the socket with its reason.
-        Ok(false) => return std::future::pending().await,
+        Ok(None) => return std::future::pending().await,
         Err(e) => {
-            let e = ApiError::from(e);
-            return refuse(socket, &rpc::error(e.code, e.message)).await;
+            let e = rpc::error(e.code, e.message);
+            log.close(Ended::Error(e.clone()));
+            return refuse(socket, &e).await;
         }
-    }
-    let log = ShellLog::open(query.kind, host_name, name, session_id);
-    let stream = match state.registry.open_stream(&host, kind, args) {
+    };
+    log.open(host_name);
+    let (kind, args) = agent_stream(&state, &wanted);
+    let stream = match state.registry.open_stream(&wanted.host, kind, args) {
         Ok(stream) => stream,
         Err(e) => {
             log.close(Ended::Error(e.clone()));
@@ -188,27 +264,61 @@ where
     let limits = Limits {
         ping_every: state.ping_every,
         silence: state.shell_silence,
-        idle: None,
+        idle: match wanted.of {
+            Of::Instance { .. } => None,
+            Of::Host { .. } => Some(state.host_shell_idle),
+        },
     };
     log.close(relay(socket, stream, limits).await);
 }
 
+/// Whether the shell may be opened now: the host's name, or `None` if the
+/// session is gone.
+async fn check(state: &AppState, wanted: &Wanted) -> Result<Option<String>, ApiError> {
+    // First, so a session that isn't fresh learns nothing about the hosts.
+    if matches!(wanted.of, Of::Host { .. }) && !may_open(wanted).await? {
+        return Ok(None);
+    }
+    // In a task of its own: the pool loses the connection of a dropped query.
+    let host_name = tokio::spawn({
+        let (state, host, of) = (state.clone(), wanted.host.clone(), wanted.of.clone());
+        async move {
+            match of {
+                Of::Instance { name, .. } => target::check(&state, &host, &name).await,
+                Of::Host { .. } => target::check_host(&state, &host).await,
+            }
+        }
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    // Last, so no shell starts for a session that has just been signed out.
+    Ok(may_open(wanted).await?.then_some(host_name))
+}
+
+/// Whether the session still exists. A host shell needs it fresh as well, by
+/// its row now and not when the request came in.
+async fn may_open(wanted: &Wanted) -> Result<bool, ApiError> {
+    match (wanted.session.peek().await?, &wanted.of) {
+        (None, _) => Ok(false),
+        (Some(session), Of::Host { .. }) if !session.fresh => Err(ApiError::REAUTH_REQUIRED),
+        (Some(_), _) => Ok(true),
+    }
+}
+
 /// The kind and arguments of the agent's stream.
-fn agent_stream(
-    state: &AppState,
-    host: &str,
-    name: &str,
-    query: &ShellQuery,
-) -> (&'static str, Value) {
-    let ShellQuery {
-        force, cols, rows, ..
-    } = query;
-    match query.kind {
-        ShellKind::Exec => {
-            let instances = state.instances.list(Some(host));
+fn agent_stream(state: &AppState, wanted: &Wanted) -> (&'static str, Value) {
+    let (cols, rows) = wanted.size;
+    match &wanted.of {
+        Of::Host { .. } => ("host.shell", json!({"cols": cols, "rows": rows})),
+        Of::Instance {
+            name,
+            kind: ShellKind::Exec,
+            ..
+        } => {
+            let instances = state.instances.list(Some(&wanted.host));
             let oci = instances
                 .iter()
-                .any(|i| i.name == name && i.kind == Kind::Oci);
+                .any(|i| i.name == *name && i.kind == Kind::Oci);
             let shell = if oci { PLAIN_SHELL } else { LOGIN_SHELL };
             let command = ["sh", "-c", shell];
             (
@@ -216,7 +326,11 @@ fn agent_stream(
                 json!({"instance": name, "command": command, "cols": cols, "rows": rows}),
             )
         }
-        ShellKind::Console => (
+        Of::Instance {
+            name,
+            kind: ShellKind::Console,
+            force,
+        } => (
             "incus.console",
             json!({"instance": name, "cols": cols, "rows": rows, "force": force}),
         ),
@@ -224,44 +338,57 @@ fn agent_stream(
 }
 
 /// A shell in the log: a line at the opening and one at the end, which is when
-/// this is dropped, since the end of the session just drops everything.
+/// this is dropped, since the end of the session just drops everything. A host
+/// shell that was never opened has one line, "shell refused".
 struct ShellLog {
-    kind: ShellKind,
-    host: String,
-    instance: String,
+    of: Of,
+    /// The host's id as the app gave it, which can be any text.
+    host_id: String,
     session: i64,
-    opened: Instant,
+    /// The host's name, and since when.
+    opened: Option<(String, Instant)>,
     ended: Option<Ended>,
 }
 
 impl ShellLog {
-    fn open(kind: ShellKind, host: String, instance: String, session: i64) -> Self {
-        let log = Self {
-            kind,
-            host,
-            instance,
-            session,
-            opened: Instant::now(),
+    fn new(wanted: &Wanted) -> Self {
+        Self {
+            of: wanted.of.clone(),
+            host_id: wanted.host.clone(),
+            session: wanted.session_id,
+            opened: None,
             ended: None,
-        };
+        }
+    }
+
+    fn open(&mut self, host: String) {
+        let (kind, instance, ip) = self.shell();
         tracing::info!(
-            kind = log.kind(),
-            host = log.host.as_str(),
-            instance = log.instance.as_str(),
-            session,
+            kind,
+            host = host.as_str(),
+            instance,
+            session = self.session,
+            ip = ip.as_deref(),
             "shell opened"
         );
-        log
+        self.opened = Some((host, Instant::now()));
     }
 
     fn close(mut self, ended: Ended) {
         self.ended = Some(ended);
     }
 
-    fn kind(&self) -> &'static str {
-        match self.kind {
-            ShellKind::Exec => "exec",
-            ShellKind::Console => "console",
+    /// Its kind, its instance if it is one's, and the client if it is a host's.
+    fn shell(&self) -> (&'static str, Option<&str>, Option<String>) {
+        match &self.of {
+            Of::Instance { name, kind, .. } => {
+                let kind = match kind {
+                    ShellKind::Exec => "exec",
+                    ShellKind::Console => "console",
+                };
+                (kind, Some(name), None)
+            }
+            Of::Host { ip } => ("host", None, Some(ip.to_string())),
         }
     }
 }
@@ -279,33 +406,62 @@ impl Drop for ShellLog {
             None if std::thread::panicking() => (None, Some("internal")),
             None => (None, Some("session_ended")),
         };
-        tracing::info!(
-            kind = self.kind(),
-            host = self.host.as_str(),
-            instance = self.instance.as_str(),
-            session = self.session,
-            duration_s = self.opened.elapsed().as_secs(),
-            exit,
-            error,
-            "shell closed"
-        );
+        let (kind, instance, ip) = self.shell();
+        match &self.opened {
+            Some((host, since)) => tracing::info!(
+                kind,
+                host = host.as_str(),
+                instance,
+                session = self.session,
+                ip = ip.as_deref(),
+                duration_s = since.elapsed().as_secs(),
+                exit,
+                error,
+                "shell closed"
+            ),
+            // An instance's is only in the access log.
+            None if instance.is_some() => {}
+            None => tracing::info!(
+                kind,
+                host_id = cut(&self.host_id),
+                session = self.session,
+                ip = ip.as_deref(),
+                error,
+                "shell refused"
+            ),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use protocol::{Hello, HubMsg, PROTOCOL_VERSION};
+    use tokio::time::timeout;
 
     use super::*;
+    use crate::agents::registry::Attached;
     use crate::agents::streams::tests::{parse, queued};
     use crate::auth::guard::tests::guard_every;
     use crate::error::tests::Sink as Log;
     use crate::events::tests::Stuck;
+    use crate::shells::relay::tests::Reader;
 
-    /// The guard's own check runs beside `serve`, so it can't be what keeps a
-    /// shell from starting.
-    #[tokio::test]
-    async fn no_shell_starts_for_a_session_that_is_gone() {
+    fn web() -> Of {
+        Of::Instance {
+            name: "web".into(),
+            kind: ShellKind::Exec,
+            force: false,
+        }
+    }
+
+    fn host() -> Of {
+        Of::Host {
+            ip: "192.0.2.7".parse().unwrap(),
+        }
+    }
+
+    /// A signed-in session and the online host `h`.
+    async fn online() -> (AppState, SessionGuard, Attached) {
         let (state, guard) = guard_every(Duration::from_secs(60)).await;
         sqlx::query("INSERT INTO hosts (id, name, created_at) VALUES ('h', 'homelab', 0)")
             .execute(&state.db)
@@ -322,41 +478,70 @@ mod tests {
             system: None,
             booted_kernel: None,
         };
-        let mut link = state.registry.attach("h", hello).unwrap();
-        let wanted = || Wanted {
+        let link = state.registry.attach("h", hello).unwrap();
+        (state, guard, link)
+    }
+
+    fn wanted(guard: &SessionGuard, of: Of) -> Wanted {
+        Wanted {
             session: guard.session(),
             session_id: 1,
             host: "h".into(),
-            name: "web".into(),
-            query: ShellQuery {
-                kind: ShellKind::Exec,
-                force: false,
-                cols: 80,
-                rows: 24,
-            },
-        };
-        let mut socket = Stuck;
-        let half_a_second = Duration::from_millis(500);
-        let served = serve(&mut socket, state.clone(), wanted());
-        assert!(tokio::time::timeout(half_a_second, served).await.is_err());
-        let sent: Vec<_> = queued(&link.streams, &mut link.stream_outbox)
-            .into_iter()
-            .map(parse)
-            .collect();
-        assert!(
-            matches!(
-                sent[..],
-                [HubMsg::StreamOpen { .. }, HubMsg::StreamClose { .. }]
-            ),
-            "{sent:?}"
-        );
+            of,
+            size: (80, 24),
+        }
+    }
 
-        sqlx::query("DELETE FROM sessions")
+    const HALF_A_SECOND: Duration = Duration::from_millis(500);
+
+    /// The guard's own check runs beside `serve`, so it can't be what keeps a
+    /// shell from starting.
+    #[tokio::test]
+    async fn no_shell_starts_for_a_session_that_is_gone() {
+        for of in [web(), host()] {
+            let (state, guard, mut link) = online().await;
+            let mut socket = Stuck;
+            let served = serve(&mut socket, state.clone(), wanted(&guard, of.clone()));
+            assert!(timeout(HALF_A_SECOND, served).await.is_err());
+            let sent: Vec<_> = queued(&link.streams, &mut link.stream_outbox)
+                .into_iter()
+                .map(parse)
+                .collect();
+            assert!(
+                matches!(
+                    sent[..],
+                    [HubMsg::StreamOpen { .. }, HubMsg::StreamClose { .. }]
+                ),
+                "{sent:?}"
+            );
+
+            sqlx::query("DELETE FROM sessions")
+                .execute(&state.db)
+                .await
+                .unwrap();
+            let served = serve(&mut socket, state.clone(), wanted(&guard, of));
+            assert!(timeout(HALF_A_SECOND, served).await.is_err());
+            assert_eq!(queued(&link.streams, &mut link.stream_outbox), []);
+        }
+    }
+
+    /// The request was let in with a fresh session: what counts is its row
+    /// when the shell would open.
+    #[tokio::test]
+    async fn a_session_that_went_stale_after_the_request_opens_no_host_shell() {
+        let (state, guard, mut link) = online().await;
+        sqlx::query("UPDATE sessions SET fresh_until = 0")
             .execute(&state.db)
             .await
             .unwrap();
-        let served = serve(&mut socket, state.clone(), wanted());
-        assert!(tokio::time::timeout(half_a_second, served).await.is_err());
+        let mut client = Reader::default();
+        let served = serve(&mut client, state.clone(), wanted(&guard, host()));
+        assert!(
+            timeout(HALF_A_SECOND, served).await.is_ok(),
+            "it was opened"
+        );
+        let said = client.got[0].to_text().unwrap();
+        assert!(said.contains("\"reauth_required\""), "{said}");
         assert_eq!(queued(&link.streams, &mut link.stream_outbox), []);
     }
 
@@ -366,7 +551,14 @@ mod tests {
         let log = Log::default();
         let _guard = tracing::subscriber::set_default(log.subscriber());
         let shell = |fail: bool| async move {
-            let shell = ShellLog::open(ShellKind::Exec, "homelab".into(), "web".into(), 1);
+            let mut shell = ShellLog {
+                of: web(),
+                host_id: "h".into(),
+                session: 1,
+                opened: None,
+                ended: None,
+            };
+            shell.open("homelab".into());
             let relayed = async {
                 tokio::task::yield_now().await;
                 assert!(!fail, "on purpose");
@@ -375,7 +567,7 @@ mod tests {
             shell.close(relayed.await);
         };
         assert!(tokio::spawn(shell(true)).await.unwrap_err().is_panic());
-        let dropped = tokio::time::timeout(Duration::from_millis(50), shell(false)).await;
+        let dropped = timeout(Duration::from_millis(50), shell(false)).await;
         assert!(dropped.is_err());
         let log = log.text();
         let closed: Vec<_> = log.lines().filter(|l| l.contains("shell closed")).collect();

@@ -68,4 +68,48 @@ class ShellsClient {
       cancelToken: cancelToken,
     );
   }
+
+  /// Shell on a host itself, by default as root (WebSocket)
+  Future<void> hostShell({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Width of the terminal.
+    int? cols,
+
+    /// Height of the terminal.
+    int? rows,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "GET",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/json"},
+    );
+    await _transport.request<dynamic>(
+      "/api/v1/hosts/" + Uri.encodeComponent(host) + "/shell",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (cols != null) "cols": cols,
+        if (rows != null) "rows": rows,
+      },
+      cancelToken: cancelToken,
+    );
+  }
 }

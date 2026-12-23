@@ -1,5 +1,6 @@
-//! Instance shells (`GET .../instances/{name}/shell`): a real app socket on
-//! one side, a hand-rolled agent on the other.
+//! Instance shells (`GET .../instances/{name}/shell`) and host shells (`GET
+//! .../hosts/{host}/shell`): a real app socket on one side, a hand-rolled
+//! agent on the other.
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime};
@@ -10,6 +11,7 @@ use protocol::{AgentMsg, HubMsg, RpcError, STREAM_CHUNK, STREAM_WINDOW};
 use serde_json::{Value, json};
 use server::app::AppState;
 use server::auth::session;
+use server::clock::Clock;
 use server::hosts::status::HostStatus;
 use server::instances::model::{InstanceSummary, Kind};
 use tokio::time::timeout;
@@ -93,6 +95,37 @@ impl Setup {
             .await;
         assert_eq!(text(&mut app).await, json!({"type": "opened"}));
         (app, id)
+    }
+
+    /// Ask for a shell on the host `host` itself, as the signed-in app.
+    async fn host_app(&self, host: &str) -> Ws {
+        let path = format!("/api/v1/hosts/{host}/shell");
+        try_connect_to(self.addr, &path, Auth::Bearer(&self.hub.session))
+            .await
+            .unwrap()
+    }
+
+    /// An open shell on the host itself, with the id of its stream.
+    async fn host_shell(&mut self) -> (Ws, u32) {
+        let mut app = self.host_app(&self.host).await;
+        let (id, kind, _) = opening(&mut self.agent).await;
+        assert_eq!(kind, "host.shell");
+        self.agent
+            .send(&AgentMsg::StreamOpened { stream_id: id })
+            .await;
+        assert_eq!(text(&mut app).await, json!({"type": "opened"}));
+        (app, id)
+    }
+
+    /// The last code is over 10 minutes old.
+    fn go_stale(&self) {
+        self.hub.clock.advance(session::FRESH);
+    }
+
+    /// Nothing at all comes from the hub to the agent.
+    async fn expect_agent_not_asked(&mut self) {
+        let msg = timeout(Duration::from_millis(300), self.agent.msg()).await;
+        assert!(msg.is_err(), "the agent got {msg:?}");
     }
 }
 
@@ -864,4 +897,323 @@ async fn opening_needs_a_link() {
     );
     let swept = registry.open_stream(&s.host, "incus.exec", json!({}));
     assert_eq!(err(swept), "host_offline");
+}
+
+/// A new code, as the app sends it when it is told `reauth_required`.
+async fn reauth(hub: &Hub) {
+    let secret = totp_rs::Secret::try_from_base32("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
+    let totp = totp_rs::Builder::new().with_secret(secret).build().unwrap();
+    let code = totp.generate(session::unix(hub.clock.now()) as u64);
+    let code = code.to_string();
+    let (status, _) = hub.post("/api/v1/auth/reauth", json!({"totp": code})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn host_shell_needs_a_fresh_code() {
+    let mut s = setup().await;
+    s.go_stale();
+    let mut app = s.host_app(&s.host).await;
+    let message = expect_error(&mut app, "reauth_required").await;
+    assert_eq!(message, "enter a fresh TOTP code first");
+    s.expect_agent_not_asked().await;
+
+    reauth(&s.hub).await;
+    let path = format!("/api/v1/hosts/{}/shell?cols=100&rows=30", s.host);
+    let auth = Auth::Bearer(&s.hub.session);
+    let mut app = try_connect_to(s.addr, &path, auth).await.unwrap();
+    let (id, kind, args) = opening(&mut s.agent).await;
+    assert_eq!(kind, "host.shell");
+    assert_eq!(args, json!({"cols": 100, "rows": 30}));
+    s.agent
+        .send(&AgentMsg::StreamOpened { stream_id: id })
+        .await;
+    assert_eq!(text(&mut app).await, json!({"type": "opened"}));
+    s.agent.binary(id, b"# ").await;
+    assert_eq!(output(&mut app, 2).await, b"# ");
+    assert!(matches!(s.agent.msg().await, HubMsg::StreamAck { .. }));
+    app.send(Message::binary(&b"ls\n"[..])).await.unwrap();
+    assert_eq!(s.agent.next_binary().await, (id, b"ls\n".to_vec()));
+    // `login` always ends without a code.
+    s.agent.send(&close_with(id, None, None)).await;
+    assert_eq!(text(&mut app).await, json!({"type": "exit", "code": null}));
+    expect_close_1000(&mut app).await;
+
+    // An instance shell asks for none.
+    s.go_stale();
+    s.shell().await;
+}
+
+/// Whatever is asked for, the answer is the same.
+#[tokio::test]
+async fn a_stale_session_cannot_probe_hosts() {
+    let mut s = setup().await;
+    let offline = s.hub.host("phone-1", None).await;
+    let old_cert = AgentCert::new();
+    let old = s.hub.host("phone-2", Some(&old_cert)).await;
+    let mut old_agent = s.hub.agent_v(&old_cert, 1).await;
+    s.hub.wait_status(&old, HostStatus::Online).await;
+    let hosts = [
+        ("nope", "not_found"),
+        (&*offline, "host_offline"),
+        (&*old, "agent_too_old"),
+    ];
+    // Only a fresh session is told.
+    for (host, code) in hosts {
+        expect_error(&mut s.host_app(host).await, code).await;
+    }
+    s.go_stale();
+    let known = s.host.clone();
+    for (host, _) in hosts.into_iter().chain([(&*known, "")]) {
+        let message = expect_error(&mut s.host_app(host).await, "reauth_required").await;
+        assert_eq!(message, "enter a fresh TOTP code first", "{host}");
+    }
+    s.expect_agent_not_asked().await;
+    let asked = timeout(Duration::from_millis(100), old_agent.ws.next()).await;
+    assert!(asked.is_err(), "{asked:?}");
+}
+
+#[tokio::test]
+async fn host_shell_is_refused_like_any_socket() {
+    let mut s = setup().await;
+    let path = format!("/api/v1/hosts/{}/shell", s.host);
+    let session = &s.hub.session;
+    for (auth, query, status, code) in [
+        (Auth::None, "", 401, "unauthorized"),
+        (Auth::Bearer("nope"), "", 401, "unauthorized"),
+        (Auth::Cookie(session, None), "?cols=0", 403, "csrf"),
+        (
+            Auth::Cookie(session, Some("https://evil.example.org")),
+            "",
+            403,
+            "csrf",
+        ),
+        (Auth::Bearer(session), "?cols=0", 400, "bad_request"),
+        (Auth::Bearer(session), "?rows=1001", 400, "bad_request"),
+        (Auth::Bearer(session), "?rows=tall", 400, "bad_request"),
+    ] {
+        let path = format!("{path}{query}");
+        let (got, body) = refusal(try_connect_to(s.addr, &path, auth).await);
+        assert_eq!(got.as_u16(), status, "{query}");
+        assert_eq!(body["error"]["code"], code, "{query}");
+    }
+    // Not an upgrade.
+    let plain = reqwest::Client::new()
+        .get(format!("http://{}{path}", s.addr))
+        .bearer_auth(session);
+    let plain = plain.send().await.unwrap();
+    assert_eq!(plain.status().as_u16(), 400);
+    assert!(plain.text().await.unwrap().contains("\"bad_request\""));
+    s.expect_agent_not_asked().await;
+
+    let auth = Auth::Cookie(&s.hub.session, Some(ORIGIN));
+    let _app = try_connect_to(s.addr, &path, auth).await.unwrap();
+    let (_, kind, args) = opening(&mut s.agent).await;
+    assert_eq!(kind, "host.shell");
+    assert_eq!(args, json!({"cols": 80, "rows": 24}));
+}
+
+#[tokio::test]
+async fn host_shell_outlives_the_fresh_window() {
+    let mut s = setup_with(|state| state.session_check = Duration::from_millis(50)).await;
+    let (mut app, id) = s.host_shell().await;
+    s.go_stale();
+    // Several checks of the session later.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    app.send(Message::binary(&b"id"[..])).await.unwrap();
+    assert_eq!(s.agent.next_binary().await, (id, b"id".to_vec()));
+    s.agent.binary(id, b"root").await;
+    assert_eq!(output(&mut app, 4).await, b"root");
+    // But not a second one.
+    expect_error(&mut s.host_app(&s.host).await, "reauth_required").await;
+}
+
+/// A hub whose host shells may be idle for a second.
+async fn impatient() -> Setup {
+    setup_with(|state| {
+        assert_eq!(state.host_shell_idle, Duration::from_secs(3600));
+        state.host_shell_idle = Duration::from_secs(1);
+        state.ping_every = Duration::from_millis(100);
+    })
+    .await
+}
+
+/// Output, resizes and pongs go on all the time, and none of them counts.
+#[tokio::test]
+async fn idle_host_shell_is_closed() {
+    let mut s = impatient().await;
+    // Not for instance shells.
+    let (mut instance, other) = s.shell().await;
+    let started = Instant::now();
+    let (mut app, id) = s.host_shell().await;
+    let resize = json!({"type": "resize", "cols": 100, "rows": 30}).to_string();
+    let last = timeout(Duration::from_secs(5), async {
+        loop {
+            s.agent.binary(id, b"tick").await;
+            app.send(Message::text(resize.clone())).await.unwrap();
+            match frame(&mut app).await {
+                Message::Binary(_) => {}
+                Message::Text(text) => return serde_json::from_str::<Value>(&text).unwrap(),
+                other => panic!("unexpected {other:?}"),
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("still open");
+    let after = started.elapsed();
+    assert!(after >= Duration::from_secs(1), "{after:?}");
+    assert!(after < Duration::from_secs(3), "{after:?}");
+    let message = "closed after 1 second without typing";
+    assert_eq!(
+        last,
+        json!({"type": "error", "code": "idle", "message": message})
+    );
+    expect_close_1000(&mut app).await;
+    loop {
+        match s.agent.msg().await {
+            HubMsg::StreamClose { stream_id } => break assert_eq!(stream_id, id),
+            HubMsg::StreamAck { .. } | HubMsg::StreamResize { .. } => {}
+            unexpected => panic!("{unexpected:?}"),
+        }
+    }
+    s.agent.binary(other, b"still open").await;
+    assert_eq!(output(&mut instance, 10).await, b"still open");
+}
+
+#[tokio::test]
+async fn typing_keeps_it_open() {
+    let mut s = impatient().await;
+    let (mut app, id) = s.host_shell().await;
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        app.send(Message::binary(&b"k"[..])).await.unwrap();
+        assert_eq!(s.agent.next_binary().await, (id, b"k".to_vec()));
+    }
+    let typed = Instant::now();
+    expect_error(&mut app, "idle").await;
+    assert!(typed.elapsed() >= Duration::from_millis(900));
+}
+
+#[tokio::test]
+async fn logout_ends_a_host_shell() {
+    let mut s = patient().await;
+    let (mut app, id) = s.host_shell().await;
+    let (_stuck, stuck_id) = s.host_shell().await;
+    print_until_stuck(&mut s.agent, stuck_id).await;
+    logout(&s.hub, &s.hub.session).await;
+    // The one whose client stopped reading ends as fast.
+    let mut open = vec![id, stuck_id];
+    timeout(Duration::from_secs(1), async {
+        while !open.is_empty() {
+            match s.agent.msg().await {
+                HubMsg::StreamClose { stream_id } => open.retain(|id| *id != stream_id),
+                HubMsg::StreamAck { .. } => {}
+                other => panic!("expected stream_close, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("a root shell is still open");
+    expect_session_ended(&mut app).await;
+}
+
+/// Opened, refused and closed, with the client's address, never the content.
+#[tokio::test]
+async fn shell_content_is_not_logged() {
+    let log = common::capture_logs_with("trace,sqlx=off,tungstenite=off");
+    let mut s = setup_with(|state| {
+        let mut config = (*state.config).clone();
+        config.trusted_proxies = vec!["127.0.0.1".parse().unwrap()];
+        state.config = std::sync::Arc::new(config);
+    })
+    .await;
+    let offline = s.hub.host("phone-1", None).await;
+    let connect = async |host: &str| {
+        let url = format!("ws://{}/api/v1/hosts/{host}/shell", s.addr);
+        let mut req =
+            tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(url)
+                .unwrap();
+        let headers = req.headers_mut();
+        let bearer = format!("Bearer {}", s.hub.session);
+        headers.insert("authorization", bearer.parse().unwrap());
+        // The first is the client's own invention.
+        let forwarded = "192.0.2.66, 203.0.113.5";
+        headers.insert("x-forwarded-for", forwarded.parse().unwrap());
+        tokio_tungstenite::connect_async(req).await.unwrap().0
+    };
+
+    let mut app = connect(&s.host).await;
+    let (id, _, _) = opening(&mut s.agent).await;
+    s.agent
+        .send(&AgentMsg::StreamOpened { stream_id: id })
+        .await;
+    text(&mut app).await;
+    app.send(Message::binary(&b"typed-text"[..])).await.unwrap();
+    assert_eq!(s.agent.next_binary().await, (id, b"typed-text".to_vec()));
+    s.agent.binary(id, b"shown-text").await;
+    output(&mut app, 10).await;
+    app.close(None).await.unwrap();
+    drop(app);
+
+    let mut app = connect(&s.host).await;
+    let (id, _, _) = opening_after_input(&mut s.agent).await;
+    let error = Some(("shell_failed", "someone's text"));
+    s.agent.send(&close_with(id, None, error)).await;
+    expect_error(&mut app, "shell_failed").await;
+    drop(app);
+
+    expect_error(&mut connect(&offline).await, "host_offline").await;
+    // What the client made up can't make a line of its own.
+    let forged = "x%0Ashell%20opened%22";
+    expect_error(&mut connect(forged).await, "not_found").await;
+    s.go_stale();
+    expect_error(&mut connect(&s.host).await, "reauth_required").await;
+
+    common::hub::wait_until(|| log.text().matches("shell refused").count() == 3).await;
+    let log = log.text();
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|l| {
+            ["shell opened", "shell closed", "shell refused"]
+                .iter()
+                .any(|m| l.contains(m))
+        })
+        .filter(|l| !l.contains(" access: "))
+        .collect();
+    assert_eq!(lines.len(), 7, "{log}");
+    let host_id = format!("host_id={:?}", s.host);
+    for (line, wants) in lines.iter().zip([
+        &["shell opened", "host=\"homelab\""][..],
+        &[
+            "shell closed",
+            "host=\"homelab\"",
+            "duration_s=",
+            "error=\"client_closed\"",
+        ],
+        &["shell opened"],
+        &["shell closed", "error=\"shell_failed\""],
+        &[
+            "shell refused",
+            "host_id=\"id-phone-1\"",
+            "error=\"host_offline\"",
+        ],
+        &[
+            "shell refused",
+            "host_id=\"x\\nshell opened\\\"\"",
+            "error=\"not_found\"",
+        ],
+        &["shell refused", &host_id, "error=\"reauth_required\""],
+    ]) {
+        for want in wants
+            .iter()
+            .chain(&["kind=\"host\"", "session=1", "ip=\"203.0.113.5\""])
+        {
+            assert!(line.contains(want), "{want} is not in {line}");
+        }
+        assert!(!line.contains("instance="), "{line}");
+    }
+    for secret in ["typed-text", "shown-text", "someone's text", &s.hub.session] {
+        assert!(!log.contains(secret), "{secret} is in {log}");
+    }
 }

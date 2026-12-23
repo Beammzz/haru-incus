@@ -82,6 +82,9 @@ pub struct AppState {
     /// How long a shell is kept for a client that is silent or doesn't read
     /// ([`shells::SILENCE`]; tests lower it).
     pub shell_silence: Duration,
+    /// How long a host shell may go without typing
+    /// ([`shells::HOST_IDLE`]; tests lower it).
+    pub host_shell_idle: Duration,
 }
 
 impl AppState {
@@ -102,6 +105,7 @@ impl AppState {
             ended_sessions: broadcast::channel(guard::CAPACITY).0,
             session_check: guard::CHECK_EVERY,
             shell_silence: shells::SILENCE,
+            host_shell_idle: shells::HOST_IDLE,
             clock,
             db,
             limiter: Arc::new(Limiter::default()),

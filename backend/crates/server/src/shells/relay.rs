@@ -258,7 +258,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
@@ -311,8 +311,8 @@ mod tests {
     /// A client that takes everything. It says nothing until it has seen the
     /// Close, but was still typing then.
     #[derive(Default)]
-    struct Reader {
-        got: Vec<Message>,
+    pub(crate) struct Reader {
+        pub(crate) got: Vec<Message>,
         keys_after_close: usize,
     }
 

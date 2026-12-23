@@ -19,7 +19,8 @@ use crate::error::ErrorCode;
 /// them, and must not be able to fill the journal.
 const MAX_TEXT: usize = 256;
 
-fn cut(text: &str) -> &str {
+/// At most [`MAX_TEXT`] characters of what a client sent.
+pub fn cut(text: &str) -> &str {
     text.char_indices()
         .nth(MAX_TEXT)
         .map_or(text, |(end, _)| &text[..end])

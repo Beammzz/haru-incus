@@ -65,17 +65,28 @@ fn expired(now: i64, created_at: i64, last_seen: i64) -> bool {
     now - last_seen >= secs(IDLE) || now - created_at >= secs(ABSOLUTE)
 }
 
-/// Whether the session with this [`token_hash`] still exists and has not
+/// The session with this [`token_hash`], if it still exists and has not
 /// expired. Unlike [`lookup`] it writes nothing, so asking does not count as
 /// use. By hash, not row id: SQLite may give a deleted row's id to a new one.
-pub async fn is_live(pool: &SqlitePool, token_hash: &str, now: SystemTime) -> anyhow::Result<bool> {
-    let row: Option<(i64, i64)> =
-        sqlx::query_as("SELECT created_at, last_seen FROM sessions WHERE token_hash = ?")
-            .bind(token_hash)
-            .fetch_optional(pool)
-            .await?;
+pub async fn peek(
+    pool: &SqlitePool,
+    token_hash: &str,
+    now: SystemTime,
+) -> anyhow::Result<Option<Session>> {
+    let row: Option<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, user_id, created_at, last_seen, fresh_until FROM sessions WHERE token_hash = ?",
+    )
+    .bind(token_hash)
+    .fetch_optional(pool)
+    .await?;
     let now = unix(now);
-    Ok(row.is_some_and(|(created_at, last_seen)| !expired(now, created_at, last_seen)))
+    Ok(row
+        .filter(|&(_, _, created_at, last_seen, _)| !expired(now, created_at, last_seen))
+        .map(|(id, user_id, _, _, fresh_until)| Session {
+            id,
+            user_id,
+            fresh: now < fresh_until,
+        }))
 }
 
 /// The session for `token`, if it exists and has not expired. An expired

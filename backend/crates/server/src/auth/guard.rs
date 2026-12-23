@@ -18,7 +18,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::app::AppState;
-use crate::auth::{extract, session};
+use crate::auth::extract;
+use crate::auth::session::{self, Session};
 use crate::clock::Clock;
 use crate::error::ApiError;
 
@@ -42,13 +43,13 @@ pub struct SessionCheck {
 }
 
 impl SessionCheck {
-    /// Whether the session exists and has not expired. In a task of its own, so
-    /// dropping this future (the socket closed) never cuts a query short: the
-    /// pool would lose the connection.
-    pub async fn is_live(&self) -> anyhow::Result<bool> {
+    /// The session as it is now, or `None` if it is gone or has expired. In a
+    /// task of its own, so dropping this future (the socket closed) never cuts
+    /// a query short: the pool would lose the connection.
+    pub async fn peek(&self) -> anyhow::Result<Option<Session>> {
         let (db, hash) = (self.db.clone(), self.token_hash.clone());
         let now = self.clock.now();
-        tokio::spawn(async move { session::is_live(&db, &hash, now).await }).await?
+        tokio::spawn(async move { session::peek(&db, &hash, now).await }).await?
     }
 }
 
@@ -98,12 +99,12 @@ impl SessionGuard {
                 },
                 live = async {
                     sleep_until(self.next_check).await;
-                    self.session.is_live().await
+                    self.session.peek().await
                 } => {
                     // The app reconnects and is authenticated again.
                     match live {
-                        Ok(true) => self.next_check = Instant::now() + self.every,
-                        Ok(false) => return,
+                        Ok(Some(_)) => self.next_check = Instant::now() + self.every,
+                        Ok(None) => return,
                         Err(e) => {
                             tracing::warn!("can't check a socket's session: {e:#}");
                             return;
@@ -237,7 +238,7 @@ pub(crate) mod tests {
     /// database of the tests goes with it).
     #[tokio::test]
     async fn dropping_it_mid_check_leaves_the_database_alone() {
-        let (state, mut guard) = guard_every(Duration::from_secs(60)).await;
+        let (_state, mut guard) = guard_every(Duration::from_secs(60)).await;
         for round in 0..40 {
             guard.next_check = Instant::now();
             {
@@ -248,9 +249,11 @@ pub(crate) mod tests {
                     tokio::time::sleep(Duration::from_millis(2)).await;
                 }
             }
-            let live =
-                session::is_live(&state.db, &guard.session.token_hash, state.clock.now()).await;
-            assert!(live.expect("the database is gone"), "round {round}");
+            let live = guard.session.peek().await;
+            assert!(
+                live.expect("the database is gone").is_some(),
+                "round {round}"
+            );
         }
     }
 

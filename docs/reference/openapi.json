@@ -1921,6 +1921,95 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/shell": {
+      "get": {
+        "tags": [
+          "shells"
+        ],
+        "summary": "Shell on a host itself, by default as root (WebSocket)",
+        "operationId": "hostShell",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cols",
+            "in": "query",
+            "description": "Width of the terminal.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 80,
+              "maximum": 1000,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "rows",
+            "in": "query",
+            "description": "Height of the terminal.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 24,
+              "maximum": 1000,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Switching protocols: the same messages as for an instance's shell. Without a TOTP code in the last 10 minutes the only one is an `error` with the code `reauth_required`: send a code to `/api/v1/auth/reauth` and open it again. Closed with the error `idle` after 1 hour without a binary message from the app."
+          },
+          "400": {
+            "description": "Not a WebSocket upgrade, or a bad query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie without the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{id}": {
       "get": {
         "tags": [
