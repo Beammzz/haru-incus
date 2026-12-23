@@ -116,7 +116,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 ## Terminal
 - One terminal widget for instance shells and host shells (`lib/features/terminal/`, protocol in [spec-backend](spec-backend.md#shells)). It sends `resize` on layout change.
   JetBrains Mono 14, 5000 lines of scrollback, dark in both themes of the app.
-- A bar under it shows the state: "Connecting…", nothing while open, then "Shell ended (code 3)", "Shell ended" (no code), "Connection lost" or the error's message.
+- A bar under it shows the state: "Connecting…", nothing while open, then "Shell ended (code 3)", "Shell ended" (no code), "Console closed", "Connection lost" or the error's message.
   The bar is always there, so opening a shell doesn't change the terminal's size. With the whole screen it isn't there while a shell is open:
   before that it covers the terminal's last lines, and after it, it goes below them.
 - Instance page: a choice between Shell (default) and Console. It opens when the tab is first shown with the instance running. `agent_unavailable` and `no_shell` offer the console; `console_busy` offers to take it over,
@@ -125,20 +125,27 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Host shell (the Shell tab): opens only from a button, "Open shell", also after a reload of `?tab=shell`. The hub's `reauth_required` comes as a message on the socket;
   then the app asks for a 6-digit code and tries again. Cancel opens nothing. Reconnect goes through the same check.
   - A host that isn't online says "The host is offline." with no button. After a shell has opened, the tab keeps the output and the bar, also when the host goes offline.
-- Reconnect opens a new shell under the old output. It first leaves the full screen mode and the keyboard and paste modes that a cut off program had set.
+- Reconnect opens a new shell under the old output. It first leaves the full screen mode and the keyboard and paste modes that a cut off program had set, and undoes its colours (OSC 4, 10, 11, 12).
 - A shell lives as long as its page: other tabs keep it. Leaving the page (Back, the menu) or switching Shell/Console asks first while one is connected; signed out, nothing is asked.
+  For a shell: "Close the shell?", what runs in it is stopped. For a console: "Close the console?", what runs in the instance goes on.
   One that is still connecting is dropped without a question: its socket is closed at once, or as soon as it connects.
+  - On the web, the browser asks too before the page is closed or loaded again (Ctrl-W, F5) while a shell or console is connected and the app is signed in (`lib/core/unload.dart`). The text is the browser's own.
   - Exception: an OCI update or roll back takes the name away for some seconds, and the page then says that the instance is gone. That ends the tab with its output;
     when the instance is back and Terminal is selected, a new shell opens by itself.
 - The terminal takes the focus when a shell opens, unless it is behind another tab or a dialog. On a phone (Android, iOS) that brings up the keyboard, as a new shell is there to type in.
   Coming back to the tab gives the focus back, but not on a phone: there one mostly comes back to read, and a tap brings up the keyboard.
+- When the shell ends or is refused while the terminal has the focus, the focus goes to the bar's first button (Reconnect), and the next Tab to the one after it. Not on a phone, and never out of a dialog. After Reconnect the terminal has it again.
+  - Someone may still be typing, so keys on the bar do nothing until none was pressed for 0.7 s, and a key that is held down never presses a button.
+  - Tab and Shift-Tab leave a terminal without a shell. An open one gets every key.
+- For a screen reader the terminal is one thing, "Terminal, web1", and activating it brings up the keyboard. What is on the screen isn't read out.
 - Opening gives up after 20 s. A failed upgrade and a lost connection ask `GET /auth/me`, so an expired session goes to sign-in.
 - One paste or key sends at most 256 KiB, in messages of at most 64 KiB; a larger one is refused whole, with a snack bar.
+  A paste for which the browser doesn't give out the clipboard says so in a snack bar too.
 - Whole screen: below 840 px, and on a phone on its side even if that is wider (Android or iOS, shortest side under 600 px: no height to spare), the Terminal or Shell tab has no page header, tabs or navigation.
   One slim bar has the name, what it is (in an OCI container's console also that Ctrl-C stops the app), a menu for Shell/Console, and a back arrow.
   - The arrow goes to the page's first tab and the shell stays open. Android's Back does the same there; from the other tabs it leaves the page, which asks.
   - Rotating, or any other change between this and the normal layout, keeps the shell and its output. Landscape is allowed.
-- Extra keys, a row right above the keyboard: Esc, Tab, Ctrl, Alt, ←, ↑, ↓, →, `|`, `~`, `/`, `-`. It scrolls sideways when it doesn't fit. Arrows repeat while held. Tapping them leaves the keyboard open. Like typing, a key scrolls to the end of the output.
+- Extra keys, a row right above the keyboard: Esc, Tab, Ctrl, Alt, ←, ↑, ↓, →, `|`, `~`, `/`, `-`. It scrolls sideways when it doesn't fit. Arrows repeat while a finger holds them. Tapping them leaves the keyboard open. Like typing, a key scrolls to the end of the output.
   - Ctrl and Alt count for the next key, a double tap locks them, one more tap frees them. A paste or a whole word isn't a key. A new shell starts without them.
   - The row is always there with the whole screen and on Android. Elsewhere a keyboard button in the bar shows it, since a browser keeps keys such as Ctrl-W for itself.
 - Two fingers change the font size from 8 to 24, in whole steps, for all terminals until the app closes. They do nothing else: `xterm_plus`'s own pinch (7 to 17) and its two-finger scrolling are off.

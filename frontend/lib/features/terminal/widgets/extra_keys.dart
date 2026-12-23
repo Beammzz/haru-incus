@@ -117,12 +117,21 @@ class _KeyState extends State<_Key> {
 
   Timer? _repeat;
 
+  /// Whether a finger is on it.
+  bool _down = false;
+
   void _hold() {
     widget.onHeld?.call();
+    // A screen reader's long press has no finger, so no end either.
+    if (!_down) return;
+    _repeat?.cancel();
     _repeat = Timer.periodic(_repeatEvery, (_) => widget.onHeld?.call());
   }
 
-  void _release() => _repeat?.cancel();
+  void _release() {
+    _down = false;
+    _repeat?.cancel();
+  }
 
   @override
   void dispose() {
@@ -150,6 +159,7 @@ class _KeyState extends State<_Key> {
       value: state == StickyState.locked ? 'Locked' : null,
       // Whatever ends the touch, a system gesture too, ends the repeating.
       child: Listener(
+        onPointerDown: (_) => _down = true,
         onPointerUp: (_) => _release(),
         onPointerCancel: (_) => _release(),
         child: Ink(

@@ -44,6 +44,7 @@ Future<void> _openPage(
   Size size = wide,
   String name = 'web1',
   String tab = 'terminal',
+  List<bool>? unload,
 }) async {
   await pumpApp(
     tester,
@@ -51,6 +52,7 @@ Future<void> _openPage(
     shells: shells,
     events: events,
     size: size,
+    unload: unload,
   );
   _router(tester).go('/hosts/h-a/instances/$name?tab=$tab');
   await tester.pumpAndSettle();
@@ -90,6 +92,44 @@ Future<void> _type(WidgetTester tester, String text) async {
 
 /// Whether what is typed goes to the terminal.
 bool _focused() => FocusManager.instance.primaryFocus?.debugLabel == 'terminal';
+
+/// Whether the button [key] has the focus.
+bool _on(String key) {
+  final context = FocusManager.instance.primaryFocus?.context;
+  var found = false;
+  context?.visitAncestorElements((element) {
+    found = element.widget.key == ValueKey(key);
+    return !found;
+  });
+  return found;
+}
+
+/// Long enough after the last key for the next one to be meant.
+Future<void> _pause(WidgetTester tester) =>
+    tester.pump(const Duration(seconds: 1));
+
+const _linux = TargetPlatformVariant({TargetPlatform.linux});
+
+/// What the device's clipboard says to a read.
+void _clipboard(WidgetTester tester, String Function() read) {
+  final messenger = tester.binding.defaultBinaryMessenger;
+  Future<Object?> answer(MethodCall call) async => switch (call.method) {
+    'Clipboard.getData' => {'text': read()},
+    'Clipboard.hasStrings' => {'value': true},
+    _ => null,
+  };
+  messenger.setMockMethodCallHandler(SystemChannels.platform, answer);
+  addTearDown(
+    () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+  );
+}
+
+Future<void> _ctrlV(WidgetTester tester) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pumpAndSettle();
+}
 
 /// Ends the shell, so that no question is left for the next test.
 Future<void> _end(WidgetTester tester, FakeShells shells) async {
@@ -603,6 +643,7 @@ void main() {
           home: Scaffold(
             body: TerminalPane(
               target: const ShellTarget.host('h-a'),
+              title: 'alpha',
               autoStart: false,
               guard: (body) async {
                 if (allow) await body();
@@ -634,4 +675,255 @@ void main() {
     expect(shells.all, hasLength(1));
     expect(find.text('Closed after an hour without input.'), findsOneWidget);
   });
+
+  testWidgets('leaving_a_console_says_that_it_goes_on', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    await _end(tester, shells);
+    await tester.tap(find.text('Console'));
+    await tester.pumpAndSettle();
+    for (final leave in <Future<void> Function()>[
+      () => tester.tap(find.text('Shell')),
+      () => tester.tap(_key('back')),
+      () => tester.binding.handlePopRoute(),
+    ]) {
+      await leave();
+      await tester.pumpAndSettle();
+      expect(find.text('Close the console?'), findsOneWidget);
+      expect(find.text('What runs in the instance goes on.'), findsOneWidget);
+      expect(find.text(_question), findsNothing);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(shells.last.closed, isFalse);
+    }
+
+    // And a shell after it is a shell again.
+    await tester.tap(find.text('Shell'));
+    await tester.pumpAndSettle();
+    await tester.tap(_key('confirm'));
+    await tester.pumpAndSettle();
+    expect(shells.last.uri.queryParameters['kind'], 'exec');
+    await tester.tap(_key('back'));
+    await tester.pumpAndSettle();
+    expect(find.text(_question), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await _end(tester, shells);
+  });
+
+  testWidgets('an_ended_console_is_closed', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    await _end(tester, shells);
+    await tester.tap(find.text('Console'));
+    await tester.pumpAndSettle();
+    await shells.last.exit(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Console closed'), findsOneWidget);
+    expect(find.textContaining('Shell ended'), findsNothing);
+  });
+
+  testWidgets('the_browser_asks_while_one_is_open', (tester) async {
+    final shells = FakeShells();
+    final asks = <bool>[];
+    await _openPage(tester, shells: shells, unload: asks);
+    expect(asks, [true]);
+    await _end(tester, shells);
+    expect(asks, [true, false]);
+  });
+
+  testWidgets('the_end_moves_the_focus_to_reconnect', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    for (var i = 1; i <= 2; i++) {
+      expect(_focused(), isTrue);
+      await shells.last.exit(0);
+      await tester.pumpAndSettle();
+      expect(_on('shell-connect'), isTrue);
+      await _pause(tester);
+      await tester.sendKeyEvent(
+        i == 1 ? LogicalKeyboardKey.enter : LogicalKeyboardKey.space,
+      );
+      await tester.pumpAndSettle();
+      expect(shells.all, hasLength(i + 1));
+    }
+    expect(_focused(), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(shells.last.typed, '\r');
+
+    // Refused: once more to the button.
+    await shells.last.exit(0);
+    await tester.pumpAndSettle();
+    await _pause(tester);
+    shells.refuse = true;
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text("Can't reach the server."), findsOneWidget);
+    expect(_on('shell-connect'), isTrue);
+  }, variant: _linux);
+
+  testWidgets('the_other_button_is_one_tab_away', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    await shells.last.error('agent_unavailable', 'The VM has no incus-agent.');
+    await tester.pumpAndSettle();
+    await _pause(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(_on('shell-action:agent_unavailable'), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(shells.last.uri.queryParameters['kind'], 'console');
+    expect(_focused(), isTrue);
+    await _end(tester, shells);
+  }, variant: _linux);
+
+  testWidgets('typing_on_when_it_ends_presses_nothing', (tester) async {
+    const enter = LogicalKeyboardKey.enter;
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    // The Enter of `exit` is still down, and starts to repeat late.
+    await tester.sendKeyDownEvent(enter);
+    await shells.last.exit(0);
+    await tester.pumpAndSettle();
+    expect(_on('shell-connect'), isTrue);
+    await _pause(tester);
+    for (var i = 0; i < 60; i++) {
+      await tester.sendKeyRepeatEvent(enter);
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    await tester.sendKeyUpEvent(enter);
+    // The next command, typed without looking.
+    for (final key in [
+      LogicalKeyboardKey.keyL,
+      LogicalKeyboardKey.tab,
+      LogicalKeyboardKey.space,
+      LogicalKeyboardKey.keyA,
+      enter,
+      LogicalKeyboardKey.keyL,
+      enter,
+    ]) {
+      await tester.sendKeyEvent(key);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(shells.all, hasLength(1));
+    expect(_on('shell-connect'), isTrue);
+
+    await _pause(tester);
+    await tester.sendKeyEvent(enter);
+    await tester.pumpAndSettle();
+    expect(shells.all, hasLength(2));
+    await _end(tester, shells);
+  }, variant: _linux);
+
+  testWidgets('tab_leaves_a_terminal_without_a_shell', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    // An open one gets it.
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(shells.last.typed, '\t');
+    expect(_focused(), isTrue);
+    await _end(tester, shells);
+    for (final back in [false, true]) {
+      await tester.tap(find.byType(TerminalView)); // to copy from it
+      await tester.pump(const Duration(seconds: 1));
+      expect(_focused(), isTrue);
+      if (back) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      if (back) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      expect(_focused(), isFalse);
+      expect(_on('shell-connect'), !back);
+    }
+  }, variant: _linux);
+
+  testWidgets('the_end_takes_no_focus_from_a_dialog', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    await tester.tap(find.byTooltip('Delete').first);
+    await tester.pumpAndSettle();
+    final focus = FocusManager.instance.primaryFocus;
+    await _end(tester, shells);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus, same(focus));
+    expect(_on('shell-connect'), isFalse);
+  }, variant: _linux);
+
+  testWidgets('the_end_leaves_the_focus_on_a_phone', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells, size: narrow);
+    await _end(tester, shells);
+    expect(_focused(), isTrue);
+  });
+
+  testWidgets('a_screen_reader_knows_the_terminal', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells, size: narrow);
+    final node = find.semantics.byLabel('Terminal, web1');
+    expect(node, findsOne);
+    FocusManager.instance.primaryFocus!.unfocus();
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
+    // Activating it brings up the keyboard, and typing works.
+    // (The view's own answer to that is to select a line.)
+    tester.semantics.tap(node);
+    await tester.pumpAndSettle();
+    expect(_focused(), isTrue);
+    expect(tester.testTextInput.isVisible, isTrue);
+    await _type(tester, 'ls');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(shells.last.typed, 'ls\r');
+    await _end(tester, shells);
+    semantics.dispose();
+  });
+
+  testWidgets('reconnect_undoes_the_colours', (tester) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    shells.last.print(
+      '\x1b]4;1;#00ff00\x07\x1b]10;#111111\x07'
+      '\x1b]11;#eeeeee\x07\x1b]12;#ff0000\x07',
+    );
+    await tester.pumpAndSettle();
+    final terminal = _terminal(tester);
+    expect(terminal.dynamicBackground, 0xeeeeee);
+    expect(terminal.dynamicPalette, {1: 0x00ff00});
+    await _end(tester, shells);
+    await tester.tap(find.text('Reconnect'));
+    await tester.pumpAndSettle();
+    expect(terminal.dynamicForeground, isNull);
+    expect(terminal.dynamicBackground, isNull);
+    expect(terminal.dynamicCursor, isNull);
+    expect(terminal.dynamicPalette, isEmpty);
+    // None of it went to the new shell.
+    expect(shells.last.typed, '');
+    await _end(tester, shells);
+  });
+
+  testWidgets('a_paste_is_bracketed', (tester) async {
+    _clipboard(tester, () => 'one two');
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    shells.last.print('\x1b[?2004h');
+    await tester.pumpAndSettle();
+    await _ctrlV(tester);
+    expect(shells.last.typed, '\x1b[200~one two\x1b[201~');
+    expect(find.byType(SnackBar), findsNothing);
+    await _end(tester, shells);
+  }, variant: _linux);
+
+  testWidgets('a_denied_paste_is_said', (tester) async {
+    _clipboard(tester, () => throw PlatformException(code: 'paste_fail'));
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    await _ctrlV(tester);
+    expect(shells.last.typed, '');
+    expect(
+      find.text("The browser didn't allow reading the clipboard."),
+      findsOneWidget,
+    );
+    await _end(tester, shells);
+  }, variant: _linux);
 }

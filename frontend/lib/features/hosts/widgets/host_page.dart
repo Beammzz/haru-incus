@@ -305,6 +305,7 @@ class _ShellTabState extends ConsumerState<_ShellTab> {
           child: available
               ? TerminalPane(
                   target: ShellTarget.host(widget.host.id),
+                  title: widget.host.name,
                   autoStart: false,
                   guard: _guard,
                   onOpened: () => _opened = true,

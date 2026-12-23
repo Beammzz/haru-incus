@@ -101,6 +101,7 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
             child: TerminalPane(
               key: _pane,
               target: _target(),
+              title: widget.instance.name,
               autoStart: true,
               actions: [
                 if (!_console)

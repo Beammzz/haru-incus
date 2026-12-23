@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -221,6 +222,26 @@ void main() {
     expect(find.text(_question), findsNothing);
     expect(find.text('Add host'), findsOneWidget);
   });
+
+  testWidgets('after_a_cancelled_code_the_button_has_the_focus', (
+    tester,
+  ) async {
+    final shells = FakeShells();
+    await _openPage(tester, shells: shells);
+    await _tap(tester, find.text('Open shell'));
+    await _end(tester, shells);
+    shells.autoOpen = false;
+    for (var i = 0; i < 2; i++) {
+      await tester.pump(const Duration(seconds: 1));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter); // Reconnect
+      await tester.pumpAndSettle();
+      expect(shells.all, hasLength(i + 2));
+      await _stale(tester, shells);
+      expect(_key('code'), findsOneWidget);
+      await _tap(tester, find.text('Cancel'));
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'shell-connect');
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('idle_close_says_why', (tester) async {
     final shells = FakeShells();

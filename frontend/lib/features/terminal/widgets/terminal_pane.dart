@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm_plus/xterm_plus.dart';
@@ -36,6 +37,7 @@ class TerminalPane extends ConsumerStatefulWidget {
   const TerminalPane({
     super.key,
     required this.target,
+    required this.title,
     required this.autoStart,
     this.guard,
     this.onOpened,
@@ -43,6 +45,9 @@ class TerminalPane extends ConsumerStatefulWidget {
   });
 
   final ShellTarget target;
+
+  /// The name of the instance or host, for a screen reader.
+  final String title;
 
   /// Open the shell at once; otherwise a button does.
   final bool autoStart;
@@ -81,7 +86,23 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   /// One paste or key sends at most this many bytes.
   static const _maxInput = 256 * 1024;
 
+  /// Someone who types on without looking doesn't pause for this long.
+  static const _typingPause = Duration(milliseconds: 700);
+
   final _focus = FocusNode(debugLabel: 'terminal');
+  final _selection = TerminalController();
+
+  /// The whole bar, and its first button.
+  late final _barFocus = FocusNode(
+    debugLabel: 'terminal bar',
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: _onBarKey,
+  );
+  final _button = FocusNode(debugLabel: 'shell-connect');
+
+  /// Runs while a key on the bar may still have been meant for the shell.
+  Timer? _typing;
   final _viewKey = GlobalKey<TerminalViewState>();
   final _scroll = ScrollController();
   final _sticky = StickyKeys();
@@ -151,6 +172,10 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     _screen.ask(this, on: false);
     _sticky.dispose();
     _scroll.dispose();
+    _typing?.cancel();
+    _button.dispose();
+    _barFocus.dispose();
+    _selection.dispose();
     _focus.dispose();
     super.dispose();
   }
@@ -160,6 +185,8 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   Future<void> connect([ShellTarget? target]) async {
     if (!mounted || !_status.canOpen) return;
     final before = _status;
+    // The button that was pressed goes away now.
+    if (!_touch && _barFocus.hasFocus) _takeFocus();
     setState(() => _status = _connecting);
     await _open(target ?? widget.target, ifRefused: before);
   }
@@ -187,7 +214,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
       }
     } on Object catch (error) {
       // Cancelled only in [dispose], so it is never shown.
-      if (mounted) setState(() => _status = _Status.failed(error));
+      if (mounted) _noShell(_Status.failed(error));
       return;
     }
     final connection = opened;
@@ -195,9 +222,9 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
       connection?.close().ignore();
     } else if (connection == null) {
       // The guard said no: as if nothing had been asked.
-      setState(() => _status = ifRefused);
+      _noShell(ifRefused);
     } else {
-      _attach(connection);
+      _attach(connection, console: target.console);
     }
   }
 
@@ -205,7 +232,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   void _keepScreenOn() =>
       _screen.ask(this, on: _visible && _status.phase == _Phase.open);
 
-  void _attach(ShellConnection connection) {
+  void _attach(ShellConnection connection, {required bool console}) {
     _startBelow();
     _sticky.reset();
     _connection = connection;
@@ -217,7 +244,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     connection.done.then((end) {
       if (!mounted) return;
       _connection = null;
-      setState(() => _status = _ended(end));
+      _noShell(_ended(end, console: console));
       _keepScreenOn();
     });
     setState(() => _status = const _Status(_Phase.open));
@@ -236,6 +263,52 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     if (_visible && _onTop) _focus.requestFocus();
   }
 
+  /// There is no shell (any more), and [status] says why. The terminal keeps
+  /// every key to itself, so the focus goes on to the bar's first button. Not
+  /// on a phone: there a finger does it.
+  void _noShell(_Status status) {
+    setState(() => _status = status);
+    if (_touch) return;
+    // Once the button is there.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_status.canOpen || !_focus.hasFocus) return;
+      if (!_visible || !_onTop) return;
+      _button.requestFocus();
+      _waitForPause();
+    });
+  }
+
+  void _waitForPause() {
+    _typing?.cancel();
+    _typing = Timer(_typingPause, () {});
+  }
+
+  /// Someone may be typing when the shell ends: what is left of that must not
+  /// press a button. So keys count only after a pause, and only when pressed
+  /// anew: the Enter of `exit` may still be down.
+  KeyEventResult _onBarKey(FocusNode _, KeyEvent event) {
+    if (event is! KeyRepeatEvent && !(_typing?.isActive ?? false)) {
+      return KeyEventResult.ignored;
+    }
+    _waitForPause();
+    return KeyEventResult.handled;
+  }
+
+  /// Tab leaves a terminal without a shell. An open one gets every key.
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    if (!_status.canOpen ||
+        event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.tab ||
+        keys.isControlPressed ||
+        keys.isAltPressed ||
+        keys.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    keys.isShiftPressed ? _focus.previousFocus() : _focus.nextFocus();
+    return KeyEventResult.handled;
+  }
+
   /// Whether nothing covers the page. It is in a navigator of its own, and
   /// dialogs are in the one around that, so every one is looked at.
   bool get _onTop {
@@ -248,9 +321,11 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     return true;
   }
 
-  static _Status _ended(ShellEnd end) {
+  static _Status _ended(ShellEnd end, {required bool console}) {
     if (end.error case final error?) return _Status.failed(error);
     if (end.lost) return const _Status(_Phase.ended, text: connectionLost);
+    // It is only looked at: nothing in the instance ended with it.
+    if (console) return const _Status(_Phase.ended, text: 'Console closed');
     return _Status(
       _Phase.ended,
       text: end.code == null ? 'Shell ended' : 'Shell ended (code ${end.code})',
@@ -258,12 +333,15 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   }
 
   /// Goes to a new line below everything on the screen. The last shell may have
-  /// been cut off inside a full-screen program, so its modes are undone too.
+  /// been cut off inside a full-screen program, so its modes and colours are
+  /// undone too.
   void _startBelow() {
     _terminal
       ..write('\x18') // ends an escape sequence that was cut off
       ..useMainBuffer()
-      ..softResetTerminal();
+      ..softResetTerminal()
+      // The palette, the text, the background and the cursor.
+      ..write('\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07');
     final buffer = _terminal.buffer;
     var last = buffer.height - 1;
     while (last >= 0 && buffer.lines[last].getTrimmedLength() == 0) {
@@ -281,14 +359,27 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     // A character is at least one byte, so most text needs no counting.
     if (text.length > _maxInput ||
         text.length * 3 > _maxInput && utf8.encode(text).length > _maxInput) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('That is more than 256 KiB. Nothing was sent.'),
-        ),
-      );
-      return;
+      return _say('That is more than 256 KiB. Nothing was sent.');
     }
     connection.input(text);
+  }
+
+  void _say(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+  /// As the view does it by itself, which says nothing when it can't.
+  Future<void> _paste() async {
+    final ClipboardData? data;
+    try {
+      data = await Clipboard.getData(Clipboard.kTextPlain);
+    } on PlatformException {
+      if (mounted) _say("The browser didn't allow reading the clipboard.");
+      return;
+    }
+    final text = data?.text ?? '';
+    if (!mounted || text.isEmpty) return;
+    _terminal.paste(text);
+    _selection.clearSelection();
   }
 
   /// The view does this itself for what is typed, but not for the extra keys.
@@ -335,19 +426,37 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     );
   }
 
-  Widget _view(double fontSize, {required double padding}) => TerminalView(
-    _terminal,
-    key: _viewKey,
-    scrollController: _scroll,
-    focusNode: _focus,
-    // Dark in both themes of the app: that is what programs expect.
-    theme: TerminalThemes.defaultTheme,
-    textStyle: TerminalStyle(fontFamily: 'JetBrainsMono', fontSize: fontSize),
-    padding: EdgeInsets.all(padding),
-    // No autocorrection, suggestions or learning on phone keyboards.
-    keyboardType: TextInputType.visiblePassword,
-    enableSuggestions: false,
-    deleteDetection: defaultTargetPlatform == TargetPlatform.android,
+  /// To a screen reader it is one thing, which brings up the keyboard. The
+  /// view's own tap would select a line instead. It isn't said to be a text
+  /// field: a browser would then type into one of its own.
+  Widget _view(double fontSize, {required double padding}) => ListenableBuilder(
+    listenable: _focus,
+    builder: (context, view) => Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: 'Terminal, ${widget.title}',
+      focused: _focus.hasFocus,
+      onFocus: _focus.requestFocus,
+      onTap: () => _viewKey.currentState?.requestKeyboard(),
+      child: view,
+    ),
+    child: TerminalView(
+      _terminal,
+      key: _viewKey,
+      controller: _selection,
+      scrollController: _scroll,
+      focusNode: _focus,
+      onKeyEvent: _onKey,
+      onPaste: _paste,
+      // Dark in both themes of the app: that is what programs expect.
+      theme: TerminalThemes.defaultTheme,
+      textStyle: TerminalStyle(fontFamily: 'JetBrainsMono', fontSize: fontSize),
+      padding: EdgeInsets.all(padding),
+      // No autocorrection, suggestions or learning on phone keyboards.
+      keyboardType: TextInputType.visiblePassword,
+      enableSuggestions: false,
+      deleteDetection: defaultTargetPlatform == TargetPlatform.android,
+    ),
   );
 
   /// How the shell is doing, with a button for the extra keys if they aren't
@@ -357,55 +466,60 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     final status = _status;
     return Material(
       color: Theme.of(context).colorScheme.surface,
-      child: Row(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 48),
-                alignment: Alignment.centerLeft,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
-                  children: [
-                    if (status.text.isNotEmpty)
-                      Semantics(liveRegion: true, child: Text(status.text)),
-                    if (status.canOpen)
-                      TextButton(
-                        key: const ValueKey('shell-connect'),
-                        onPressed: connect,
-                        child: Text(
-                          status.phase == _Phase.idle
-                              ? 'Open shell'
-                              : 'Reconnect',
-                        ),
-                      ),
-                    if (status.code case final code?)
-                      for (final action in widget.actions)
-                        if (action.code == code)
-                          TextButton(
-                            key: ValueKey('shell-action:$code'),
-                            onPressed: action.onTap,
-                            child: Text(action.label),
+      child: Focus(
+        focusNode: _barFocus,
+        includeSemantics: false,
+        child: Row(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  alignment: Alignment.centerLeft,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 12,
+                    children: [
+                      if (status.text.isNotEmpty)
+                        Semantics(liveRegion: true, child: Text(status.text)),
+                      if (status.canOpen)
+                        TextButton(
+                          key: const ValueKey('shell-connect'),
+                          focusNode: _button,
+                          onPressed: connect,
+                          child: Text(
+                            status.phase == _Phase.idle
+                                ? 'Open shell'
+                                : 'Reconnect',
                           ),
-                  ],
+                        ),
+                      if (status.code case final code?)
+                        for (final action in widget.actions)
+                          if (action.code == code)
+                            TextButton(
+                              key: ValueKey('shell-action:$code'),
+                              onPressed: action.onTap,
+                              child: Text(action.label),
+                            ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-          if (keysButton)
-            ExcludeFocus(
-              child: IconButton(
-                key: const ValueKey('extra-keys'),
-                tooltip: _keysAsked ? 'Hide extra keys' : 'Show extra keys',
-                isSelected: _keysAsked,
-                icon: const Icon(Icons.keyboard_outlined),
-                selectedIcon: const Icon(Icons.keyboard),
-                onPressed: () => setState(() => _keysAsked = !_keysAsked),
+            if (keysButton)
+              ExcludeFocus(
+                child: IconButton(
+                  key: const ValueKey('extra-keys'),
+                  tooltip: _keysAsked ? 'Hide extra keys' : 'Show extra keys',
+                  isSelected: _keysAsked,
+                  icon: const Icon(Icons.keyboard_outlined),
+                  selectedIcon: const Icon(Icons.keyboard),
+                  onPressed: () => setState(() => _keysAsked = !_keysAsked),
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
