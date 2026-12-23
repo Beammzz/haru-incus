@@ -403,7 +403,31 @@ pub async fn handle(ctx: &Ctx, id: u64, op: &str, args: Value) -> AgentMsg {
                 .handle_check(&ctx.root, ctx.update.as_ref())
                 .await
         }
-        "host.update.preview" => ctx.updates.handle_preview(ctx.update.as_ref(), args).await,
+        "host.update.preview" => {
+            ctx.updates
+                .handle_preview(&ctx.state_dir, ctx.update.as_ref(), args)
+                .await
+        }
+        "host.update.start" => {
+            ctx.updates
+                .handle_start(&ctx.state_dir, &ctx.root, ctx.update.as_ref(), args)
+                .await
+        }
+        "host.update.status" => {
+            ctx.updates
+                .handle_status(&ctx.state_dir, &ctx.root, args)
+                .await
+        }
+        "host.rollback" => {
+            ctx.updates
+                .handle_rollback(&ctx.state_dir, &ctx.root, ctx.update.as_ref(), args)
+                .await
+        }
+        "host.reboot" => {
+            ctx.updates
+                .handle_reboot(&ctx.state_dir, ctx.update.as_ref())
+                .await
+        }
         "host.generations" => ctx.updates.handle_generations(&ctx.root),
         _ => Err(RpcError {
             code: "unknown_op".into(),

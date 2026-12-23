@@ -1,7 +1,8 @@
-//! NixOS flake update checks, dry-build previews, and system generations.
+//! NixOS flake update checks, dry-build previews, detached updates, and system generations.
 
 pub mod flake;
 pub mod generations;
+pub mod runner;
 
 use std::ffi::OsString;
 use std::fs::DirBuilder;
@@ -23,6 +24,7 @@ use crate::link::UpdateConfig;
 
 pub use flake::{FlakeInputStatus, UpdatePreviewResult, UpdateScope};
 pub use generations::Generation;
+pub use runner::{ApplyArgs, RunKind, RunState, RunStatus, StatusReply, ToolBins};
 
 /// Timeout for `host.update.check`.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -55,11 +57,32 @@ struct PreviewArgs {
     scope: UpdateScope,
 }
 
+#[derive(Deserialize)]
+struct StartArgs {
+    run_id: String,
+    scope: UpdateScope,
+}
+
+#[derive(Deserialize)]
+struct RollbackArgs {
+    run_id: String,
+    generation: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+struct StatusArgs {
+    run_id: Option<String>,
+    log_offset: Option<u64>,
+    max_bytes: Option<u64>,
+}
+
 /// Shared state for update RPC operations on a host.
 pub struct Updates {
     check_lock: tokio::sync::Mutex<()>,
     preview_lock: tokio::sync::Mutex<()>,
-    nix_bin: PathBuf,
+    run_lock: tokio::sync::Mutex<()>,
+    tools: ToolBins,
+    self_exe: Option<PathBuf>,
 }
 
 impl Default for Updates {
@@ -70,15 +93,30 @@ impl Default for Updates {
 
 impl Updates {
     pub fn new() -> Self {
-        Self::with_nix_bin("nix")
+        Self::with_tools(ToolBins::default())
     }
 
     pub fn with_nix_bin(nix_bin: impl Into<PathBuf>) -> Self {
+        Self::with_tools(ToolBins {
+            nix: nix_bin.into(),
+            ..ToolBins::default()
+        })
+    }
+
+    pub fn with_tools(tools: ToolBins) -> Self {
         Self {
             check_lock: tokio::sync::Mutex::new(()),
             preview_lock: tokio::sync::Mutex::new(()),
-            nix_bin: nix_bin.into(),
+            run_lock: tokio::sync::Mutex::new(()),
+            tools,
+            self_exe: None,
         }
+    }
+
+    /// Override the executable launched by `systemd-run` (used by tests).
+    pub fn with_self_exe(mut self, exe: impl Into<PathBuf>) -> Self {
+        self.self_exe = Some(exe.into());
+        self
     }
 
     /// Handle `host.update.check`. Never modifies `flake.lock` on disk.
@@ -121,7 +159,7 @@ impl Updates {
             .map_err(|e| rpc_err("check_failed", format!("creating temp lock dir: {e}")))?;
         let deadline = Instant::now() + CHECK_TIMEOUT;
         let args = flake_update_args(&cfg.flake, &tmp.lock_path, None);
-        let out = run_nix(&self.nix_bin, &args, deadline, "60 s")
+        let out = run_nix(&self.tools.nix, &args, deadline, "60 s")
             .await
             .map_err(|msg| rpc_err("check_failed", msg))?;
         if !out.status.success() {
@@ -166,6 +204,7 @@ impl Updates {
     /// Handle `host.update.preview`. Never modifies `flake.lock` on disk.
     pub async fn handle_preview(
         &self,
+        state_dir: &Path,
         update: Option<&UpdateConfig>,
         args: Value,
     ) -> Result<Value, RpcError> {
@@ -175,11 +214,23 @@ impl Updates {
                 "updates are not configured on this host",
             ));
         };
-        let Ok(_guard) = self.preview_lock.try_lock() else {
-            return Err(rpc_err(
-                "busy",
-                "another update or preview is already running",
-            ));
+        let _guard = {
+            let _run_guard = self.run_lock.lock().await;
+            if let Some(active_id) =
+                runner::reconcile_active(state_dir, &self.tools.systemctl).await
+            {
+                return Err(rpc_err(
+                    "busy",
+                    format!("update run {active_id} is already running"),
+                ));
+            }
+            let Ok(guard) = self.preview_lock.try_lock() else {
+                return Err(rpc_err(
+                    "busy",
+                    "another update or preview is already running",
+                ));
+            };
+            guard
         };
         let PreviewArgs { scope } =
             serde_json::from_value(args).map_err(|e| rpc_err("bad_args", e.to_string()))?;
@@ -200,7 +251,7 @@ impl Updates {
             UpdateScope::All => None,
         };
         let update_args = flake_update_args(&cfg.flake, &tmp.lock_path, only_input);
-        let update_out = run_nix(&self.nix_bin, &update_args, deadline, "180 s")
+        let update_out = run_nix(&self.tools.nix, &update_args, deadline, "180 s")
             .await
             .map_err(|msg| rpc_err("preview_failed", msg))?;
         if !update_out.status.success() {
@@ -235,7 +286,7 @@ impl Updates {
             .map_err(|e| rpc_err("preview_failed", format!("diffing flake.lock: {e:#}")))?;
 
         let build_args = dry_run_build_args(&cfg.flake, &cfg.target, &tmp.lock_path);
-        let build_out = run_nix(&self.nix_bin, &build_args, deadline, "180 s")
+        let build_out = run_nix(&self.tools.nix, &build_args, deadline, "180 s")
             .await
             .map_err(|msg| rpc_err("preview_failed", msg))?;
         if !build_out.status.success() {
@@ -257,6 +308,188 @@ impl Updates {
             raw_output: summary.raw_output,
         };
         Ok(serde_json::to_value(res).expect("UpdatePreviewResult serializes"))
+    }
+
+    /// Handle `host.update.start`.
+    pub async fn handle_start(
+        &self,
+        state_dir: &Path,
+        root: &Path,
+        update: Option<&UpdateConfig>,
+        args: Value,
+    ) -> Result<Value, RpcError> {
+        let Some(cfg) = update else {
+            return Err(rpc_err(
+                "not_configured",
+                "updates are not configured on this host",
+            ));
+        };
+        let StartArgs { run_id, scope } =
+            serde_json::from_value(args).map_err(|e| rpc_err("bad_args", e.to_string()))?;
+        if !runner::is_valid_run_id(&run_id) {
+            return Err(rpc_err(
+                "bad_args",
+                format!("invalid run_id {run_id:?}: must match ^[A-Za-z0-9_-]{{1,64}}$"),
+            ));
+        }
+        let _run_guard = self.run_lock.lock().await;
+        let _preview_guard = self
+            .preview_lock
+            .try_lock()
+            .map_err(|_| rpc_err("busy", "another update or preview is already running"))?;
+        if let Some(active_id) = runner::reconcile_active(state_dir, &self.tools.systemctl).await {
+            return Err(rpc_err(
+                "busy",
+                format!("update run {active_id} is already running"),
+            ));
+        }
+        runner::launch_update(
+            state_dir,
+            root,
+            cfg,
+            &self.tools,
+            self.self_exe.as_deref(),
+            &run_id,
+            scope,
+        )
+        .await?;
+        Ok(serde_json::json!({ "run_id": run_id }))
+    }
+
+    /// Handle `host.rollback`.
+    pub async fn handle_rollback(
+        &self,
+        state_dir: &Path,
+        root: &Path,
+        update: Option<&UpdateConfig>,
+        args: Value,
+    ) -> Result<Value, RpcError> {
+        if update.is_none() {
+            return Err(rpc_err(
+                "not_configured",
+                "updates are not configured on this host",
+            ));
+        }
+        let RollbackArgs { run_id, generation } =
+            serde_json::from_value(args).map_err(|e| rpc_err("bad_args", e.to_string()))?;
+        if !runner::is_valid_run_id(&run_id) {
+            return Err(rpc_err(
+                "bad_args",
+                format!("invalid run_id {run_id:?}: must match ^[A-Za-z0-9_-]{{1,64}}$"),
+            ));
+        }
+        let _run_guard = self.run_lock.lock().await;
+        let _preview_guard = self
+            .preview_lock
+            .try_lock()
+            .map_err(|_| rpc_err("busy", "another update or preview is already running"))?;
+        if let Some(active_id) = runner::reconcile_active(state_dir, &self.tools.systemctl).await {
+            return Err(rpc_err(
+                "busy",
+                format!("update run {active_id} is already running"),
+            ));
+        }
+        let (target_generation, target_system) =
+            runner::select_rollback_generation(root, generation)?;
+        runner::launch_rollback(
+            state_dir,
+            root,
+            &self.tools,
+            self.self_exe.as_deref(),
+            &run_id,
+            target_generation,
+            target_system.clone(),
+        )
+        .await?;
+        Ok(serde_json::json!({
+            "run_id": run_id,
+            "target_generation": target_generation,
+            "target_system": target_system,
+        }))
+    }
+
+    /// Handle `host.update.status` (reconciles stale active markers and tails logs).
+    pub async fn handle_status(
+        &self,
+        state_dir: &Path,
+        root: &Path,
+        args: Value,
+    ) -> Result<Value, RpcError> {
+        let StatusArgs {
+            run_id,
+            log_offset,
+            max_bytes,
+        } = if args.is_null() {
+            StatusArgs::default()
+        } else {
+            serde_json::from_value(args).map_err(|e| rpc_err("bad_args", e.to_string()))?
+        };
+        if let Some(id) = &run_id
+            && !runner::is_valid_run_id(id)
+        {
+            return Err(rpc_err(
+                "bad_args",
+                format!("invalid run_id {id:?}: must match ^[A-Za-z0-9_-]{{1,64}}$"),
+            ));
+        }
+
+        {
+            let _run_guard = self.run_lock.lock().await;
+            let _ = runner::reconcile_active(state_dir, &self.tools.systemctl).await;
+        }
+
+        let run = match run_id {
+            Some(id) => runner::load_run(state_dir, &id),
+            None => runner::newest_run(state_dir),
+        };
+        let max_bytes = max_bytes
+            .unwrap_or(runner::DEFAULT_LOG_BYTES)
+            .min(runner::MAX_LOG_BYTES);
+        let log_offset = log_offset.unwrap_or(0);
+        let (log_chunk, next_offset, truncated) = match &run {
+            Some(r) => runner::tail_log(state_dir, &r.run_id, log_offset, max_bytes),
+            None => (String::new(), 0, false),
+        };
+        let (current_system, booted_kernel, current_kernel, _) = live_system(root);
+        let reply = StatusReply {
+            run,
+            log_chunk,
+            next_offset,
+            truncated,
+            current_system,
+            booted_kernel,
+            current_kernel,
+        };
+        Ok(serde_json::to_value(reply).expect("StatusReply serializes"))
+    }
+
+    /// Handle `host.reboot`.
+    pub async fn handle_reboot(
+        &self,
+        state_dir: &Path,
+        update: Option<&UpdateConfig>,
+    ) -> Result<Value, RpcError> {
+        let Some(cfg) = update else {
+            return Err(rpc_err(
+                "not_configured",
+                "updates are not configured on this host",
+            ));
+        };
+        if !cfg.allow_reboot {
+            return Err(rpc_err(
+                "reboot_disabled",
+                "reboot is disabled on this host",
+            ));
+        }
+        let _run_guard = self.run_lock.lock().await;
+        if let Some(active_id) = runner::reconcile_active(state_dir, &self.tools.systemctl).await {
+            return Err(rpc_err(
+                "busy",
+                format!("update run {active_id} is already running"),
+            ));
+        }
+        runner::schedule_reboot(self.tools.systemctl.clone());
+        Ok(serde_json::json!({}))
     }
 
     /// Handle `host.generations` (read-only; works even when updates are disabled).
@@ -284,11 +517,15 @@ fn kernel_for_system(root: &Path, sys_rel: &str, target: Option<&str>) -> Option
     info::kernel_target(root, sys_rel)
 }
 
-fn now_unix() -> i64 {
+pub(crate) fn now_unix() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
-fn flake_update_args(flake: &Path, output_lock: &Path, input: Option<&str>) -> Vec<OsString> {
+pub(crate) fn flake_update_args(
+    flake: &Path,
+    output_lock: &Path,
+    input: Option<&str>,
+) -> Vec<OsString> {
     let mut args = vec![
         OsString::from("flake"),
         OsString::from("update"),
@@ -347,7 +584,11 @@ async fn read_updated_lock(tmp_lock: &Path, fallback: &str) -> Result<String, St
     }
 }
 
-fn format_nix_failure(op: &str, status: std::process::ExitStatus, stderr: &[u8]) -> String {
+pub(crate) fn format_nix_failure(
+    op: &str,
+    status: std::process::ExitStatus,
+    stderr: &[u8],
+) -> String {
     let text = String::from_utf8_lossy(stderr);
     let tail = flake::truncate_tail_utf8(text.trim(), MAX_ERR_STDERR);
     if tail.is_empty() {
@@ -358,13 +599,13 @@ fn format_nix_failure(op: &str, status: std::process::ExitStatus, stderr: &[u8])
 }
 
 /// Private 0700 temp directory holding a scratch `flake.lock`, removed on drop.
-struct TempLockDir {
+pub(crate) struct TempLockDir {
     dir: PathBuf,
-    lock_path: PathBuf,
+    pub(crate) lock_path: PathBuf,
 }
 
 impl TempLockDir {
-    fn create() -> std::io::Result<Self> {
+    pub(crate) fn create() -> std::io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let base = std::env::temp_dir();
         let pid = std::process::id();

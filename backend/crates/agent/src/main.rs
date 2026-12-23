@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use agent::host_shell::HostShell;
 use agent::link::{self, Ctx, UpdateConfig};
+use agent::updates::runner::{self, ApplyArgs, is_valid_nix_ident};
+use agent::updates::{RunKind, ToolBins, UpdateScope};
 use agent::{enroll, incus, state};
 use clap::{Parser, Subcommand};
 use tracing::level_filters::LevelFilter;
@@ -62,13 +64,46 @@ enum Command {
         #[arg(long)]
         is_hub_host: bool,
     },
+    /// Internal detached runner invoked via `systemd-run`.
+    #[command(hide = true)]
+    ApplyUpdate {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        run_id: String,
+        #[arg(long, value_parser = parse_run_kind)]
+        kind: RunKind,
+        #[arg(long, value_parser = parse_update_scope)]
+        scope: Option<UpdateScope>,
+        #[arg(long)]
+        flake: Option<PathBuf>,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long, default_value = "incus-ui")]
+        incus_ui_input: String,
+        #[arg(long)]
+        generation: Option<u32>,
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+    },
 }
 
-fn is_valid_nix_ident(value: &str) -> bool {
-    (1..=128).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+fn parse_run_kind(s: &str) -> Result<RunKind, String> {
+    match s {
+        "update" => Ok(RunKind::Update),
+        "rollback" => Ok(RunKind::Rollback),
+        other => Err(format!(
+            "invalid kind {other:?}: expected update or rollback"
+        )),
+    }
+}
+
+fn parse_update_scope(s: &str) -> Result<UpdateScope, String> {
+    match s {
+        "incus_ui" => Ok(UpdateScope::IncusUi),
+        "all" => Ok(UpdateScope::All),
+        other => Err(format!("invalid scope {other:?}: expected incus_ui or all")),
+    }
 }
 
 fn validate_update_flags(
@@ -211,6 +246,36 @@ async fn main() -> ExitCode {
             });
             link::run(state, ctx).await;
             ExitCode::SUCCESS
+        }
+        Command::ApplyUpdate {
+            state_dir,
+            run_id,
+            kind,
+            scope,
+            flake,
+            target,
+            incus_ui_input,
+            generation,
+            root,
+        } => {
+            let args = ApplyArgs {
+                state_dir,
+                run_id,
+                kind,
+                scope,
+                flake,
+                target,
+                incus_ui_input,
+                generation,
+                root,
+            };
+            match runner::apply(args, &ToolBins::default()).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    tracing::error!("apply-update failed: {e:#}");
+                    ExitCode::FAILURE
+                }
+            }
         }
     }
 }
