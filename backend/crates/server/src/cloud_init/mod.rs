@@ -129,10 +129,11 @@ fn check_yaml(text: &str) -> Result<(), String> {
 
 /// A scalar that can have tabs in it.
 enum Scalar {
+    /// Starts at the quote.
     Quoted(char),
-    /// Its first line that isn't blank starts with this many spaces, on top of
-    /// the block's indent. `None`: there is no such line.
-    Block(Option<usize>),
+    /// Starts at its first line's text, not at the `|` or `>`: its column is the
+    /// indent of the whole block.
+    Block,
 }
 
 impl Scalar {
@@ -141,8 +142,9 @@ impl Scalar {
             TScalarStyle::Plain => return None,
             TScalarStyle::SingleQuoted => Scalar::Quoted('\''),
             TScalarStyle::DoubleQuoted => Scalar::Quoted('"'),
+            // Without text, it starts at whatever comes next.
             TScalarStyle::Literal | TScalarStyle::Folded => {
-                Scalar::Block(value.split('\n').find_map(|l| l.find(|c: char| c != ' ')))
+                return value.contains(|c: char| c != '\n').then_some(Scalar::Block);
             }
         })
     }
@@ -156,9 +158,18 @@ fn stray_tab(text: &str, scalars: &HashMap<(usize, usize), Scalar>) -> Option<(u
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<Vec<char>> = text.split('\n').map(|l| l.chars().collect()).collect();
     let (mut row, mut col) = (0, 0);
-    // The block scalar that starts on the next line.
-    let mut block = None;
     while let Some(line) = lines.get(row) {
+        match scalars.get(&(row + 1, col)) {
+            Some(Scalar::Quoted(quote)) => {
+                (row, col) = end_of_quoted(&lines, row, col + 1, *quote)?;
+                continue;
+            }
+            Some(Scalar::Block) => {
+                (row, col) = (end_of_block(&lines, row, col), 0);
+                continue;
+            }
+            None => {}
+        }
         let is_comment = line.get(col) == Some(&'#')
             && (col == 0
                 || matches!(
@@ -167,21 +178,12 @@ fn stray_tab(text: &str, scalars: &HashMap<(usize, usize), Scalar>) -> Option<(u
                 ));
         if col >= line.len() || is_comment {
             (row, col) = (row + 1, 0);
-            if let Some(extra) = block.take() {
-                row = end_of_block(&lines, row, extra);
-            }
             continue;
         }
         if line[col] == '\t' {
             return Some((row + 1, col + 1));
         }
-        let scalar = scalars.get(&(row + 1, col));
         col += 1;
-        match scalar {
-            Some(Scalar::Quoted(quote)) => (row, col) = end_of_quoted(&lines, row, col, *quote)?,
-            Some(Scalar::Block(extra)) => block = *extra,
-            None => {}
-        }
     }
     None
 }
@@ -206,16 +208,15 @@ fn end_of_quoted(
     }
 }
 
-/// The first line after the block scalar whose lines begin at `row`.
-fn end_of_block(lines: &[Vec<char>], row: usize, extra: usize) -> usize {
-    let indent_of = |line: &Vec<char>| line.iter().position(|c| *c != ' ');
-    let rest = lines.get(row..).unwrap_or_default();
-    let Some(first) = rest.iter().find_map(indent_of) else {
-        return lines.len();
+/// The first line after the block scalar that starts on line `row`.
+fn end_of_block(lines: &[Vec<char>], row: usize, indent: usize) -> usize {
+    let ends = |line: &Vec<char>| {
+        line.iter()
+            .position(|c| *c != ' ')
+            .is_some_and(|i| i < indent)
     };
-    let indent = first.saturating_sub(extra);
-    let ends = |line: &Vec<char>| indent_of(line).is_some_and(|i| i < indent);
-    rest.iter().position(ends).map_or(lines.len(), |n| row + n)
+    let after = lines.iter().skip(row + 1).position(ends);
+    after.map_or(lines.len(), |n| row + 1 + n)
 }
 
 #[cfg(test)]
@@ -241,6 +242,8 @@ mod tests {
             // Tabs in text and in comments.
             "#cloud-config\na: \"b\tc\\\"\t\" #\td\ne: 'f''\tg\n  \th'\n",
             "#cloud-config\r\na: |2 #\tb\r\n\r\n   c\r\n  \td\r\n\r\ne: >-\r\n f\r\n \tf\r\n#\tg\r\n",
+            "#cloud-config\na: |\n  b\tc\n\n  \td\ne: >1-\n  #\tf\n \tg\nh: |1\n \ti\n",
+            "#cloud-config\na: |\nb: \"\t\"\nc: |+\n\n",
             "#cloud-config\na: [&x \"b\tc\", !!str 'd\te']\n",
             // Only the settings themselves have to differ.
             "#cloud-config\na: &x {b: b, c: c}\nb: a\nc: *x\nd: [a, a]\ne:\n",
@@ -320,9 +323,12 @@ mod tests {
             "a: \"x\"\t\n",
             "a: |\t\n  x\n",
             "a: |\n  x\n\t\nb: 1\n",
+            "a: |\n  x\n \ty\nb: 1\n",
             "user:\n  name: harumi\n\t# note\npackages: [git]\n",
         ] {
-            let why = check(&format!("#cloud-config\n{text}")).unwrap_err();
+            let Err(why) = check(&format!("#cloud-config\n{text}")) else {
+                panic!("{text:?} was accepted");
+            };
             assert!(why.ends_with(": not valid YAML"), "{text:?}: {why}");
         }
     }
