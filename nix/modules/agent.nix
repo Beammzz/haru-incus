@@ -130,12 +130,15 @@ in
       ];
       # Not enrolled yet: skip rather than start.
       unitConfig.ConditionPathExists = "${stateDir}/hub.toml";
-      # What an update runs. The agent hands its PATH on to the updater's unit.
-      path = lib.mkIf update.enable [
+      # `journalctl` for `host.logs`; the rest is what an update runs (the agent
+      # hands its PATH on to the updater's unit).
+      path = [
+        config.systemd.package
+      ]
+      ++ lib.optionals update.enable [
         config.nix.package
         pkgs.git
         pkgs.coreutils
-        config.systemd.package
       ];
       serviceConfig = {
         # Not `escapeShellArgs`: systemd would expand `%` and `$` in the note.

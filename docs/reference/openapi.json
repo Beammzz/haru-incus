@@ -2378,6 +2378,116 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/logs": {
+      "get": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "Read the hub's or agent's journal on a host",
+        "operationId": "hostLogs",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "unit",
+            "in": "query",
+            "description": "Which service's journal to read: `hub` or `agent`.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/LogUnit"
+            }
+          },
+          {
+            "name": "lines",
+            "in": "query",
+            "description": "Number of newest lines to return (1 to 1000, default 200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service's journal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostLog"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad unit or line count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, or `unit=hub` on a host without the hub",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or its agent is too old (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The agent failed to read the journal (`agent_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/options": {
       "get": {
         "tags": [
@@ -5118,6 +5228,23 @@
           }
         }
       },
+      "HostLog": {
+        "type": "object",
+        "required": [
+          "text",
+          "truncated"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Newest lines last, in `short-iso` format."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The start is missing: the output was over 256 KiB."
+          }
+        }
+      },
       "HostOptions": {
         "type": "object",
         "required": [
@@ -5827,6 +5954,13 @@
             "description": "Can be a virtual machine."
           }
         }
+      },
+      "LogUnit": {
+        "type": "string",
+        "enum": [
+          "hub",
+          "agent"
+        ]
       },
       "LoginRequest": {
         "type": "object",

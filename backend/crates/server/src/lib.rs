@@ -14,6 +14,7 @@ pub mod diag;
 pub mod error;
 pub mod events;
 pub mod fetch;
+pub mod host_logs;
 pub mod hosts;
 pub mod images;
 pub mod incus;

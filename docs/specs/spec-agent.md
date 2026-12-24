@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-23
+updated: 2026-12-24
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -120,6 +120,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   - Each request runs concurrently, at most 64 at once (`MAX_INFLIGHT`); one more is answered at once with `ok: false`, `error.code` `busy`.
     An unknown op is `ok: false` with `error.code` `unknown_op`.
   - `host.update`, `host.rollback`, `host.reboot`, `host.generations`: see [spec-updates](spec-updates.md).
+  - `host.logs {unit: "hub"|"agent", lines?: u32}` → `{text, truncated}`: runs `journalctl -u <unit> -n <lines> -o short-iso --no-pager` (10 s timeout, killed on drop) for `incus-ui.service` or `incus-ui-agent.service` only, `lines` 1 to 1,000 (default 200), keeping the newest 256 KiB at a line boundary. Errors: `bad_args`, `no_such_unit` (`hub` on a host where `is_hub_host` is false), `logs_failed`.
 - Stream kinds in v1:
   - `incus.exec {instance, command, cols, rows}` and `incus.console {instance, cols, rows, force}`:
     the agent starts the Incus operation and relays its `0` and `control` websockets (see [Incus exec and console](#incus-exec-and-console)).

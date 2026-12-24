@@ -101,6 +101,8 @@ const RULES: &[(&str, Rule)] = &[
     ("connectEvents", Rule::AnyKey),
     ("instanceShell", Rule::Needs(Area::Shell, Level::Write)),
     ("hostShell", Rule::Needs(Area::HostShell, Level::Write)),
+    // System logs (Task 8)
+    ("hostLogs", Rule::Needs(Area::SystemLogs, Level::Read)),
 ];
 
 fn operations() -> BTreeMap<String, (Method, String)> {

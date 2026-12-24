@@ -38,7 +38,7 @@ use crate::oci::registry::Registries;
 use crate::oci::{steps, swap};
 use crate::packages::{self, Packages};
 use crate::updates::{self, Updates};
-use crate::{access_log, diag, hosts, instances, jobs, keys, oci, shells};
+use crate::{access_log, diag, host_logs, hosts, instances, jobs, keys, oci, shells};
 
 /// State shared by all handlers.
 #[derive(Clone)]
@@ -181,6 +181,7 @@ pub fn router(state: AppState) -> Router {
         api = api.merge(diag::routes());
     }
     api.merge(events::routes())
+        .merge(host_logs::routes())
         .merge(hosts::api::routes())
         .merge(images::routes())
         .merge(instances::api::routes())

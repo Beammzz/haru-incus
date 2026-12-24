@@ -41,6 +41,7 @@ impl Modify for Security {
         crate::hosts::api::create,
         crate::hosts::api::detail,
         crate::hosts::api::remove,
+        crate::host_logs::logs,
         crate::images::list,
         crate::instances::api::list,
         crate::instances::api::action,
@@ -87,7 +88,11 @@ impl Modify for Security {
         crate::keys::api::new_secret,
         crate::keys::api::key_activity,
     ),
-    components(schemas(crate::events::AppEvent, crate::shells::ShellKind)),
+    components(schemas(
+        crate::events::AppEvent,
+        crate::host_logs::LogUnit,
+        crate::shells::ShellKind,
+    )),
     modifiers(&Security),
     tags(
         (name = "auth", description = "Sign in and out"),
