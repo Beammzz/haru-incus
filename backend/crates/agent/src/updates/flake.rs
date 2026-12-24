@@ -79,8 +79,24 @@ struct LockedRef {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InputPin {
+    /// The commit, or the hash of the content where there is none.
     rev: Option<String>,
+    nar_hash: Option<String>,
     last_modified: Option<i64>,
+}
+
+impl InputPin {
+    /// Whether both lock the same content. Locking a tarball anew can lose its
+    /// `rev` and `lastModified`, so the hash decides where both have one.
+    fn same_content(&self, other: &Self) -> bool {
+        match (&self.nar_hash, &other.nar_hash) {
+            (Some(a), Some(b)) => a == b,
+            _ => {
+                self.rev == other.rev
+                    && (self.rev.is_some() || self.last_modified == other.last_modified)
+            }
+        }
+    }
 }
 
 fn parse_root_inputs(json: &str) -> anyhow::Result<BTreeMap<String, InputPin>> {
@@ -105,14 +121,19 @@ fn parse_root_inputs(json: &str) -> anyhow::Result<BTreeMap<String, InputPin>> {
             .nodes
             .get(node_id)
             .with_context(|| format!("missing node {node_id:?} for input {name:?}"))?;
-        let (rev, last_modified) = match &node.locked {
-            Some(l) => (
-                l.rev.clone().or_else(|| l.nar_hash.clone()),
-                l.last_modified,
-            ),
-            None => (None, None),
+        let pin = match &node.locked {
+            Some(l) => InputPin {
+                rev: l.rev.clone().or_else(|| l.nar_hash.clone()),
+                nar_hash: l.nar_hash.clone(),
+                last_modified: l.last_modified,
+            },
+            None => InputPin {
+                rev: None,
+                nar_hash: None,
+                last_modified: None,
+            },
         };
-        out.insert(name.clone(), InputPin { rev, last_modified });
+        out.insert(name.clone(), pin);
     }
     Ok(out)
 }
@@ -125,19 +146,18 @@ pub fn diff_locks(old_json: &str, new_json: &str) -> anyhow::Result<Vec<FlakeInp
     let mut statuses = Vec::with_capacity(new_inputs.len());
     for (name, next) in new_inputs {
         let prev = old_inputs.get(&name);
-        let update_available = match prev {
-            None => true,
-            Some(old) => {
-                old.rev != next.rev
-                    || (old.rev.is_none() && old.last_modified != next.last_modified)
-            }
+        let update_available = !prev.is_some_and(|old| old.same_content(&next));
+        // What is locked now also names the latest then: `next` may have lost it.
+        let latest = match prev {
+            Some(old) if !update_available => old.clone(),
+            _ => next,
         };
         statuses.push(FlakeInputStatus {
             name,
             current_rev: prev.and_then(|p| p.rev.clone()),
             current_date: prev.and_then(|p| p.last_modified),
-            latest_rev: next.rev,
-            latest_date: next.last_modified,
+            latest_rev: latest.rev,
+            latest_date: latest.last_modified,
             update_available,
         });
     }
@@ -392,6 +412,39 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// As a pinned nixpkgs tarball does: locked anew, only the hash is left.
+    #[test]
+    fn diff_locks_ignores_a_lost_rev_with_the_same_content() {
+        let lock = |locked: &str| {
+            format!(
+                r#"{{"version": 7, "root": "root", "nodes": {{
+                    "root": {{"inputs": {{"nixpkgs-kernel": "nixpkgs-kernel"}}}},
+                    "nixpkgs-kernel": {{"locked": {locked}}}
+                }}}}"#
+            )
+        };
+        let old = lock(
+            r#"{"lastModified": 1700000100, "narHash": "sha256-same",
+                "rev": "2222222222222222222222222222222222222222"}"#,
+        );
+        let unchanged = FlakeInputStatus {
+            name: "nixpkgs-kernel".into(),
+            current_rev: Some("2222222222222222222222222222222222222222".into()),
+            current_date: Some(1700000100),
+            latest_rev: Some("2222222222222222222222222222222222222222".into()),
+            latest_date: Some(1700000100),
+            update_available: false,
+        };
+        let relocked = lock(r#"{"lastModified": 315532800, "narHash": "sha256-same"}"#);
+        assert_eq!(diff_locks(&old, &relocked).unwrap(), vec![unchanged]);
+
+        // Other content is an update, with or without a rev.
+        let moved = lock(r#"{"lastModified": 315532800, "narHash": "sha256-other"}"#);
+        let diff = diff_locks(&old, &moved).unwrap();
+        assert!(diff[0].update_available);
+        assert_eq!(diff[0].latest_rev.as_deref(), Some("sha256-other"));
     }
 
     #[test]
