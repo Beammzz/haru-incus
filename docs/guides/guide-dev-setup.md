@@ -151,7 +151,7 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   Both options add per-interface firewall rules only, never a global port. `settings.diag = true` turns on the reverse proxy diagnostics (`/diag`, behind sign-in).
   `settings` is written to `/etc/incus-ui/config.toml` (see `Config` for the keys). `data_dir` is fixed to `/var/lib/incus-ui` and `web_dir`
   defaults to the `web-release` package (`null` serves no web app). The service `incus-ui` runs as the system user `incus-ui`, hardened
-  (`ProtectSystem=strict`, no capabilities, IPv4/IPv6/unix sockets only), and restarts every 5 s if, say, the NetBird IP isn't up yet.
+  (`ProtectSystem=strict`, no capabilities, IPv4/IPv6/unix sockets only), and waits up to 2 min for the IP of `bind` if, say, NetBird isn't up yet.
   Make the user once: `sudo -u incus-ui incus-ui admin init --config /etc/incus-ui/config.toml`.
   With a phone lost or a password known to someone, run it with `admin reset-login` (new password and code, signed out everywhere) or `admin sign-out-all` instead of `admin init`.
 - Agent (every host, the hub's too; needs `virtualisation.incus.enable`): `services.incus-ui-agent.enable = true;` (`shellUser` defaults to `root`).

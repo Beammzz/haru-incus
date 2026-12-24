@@ -133,7 +133,8 @@ in
         StateDirectory = "incus-ui";
         StateDirectoryMode = "0700";
         UMask = "0077";
-        # Also when `bind` is on an interface that isn't up yet (NetBird).
+        # Also when `bind` is on an interface (NetBird) that isn't up in the 2 min
+        # the hub waits for it.
         Restart = "always";
         RestartSec = 5;
 

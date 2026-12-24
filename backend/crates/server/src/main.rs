@@ -10,7 +10,7 @@ use server::agents::{identity, listener};
 use server::app::{AppState, router};
 use server::clock::SystemClock;
 use server::config::Config;
-use server::{cli, db, instances};
+use server::{cli, db, instances, listen};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::layer::{Filter, Layer as _, SubscriberExt as _};
 use tracing_subscriber::util::SubscriberInitExt as _;
@@ -118,12 +118,8 @@ async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
     let config = Config::load(path)?;
     let db = db::open(&config.data_dir).await?;
     let identity = identity::load_or_create(&config.data_dir, &config.agent_urls)?;
-    let listener = tokio::net::TcpListener::bind(config.bind)
-        .await
-        .with_context(|| format!("binding {}", config.bind))?;
-    let agent_listener = tokio::net::TcpListener::bind(config.agent_bind)
-        .await
-        .with_context(|| format!("binding {}", config.agent_bind))?;
+    let listener = listen::bind(config.bind).await?;
+    let agent_listener = listen::bind(config.agent_bind).await?;
     tracing::info!(
         "incus-ui {} listening on {} (agents on {}, hub fingerprint {})",
         env!("CARGO_PKG_VERSION"),
