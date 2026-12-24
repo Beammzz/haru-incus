@@ -3,7 +3,7 @@ id: spec-create-linux
 type: spec
 status: active
 tags: [backend, frontend, incus-api, cloud-init]
-updated: 2026-12-23
+updated: 2026-12-24
 summary: Create normal containers and VMs from the images: server, with limits, profile, network and cloud-init.
 ---
 
@@ -135,6 +135,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   - `alias` must be in the list for that host and type. `user_data` needs a cloud variant.
   - `user_data`: at most 64 KiB. Its first line (ignoring trailing spaces, tabs and CR) is `#cloud-config` (followed by a YAML mapping), starts with `#!` (a script) or is `## template: jinja` (not checked further). Anything else is refused, since cloud-init would mostly ignore it without a word.
     The error gives line and column, never the text. Also refused: a setting given twice (cloud-init would take the last one), more than one YAML document (it drops such a text), and more than 100 levels of nesting.
+    So is a tab outside comments and quoted or block text, also after a value or alone on a line: cloud-init's parser (PyYAML) refuses the whole text for it, though most others don't.
   - Refusals are checked in this order: name, limits, `user_data`, unknown host, offline host, `alias`, `user_data` without a cloud variant, a VM on a host without VMs, unknown profile, `disk_gib` with a profile without a root disk, fresh code.
 - **Job** (`instance.create`): create stopped from the alias (`protocol: simplestreams`), with VM requirements from the image list already in the create body → start.
   - VMs only: `requirements.secureboot: false` → `security.secureboot=false`. This holds for 41 of the 94 x86 VM images.
@@ -155,7 +156,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 ## Constraints
 - The app can't read the image server itself: the web app's CSP allows only the hub.
 - Hub and app change; the agent and its protocol don't, so no agent deploy is needed.
-- The agent caps Incus reply bodies at 4 MiB (`MAX_BODY`), and `GET /1.0/instances?recursion=2` includes each instance's `cloud-init.user-data` (up to 64 KiB each), so many instances with large cloud-init configs on one host can approach that cap.
+- The agent caps Incus reply bodies at 4 MiB (`MAX_BODY`), and `GET /1.0/instances?recursion=2` includes each instance's `cloud-init.user-data` (up to 64 KiB each), so many instances with large cloud-init configs on one host can pass that cap; the hub then reads them one by one (see [spec-backend](spec-backend.md)).
 - Hosts today: all pools are btrfs (disk sizes work). `homelab` has the profiles `default` and `lan` (its LAN bridge). Only `homelab` can run VMs.
 
 ## Approaches

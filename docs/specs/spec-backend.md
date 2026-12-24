@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-23
+updated: 2026-12-24
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -36,7 +36,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `agent_urls` (list put in enrollment tokens, LAN first; at least one, each a plain `https://host[:port]/`: no user, path, query or fragment, else the hub refuses to start), `public_origin` (`https://incus.example.com`),
   `trusted_proxies` (IPs allowed to set `X-Forwarded-For`), `data_dir`, `web_dir` (optional), `diag` (bool, default `false`, see Diagnostics).
 - Logs: the hub (like the agent) logs with `tracing` to stderr (the journal under systemd). `RUST_LOG` sets the filter (default `info`; an empty or invalid value falls back to it).
-  `admin init` prompts are plain stdout/stderr text, not log lines.
+  The prompts of `admin` commands are plain stdout/stderr text, not log lines.
 - `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key` (PEM, key 0600). The hub makes the cert pair on first start
   and only loads it after that; if just one of the two files exists it refuses to start rather than replace it (that would lock out every agent). The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
 - DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`, `cloud_init_snippets` (id, never reused; unique name, text, updated_at).
@@ -45,6 +45,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Auth (user → backend)
 - No public sign-up. Make the user on the host: `incus-ui admin init` asks for a username and a password (twice, not echoed), prints a TOTP URI/QR in the terminal, and saves only after one valid code is typed.
 - Single user: `admin init` and the user-creation code refuse when a user already exists. Username: 1–64 characters of letters, digits, `.`, `_`, `-`, `@`. Password: at least 12 characters.
+- `incus-ui admin sign-out-all` ends every session, such as a lost phone's. `incus-ui admin reset-login` also gives the user a new password and TOTP secret, asked for and confirmed as in `admin init`;
+  nothing changes before that code. Both take `--config` and run like `admin init`, also while the hub runs. Open sockets end at their next check.
 - `POST /api/v1/auth/login` `{username, password, totp, bearer?}` → `200 {user: {id, username}}` + `Set-Cookie`. The body also has `token` only when the request
   has `"bearer": true` (default `false`): the web app never gets the token in JSON, only the HttpOnly cookie.
   Order: rate limit (`429` before any work), password, TOTP. Any failure (unknown user, wrong password,
@@ -99,6 +101,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Per host, from `incus.request GET /1.0/instances?recursion=2`. Refreshed when the agent connects (host status `online`),
   on lifecycle events (any `lifecycle` `IncusEvent` of the host) and every 30 s (all online hosts). One refresh per host runs at a time;
   requests that arrive meanwhile collapse into a single further run, so an event burst is a few requests, not one per event.
+- That reply has every snapshot and cloud-init text, and an agent passes on at most 4 MiB. When it says `too_large`, the hub reads the names (`GET /1.0/instances`), then each instance and its `/state`.
 - `GET /api/v1/instances?host=` → `[InstanceSummary]` by host name, then instance name; `host` is optional (a host id); an unknown host gives `[]`.
   `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], image, previous_of, new_for, stale}`.
   - `status`: Incus's `status` string as is (`Running`, `Stopped`, ...).
@@ -119,7 +122,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 
 ## Instance detail
 - `GET /api/v1/hosts/{host}/instances/{name}` → `InstanceDetail`, read live from `GET /1.0/instances/{name}?recursion=1` (no cache, `Cache-Control: no-store`:
-  the config can hold passwords). `summary` is the same `InstanceSummary` as in the list; the rest is `description`, `architecture`, `ephemeral`, `profiles`,
+  the config can hold passwords; `too_large` with its snapshots: without them and with `/state`, as in the list). `summary` is the same `InstanceSummary` as in the list; the rest is `description`, `architecture`, `ephemeral`, `profiles`,
   `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null), `running`,
   `config` (`expanded_config` without `volatile.*`) and `devices` (`expanded_devices`). Lists are sorted by key or name.
 - `running` is null unless the status is `Running`: `started_at`, `processes`, `cpu_ns`, `cpu_allocated` (ns per second), `memory_used`, `memory_total`, `sampled_at_ms`
@@ -374,7 +377,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   1. Refused with nothing changed: ephemeral, neither `Running` nor `Stopped`, a name over 59 characters, "already up to date", the kept or unfinished version of another
      (`previous_of`, `new_for`), and one that carries such a mark for its own name: "its last update was cut short; roll back first".
   2. `<name>-old` must be absent, or stopped with `user.incusui.previous_of = <name>`; `<name>-new` absent, or a stopped leftover with `user.incusui.new_for = <name>`
-     (deleted). Else "… is in the way; rename or delete it first". These marks are read again right before each of these deletes.
+     (deleted). Else "… is in the way; rename or delete it first". So is a kept version whose `user.incusui.successor` isn't the `volatile.uuid` of `<name>`: it was kept for an earlier container of that name,
+     and may be all that is left of it. One without that mark (kept before 1.0.4) must have the same `user.incusui.image`. The other marks are read again right before each of these deletes.
   3. Create `<name>-new` from the new digest with the same own config, devices, profiles and description. Left out: `volatile.*`, `image.*`, `user.incusui.*`,
      and `oci.*` values equal to those in `defaults`, so the new image's apply; ones changed by hand stay. It is marked `new_for`, with `boot.autostart = false` and its own value in
      `user.incusui.autostart`: a leftover must not start at boot beside the old version, on the same volumes.
@@ -399,7 +403,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - An instance counts as running if it is `Running`, that key isn't `STOPPED`, and both still hold after an empty `PATCH`, which Incus takes only when no stop hook has the instance locked.
   - Incus's "Instance is busy running a …" is waited out like a lost link, up to 2 min; its locks aren't in `/1.0/operations`. The pauses between tries grow from 10 ms to 1 s. Each such wait is logged once.
 - Only the instance that was checked is touched: config and start go by its `volatile.uuid`, stop and rename by the marks. Someone else's that took a name meanwhile is "in the way".
-- The marks of the kept version, set in one `PATCH`: `user.incusui.previous_of = <name>`, `boot.autostart = false` (its own value in `user.incusui.autostart`; none there: it had none),
+- The marks of the kept version, set in one `PATCH`: `user.incusui.previous_of = <name>`, `user.incusui.successor` (the `volatile.uuid` of the version that takes its place), `boot.autostart = false` (its own value in `user.incusui.autostart`; none there: it had none),
   `user.incusui.macs` (JSON object of its `volatile.<nic>.hwaddr` keys) and `user.incusui.running` (`true` if it ran). They are set first and removed last, so a repair finds all it needs on the host.
 - The version coming in gets the same `macs` and `running` in the `PATCH` that gives it the MACs: in a rollback both versions are marked, and its own are from its last update.
   In both, `running` says whether the swap is to start the container. An undo doesn't go by it: it leaves a container that was stopped stopped.

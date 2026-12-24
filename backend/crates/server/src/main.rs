@@ -48,6 +48,18 @@ enum AdminCommand {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Give the user a new password and TOTP secret, and sign out everywhere.
+    ResetLogin {
+        /// Path to the TOML config file.
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// End every session, such as one on a lost phone.
+    SignOutAll {
+        /// Path to the TOML config file.
+        #[arg(long)]
+        config: PathBuf,
+    },
 }
 
 /// `RUST_LOG` if set and valid, else `info`, but never `tungstenite` at
@@ -90,9 +102,15 @@ async fn main() -> anyhow::Result<()> {
             print!("{}", server::openapi::spec_json());
             Ok(())
         }
-        Command::Admin {
-            command: AdminCommand::Init { config },
-        } => cli::admin_init(&Config::load(&config)?).await,
+        Command::Admin { command } => match command {
+            AdminCommand::Init { config } => cli::admin_init(&Config::load(&config)?).await,
+            AdminCommand::ResetLogin { config } => {
+                cli::admin_reset_login(&Config::load(&config)?).await
+            }
+            AdminCommand::SignOutAll { config } => {
+                cli::admin_sign_out_all(&Config::load(&config)?).await
+            }
+        },
     }
 }
 

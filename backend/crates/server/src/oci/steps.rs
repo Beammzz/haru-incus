@@ -25,6 +25,8 @@ pub const DEFAULTS: &str = "user.incusui.defaults";
 const UUID: &str = "volatile.uuid";
 /// On the kept version of a container: the name of that container.
 pub const PREVIOUS_OF: &str = "user.incusui.previous_of";
+/// On a kept version: the uuid of the instance that took its place.
+pub const SUCCESSOR: &str = "user.incusui.successor";
 /// On a container made to take the place of another: the name of that one.
 pub const NEW_FOR: &str = "user.incusui.new_for";
 
@@ -159,6 +161,19 @@ fn is_in_cleanup(record: &Value) -> bool {
 /// `mark` says it belongs to `of`.
 pub fn is_disposable(record: &Value, mark: &str, of: &str) -> bool {
     record["status"] == "Stopped" && config_value(record, mark) == of
+}
+
+/// Whether `kept` was put aside for `current`, and not for an earlier container
+/// of that name. Kept versions from before 1.0.4 don't say: those are told by
+/// the image, which an update copies.
+pub fn is_kept_for(kept: &Value, current: &Value) -> bool {
+    match config_value(kept, SUCCESSOR) {
+        "" => {
+            let image = config_value(current, IMAGE);
+            !image.is_empty() && config_value(kept, IMAGE) == image
+        }
+        successor => successor == uuid(current),
+    }
 }
 
 pub fn missing(name: &str) -> String {

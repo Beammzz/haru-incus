@@ -153,6 +153,7 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   defaults to the `web-release` package (`null` serves no web app). The service `incus-ui` runs as the system user `incus-ui`, hardened
   (`ProtectSystem=strict`, no capabilities, IPv4/IPv6/unix sockets only), and restarts every 5 s if, say, the NetBird IP isn't up yet.
   Make the user once: `sudo -u incus-ui incus-ui admin init --config /etc/incus-ui/config.toml`.
+  With a phone lost or a password known to someone, run it with `admin reset-login` (new password and code, signed out everywhere) or `admin sign-out-all` instead of `admin init`.
 - Agent (every host, the hub's too; needs `virtualisation.incus.enable`): `services.incus-ui-agent.enable = true;` (`shellUser` defaults to `root`).
   The service runs as root after `incus.service` and stays skipped until `/var/lib/incus-ui-agent/hub.toml` exists. Enroll with the token from
   Hosts → Add host, then start it (it starts on its own at boot from then on):

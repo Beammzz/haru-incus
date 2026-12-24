@@ -20,7 +20,7 @@ use crate::oci::image::ImageRef;
 use crate::oci::lock::Claim;
 use crate::oci::steps::{
     AUTOSTART, Change, DEFAULTS, DIGEST, IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value,
-    in_the_way, is_disposable, is_same, is_version, missing, uuid,
+    in_the_way, is_disposable, is_kept_for, is_same, is_version, missing, uuid,
 };
 use crate::oci::swap::swap_from;
 
@@ -222,7 +222,14 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
     let (old, new) = (format!("{name}-old"), format!("{name}-new"));
     for (other, mark) in [(&old, PREVIOUS_OF), (&new, NEW_FOR)] {
         let found = target.read(other).await?;
-        if found.is_some_and(|r| !is_disposable(&r, mark, &name)) {
+        if found
+            .as_ref()
+            .is_some_and(|r| !is_disposable(r, mark, &name))
+        {
+            return Err(in_the_way(other));
+        }
+        // Kept for a container that is gone: it may be all that is left of it.
+        if mark == PREVIOUS_OF && found.is_some_and(|r| !is_kept_for(&r, &record)) {
             return Err(in_the_way(other));
         }
     }
