@@ -35,6 +35,8 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
     After `docs/reference/openapi.json` changes: `dart run swagger_parser`; `dart run swagger_parser --check` says whether it is current. Never edit `lib/api/` by hand: fix the schema in the backend (utoipa attributes) instead.
 
 ## Build the Android app
+Each GitHub release has the signed app, `incus-ui-android-arm64.apk` ([spec-releases](../specs/spec-releases.md)). GitHub builds it with the same scripts as below, which are for a build of your own.
+
 Built in an Incus container: Debian 13, x86_64, 2 cores, 4 GiB, 20 GB of disk or more (ours used 12 GB after a few builds). Ours is `incus-ui-build` on `homelab`.
 The commands below run where `incus` reaches it, in a checkout of this repo (from another machine, send each command over ssh).
 
@@ -87,6 +89,12 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
 - Restore it in a new container, after `setup.sh` and instead of `keygen.sh` (it does nothing if `/home/build/keys/` exists):
   ```sh
   ssh homelab 'incus exec incus-ui-build -- su - build -c "test ! -e /home/build/keys && tar -C /home/build -xpf -"' <~/incus-ui-keys.tar
+  ```
+- Give it to GitHub, once, for the releases. First make the environment `release` in the repo's settings and allow only the branch `main` to use it. Then, signed in with `gh`:
+  ```sh
+  keys() { ssh homelab "incus exec incus-ui-build -- $1"; }
+  keys 'base64 --wrap=0 /home/build/keys/release.p12' | gh secret set ANDROID_KEYSTORE_BASE64 --env release --repo OWNER/REPO
+  keys "sed -n s/^storePassword=//p /home/build/keys/key.properties" | tr -d '\n' | gh secret set ANDROID_KEYSTORE_PASSWORD --env release --repo OWNER/REPO
   ```
 - Once, when moving from a debug-signed APK to this key: uninstall the app on each phone, install the new APK and sign in again.
   Android refuses an update signed with another key.
