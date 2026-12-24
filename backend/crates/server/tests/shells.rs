@@ -277,6 +277,15 @@ async fn shell_relays_bytes_both_ways() {
 }
 
 #[tokio::test]
+async fn a_screen_is_a_stream_of_its_own() {
+    let mut s = setup().await;
+    let _app = s.app("vm", "kind=screen&force=true").await;
+    let (_, kind, args) = opening(&mut s.agent).await;
+    assert_eq!(kind, "incus.screen");
+    assert_eq!(args, json!({"instance": "vm", "force": true}));
+}
+
+#[tokio::test]
 async fn initial_size_and_resize() {
     let mut s = setup().await;
     let _default = s.app("web", "kind=exec").await;

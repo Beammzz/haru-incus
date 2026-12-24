@@ -37,8 +37,8 @@ impl Area {
             Self::Snippets => "Cloud-init snippets",
             Self::Updates => "Host updates and reboot",
             Self::Delete => "Delete and restore",
-            Self::Shell => "Container shell",
-            Self::HostShell => "Host shell",
+            Self::Shell => "Container shell and files",
+            Self::HostShell => "Host shell and files",
         }
     }
 
