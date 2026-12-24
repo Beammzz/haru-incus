@@ -401,7 +401,22 @@ class FilesTab extends ConsumerWidget {
       ),
     );
     if (all != true || !context.mounted) return;
-    await _change(context, ref, (files) => files.delete(path, recursive: true));
+    // A large folder takes minutes.
+    final working = ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Deleting ${entry.name}…'),
+        duration: HubFiles.deleteTimeout,
+      ),
+    );
+    var shown = true;
+    working.closed.then((_) => shown = false).ignore();
+    await _change(context, ref, (files) async {
+      try {
+        await files.delete(path, recursive: true);
+      } finally {
+        if (shown) working.close();
+      }
+    });
   }
 
   /// Runs [body] and lists the folder again, also when it failed: then it was

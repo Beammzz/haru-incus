@@ -14,6 +14,9 @@ pub const BLOCK: usize = 32 << 10;
 /// Larger packets than any server sends for our requests.
 const MAX_PACKET: usize = 1 << 20;
 
+/// As many as Linux follows.
+const MAX_LINKS: usize = 40;
+
 const INIT: u8 = 1;
 const VERSION: u8 = 2;
 const OPEN: u8 = 3;
@@ -22,12 +25,12 @@ const READ: u8 = 5;
 const WRITE: u8 = 6;
 const LSTAT: u8 = 7;
 const SETSTAT: u8 = 9;
+const FSETSTAT: u8 = 10;
 const OPENDIR: u8 = 11;
 const READDIR: u8 = 12;
 const REMOVE: u8 = 13;
 const MKDIR: u8 = 14;
 const RMDIR: u8 = 15;
-const REALPATH: u8 = 16;
 const STAT: u8 = 17;
 const RENAME: u8 = 18;
 const READLINK: u8 = 19;
@@ -233,6 +236,10 @@ impl Sftp {
                 let text = String::from_utf8_lossy(text).into_owned();
                 Err(Error::Failed(match text.as_str() {
                     "" => format!("the file server answered with error {code}"),
+                    // All that OpenSSH says about most errors.
+                    "Failure" => "the file server refused it: the disk may be full or \
+                                  read-only"
+                        .to_owned(),
                     _ => text,
                 }))
             }
@@ -250,15 +257,6 @@ impl Sftp {
         let mut parts = Vec::new();
         put(&mut parts, path);
         self.expect(want, kind, &parts).await
-    }
-
-    async fn name(&mut self, kind: u8, path: &[u8]) -> Result<Vec<u8>> {
-        let reply = self.path(NAME, kind, path).await?;
-        let mut reply = Reader(&reply);
-        if reply.u32()? != 1 {
-            return Err(Error::Broken("not one name".to_owned()));
-        }
-        Ok(reply.bytes()?.to_vec())
     }
 
     /// Of what a link points to.
@@ -281,29 +279,95 @@ impl Sftp {
     }
 
     pub async fn read_link(&mut self, path: &[u8]) -> Result<Vec<u8>> {
-        self.name(READLINK, path).await
-    }
-
-    /// `path` without links.
-    pub async fn real_path(&mut self, path: &[u8]) -> Result<Vec<u8>> {
-        self.name(REALPATH, path).await
-    }
-
-    pub async fn set_mode(&mut self, path: &[u8], mode: u32) -> Result<()> {
-        let mut parts = Vec::new();
-        put(&mut parts, path);
-        parts.extend_from_slice(&ATTR_MODE.to_be_bytes());
-        parts.extend_from_slice(&(mode & 0o7777).to_be_bytes());
-        self.expect(STATUS, SETSTAT, &parts).await.map(drop)
-    }
-
-    pub async fn set_owner(&mut self, path: &[u8], uid: u32, gid: u32) -> Result<()> {
-        let mut parts = Vec::new();
-        put(&mut parts, path);
-        for number in [ATTR_OWNER, uid, gid] {
-            parts.extend_from_slice(&number.to_be_bytes());
+        let reply = self.path(NAME, READLINK, path).await?;
+        let mut reply = Reader(&reply);
+        if reply.u32()? != 1 {
+            return Err(Error::Broken("not one name".to_owned()));
         }
+        Ok(reply.bytes()?.to_vec())
+    }
+
+    /// `path` without links. REALPATH won't do: Incus's server leaves them in.
+    pub async fn resolve(&mut self, path: &[u8]) -> Result<Vec<u8>> {
+        let parts = |path: &[u8]| -> Vec<Vec<u8>> {
+            path.split(|b| *b == b'/')
+                .rev()
+                .map(<[u8]>::to_vec)
+                .collect()
+        };
+        // Without a `/` at the end, so empty for `/`.
+        let mut done = Vec::new();
+        let mut left = parts(path);
+        let mut links = 0;
+        while let Some(part) = left.pop() {
+            match part.as_slice() {
+                b"" | b"." => continue,
+                b".." => {
+                    done.truncate(done.iter().rposition(|b| *b == b'/').unwrap_or(0));
+                    continue;
+                }
+                _ => {}
+            }
+            let folder = done.len();
+            done.push(b'/');
+            done.extend_from_slice(&part);
+            if !self.lstat(&done).await?.is_link() {
+                continue;
+            }
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(Error::Failed("too many links".to_owned()));
+            }
+            let target = self.read_link(&done).await?;
+            done.truncate(if target.starts_with(b"/") { 0 } else { folder });
+            left.extend(parts(&target));
+        }
+        if done.is_empty() {
+            done.push(b'/');
+        }
+        Ok(done)
+    }
+
+    /// Of an open file: a path could meanwhile lead to another one.
+    pub async fn set_mode(&mut self, handle: &Handle, mode: u32) -> Result<()> {
+        self.set(handle, &[ATTR_MODE, mode & 0o7777]).await
+    }
+
+    /// Of an open file, as [`Self::set_mode`].
+    pub async fn set_owner(&mut self, handle: &Handle, uid: u32, gid: u32) -> Result<()> {
+        self.set(handle, &[ATTR_OWNER, uid, gid]).await
+    }
+
+    async fn set(&mut self, handle: &Handle, attrs: &[u32]) -> Result<()> {
+        let mut parts = Vec::new();
+        put(&mut parts, &handle.0);
+        parts.extend(attrs.iter().flat_map(|n| n.to_be_bytes()));
+        self.expect(STATUS, FSETSTAT, &parts).await.map(drop)
+    }
+
+    /// By path, following links.
+    pub async fn set_path_owner(&mut self, path: &[u8], uid: u32, gid: u32) -> Result<()> {
+        let mut parts = Vec::new();
+        put(&mut parts, path);
+        parts.extend([ATTR_OWNER, uid, gid].iter().flat_map(|n| n.to_be_bytes()));
         self.expect(STATUS, SETSTAT, &parts).await.map(drop)
+    }
+
+    /// By path, not following a link there. Only OpenSSH's server has it.
+    pub async fn set_link_owner(&mut self, path: &[u8], uid: u32, gid: u32) -> Result<()> {
+        let mut parts = Vec::new();
+        put(&mut parts, b"lsetstat@openssh.com");
+        put(&mut parts, path);
+        parts.extend([ATTR_OWNER, uid, gid].iter().flat_map(|n| n.to_be_bytes()));
+        self.expect(STATUS, EXTENDED, &parts).await.map(drop)
+    }
+
+    /// Wait until what was written is on the disk. Only OpenSSH's server has it.
+    pub async fn sync(&mut self, handle: &Handle) -> Result<()> {
+        let mut parts = Vec::new();
+        put(&mut parts, b"fsync@openssh.com");
+        put(&mut parts, &handle.0);
+        self.expect(STATUS, EXTENDED, &parts).await.map(drop)
     }
 
     pub async fn open_folder(&mut self, path: &[u8]) -> Result<Handle> {

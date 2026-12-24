@@ -23,6 +23,9 @@ pub const MAX_ENTRIES: usize = 5000;
 const MAX_PATH: usize = 4096;
 /// Deeper folders than this aren't deleted: far more than any path can have.
 const MAX_DEPTH: usize = 2048;
+/// Bytes of names in one folder that is deleted, so that a server that never
+/// comes to an end can't fill the memory.
+const MAX_NAMES: usize = 64 << 20;
 /// Starting Incus's file server for a stopped instance mounts its disk.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -281,18 +284,30 @@ impl Files {
             return Err(exists());
         }
         self.sftp.make_folder(path.as_bytes()).await?;
-        self.give_to_folder_owner(path, path.as_bytes()).await;
+        if let Some((uid, gid)) = self.folder_owner(path).await {
+            let path = path.as_bytes();
+            // It stays root's if this fails. The folder's owner could have put
+            // a link in its place by now.
+            if self.on_host() {
+                let _ = self.sftp.set_link_owner(path, uid, gid).await;
+            } else if self.sftp.lstat(path).await?.is_folder() {
+                let _ = self.sftp.set_path_owner(path, uid, gid).await;
+            }
+        }
         Ok(())
     }
 
-    /// Let something new belong to whoever owns the folder it is in, not to
-    /// root. If that can't be done, it stays root's.
-    async fn give_to_folder_owner(&mut self, path: &str, new: &[u8]) {
-        if let Some((folder, _)) = split(path)
-            && let Ok(folder) = self.sftp.stat(folder.as_bytes()).await
-        {
-            let _ = self.sftp.set_owner(new, folder.uid, folder.gid).await;
-        }
+    /// The host's server is OpenSSH's, which can do more than Incus's.
+    fn on_host(&self) -> bool {
+        self._server.is_some()
+    }
+
+    /// Who owns the folder that `path` is in: something new there belongs to
+    /// them, not to root.
+    async fn folder_owner(&mut self, path: &str) -> Option<(u32, u32)> {
+        let (folder, _) = split(path)?;
+        let folder = self.sftp.stat(folder.as_bytes()).await.ok()?;
+        Some((folder.uid, folder.gid))
     }
 
     async fn rename(&mut self, from: &str, to: &str) -> Result<()> {
@@ -340,9 +355,19 @@ impl Files {
                 self.sftp.remove_folder(&path).await?;
                 continue;
             }
+            // It may have become a link since it was listed.
+            if !self.sftp.lstat(&path).await?.is_folder() {
+                self.sftp.remove_file(&path).await?;
+                continue;
+            }
             let handle = self.sftp.open_folder(&path).await?;
             let mut entries = Vec::new();
+            let mut names = 0;
             while let Some(more) = self.sftp.read_folder(&handle).await? {
+                names += more.iter().map(|(name, _)| name.len()).sum::<usize>();
+                if names > MAX_NAMES {
+                    return Err(err("files_failed", "a folder has too many entries"));
+                }
                 entries.extend(more);
             }
             self.sftp.close(handle).await?;
@@ -374,6 +399,11 @@ async fn send_file(ctx: &Ctx, args: Value, io: &StreamIo) -> Result<()> {
         return Err(not_a_file());
     }
     let handle = files.sftp.open_file(path).await?;
+    if attrs.size == 0 && !files.sftp.read(&handle, 0).await?.is_empty() {
+        // As those in /proc.
+        let why = "this file doesn't say how long it is: read it in a shell";
+        return Err(err("files_failed", why));
+    }
     // Nobody to tell if it is closed: `read` ends then.
     let _ = io.output.opened().await;
     let head = format!("{}\n", json!({"size": attrs.size}));
@@ -403,8 +433,8 @@ async fn receive_file(ctx: &Ctx, args: Value, mut io: StreamIo) -> Result<()> {
     }
     if old.is_some_and(|old| old.is_link()) {
         // Replace the file, not the link to it.
-        old = Some(files.sftp.stat(&target).await?);
-        target = files.sftp.real_path(&target).await?;
+        target = files.sftp.resolve(&target).await?;
+        old = Some(files.sftp.lstat(&target).await?);
     }
     if old.is_some_and(|old| !old.is_file()) {
         return Err(not_a_file());
@@ -431,22 +461,28 @@ async fn receive_file(ctx: &Ctx, args: Value, mut io: StreamIo) -> Result<()> {
             let taken = (bytes.len() as u32).to_be_bytes();
             let _ = io.output.data(&taken).await;
         }
+        // The owner first: changing it can clear mode bits.
+        let mode = if let Some(old) = old {
+            files.sftp.set_owner(&handle, old.uid, old.gid).await?;
+            old.mode
+        } else {
+            if let Some((uid, gid)) = files.folder_owner(path).await {
+                let _ = files.sftp.set_owner(&handle, uid, gid).await;
+            }
+            0o644
+        };
+        files.sftp.set_mode(&handle, mode).await?;
+        if files.on_host() {
+            files.sftp.sync(&handle).await?;
+        }
         files.sftp.close(handle).await?;
-        match old {
-            // The owner first: changing it can clear mode bits.
-            Some(old) => {
-                files.sftp.set_owner(&temporary, old.uid, old.gid).await?;
-                files.sftp.set_mode(&temporary, old.mode).await?;
-                files.sftp.replace(&temporary, &target).await?;
+        if old.is_some() {
+            files.sftp.replace(&temporary, &target).await?;
+        } else {
+            if files.sftp.find(&target).await?.is_some() {
+                return Err(exists());
             }
-            None => {
-                files.give_to_folder_owner(path, &temporary).await;
-                files.sftp.set_mode(&temporary, 0o644).await?;
-                if files.sftp.find(&target).await?.is_some() {
-                    return Err(exists());
-                }
-                files.sftp.rename(&temporary, &target).await?;
-            }
+            files.sftp.rename(&temporary, &target).await?;
         }
         Ok(())
     }

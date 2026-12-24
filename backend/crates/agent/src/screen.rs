@@ -2,6 +2,7 @@
 //! with QEMU through Incus, keeps the picture, and sends the app what changed
 //! as PNG or JPEG files. A slow app misses frames, never the newest one.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,6 +28,8 @@ use crate::streams::{Input, InputRx, StreamEnd, StreamIo};
 const FRAME: Duration = Duration::from_millis(33);
 /// QEMU answers at once, unless it hangs.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// For letting go of keys and buttons, and closing.
+const END_TIMEOUT: Duration = Duration::from_secs(1);
 /// Frames on their way that the app hasn't shown yet. The stream's window alone
 /// leaves room for old pictures in all the buffers up to the app.
 const MAX_UNSHOWN: usize = 3;
@@ -335,27 +338,32 @@ pub async fn screen(incus: &Incus, args: Value, mut io: StreamIo) -> StreamEnd {
     if !plain_name(&args.instance) {
         return err("bad_args", "bad instance name").into();
     }
-    tokio::select! {
-        biased;
-        // Dropping the sockets ends the operation, and QEMU lets go of the keys.
-        () = io.output.closed() => StreamEnd::default(),
-        end = through_incus(incus, &args, &mut io) => end.map_or_else(StreamEnd::from, |()| StreamEnd::default()),
-    }
+    through_incus(incus, &args, &mut io)
+        .await
+        .map_or_else(StreamEnd::from, |()| StreamEnd::default())
 }
 
 async fn through_incus(incus: &Incus, args: &Args, io: &mut StreamIo) -> Result<(), RpcError> {
     let path = format!("/1.0/instances/{}/console", args.instance);
     let body = json!({"type": "vga", "force": args.force, "width": 0, "height": 0});
-    let operation = Operation::start(incus, &path, body).await.map_err(|e| {
-        if e.message.contains("only supported by virtual machines") {
-            err("no_screen", "only a virtual machine has a screen")
-        } else {
-            e
-        }
-    })?;
     let failed = |e: anyhow::Error| err("incus_error", format!("{e:#}"));
-    // Its end ends all the others.
-    let mut control = incus.websocket(&operation.control).await.map_err(failed)?;
+    let start = async {
+        let operation = Operation::start(incus, &path, body).await.map_err(|e| {
+            if e.message.contains("only supported by virtual machines") {
+                err("no_screen", "only a virtual machine has a screen")
+            } else {
+                e
+            }
+        })?;
+        // Its end ends all the others.
+        let control = incus.websocket(&operation.control).await.map_err(failed)?;
+        Ok::<_, RpcError>((operation, control))
+    };
+    let (operation, mut control) = tokio::select! {
+        biased;
+        () = io.output.closed() => return Ok(()),
+        started = start => started?,
+    };
     let (socket, path) = (incus.socket().to_owned(), operation.data);
     let dial: Dial = Box::new(move || {
         let (socket, path) = (socket.clone(), path.clone());
@@ -363,15 +371,21 @@ async fn through_incus(incus: &Incus, args: &Args, io: &mut StreamIo) -> Result<
             let mut socket = websocket(&socket, &path).await?;
             let (ours, mut theirs) = tokio::io::duplex(256 << 10);
             // Ends when either side does.
-            tokio::spawn(async move { while pump(&mut socket, &mut theirs).await.is_some() {} });
+            tokio::spawn(async move {
+                while pump(&mut socket, &mut theirs).await.is_some() {}
+                // Said goodbye to, so that what was sent last still arrives.
+                let _ = timeout(END_TIMEOUT, async {
+                    let _ = socket.close(None).await;
+                    while let Some(Ok(_)) = socket.next().await {}
+                })
+                .await;
+            });
             Ok(Box::new(ours) as Box<dyn Io>)
         })
     });
-    tokio::select! {
-        result = run(&dial, io) => result,
-        // Read, so that pings on it are answered.
-        () = async { while let Some(Ok(_)) = control.next().await {} } => Ok(()),
-    }
+    // Read, so that pings on it are answered.
+    let ended = async { while let Some(Ok(_)) = control.next().await {} };
+    run(&dial, io, ended).await
 }
 
 type Socket = tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>;
@@ -408,6 +422,11 @@ impl Writer {
         let mut io = self.0.lock().await;
         io.write_all(&message).await?;
         Ok(io.flush().await?)
+    }
+
+    /// Nothing more is sent.
+    async fn finish(&self) -> anyhow::Result<()> {
+        Ok(self.0.lock().await.shutdown().await?)
     }
 }
 
@@ -468,8 +487,12 @@ struct Shown {
 /// Gives a new connection to QEMU's SPICE socket each time.
 pub type Dial = Box<dyn Fn() -> BoxFuture<'static, anyhow::Result<Box<dyn Io>>> + Send + Sync>;
 
-/// Show the screen that is behind `dial` until it or the app ends it.
-pub async fn run(dial: &Dial, io: &mut StreamIo) -> Result<(), RpcError> {
+/// Show the screen that is behind `dial` until it, the app or `ended` ends it.
+async fn run(
+    dial: &Dial,
+    io: &mut StreamIo,
+    ended: impl Future<Output = ()>,
+) -> Result<(), RpcError> {
     let failed = |e: anyhow::Error| err("incus_error", format!("the screen: {e:#}"));
     let start = async {
         let mut main = Channel::link(dial().await?, 0, spice::MAIN).await?;
@@ -497,8 +520,12 @@ pub async fn run(dial: &Dial, io: &mut StreamIo) -> Result<(), RpcError> {
         let inputs = Channel::link(dial().await?, session, spice::INPUTS).await?;
         anyhow::Ok((main, mouse, display, inputs))
     };
-    let (mut main, mouse, mut display, mut inputs) = timeout(START_TIMEOUT, start)
-        .await
+    let started = tokio::select! {
+        biased;
+        () = io.output.closed() => return Ok(()),
+        started = timeout(START_TIMEOUT, start) => started,
+    };
+    let (mut main, mouse, mut display, mut inputs) = started
         .map_err(|_| err("incus_error", "the screen didn't answer"))?
         .map_err(failed)?;
     if io.output.opened().await.is_err() {
@@ -540,7 +567,8 @@ pub async fn run(dial: &Dial, io: &mut StreamIo) -> Result<(), RpcError> {
         anyhow::Ok(())
     };
     let unshown = Semaphore::new(MAX_UNSHOWN);
-    let typed = take_input(&mut io.input, &keys, &absolute, &unshown);
+    let mut held = Held::default();
+    let typed = take_input(&mut io.input, &keys, &absolute, &unshown, &mut held);
     let output = &io.output;
     let sent = async {
         let mut next = Instant::now();
@@ -573,14 +601,59 @@ pub async fn run(dial: &Dial, io: &mut StreamIo) -> Result<(), RpcError> {
             let _ = output.data(&to_app(TO_APP_FRAME_END, &[])).await;
         }
     };
-    tokio::select! {
+    let result = tokio::select! {
+        () = io.output.closed() => Ok(()),
+        () = ended => Ok(()),
         ended = main => ended,
         ended = display => ended,
         ended = other => ended,
         ended = typed => ended,
         ended = sent => ended,
+    };
+    // QEMU lets go of the keys when it is left, but not of the buttons.
+    let let_go = async {
+        for message in held.release(absolute.load(Ordering::Relaxed)) {
+            keys.send(message).await?;
+        }
+        keys.finish().await?;
+        // It ends once QEMU has read all of it.
+        tokio::io::copy(&mut inputs.read, &mut tokio::io::sink()).await?;
+        anyhow::Ok(())
+    };
+    // The guest may be gone.
+    let _ = timeout(END_TIMEOUT, let_go).await;
+    result.map_err(failed)
+}
+
+/// What is down in the guest.
+#[derive(Default)]
+struct Held {
+    pointer: Pointer,
+    keys: BTreeSet<(u8, u8)>,
+}
+
+impl Held {
+    fn translate(&mut self, kind: u8, data: &[u8], absolute: bool) -> anyhow::Result<Vec<Vec<u8>>> {
+        let messages = self.pointer.translate(kind, data, absolute)?;
+        if let (KEY, [down, high, low]) = (kind, data) {
+            match down {
+                0 => self.keys.remove(&(*high, *low)),
+                _ => self.keys.insert((*high, *low)),
+            };
+        }
+        Ok(messages)
     }
-    .map_err(failed)
+
+    /// Messages that let go of it all.
+    fn release(&mut self, absolute: bool) -> Vec<Vec<u8>> {
+        let keys = std::mem::take(&mut self.keys);
+        let mut messages: Vec<_> = keys.iter().map(|(h, l)| key(false, *h, *l)).collect();
+        if self.pointer.buttons != 0 {
+            let (x, y) = (self.pointer.x, self.pointer.y);
+            messages.extend(self.pointer.to(x, y, 0, absolute));
+        }
+        messages
+    }
 }
 
 /// Pass on keys and the pointer until the stream is closed.
@@ -589,9 +662,9 @@ async fn take_input(
     keys: &Writer,
     absolute: &AtomicBool,
     unshown: &Semaphore,
+    held: &mut Held,
 ) -> anyhow::Result<()> {
     let mut waiting = Vec::new();
-    let mut pointer = Pointer::default();
     while let Some(input) = input.recv().await {
         let Input::Data(bytes) = input else { continue };
         waiting.extend(bytes);
@@ -603,7 +676,7 @@ async fn take_input(
                 continue;
             }
             let absolute = absolute.load(Ordering::Relaxed);
-            for message in pointer.translate(kind, &data, absolute)? {
+            for message in held.translate(kind, &data, absolute)? {
                 keys.send(message).await?;
             }
         }

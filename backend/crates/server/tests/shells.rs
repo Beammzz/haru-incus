@@ -283,6 +283,31 @@ async fn a_screen_is_a_stream_of_its_own() {
     let (_, kind, args) = opening(&mut s.agent).await;
     assert_eq!(kind, "incus.screen");
     assert_eq!(args, json!({"instance": "vm", "force": true}));
+
+    // An agent from before it.
+    let mut app = s.app("vm", "kind=screen").await;
+    // The end of the first one may come before.
+    let id = loop {
+        if let HubMsg::StreamOpen { stream_id, .. } = s.agent.msg().await {
+            break stream_id;
+        }
+    };
+    let error = Some(RpcError {
+        code: "unknown_kind".into(),
+        message: "unknown stream kind".into(),
+    });
+    let close = AgentMsg::StreamClose {
+        stream_id: id,
+        code: None,
+        error,
+    };
+    s.agent.send(&close).await;
+    let last = text(&mut app).await;
+    assert_eq!(
+        last,
+        json!({"type": "error", "code": "agent_too_old",
+            "message": "update incus-ui on this host first"})
+    );
 }
 
 #[tokio::test]

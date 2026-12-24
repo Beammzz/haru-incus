@@ -228,6 +228,7 @@ void main() {
       'path': '/etc',
       'recursive': true,
     });
+    expect(find.text('Deleting etc…'), findsNothing);
   });
 
   group('transfers', () {
@@ -341,6 +342,19 @@ void main() {
       expect(find.text('mine'), findsOne);
       await _tap(tester, _key('save'));
       await _tap(tester, _key('confirm'));
+      expect(hub.sent('PUT', _content), hasLength(1));
+    });
+
+    testWidgets('what_was_saved_already_is_saved_again_unasked', (
+      tester,
+    ) async {
+      final hub = _hub()..reply('PUT', _content, _done);
+      await _open(tester, hub, at: _editNotes);
+      await tester.enterText(_key('file-text'), 'mine');
+      await tester.pump();
+      hub.reply('GET', _content, FakeReply(200, utf8.encode('mine')));
+      await _tap(tester, _key('save'));
+      expect(find.text('Overwrite notes.txt?'), findsNothing);
       expect(hub.sent('PUT', _content), hasLength(1));
     });
 

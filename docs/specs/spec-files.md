@@ -25,12 +25,14 @@ summary: File explorer for instances and hosts: SFTP on the agent, typed hub end
 - Paths are absolute, at most 4,096 bytes, without NUL, `.` or `..` segments (`bad_args`).
 - Ops (no new protocol version: an older agent answers `unknown_op`, or `unknown_kind` for a stream):
   - `files.list {instance?, path}` → `{entries, truncated}`; an entry is `{name, kind, size, mode, uid, gid, modified, target?, target_kind?}`, at most 5,000. `kind` is `file`, `folder`, `link` or `other`.
-  - `files.mkdir {path}`, `files.move {path, to}` (never over something that exists), `files.remove {path, recursive}` (never follows a link; `/` is refused).
-- Stream `files.read {path}`: the first line is JSON `{"size": n}`, then the file. Only regular files; a link is followed.
+  - `files.mkdir {path}`, `files.move {path, to}` (never over something that exists), `files.remove {path, recursive}` (never follows a link; `/` is refused). SFTP only knows paths, so someone who can write in the folder could still swap a part of it for a link at the right moment.
+- Stream `files.read {path}`: the first line is JSON `{"size": n}`, then the file. Only regular files; a link is followed. Those that give no size, as in `/proc`, are refused.
 - Stream `files.write {path, size, overwrite}`: the hub sends `size` bytes. Input to an agent has no window, so the agent answers each piece with its length as a big-endian `u32`,
   and the hub keeps at most 512 KiB unanswered.
   - It writes to a hidden temporary file beside the target, then renames it. A stream that ends early removes it.
   - A replaced file keeps its mode and owner. A new one gets `0644` and its folder's owner. Through a link, the file it points to is replaced.
+  - The agent resolves links itself: Incus's server answers `REALPATH` with the link's own path. Mode and owner are set on the open file, so a folder's owner can't direct them to another file.
+  - Hard links, ACLs and extended attributes of a replaced file are lost.
 - Codes: `not_found`, `denied`, `exists`, `not_empty`, `not_a_file`, `not_a_folder`, `not_running`, `agent_unavailable` (a VM without `incus-agent`), `unsupported`, `files_failed`.
 
 ## Hub

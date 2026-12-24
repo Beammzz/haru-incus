@@ -201,7 +201,7 @@ class _FilePageState extends ConsumerState<FilePage> {
     try {
       var saved = false;
       await _withCode(() async {
-        if (!await _mayOverwrite()) return;
+        if (!await _mayOverwrite(bytes)) return;
         await _files.write(_path, bytes);
         saved = true;
       });
@@ -231,7 +231,7 @@ class _FilePageState extends ConsumerState<FilePage> {
   }
 
   /// Whether the file is as it was, or may be replaced all the same.
-  Future<bool> _mayOverwrite() async {
+  Future<bool> _mayOverwrite(Uint8List bytes) async {
     Uint8List? now;
     var gone = false;
     try {
@@ -240,7 +240,9 @@ class _FilePageState extends ConsumerState<FilePage> {
       if (errorCode(error) != 'not_found') rethrow;
       gone = true;
     }
-    if (now != null && const ListEquality<int>().equals(now, _saved)) {
+    const same = ListEquality<int>();
+    // Also if it was saved before, but the answer got lost.
+    if (now != null && (same.equals(now, _saved) || same.equals(now, bytes))) {
       return true;
     }
     if (!mounted) return false;

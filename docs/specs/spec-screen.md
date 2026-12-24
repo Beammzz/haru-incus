@@ -47,7 +47,7 @@ Both ways the stream is bytes in pieces of any size. Each message is `[u32 lengt
 
 - A piece is a PNG, or a JPEG (quality 85) where that is smaller and the PNG is over 32 KiB. So text stays sharp and photos stay small.
 - With a tablet device in the VM the pointer is absolute. Else the agent turns positions into movements.
-- When the stream ends, the agent releases the keys and buttons that are still down.
+- When the stream ends, the agent releases the keys and buttons that are still down and waits up to 1 s until QEMU has read that. (QEMU itself lets go of the keys only.) An agent that is killed can't.
 
 ## Hub
 - `GET /hosts/{host}/instances/{name}/shell?kind=screen&force=`: the shell endpoint, with the same guard, limits, messages and key area (`shell`). `cols` and `rows` are ignored.

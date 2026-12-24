@@ -323,6 +323,70 @@ async fn a_replaced_file_keeps_its_mode_and_the_link_to_it() {
     assert_eq!(s.refused(3, "files.write", args).await, "not_a_file");
 }
 
+/// Links are resolved by the agent: Incus's server gives their own path back.
+#[tokio::test]
+async fn links_to_links_are_followed_to_the_file() {
+    let mut s = setup().await;
+    fs::create_dir_all(s.dir.join("real/deep")).unwrap();
+    fs::create_dir(s.dir.join("links")).unwrap();
+    fs::write(s.dir.join("real/file"), b"old").unwrap();
+    // `..` is that of `real/deep`, not of `links`.
+    symlink("../real/deep", s.dir.join("links/deep")).unwrap();
+    symlink("../file", s.dir.join("real/deep/up")).unwrap();
+    symlink(s.dir.join("links/deep/up"), s.dir.join("start")).unwrap();
+    upload(&mut s, 1, "start", b"new", true).await;
+    assert_eq!(fs::read(s.dir.join("real/file")).unwrap(), b"new");
+    for link in ["start", "links/deep", "real/deep/up"] {
+        let meta = fs::symlink_metadata(s.dir.join(link)).unwrap();
+        assert!(meta.is_symlink(), "{link}");
+    }
+    assert_eq!(s.names(), ["links", "real", "start"]);
+
+    symlink("round", s.dir.join("round")).unwrap();
+    symlink("gone", s.dir.join("broken")).unwrap();
+    for (id, name, code) in [(2, "round", "files_failed"), (3, "broken", "not_found")] {
+        let args = json!({"path": s.path(name), "size": 1, "overwrite": true});
+        assert_eq!(s.refused(id, "files.write", args).await, code, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_file_without_a_length_is_refused() {
+    let mut s = setup().await;
+    let args = json!({"path": "/proc/self/status"});
+    assert_eq!(s.refused(1, "files.read", args).await, "files_failed");
+}
+
+/// What a folder's owner puts in the place of an upload isn't given to them.
+#[tokio::test]
+async fn an_upload_changes_no_file_but_its_own() {
+    let mut s = setup().await;
+    // SAFETY: always succeeds.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let secret = s.dir.join("secret");
+    fs::write(&secret, b"secret").unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    let home = s.dir.join("home");
+    fs::create_dir(&home).unwrap();
+    std::os::unix::fs::chown(&home, Some(12345), Some(12345)).unwrap();
+
+    let args = json!({"path": s.path("home/new"), "size": 3, "overwrite": false});
+    s.open(1, "files.write", args).await;
+    let part = fs::read_dir(&home).unwrap().next().unwrap().unwrap().path();
+    fs::rename(&part, home.join("moved")).unwrap();
+    symlink(&secret, &part).unwrap();
+    s.hub.input(1, b"new").await;
+    while matches!(s.hub.next_stream().await, Frame::Data(..)) {}
+    let meta = fs::metadata(&secret).unwrap();
+    assert_eq!((meta.uid(), meta.mode() & 0o7777), (0, 0o600));
+
+    let folder = s.path("home/folder");
+    s.op("files.mkdir", json!({"path": folder})).await.unwrap();
+    assert_eq!(fs::metadata(&folder).unwrap().uid(), 12345);
+}
+
 #[tokio::test]
 async fn an_upload_that_is_cut_off_leaves_nothing() {
     let mut s = setup().await;

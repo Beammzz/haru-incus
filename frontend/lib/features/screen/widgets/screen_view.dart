@@ -62,17 +62,24 @@ class ScreenViewState extends State<ScreenView> {
   Timer? _hold;
   double _scrolled = 0;
 
+  /// How many there are: a new one can come before the last one is gone.
+  static var _shown = 0;
+
   ScreenInput get _input => widget.input;
 
   @override
   void initState() {
     super.initState();
-    if (kIsWeb) BrowserContextMenu.disableContextMenu().ignore();
+    if (kIsWeb && _shown++ == 0) {
+      BrowserContextMenu.disableContextMenu().ignore();
+    }
   }
 
   @override
   void dispose() {
-    if (kIsWeb) BrowserContextMenu.enableContextMenu().ignore();
+    if (kIsWeb && --_shown == 0) {
+      BrowserContextMenu.enableContextMenu().ignore();
+    }
     _hold?.cancel();
     _typed.dispose();
     _keyboard.dispose();

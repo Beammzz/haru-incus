@@ -299,6 +299,15 @@ in
             machine.succeed(
                 f"curl -sf {auth} '{files}/content?path=/tmp/f/moved' | cmp - /root/up"
             )
+            # Incus's server doesn't resolve links as OpenSSH's does.
+            run = "incus exec web -- " if "instances" in target else ""
+            machine.succeed(f"{run}ln -s moved /tmp/f/link")
+            machine.succeed("seq 3 > /root/up")
+            machine.succeed(
+                f"curl -sf {auth} -T /root/up '{files}/content?path=/tmp/f/link&overwrite=true'"
+            )
+            machine.succeed(f"{run}test -L /tmp/f/link")
+            machine.succeed(f"{run}cat /tmp/f/moved | cmp - /root/up")
             machine.succeed(f"curl -sf {auth} -X DELETE '{files}?path=/tmp/f&recursive=true'")
             machine.fail(f"curl -sf {auth} '{files}?path=/tmp/f'")
 

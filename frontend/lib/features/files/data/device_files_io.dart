@@ -86,7 +86,11 @@ class AndroidFiles implements DeviceFiles {
         await _save(from, path, uri, onProgress, cancel);
       } on Object {
         // Half a file under the name that was chosen helps nobody.
-        await _channel.invokeMethod<void>('delete', uri);
+        try {
+          await _channel.invokeMethod<void>('delete', uri);
+        } on PlatformException {
+          // Not every place can. Why the download ended matters more.
+        }
         rethrow;
       }
     };

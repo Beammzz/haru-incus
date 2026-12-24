@@ -25,14 +25,15 @@ class HubFiles {
   /// Where a file's content is.
   String get contentEndpoint => '${filesEndpoint(owner)}/content';
 
-  Future<Folder> list(String path) => switch (owner.instance) {
-    null => _client.listHostFiles(host: owner.hostId, path: path),
-    final name => _client.listInstanceFiles(
-      host: owner.hostId,
-      name: name,
-      path: path,
-    ),
-  };
+  Future<Folder> list(String path) async {
+    // Not the generated client: it can't wait longer than for other requests.
+    final response = await _dio.get<Map<String, dynamic>>(
+      filesEndpoint(owner),
+      queryParameters: {'path': path},
+      options: Options(receiveTimeout: listTimeout),
+    );
+    return Folder.fromJson(response.data!);
+  }
 
   Future<void> createFolder(String path) {
     final body = FolderRequest(path: path);
@@ -59,19 +60,11 @@ class HubFiles {
   }
 
   Future<void> delete(String path, {bool recursive = false}) =>
-      switch (owner.instance) {
-        null => _client.deleteHostFile(
-          host: owner.hostId,
-          path: path,
-          recursive: recursive,
-        ),
-        final name => _client.deleteInstanceFile(
-          host: owner.hostId,
-          name: name,
-          path: path,
-          recursive: recursive,
-        ),
-      };
+      _dio.delete<dynamic>(
+        filesEndpoint(owner),
+        queryParameters: {'path': path, 'recursive': recursive},
+        options: Options(receiveTimeout: deleteTimeout),
+      );
 
   /// The content of a file, or null if it is larger than [limit].
   Future<Uint8List?> read(String path, {required int limit}) async {
@@ -109,6 +102,10 @@ class HubFiles {
       receiveTimeout: writeTimeout,
     ),
   );
+
+  /// Longer than the hub waits for the agent, so that its answer is seen.
+  static const listTimeout = Duration(minutes: 1);
+  static const deleteTimeout = Duration(minutes: 6);
 
   /// How long the hub may take after the last byte: the agent still has to put
   /// all of it on the disk.

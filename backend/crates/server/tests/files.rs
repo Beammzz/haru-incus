@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, Response, StatusCode, header};
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use http_body_util::BodyExt;
 use protocol::{AgentMsg, HubMsg, RpcError, STREAM_CHUNK, STREAM_WINDOW};
 use serde_json::{Value, json};
@@ -304,6 +304,69 @@ async fn a_download_waits_for_the_client_and_ends_with_the_session() {
     let closed = async { while !matches!(s.agent.msg().await, HubMsg::StreamClose { .. }) {} };
     timeout(Duration::from_secs(2), closed).await.unwrap();
     assert!(res.into_body().collect().await.is_err());
+}
+
+/// Neither direction outlives the right to it, for a session or a key.
+#[tokio::test]
+async fn transfers_end_with_their_access() {
+    let mut s = setup().await;
+    let shell = Permissions {
+        shell: true,
+        ..Permissions::default()
+    };
+    let uri = format!("{}/content?path=/x", s.instance);
+    let session = s.hub.session.clone();
+    // The session last: it is needed to turn the key off.
+    for (by_key, upload) in [(true, false), (true, true), (false, true)] {
+        let token = match by_key {
+            true => s.key(shell, false).await,
+            false => session.clone(),
+        };
+        let res = if upload {
+            // It never comes to its end by itself.
+            let first = stream::iter([Ok::<_, std::io::Error>(Bytes::from("part"))]);
+            let body = Body::from_stream(first.chain(stream::pending()));
+            let size = [(header::CONTENT_LENGTH, "1000")];
+            s.send(&token, Method::PUT, &uri, body, &size)
+        } else {
+            s.send(&token, Method::GET, &uri, Body::empty(), &[])
+        };
+        if by_key {
+            let (id, op, _) = s.agent.req().await;
+            assert_eq!(op, "incus.request");
+            let instance = json!({"expanded_config": {}, "expanded_devices": {}});
+            let body = json!({"type": "sync", "status_code": 200, "metadata": instance});
+            let reply = json!({"status": 200, "body": body});
+            s.agent.send(&res_ok(id, reply)).await;
+        }
+        let (id, _, _) = s.opening().await;
+        s.opened(id).await;
+        let download = if upload {
+            assert_eq!(s.agent.next_binary().await, (id, b"part".to_vec()));
+            None
+        } else {
+            s.agent.binary(id, b"{\"size\": 100}\nhalf").await;
+            Some(res)
+        };
+        if by_key {
+            sqlx::query("UPDATE api_keys SET enabled = 0")
+                .execute(&s.hub.state.db)
+                .await
+                .unwrap();
+        } else {
+            logout(&s.hub, &session).await;
+        }
+        let closed = async { while !matches!(s.agent.msg().await, HubMsg::StreamClose { .. }) {} };
+        let closed = timeout(Duration::from_secs(2), closed).await;
+        assert!(closed.is_ok(), "key: {by_key}, upload: {upload}");
+        if let Some(res) = download {
+            assert!(res.await.unwrap().into_body().collect().await.is_err());
+        }
+        sqlx::query("DELETE FROM api_keys")
+            .execute(&s.hub.state.db)
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

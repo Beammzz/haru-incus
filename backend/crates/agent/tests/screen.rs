@@ -330,10 +330,15 @@ async fn the_screen_is_shown_and_typed_on() {
     assert_eq!(next().await.unwrap().unwrap(), (112, position));
     assert_eq!(next().await.unwrap().unwrap(), (113, vec![1, 1, 0]));
 
-    // The end of the stream closes every socket.
+    // The end of the stream lets go of the key and the button, and closes
+    // every socket.
     app.hub
         .send(json!({"type": "stream_close", "stream_id": 1}))
         .await;
+    assert_eq!(next().await.unwrap().unwrap(), (102, vec![0x9e, 0, 0, 0]));
+    let position = vec![50, 0, 0, 0, 40, 0, 0, 0, 1, 0, 0];
+    assert_eq!(next().await.unwrap().unwrap(), (112, position));
+    assert_eq!(next().await.unwrap().unwrap(), (114, vec![1, 0, 0]));
     let end = next().await.expect("the inputs channel is open");
     assert_eq!(end, Some((0, vec![])));
     let closed = async {
@@ -411,6 +416,8 @@ async fn a_real_qemu() {
         .args(["-display", "none", "-device", "virtio-vga"])
         .args(["-device", "virtio-keyboard-pci"])
         .args(["-device", "virtio-tablet-pci"])
+        .args(["-trace", "input_event_*", "-D"])
+        .arg(dir.join("log"))
         .arg("-drive")
         .arg(format!("file={},format=raw", dir.join("disk").display()))
         .arg("-spice")
@@ -462,4 +469,27 @@ async fn a_real_qemu() {
     }
     app.send(2, &[0, 50, 0, 40, 0]).await;
     assert!(pieces(&mut app).await > 0, "nothing was typed");
+
+    // What is down at the end doesn't stay down.
+    app.send(1, &[1, 0, 0x1d]).await;
+    app.send(2, &[0, 50, 0, 40, 1]).await;
+    let log = async |what: &str| {
+        let seen = async {
+            while !std::fs::read_to_string(dir.join("log"))
+                .unwrap()
+                .lines()
+                .any(|line| what.split('*').all(|part| line.contains(part)))
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let seen = timeout(Duration::from_secs(5), seen).await;
+        seen.unwrap_or_else(|_| panic!("no {what}"));
+    };
+    log("input_event_btn*left*down 1").await;
+    app.hub
+        .send(json!({"type": "stream_close", "stream_id": 1}))
+        .await;
+    log("input_event_btn*left*down 0").await;
+    log("input_event_key*ctrl*down 0").await;
 }
