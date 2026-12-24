@@ -62,6 +62,7 @@ pub async fn reset_login(pool: &SqlitePool, password: &str, secret: &str) -> any
     sqlx::query("DELETE FROM sessions")
         .execute(&mut *tx)
         .await?;
+    crate::keys::store::turn_off_all(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }

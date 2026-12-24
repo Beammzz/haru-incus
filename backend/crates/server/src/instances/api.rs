@@ -10,11 +10,11 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::model::InstanceSummary;
 use crate::instances::target::{self, ActionResponse};
 use crate::instances::{detail, log, snapshots};
+use crate::keys::extract::{Allow, ReadInstances, WriteInstances};
 use crate::oci::steps::{IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value};
 use crate::oci::update::hide_secrets;
 use crate::oci::{create, options, rollback, update};
@@ -88,10 +88,12 @@ struct ListQuery {
 )]
 async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<ReadInstances>,
     Query(query): Query<ListQuery>,
 ) -> Json<Vec<InstanceSummary>> {
-    Json(state.instances.list(query.host.as_deref()))
+    let mut items = state.instances.list(query.host.as_deref());
+    items.retain(|item| caller.sees(&item.host_id));
+    Json(items)
 }
 
 #[derive(Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
@@ -201,7 +203,7 @@ async fn act(mut target: Target, name: String, action: Action, body: Value) -> R
 )]
 async fn action(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<WriteInstances>,
     Path((host, name)): Path<(String, String)>,
     body: Result<Json<ActionRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
@@ -218,5 +220,5 @@ async fn action(
     });
     let target = Target::new(state.clone(), host.clone());
     let job = act(target, name.clone(), req.action, incus_body);
-    target::spawn_write(&state, "instance.action", &host, &name, job)
+    target::spawn_write(&state, &caller, "instance.action", &host, &name, job)
 }

@@ -2,6 +2,7 @@
 //! message per event, see [`AppEvent`]. Nothing is replayed: the app connects
 //! first, then reads the lists, and applies events on top.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -16,17 +17,21 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::broadcast::{self, Receiver, Sender};
+use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use utoipa::ToSchema;
 
 use crate::agents::registry::HubEvent;
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
-use crate::auth::guard::{SessionGuard, app_socket, guarded};
+use crate::auth::guard::{Guard, KeyGuard, SessionGuard, app_socket, guarded};
+use crate::auth::session::unix;
+use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::hosts::status::HostStatus;
 use crate::instances::model::InstanceSummary;
 use crate::jobs::Job;
+use crate::keys::access::{Area, KeyGrant, KeyHosts, Level};
+use crate::keys::extract::Caller;
 use crate::updates::{RolloutSummary, UpdateRunSummary};
 
 /// How often the hub pings an app socket, so idle proxies keep it open.
@@ -177,11 +182,54 @@ impl Feed {
     }
 }
 
+/// Whether `event` may be sent to an API key with `grant` at `now`.
+pub fn visible(event: &AppEvent, grant: &KeyGrant, now: i64) -> bool {
+    match event {
+        AppEvent::HostStatus { host_id, .. }
+        | AppEvent::HostRemoved { host_id }
+        | AppEvent::HostStats { host_id, .. } => {
+            grant.may(Area::Hosts, Level::Read, now) && grant.sees(host_id)
+        }
+        AppEvent::InstanceUpdated { instance } => {
+            grant.may(Area::Instances, Level::Read, now) && grant.sees(&instance.host_id)
+        }
+        AppEvent::InstanceChanged { host_id, .. } | AppEvent::InstanceRemoved { host_id, .. } => {
+            grant.may(Area::Instances, Level::Read, now) && grant.sees(host_id)
+        }
+        AppEvent::JobUpdated { job } => {
+            let area = if job.kind == "host.reboot" {
+                Area::Updates
+            } else {
+                Area::Instances
+            };
+            grant.may(area, Level::Read, now) && grant.sees(&job.host_id)
+        }
+        AppEvent::UpdateStatus { host_id } | AppEvent::UpdateLog { host_id, .. } => {
+            grant.may(Area::Updates, Level::Read, now) && grant.sees(host_id)
+        }
+        AppEvent::UpdateRun { run } => {
+            grant.may(Area::Updates, Level::Read, now) && grant.sees(&run.host_id)
+        }
+        AppEvent::UpdateRollout { .. } => {
+            grant.may(Area::Updates, Level::Read, now) && matches!(grant.hosts, KeyHosts::All)
+        }
+        AppEvent::Resync => true,
+    }
+}
+
+fn has_any_event_area(grant: &KeyGrant, now: i64) -> bool {
+    grant.may(Area::Hosts, Level::Read, now)
+        || grant.may(Area::Instances, Level::Read, now)
+        || grant.may(Area::Updates, Level::Read, now)
+}
+
 /// `GET /api/v1/events`: upgrade to a WebSocket that pushes [`AppEvent`]s.
 ///
-/// Auth is the usual `AuthUser` (a bearer token, or the session cookie whose
-/// `Origin` must be `public_origin`). Browsers always send an `Origin` on a
-/// WebSocket, so a cookie request without one is refused too: `403 csrf`.
+/// Accepts a person's session (a bearer token, or the session cookie whose
+/// `Origin` must be `public_origin`; a cookie request without an `Origin` is
+/// refused with `403 csrf`) or a live API key that has at least one of
+/// `hosts`, `instances` or `updates` at `read` or above (`403 key_forbidden`
+/// otherwise).
 #[utoipa::path(
     get,
     path = "/api/v1/events",
@@ -195,46 +243,94 @@ impl Feed {
             (at most 4 KiB; more closes the socket)."),
         (status = 400, description = "Not a WebSocket upgrade", body = crate::error::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::error::ErrorResponse),
-        (status = 403, description = "Cookie without the right Origin", body = crate::error::ErrorResponse),
+        (status = 403, description = "Cookie without the right Origin, or API key with no event area", body = crate::error::ErrorResponse),
     ),
 )]
 async fn events(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Caller,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
+    if let Caller::Key(grant) = &caller
+        && !has_any_event_area(grant, unix(state.clock.now()))
+    {
+        return Err(ApiError::KEY_FORBIDDEN);
+    }
     let ws = app_socket(&headers, ws)?;
-    let guard = SessionGuard::new(&state, &headers)?;
+    let (guard, grant, slot) = match caller {
+        Caller::Person(_) => (
+            Guard::Session(SessionGuard::new(&state, &headers)?),
+            None,
+            None,
+        ),
+        Caller::Key(grant) => {
+            let slot = state.key_limits.socket(grant.id)?;
+            let key_guard = KeyGuard::new(&state, grant, None);
+            let rx = key_guard.grant();
+            (Guard::Key(key_guard), Some(rx), Some(slot))
+        }
+    };
     // Subscribe before the upgrade completes, so nothing in between is missed.
     let feed = Feed {
         hub: state.registry.subscribe(),
         changes: state.changes.subscribe(),
     };
+    let clock = state.clock.clone();
     let ping_every = state.ping_every;
     Ok(ws
         .max_message_size(MAX_CLIENT_MESSAGE)
         .max_frame_size(MAX_CLIENT_MESSAGE)
-        .on_upgrade(move |socket| {
+        .on_upgrade(move |socket| async move {
+            let _slot = slot;
             guarded(socket, guard, async move |socket| {
-                run(socket, feed, ping_every).await
+                run(socket, feed, grant, clock, ping_every).await
             })
+            .await
         })
         .into_response())
 }
 
+async fn grant_changed(grant: &mut Option<watch::Receiver<KeyGrant>>) -> Option<()> {
+    match grant {
+        Some(rx) => rx.changed().await.ok(),
+        None => std::future::pending().await,
+    }
+}
+
 /// Push events and pings until the client goes, sends something too big or
 /// does not take a message within [`SEND_TIMEOUT`].
-async fn run<S>(socket: &mut S, mut feed: Feed, ping_every: Duration)
-where
+async fn run<S>(
+    socket: &mut S,
+    mut feed: Feed,
+    mut grant: Option<watch::Receiver<KeyGrant>>,
+    clock: Arc<dyn Clock>,
+    ping_every: Duration,
+) where
     S: Stream<Item = Result<Message, axum::Error>> + Sink<Message> + Unpin,
 {
     let mut ping = interval_at(Instant::now() + ping_every, ping_every);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            biased;
+            changed = grant_changed(&mut grant) => {
+                if changed.is_none() {
+                    return std::future::pending().await;
+                }
+                let text = serde_json::to_string(&AppEvent::Resync).expect("events serialize");
+                if !send(socket, Message::text(text)).await {
+                    return;
+                }
+            }
             event = feed.next() => {
                 let Some(event) = event else { return };
+                if let Some(rx) = &grant {
+                    let current = rx.borrow().clone();
+                    if !visible(&event, &current, unix(clock.now())) {
+                        continue;
+                    }
+                }
                 let text = serde_json::to_string(&event).expect("events serialize");
                 if !send(socket, Message::text(text)).await {
                     return;
@@ -351,7 +447,13 @@ pub(crate) mod tests {
         // The socket is stuck on the first send; `run` must give up by itself.
         tokio::time::timeout(
             SEND_TIMEOUT * 2,
-            run(&mut Stuck, Feed { hub, changes }, PING_EVERY),
+            run(
+                &mut Stuck,
+                Feed { hub, changes },
+                None,
+                Arc::new(crate::clock::SystemClock),
+                PING_EVERY,
+            ),
         )
         .await
         .expect("run gave up on a client that does not read");
@@ -427,5 +529,232 @@ pub(crate) mod tests {
             serde_json::to_value(AppEvent::Resync).unwrap(),
             json!({"type": "resync"})
         );
+    }
+
+    #[test]
+    fn visible_matches_area_and_host() {
+        use std::collections::BTreeSet;
+
+        use crate::instances::model::Kind;
+        use crate::keys::access::{Permissions, ReadLevel};
+        use crate::updates::{RolloutState, UpdateRunKind, UpdateRunState, UpdateScope};
+
+        const NOW: i64 = 1_700_000_000;
+
+        let grant = |hosts: KeyHosts, permissions: Permissions| KeyGrant {
+            id: 1,
+            name: "k".into(),
+            enabled: true,
+            expires_at: NOW + 86_400,
+            hosts,
+            permissions,
+            host_shell_until: None,
+        };
+        let only_a = || KeyHosts::Only(BTreeSet::from(["host-a".to_owned()]));
+        let only_b = || KeyHosts::Only(BTreeSet::from(["host-b".to_owned()]));
+        let with_area = |area: Area| {
+            let mut p = Permissions::default();
+            match area {
+                Area::Hosts => p.hosts = ReadLevel::Read,
+                Area::Instances => p.instances = Level::Read,
+                Area::Updates => p.updates = Level::Read,
+                _ => unreachable!(),
+            }
+            p
+        };
+        let without_area = |area: Area| {
+            let mut p = Permissions {
+                hosts: ReadLevel::Read,
+                instances: Level::Write,
+                settings: ReadLevel::Read,
+                logs: ReadLevel::Read,
+                system_logs: ReadLevel::Read,
+                snippets: Level::Write,
+                updates: Level::Write,
+                delete: true,
+                shell: true,
+            };
+            match area {
+                Area::Hosts => p.hosts = ReadLevel::None,
+                Area::Instances => p.instances = Level::None,
+                Area::Updates => p.updates = Level::None,
+                _ => unreachable!(),
+            }
+            p
+        };
+
+        let cases: Vec<(&str, AppEvent, Option<Area>, bool)> = vec![
+            (
+                "host.status",
+                AppEvent::HostStatus {
+                    host_id: "host-a".into(),
+                    status: HostStatus::Online,
+                },
+                Some(Area::Hosts),
+                false,
+            ),
+            (
+                "host.removed",
+                AppEvent::HostRemoved {
+                    host_id: "host-a".into(),
+                },
+                Some(Area::Hosts),
+                false,
+            ),
+            (
+                "host.stats",
+                AppEvent::HostStats {
+                    host_id: "host-a".into(),
+                    data: json!({}),
+                },
+                Some(Area::Hosts),
+                false,
+            ),
+            (
+                "instance.updated",
+                AppEvent::InstanceUpdated {
+                    instance: InstanceSummary {
+                        host_id: "host-a".into(),
+                        host_name: "phone-1".into(),
+                        name: "web".into(),
+                        kind: Kind::Container,
+                        status: "Running".into(),
+                        ipv4: vec![],
+                        image: None,
+                        previous_of: None,
+                        new_for: None,
+                        stale: false,
+                    },
+                },
+                Some(Area::Instances),
+                false,
+            ),
+            (
+                "instance.changed",
+                AppEvent::InstanceChanged {
+                    host_id: "host-a".into(),
+                    name: "web".into(),
+                },
+                Some(Area::Instances),
+                false,
+            ),
+            (
+                "instance.removed",
+                AppEvent::InstanceRemoved {
+                    host_id: "host-a".into(),
+                    name: "web".into(),
+                },
+                Some(Area::Instances),
+                false,
+            ),
+            (
+                "job.updated (instance.action)",
+                AppEvent::JobUpdated {
+                    job: Job::dummy("instance.action", "host-a"),
+                },
+                Some(Area::Instances),
+                false,
+            ),
+            (
+                "job.updated (host.reboot)",
+                AppEvent::JobUpdated {
+                    job: Job::dummy("host.reboot", "host-a"),
+                },
+                Some(Area::Updates),
+                false,
+            ),
+            (
+                "update.status",
+                AppEvent::UpdateStatus {
+                    host_id: "host-a".into(),
+                },
+                Some(Area::Updates),
+                false,
+            ),
+            (
+                "update.run",
+                AppEvent::UpdateRun {
+                    run: UpdateRunSummary {
+                        id: "r1".into(),
+                        host_id: "host-a".into(),
+                        rollout_id: None,
+                        kind: UpdateRunKind::Update,
+                        scope: Some(UpdateScope::All),
+                        state: UpdateRunState::Running,
+                        previous_system: None,
+                        target_system: None,
+                        message: None,
+                        started_at: NOW,
+                        finished_at: None,
+                    },
+                },
+                Some(Area::Updates),
+                false,
+            ),
+            (
+                "update.log",
+                AppEvent::UpdateLog {
+                    run_id: "r1".into(),
+                    host_id: "host-a".into(),
+                    chunk: "ok\n".into(),
+                },
+                Some(Area::Updates),
+                false,
+            ),
+            (
+                "update.rollout",
+                AppEvent::UpdateRollout {
+                    rollout: RolloutSummary {
+                        id: "ro1".into(),
+                        scope: UpdateScope::All,
+                        state: RolloutState::Running,
+                        host_ids: vec!["host-a".into()],
+                        current_index: 0,
+                        message: None,
+                        started_at: NOW,
+                        finished_at: None,
+                    },
+                },
+                Some(Area::Updates),
+                true,
+            ),
+            ("resync", AppEvent::Resync, None, false),
+        ];
+
+        for (label, event, area, needs_all_hosts) in cases {
+            match area {
+                None => {
+                    assert!(
+                        visible(&event, &grant(only_b(), Permissions::default()), NOW),
+                        "{label} should always pass"
+                    );
+                }
+                Some(area) => {
+                    let ok_hosts = if needs_all_hosts {
+                        KeyHosts::All
+                    } else {
+                        only_a()
+                    };
+                    assert!(
+                        visible(&event, &grant(ok_hosts, with_area(area)), NOW),
+                        "{label}: expected visible with {area:?} on allowed host"
+                    );
+                    assert!(
+                        !visible(&event, &grant(KeyHosts::All, without_area(area)), NOW),
+                        "{label}: expected hidden without {area:?}"
+                    );
+                    assert!(
+                        !visible(&event, &grant(only_b(), with_area(area)), NOW),
+                        "{label}: expected hidden on another host"
+                    );
+                    if needs_all_hosts {
+                        assert!(
+                            !visible(&event, &grant(only_a(), with_area(area)), NOW),
+                            "{label}: expected hidden without all_hosts"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

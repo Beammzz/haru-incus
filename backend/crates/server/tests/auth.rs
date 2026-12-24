@@ -148,6 +148,68 @@ async fn reset_login_replaces_password_and_secret_and_signs_out() {
     assert!(reset_login(&empty, PASSWORD, SECRET).await.is_err());
 }
 
+#[tokio::test]
+async fn sign_out_all_turns_keys_off() {
+    use server::keys::access::{KeyHosts, Permissions};
+    use server::keys::store::{self, NewKey};
+
+    let (pool, id) = pool_with_user().await;
+    let session_token = session::create(&pool, id, at(T)).await.unwrap();
+    let (key_id, key_token) = store::create(
+        &pool,
+        &NewKey {
+            name: "agent".to_owned(),
+            hosts: KeyHosts::All,
+            permissions: Permissions::default(),
+            host_shell_until: None,
+            expires_at: T as i64 + 30 * 86_400,
+        },
+        T as i64,
+    )
+    .await
+    .unwrap();
+    assert!(store::by_id(&pool, key_id).await.unwrap().unwrap().enabled);
+
+    assert_eq!(session::delete_all(&pool).await.unwrap(), 1);
+    assert_eq!(
+        session::lookup(&pool, &session_token, at(T)).await.unwrap(),
+        None
+    );
+    let key = store::find(&pool, &key_token).await.unwrap().unwrap();
+    assert!(!key.enabled);
+}
+
+#[tokio::test]
+async fn reset_login_turns_keys_off() {
+    use server::keys::access::{KeyHosts, Permissions};
+    use server::keys::store::{self, NewKey};
+
+    const NEW_SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+    let (pool, _id) = pool_with_user().await;
+    let (key_id, _) = store::create(
+        &pool,
+        &NewKey {
+            name: "agent".to_owned(),
+            hosts: KeyHosts::All,
+            permissions: Permissions::default(),
+            host_shell_until: None,
+            expires_at: T as i64 + 30 * 86_400,
+        },
+        T as i64,
+    )
+    .await
+    .unwrap();
+
+    // A refused reset_login leaves keys enabled.
+    assert!(reset_login(&pool, "too short", NEW_SECRET).await.is_err());
+    assert!(store::by_id(&pool, key_id).await.unwrap().unwrap().enabled);
+
+    reset_login(&pool, "another long one", NEW_SECRET)
+        .await
+        .unwrap();
+    assert!(!store::by_id(&pool, key_id).await.unwrap().unwrap().enabled);
+}
+
 const DAY: Duration = Duration::from_secs(24 * 3600);
 const PROXY: &str = "192.0.2.1";
 const CLIENT: &str = "198.51.100.7";

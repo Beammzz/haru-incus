@@ -9,10 +9,10 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::incus;
 use crate::instances::target;
+use crate::keys::extract::{Allow, ReadLogs};
 
 /// Only the end of a longer log is sent.
 const MAX_LOG: usize = 256 * 1024;
@@ -58,7 +58,7 @@ fn tail(text: &str, max: usize) -> &str {
 )]
 pub async fn log(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadLogs>,
     Path((host, name)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
     target::check(&state, &host, &name).await?;

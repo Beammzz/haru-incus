@@ -20,6 +20,7 @@ use crate::auth::extract::{AuthUser, FreshAuthUser};
 use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::hosts::status::HostStatus;
+use crate::keys::extract::{Allow, ReadHosts};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -229,12 +230,16 @@ fn summary(state: &AppState, (id, name, last_hello): Row) -> (HostSummary, Optio
 )]
 async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<ReadHosts>,
 ) -> Result<Json<Vec<HostSummary>>, ApiError> {
     let rows: Vec<Row> = sqlx::query_as("SELECT id, name, last_hello FROM hosts ORDER BY name")
         .fetch_all(&state.db)
         .await?;
-    let hosts = rows.into_iter().map(|r| summary(&state, r).0).collect();
+    let hosts = rows
+        .into_iter()
+        .filter(|(id, _, _)| caller.sees(id))
+        .map(|r| summary(&state, r).0)
+        .collect();
     Ok(Json(hosts))
 }
 
@@ -258,9 +263,12 @@ async fn list(
 )]
 async fn detail(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<ReadHosts>,
     Path(id): Path<String>,
 ) -> Result<Json<HostDetail>, ApiError> {
+    if !caller.sees(&id) {
+        return Err(ApiError::HOST_NOT_FOUND);
+    }
     let row: Option<Row> = sqlx::query_as("SELECT id, name, last_hello FROM hosts WHERE id = ?")
         .bind(&id)
         .fetch_optional(&state.db)

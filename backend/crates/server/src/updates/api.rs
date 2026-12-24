@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::{AuthUser, FreshAuthUser};
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::target::ActionResponse;
+use crate::keys::access::KeyHosts;
+use crate::keys::extract::{Allow, Caller, ReadUpdates, WriteUpdates};
 
 use super::{HostGeneration, UpdatePreview, UpdateRunDetail, UpdateScope, UpdatesOverview};
 
@@ -85,9 +86,15 @@ fn scope(body: Result<Json<UpdateScopeRequest>, JsonRejection>) -> Result<Update
 )]
 pub async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<ReadUpdates>,
 ) -> Result<Json<UpdatesOverview>, ApiError> {
-    Ok(Json(state.updates.summary().await?))
+    let mut overview = state.updates.summary().await?;
+    overview.hosts.retain(|h| caller.sees(&h.host_id));
+    if caller.key().is_some_and(|k| k.hosts != KeyHosts::All) {
+        overview.active_rollout = None;
+        overview.last_rollout = None;
+    }
+    Ok(Json(overview))
 }
 
 /// `POST /api/v1/updates/check {host_id?}` → `202`. The results arrive as
@@ -111,11 +118,24 @@ pub async fn list(
 )]
 pub async fn check(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<ReadUpdates>,
     req: Result<Json<CheckUpdatesRequest>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
-    state.updates.trigger_check(body(req)?.host_id).await?;
+    let host_id = body(req)?.host_id;
+    state
+        .updates
+        .trigger_check_for(host_id, |id| caller.sees(id))
+        .await?;
     Ok(StatusCode::ACCEPTED)
+}
+
+fn require_fresh_for_person(caller: &Caller) -> Result<(), ApiError> {
+    if let Caller::Person(user) = caller
+        && !user.fresh
+    {
+        return Err(ApiError::REAUTH_REQUIRED);
+    }
+    Ok(())
 }
 
 /// `POST /api/v1/updates/rollout {scope}` → `202 {rollout_id}`: update the
@@ -138,9 +158,15 @@ pub async fn check(
 )]
 pub async fn rollout(
     State(state): State<AppState>,
-    _user: FreshAuthUser,
+    caller: Allow<WriteUpdates>,
     req: Result<Json<UpdateScopeRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<RolloutStarted>), ApiError> {
+    require_fresh_for_person(&caller)?;
+    if caller.key().is_some_and(|k| k.hosts != KeyHosts::All) {
+        return Err(
+            ApiError::KEY_FORBIDDEN.with_message("updating all hosts needs access to all hosts")
+        );
+    }
     let rollout_id = state.updates.start_rollout(scope(req)?).await?;
     Ok((StatusCode::ACCEPTED, Json(RolloutStarted { rollout_id })))
 }
@@ -162,11 +188,18 @@ pub async fn rollout(
 )]
 pub async fn run(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<ReadUpdates>,
     Path(id): Path<String>,
 ) -> Result<Json<UpdateRunDetail>, ApiError> {
-    let run = state.updates.get_run(&id).await?;
-    run.map(Json).ok_or(ApiError::RUN_NOT_FOUND)
+    let run = state
+        .updates
+        .get_run(&id)
+        .await?
+        .ok_or(ApiError::RUN_NOT_FOUND)?;
+    if !caller.sees(&run.host_id) {
+        return Err(ApiError::RUN_NOT_FOUND);
+    }
+    Ok(Json(run))
 }
 
 /// `POST /api/v1/hosts/{host}/update/preview {scope}`: a dry build on the
@@ -193,7 +226,7 @@ pub async fn run(
 )]
 pub async fn preview(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadUpdates>,
     Path(host): Path<String>,
     req: Result<Json<UpdateScopeRequest>, JsonRejection>,
 ) -> Result<Json<UpdatePreview>, ApiError> {
@@ -224,10 +257,11 @@ pub async fn preview(
 )]
 pub async fn update(
     State(state): State<AppState>,
-    _user: FreshAuthUser,
+    caller: Allow<WriteUpdates>,
     Path(host): Path<String>,
     req: Result<Json<UpdateScopeRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<RunStarted>), ApiError> {
+    require_fresh_for_person(&caller)?;
     let scope = scope(req)?;
     let run_id = state.updates.start_update(&host, scope, None).await?;
     Ok((StatusCode::ACCEPTED, Json(RunStarted { run_id })))
@@ -256,10 +290,11 @@ pub async fn update(
 )]
 pub async fn rollback(
     State(state): State<AppState>,
-    _user: FreshAuthUser,
+    caller: Allow<WriteUpdates>,
     Path(host): Path<String>,
     req: Result<Json<HostRollbackRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<RunStarted>), ApiError> {
+    require_fresh_for_person(&caller)?;
     let generation = body(req)?.generation;
     let run_id = state.updates.start_rollback(&host, generation).await?;
     Ok((StatusCode::ACCEPTED, Json(RunStarted { run_id })))
@@ -285,7 +320,7 @@ pub async fn rollback(
 )]
 pub async fn generations(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadUpdates>,
     Path(host): Path<String>,
 ) -> Result<Json<Vec<HostGeneration>>, ApiError> {
     Ok(Json(state.updates.list_generations(&host).await?))
@@ -311,9 +346,13 @@ pub async fn generations(
 )]
 pub async fn reboot(
     State(state): State<AppState>,
-    _user: FreshAuthUser,
+    caller: Allow<WriteUpdates>,
     Path(host): Path<String>,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
+    require_fresh_for_person(&caller)?;
     let job_id = state.updates.reboot(&host).await?;
+    if let Some(key) = caller.key() {
+        state.jobs.started_by(&job_id, key.id);
+    }
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
 }

@@ -13,6 +13,7 @@ use crate::app::AppState;
 use crate::error::ApiError;
 use crate::hosts::status::HostStatus;
 use crate::incus;
+use crate::keys::extract::Caller;
 
 #[derive(Serialize, ToSchema)]
 pub struct ActionResponse {
@@ -65,6 +66,7 @@ pub async fn check_host(state: &AppState, host: &str) -> Result<String, ApiError
 /// conflict` while an update or rollback needs that name for itself.
 pub fn spawn_write(
     state: &AppState,
+    caller: &Caller,
     kind: &str,
     host: &str,
     name: &str,
@@ -75,13 +77,18 @@ pub fn spawn_write(
         let _guard = guard;
         write.await
     });
+    if let Some(key) = caller.key() {
+        state.jobs.started_by(&job_id, key.id);
+    }
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
 }
 
 /// [`spawn_write`] of one request to the host's Incus, waiting for the
 /// operation if Incus starts one.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_request(
     state: &AppState,
+    caller: &Caller,
     kind: &str,
     host: &str,
     name: &str,
@@ -91,7 +98,7 @@ pub fn spawn_request(
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     let registry = state.registry.clone();
     let host_id = host.to_owned();
-    spawn_write(state, kind, host, name, async move {
+    spawn_write(state, caller, kind, host, name, async move {
         incus::call(&registry, &host_id, method, &path, body)
             .await
             .map(drop)

@@ -188,3 +188,54 @@ async fn health_checks_are_logged_at_debug_only() {
     let text = log.text();
     assert!(lines(&text)[0].contains(" DEBUG "), "{text}");
 }
+
+#[tokio::test]
+async fn a_keys_request_is_logged_with_its_id() {
+    use server::auth::session::unix;
+    use server::clock::Clock;
+    use server::keys::access::{KeyHosts, Permissions, ReadLevel};
+    use server::keys::store::{self, NewKey};
+
+    let hub = Hub::new().await;
+    let now = unix(hub.clock.now());
+    let (key_id, token) = store::create(
+        &hub.state.db,
+        &NewKey {
+            name: "log-key".into(),
+            hosts: KeyHosts::All,
+            permissions: Permissions {
+                hosts: ReadLevel::Read,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * 86_400,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    // Person's request has no key= field.
+    let log = capture_logs();
+    let req = get("/api/v1/hosts")
+        .header(header::AUTHORIZATION, format!("Bearer {}", hub.session))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&hub, "203.0.113.9:1", req).await, StatusCode::OK);
+    let text = log.text();
+    let person_line = lines(&text).pop().expect("person access line");
+    assert!(!person_line.contains("key="), "{person_line}");
+
+    // API key's request has key=<id>.
+    let req = get("/api/v1/hosts")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&hub, "203.0.113.9:1", req).await, StatusCode::OK);
+    let text = log.text();
+    let key_line = lines(&text).pop().expect("key access line");
+    assert!(
+        key_line.contains(&format!("key={key_id}")),
+        "expected key={key_id} in: {key_line}"
+    );
+}

@@ -2,7 +2,7 @@
 //! first, then pings and stats every 15 s, requests from the hub handled
 //! concurrently, Incus events pushed and streams relayed while the link is up.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -429,6 +429,7 @@ pub async fn handle(ctx: &Ctx, id: u64, op: &str, args: Value) -> AgentMsg {
                 .await
         }
         "host.generations" => ctx.updates.handle_generations(&ctx.root),
+        "host.logs" => crate::journal::handle(Path::new("journalctl"), ctx.is_hub_host, args).await,
         _ => Err(RpcError {
             code: "unknown_op".into(),
             message: format!("unknown op {op:?}"),

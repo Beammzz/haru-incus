@@ -35,6 +35,10 @@ class InstanceDetail {
     required this.ociImage,
     required this.profiles,
     required this.running,
+
+    /// True when an API key without `settings: read` asked for the detail;
+    /// `config` and `devices` are then empty.
+    required this.settingsHidden,
     required this.summary,
     this.additionalProperties = const {},
   });
@@ -81,6 +85,7 @@ class InstanceDetail {
       running: json["running"] == null
           ? null
           : RunState.fromJson(json["running"] as Map<String, Object?>),
+      settingsHidden: json["settings_hidden"] as bool,
       summary: InstanceSummary.fromJson(
         json["summary"] as Map<String, Object?>,
       ),
@@ -123,6 +128,10 @@ class InstanceDetail {
 
   final RunState? running;
 
+  /// True when an API key without `settings: read` asked for the detail;
+  /// `config` and `devices` are then empty.
+  final bool settingsHidden;
+
   final InstanceSummary summary;
 
   static const _knownKeys = <String>{
@@ -138,6 +147,7 @@ class InstanceDetail {
     "oci_image",
     "profiles",
     "running",
+    "settings_hidden",
     "summary",
   };
 
@@ -158,6 +168,7 @@ class InstanceDetail {
     "oci_image": this.ociImage,
     "profiles": this.profiles.map((item) => item).toList(),
     "running": this.running?.toJson(),
+    "settings_hidden": this.settingsHidden,
     "summary": this.summary.toJson(),
   };
 }

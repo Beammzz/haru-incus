@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.0.4"
+    "version": "1.1.0"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -635,7 +635,7 @@
           "events"
         ],
         "summary": "Event stream (WebSocket)",
-        "description": "Auth is the usual `AuthUser` (a bearer token, or the session cookie whose\n`Origin` must be `public_origin`). Browsers always send an `Origin` on a\nWebSocket, so a cookie request without one is refused too: `403 csrf`.",
+        "description": "Accepts a person's session (a bearer token, or the session cookie whose\n`Origin` must be `public_origin`; a cookie request without an `Origin` is\nrefused with `403 csrf`) or a live API key that has at least one of\n`hosts`, `instances` or `updates` at `read` or above (`403 key_forbidden`\notherwise).",
         "operationId": "connectEvents",
         "responses": {
           "101": {
@@ -662,7 +662,7 @@
             }
           },
           "403": {
-            "description": "Cookie without the right Origin",
+            "description": "Cookie without the right Origin, or API key with no event area",
             "content": {
               "application/json": {
                 "schema": {
@@ -1923,7 +1923,17 @@
             }
           },
           "403": {
-            "description": "Cookie without the right Origin",
+            "description": "Cookie without the right Origin, or API key without shell permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Host outside API key scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -2368,6 +2378,116 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/logs": {
+      "get": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "Read the hub's or agent's journal on a host",
+        "operationId": "hostLogs",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "unit",
+            "in": "query",
+            "description": "Which service's journal to read: `hub` or `agent`.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/LogUnit"
+            }
+          },
+          {
+            "name": "lines",
+            "in": "query",
+            "description": "Number of newest lines to return (1 to 1000, default 200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service's journal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostLog"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad unit or line count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, or `unit=hub` on a host without the hub",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or its agent is too old (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The agent failed to read the journal (`agent_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/options": {
       "get": {
         "tags": [
@@ -2707,7 +2827,17 @@
             }
           },
           "403": {
-            "description": "Cookie without the right Origin",
+            "description": "Cookie without the right Origin, or API key without host_shell permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Host outside API key scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -3172,6 +3302,472 @@
           },
           "404": {
             "description": "Unknown, or finished more than an hour ago",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/key": {
+      "get": {
+        "tags": [
+          "keys"
+        ],
+        "summary": "Show the API key used for this request",
+        "operationId": "currentKey",
+        "responses": {
+          "200": {
+            "description": "This API key's scope and permissions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the key is off or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Request did not use an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/keys": {
+      "get": {
+        "tags": [
+          "keys"
+        ],
+        "summary": "List the API keys",
+        "operationId": "listKeys",
+        "responses": {
+          "200": {
+            "description": "The API keys by name (ignoring case)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApiKey"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "keys"
+        ],
+        "summary": "Create an API key",
+        "operationId": "createKey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The created key and its one-time token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, host id, permissions, expiry or body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Fresh TOTP required, or CSRF check failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Key name already exists or key limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/keys/{id}": {
+      "delete": {
+        "tags": [
+          "keys"
+        ],
+        "summary": "Delete an API key",
+        "operationId": "deleteKey",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "API key id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The API key is gone"
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "keys"
+        ],
+        "summary": "Change an API key",
+        "operationId": "updateKey",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "API key id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The changed API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, host id, permissions, expiry or body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Fresh TOTP required for more risk, or CSRF check failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another API key has that name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/keys/{id}/activity": {
+      "get": {
+        "tags": [
+          "keys"
+        ],
+        "summary": "Recent writes, shells and refusals of an API key",
+        "operationId": "keyActivity",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "API key id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Activity entries, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ActivityEntry"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/keys/{id}/secret": {
+      "post": {
+        "tags": [
+          "keys"
+        ],
+        "summary": "Replace an API key's secret",
+        "operationId": "newKeySecret",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "API key id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The new one-time token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewSecretResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Fresh TOTP required, or CSRF check failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such API key",
             "content": {
               "application/json": {
                 "schema": {
@@ -3684,6 +4280,59 @@
           }
         }
       },
+      "ActivityEntry": {
+        "type": "object",
+        "description": "One row returned by `GET /api/v1/keys/{id}/activity` (newest first).",
+        "required": [
+          "first_at",
+          "last_at",
+          "count",
+          "method",
+          "path",
+          "status"
+        ],
+        "properties": {
+          "area": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of consecutive identical entries merged into this row."
+          },
+          "first_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds of the first occurrence in this run."
+          },
+          "ip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds of the most recent occurrence in this run."
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Request path without query string."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "Address": {
         "type": "object",
         "required": [
@@ -3701,6 +4350,77 @@
           },
           "nic": {
             "type": "string"
+          }
+        }
+      },
+      "ApiKey": {
+        "type": "object",
+        "description": "An API key as returned by the hub (never includes the token or its hash).",
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "all_hosts",
+          "host_ids",
+          "permissions",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "all_hosts": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "host_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "host_shell_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds when `host_shell` ends, or null when off."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_ip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Client IP of the last accepted use, or null if never used."
+          },
+          "last_used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds of the last accepted use, or null if never used."
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/Permissions"
           }
         }
       },
@@ -4098,6 +4818,47 @@
         ],
         "description": "A new instance: what it is made from."
       },
+      "CreateKey": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/keys`.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "all_hosts": {
+            "type": "boolean",
+            "description": "Reach every host, including ones added later. Defaults to `false`."
+          },
+          "expires_in_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Days until this key expires: `7`, `30` (default) or `90`."
+          },
+          "host_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Host ids this key may reach when `all_hosts` is `false`. Defaults to empty."
+          },
+          "host_shell": {
+            "type": "boolean",
+            "description": "Allow host shell for 1 hour from now. Defaults to `false`."
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 60 characters, no control characters. Spaces around it are cut off."
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/Permissions",
+            "description": "Access per area. Omitted areas default to none/off."
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateOci": {
         "type": "object",
         "description": "An OCI container from a registry.",
@@ -4189,6 +4950,22 @@
           "name": {
             "type": "string",
             "description": "1 to 63 letters, digits, `-`, `_` or `.`. Left out, Incus picks one."
+          }
+        }
+      },
+      "CreatedKey": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/keys`. The `token` is shown only once.",
+        "required": [
+          "key",
+          "token"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ApiKey"
+          },
+          "token": {
+            "type": "string"
           }
         }
       },
@@ -4448,6 +5225,23 @@
           },
           "system": {
             "type": "string"
+          }
+        }
+      },
+      "HostLog": {
+        "type": "object",
+        "required": [
+          "text",
+          "truncated"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Newest lines last, in `short-iso` format."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The start is missing: the output was over 256 KiB."
           }
         }
       },
@@ -4836,7 +5630,8 @@
           "oci_image",
           "running",
           "config",
-          "devices"
+          "devices",
+          "settings_hidden"
         ],
         "properties": {
           "addresses": {
@@ -4915,6 +5710,10 @@
                 "type": "null"
               }
             ]
+          },
+          "settings_hidden": {
+            "type": "boolean",
+            "description": "True when an API key without `settings: read` asked for the detail;\n`config` and `devices` are then empty."
           },
           "summary": {
             "$ref": "#/components/schemas/InstanceSummary"
@@ -5041,12 +5840,62 @@
           "failure"
         ]
       },
+      "KeyInfo": {
+        "type": "object",
+        "description": "What `GET /api/v1/key` returns to an API key about itself.",
+        "required": [
+          "name",
+          "all_hosts",
+          "host_ids",
+          "permissions",
+          "expires_at"
+        ],
+        "properties": {
+          "all_hosts": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "host_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "host_shell_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds when `host_shell` ends, or null when off."
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/Permissions"
+          }
+        }
+      },
       "Kind": {
         "type": "string",
         "enum": [
           "container",
           "vm",
           "oci"
+        ]
+      },
+      "Level": {
+        "type": "string",
+        "description": "Access level for an area that has none, read, and write.",
+        "enum": [
+          "none",
+          "read",
+          "write"
         ]
       },
       "LinuxImage": {
@@ -5106,6 +5955,13 @@
           }
         }
       },
+      "LogUnit": {
+        "type": "string",
+        "enum": [
+          "hub",
+          "agent"
+        ]
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -5164,6 +6020,18 @@
           }
         }
       },
+      "NewSecretResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/keys/{id}/secret`.",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        }
+      },
       "PackageCheck": {
         "type": "object",
         "required": [
@@ -5190,6 +6058,138 @@
           "missing",
           "unknown"
         ]
+      },
+      "Permissions": {
+        "type": "object",
+        "description": "Permissions stored on an API key (all start at none/off).",
+        "properties": {
+          "delete": {
+            "type": "boolean",
+            "default": false
+          },
+          "hosts": {
+            "$ref": "#/components/schemas/ReadLevel",
+            "default": "none"
+          },
+          "instances": {
+            "$ref": "#/components/schemas/Level",
+            "default": "none"
+          },
+          "logs": {
+            "$ref": "#/components/schemas/ReadLevel",
+            "default": "none"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/ReadLevel",
+            "default": "none"
+          },
+          "shell": {
+            "type": "boolean",
+            "default": false
+          },
+          "snippets": {
+            "$ref": "#/components/schemas/Level",
+            "default": "none"
+          },
+          "system_logs": {
+            "$ref": "#/components/schemas/ReadLevel",
+            "default": "none"
+          },
+          "updates": {
+            "$ref": "#/components/schemas/Level",
+            "default": "none"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PermissionsUpdate": {
+        "type": "object",
+        "description": "Partial permission changes for `PATCH /api/v1/keys/{id}`.",
+        "properties": {
+          "delete": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "hosts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReadLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instances": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Level"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "logs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReadLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settings": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReadLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shell": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "snippets": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Level"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system_logs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReadLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updates": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Level"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "PortMap": {
         "type": "object",
@@ -5220,6 +6220,14 @@
         "enum": [
           "tcp",
           "udp"
+        ]
+      },
+      "ReadLevel": {
+        "type": "string",
+        "description": "Access level for a read-only area.",
+        "enum": [
+          "none",
+          "read"
         ]
       },
       "ReauthRequest": {
@@ -5539,6 +6547,65 @@
             "type": "boolean"
           }
         }
+      },
+      "UpdateKey": {
+        "type": "object",
+        "description": "Request body for `PATCH /api/v1/keys/{id}`. Only supplied fields change.",
+        "properties": {
+          "all_hosts": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expires_in_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Set the end date to `7`, `30` or `90` days from now."
+          },
+          "host_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "host_shell": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` starts a new 1-hour window; `false` turns host shell off."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "permissions": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PermissionsUpdate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "UpdatePreview": {
         "type": "object",
@@ -5946,6 +7013,10 @@
     {
       "name": "cloud-init",
       "description": "Saved cloud-init texts"
+    },
+    {
+      "name": "keys",
+      "description": "API keys for scripts and agents"
     },
     {
       "name": "diag",

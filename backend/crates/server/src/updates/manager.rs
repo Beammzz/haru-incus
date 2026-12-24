@@ -311,6 +311,10 @@ impl Updates {
     }
 
     async fn check_all_online(self: &Arc<Self>) {
+        self.check_online(|_| true).await;
+    }
+
+    async fn check_online(self: &Arc<Self>, allow: impl Fn(&str) -> bool) {
         let hosts = match self.list_db_hosts().await {
             Ok(h) => h,
             Err(e) => {
@@ -320,6 +324,9 @@ impl Updates {
         };
         let live = self.registry.snapshot();
         for (host_id, _) in hosts {
+            if !allow(&host_id) {
+                continue;
+            }
             if !is_checkable_host(live.get(&host_id)) {
                 continue;
             }
@@ -480,12 +487,24 @@ impl Updates {
 
     /// Trigger a background update check for one host or all online update-enabled hosts.
     pub async fn trigger_check(self: &Arc<Self>, host_id: Option<String>) -> Result<(), ApiError> {
+        self.trigger_check_for(host_id, |_| true).await
+    }
+
+    /// Trigger a background update check, restricted to hosts accepted by `allow`.
+    pub async fn trigger_check_for(
+        self: &Arc<Self>,
+        host_id: Option<String>,
+        allow: impl Fn(&str) -> bool,
+    ) -> Result<(), ApiError> {
         if let Some(id) = host_id {
+            if !allow(&id) {
+                return Err(ApiError::HOST_NOT_FOUND);
+            }
             self.require_v3_online_host(&id).await?;
             self.spawn_check(id);
             return Ok(());
         }
-        self.check_all_online().await;
+        self.check_online(allow).await;
         Ok(())
     }
 

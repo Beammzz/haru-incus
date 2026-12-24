@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
 use crate::auth::session::unix;
 use crate::cloud_init;
 use crate::error::{ApiError, ErrorResponse};
+use crate::keys::extract::{Allow, ReadSnippets, WriteSnippets};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -99,7 +99,7 @@ fn write_error(err: sqlx::Error) -> ApiError {
 )]
 async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadSnippets>,
 ) -> Result<Json<Vec<SnippetSummary>>, ApiError> {
     let rows = sqlx::query_as(
         "SELECT id, name, updated_at FROM cloud_init_snippets ORDER BY name COLLATE NOCASE, name",
@@ -128,7 +128,7 @@ async fn list(
 )]
 async fn create(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<WriteSnippets>,
     body: Result<Json<SnippetRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Snippet>), ApiError> {
     let (name, text) = checked(body)?;
@@ -168,7 +168,7 @@ async fn create(
 )]
 async fn show(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadSnippets>,
     id: Result<Path<i64>, PathRejection>,
 ) -> Result<Json<Snippet>, ApiError> {
     let row =
@@ -200,7 +200,7 @@ async fn show(
 )]
 async fn update(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<WriteSnippets>,
     id: Result<Path<i64>, PathRejection>,
     body: Result<Json<SnippetRequest>, JsonRejection>,
 ) -> Result<Json<Snippet>, ApiError> {
@@ -246,7 +246,7 @@ async fn update(
 )]
 async fn remove(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<WriteSnippets>,
     id: Result<Path<i64>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
     let done = sqlx::query("DELETE FROM cloud_init_snippets WHERE id = ?")

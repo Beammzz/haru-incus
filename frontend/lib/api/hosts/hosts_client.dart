@@ -7,9 +7,11 @@ import 'package:dio/dio.dart' show Dio, Options, ResponseType, CancelToken;
 import 'models/create_request.dart' as models show CreateRequest;
 import 'models/create_response.dart' as models show CreateResponse;
 import 'models/host_detail.dart' as models show HostDetail;
+import 'models/host_log.dart' as models show HostLog;
 import 'models/host_options.dart' as models show HostOptions;
 import 'models/host_summary.dart' as models show HostSummary;
 import 'models/linux_image.dart' as models show LinuxImage;
+import 'models/log_unit.dart' as models show LogUnit;
 
 class HostsClient {
   HostsClient(this._transport);
@@ -126,6 +128,52 @@ class HostsClient {
     return (response.data as List<Object?>)
         .map((item) => models.LinuxImage.fromJson(item as Map<String, Object?>))
         .toList();
+  }
+
+  /// Read the hub's or agent's journal on a host
+  Future<models.HostLog> hostLogs({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Which service's journal to read: `hub` or `agent`.
+    required models.LogUnit unit,
+
+    /// Number of newest lines to return (1 to 1000, default 200).
+    int? lines,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "GET",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/json"},
+      validateStatus: (status) => status != null && (status == 200),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" + Uri.encodeComponent(host) + "/logs",
+      options: _options,
+      queryParameters: <String, Object?>{
+        "unit": unit.toJson(),
+        if (lines != null) "lines": lines,
+      },
+      cancelToken: cancelToken,
+    );
+    return models.HostLog.fromJson(response.data as Map<String, Object?>);
   }
 
   /// What a new instance on the host can use

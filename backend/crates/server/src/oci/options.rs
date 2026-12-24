@@ -9,10 +9,10 @@ use utoipa::ToSchema;
 
 use crate::agents::registry::Registry;
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::incus::{self, IncusError};
 use crate::instances::target;
+use crate::keys::extract::{Allow, ReadInstances};
 
 #[derive(Serialize, ToSchema)]
 pub struct HostOptions {
@@ -121,7 +121,7 @@ async fn names(
 )]
 pub async fn options(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadInstances>,
     Path(host): Path<String>,
 ) -> Result<Json<HostOptions>, ApiError> {
     target::check_host(&state, &host).await?;

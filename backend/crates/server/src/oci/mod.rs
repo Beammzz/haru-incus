@@ -18,8 +18,8 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
+use crate::keys::extract::{Allow, ReadInstances};
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/v1/registries", get(list))
@@ -55,7 +55,7 @@ pub struct Registry {
 )]
 async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadInstances>,
 ) -> Result<Json<Vec<Registry>>, ApiError> {
     let names: Vec<String> = sqlx::query_scalar("SELECT name FROM registries ORDER BY name")
         .fetch_all(&state.db)

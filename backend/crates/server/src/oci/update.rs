@@ -11,10 +11,10 @@ use url::Url;
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::incus;
 use crate::instances::target::{self, ActionResponse};
+use crate::keys::extract::{Allow, ReadInstances, WriteInstances};
 use crate::oci;
 use crate::oci::image::ImageRef;
 use crate::oci::lock::Claim;
@@ -80,7 +80,7 @@ async fn read(state: &AppState, host: &str, name: &str) -> Result<(Value, Source
 )]
 pub async fn check(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadInstances>,
     Path((host, name)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
     target::check(&state, &host, &name).await?;
@@ -299,7 +299,7 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
 )]
 pub async fn update(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<WriteInstances>,
     Path((host, name)): Path<(String, String)>,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     target::check(&state, &host, &name).await?;
@@ -310,5 +310,8 @@ pub async fn update(
     let job_id = state
         .jobs
         .spawn("instance.update", &host, run(target, name, source, claim));
+    if let Some(key) = caller.key() {
+        state.jobs.started_by(&job_id, key.id);
+    }
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
 }

@@ -150,10 +150,15 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Sign out everywhere, and give how many sessions there were. An open socket
-/// of one ends at its next check.
+/// Sign out everywhere and turn off every API key, returning how many sessions
+/// there were. Open sockets end at their next check.
 pub async fn delete_all(pool: &SqlitePool) -> anyhow::Result<u64> {
-    let done = sqlx::query("DELETE FROM sessions").execute(pool).await?;
+    let mut tx = pool.begin().await?;
+    let done = sqlx::query("DELETE FROM sessions")
+        .execute(&mut *tx)
+        .await?;
+    crate::keys::store::turn_off_all(&mut *tx).await?;
+    tx.commit().await?;
     Ok(done.rows_affected())
 }
 
