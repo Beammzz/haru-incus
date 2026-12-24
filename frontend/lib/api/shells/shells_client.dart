@@ -31,7 +31,7 @@ class ShellsClient {
     required String name,
     required models.ShellKind kind,
 
-    /// Take the console over from whoever has it open.
+    /// Take the console or screen over from whoever has it open.
     bool? force,
 
     /// Width of the terminal.
