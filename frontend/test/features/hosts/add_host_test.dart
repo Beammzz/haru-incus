@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../support/fake_events.dart';
 import '../../support/fake_hub.dart';
 import '../../support/harness.dart';
 
@@ -117,5 +118,39 @@ void main() {
     expect(copied, 'incus-ui-agent enroll tok123');
     // The host list is read again, so the new pending host shows up.
     expect(hub.sent('GET', '/api/v1/hosts').length, greaterThanOrEqualTo(2));
+
+    // The command is shown once: neither a tap beside it nor Back loses it.
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('incus-ui-agent enroll tok123'), findsOneWidget);
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(find.text('incus-ui-agent enroll tok123'), findsNothing);
+  });
+
+  testWidgets('a host that connects is read again for its version', (
+    tester,
+  ) async {
+    final hub = signedInHub();
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await openHosts(tester);
+    expect(find.text('0.3.0'), findsNothing);
+
+    hub.reply(
+      'GET',
+      '/api/v1/hosts',
+      FakeReply(200, [host('h-a', 'alpha', agentVersion: '0.3.0')]),
+    );
+    events.emit({
+      'type': 'host.status',
+      'host_id': 'h-a',
+      'status': {'state': 'online'},
+    });
+    await deliver(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('0.3.0'), findsOneWidget);
   });
 }

@@ -34,12 +34,18 @@ class JobsController extends Notifier<void> {
   final _ended = <String, Job>{}; // insertion-ordered
   static const _endedKept = 64;
 
+  /// Counts the rounds of [_recheck]; an older one stops.
+  int _round = 0;
+  Timer? _retry;
+
   @override
   void build() {
     ref.watch(sessionEpochProvider);
     final events = ref.watch(appEventsProvider).listen(_onEvent);
     ref.onDispose(() {
       events.cancel();
+      _round++;
+      _retry?.cancel();
       // A new session: nobody can tell us how these ended.
       for (final done in _waiting.values) {
         done.completeError(const ActionOutcomeUnknown());
@@ -83,18 +89,29 @@ class JobsController extends Notifier<void> {
     if (_ended.length > _endedKept) _ended.remove(_ended.keys.first);
   }
 
-  /// After missed events, ask the hub about the jobs still waited for.
-  Future<void> _recheck() async {
+  /// After missed events, ask the hub about the jobs still waited for, until
+  /// it has answered about each: an end that was missed doesn't come again.
+  Future<void> _recheck([int attempt = 0]) async {
+    _retry?.cancel();
+    final round = ++_round;
+    var unanswered = false;
     for (final id in _waiting.keys.toList()) {
       try {
-        _jobEnded(await ref.read(apiProvider).jobs.getJob(id: id));
+        final job = await ref.read(apiProvider).jobs.getJob(id: id);
+        if (round != _round) return;
+        _jobEnded(job);
       } on Object catch (error) {
-        // Gone (expired): it ended, but how is unknown. Unreachable: keep waiting.
-        final done = errorCode(error) == 'not_found'
-            ? _waiting.remove(id)
-            : null;
-        done?.completeError(const ActionOutcomeUnknown());
+        if (round != _round) return;
+        if (errorCode(error) == 'not_found') {
+          // Gone (expired): it ended, but how is unknown.
+          _waiting.remove(id)?.completeError(const ActionOutcomeUnknown());
+        } else if (_waiting.containsKey(id)) {
+          unanswered = true;
+        }
       }
+    }
+    if (unanswered) {
+      _retry = Timer(backoff(attempt), () => _recheck(attempt + 1));
     }
   }
 

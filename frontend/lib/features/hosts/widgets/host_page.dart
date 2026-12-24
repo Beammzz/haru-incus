@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart' show HostSummary, InstanceSummary;
 import '../../../core/api.dart';
+import '../../../core/confirm_name_dialog.dart';
 import '../../../core/reauth.dart';
 import '../../instances/data/instance_availability.dart';
 import '../../instances/data/instance_view.dart';
@@ -113,7 +114,8 @@ class HostPage extends ConsumerWidget {
                   onBack: toFirstTab,
                 ),
               ),
-              if (tab == HostTab.overview) _Overview(host),
+              if (tab == HostTab.overview)
+                _Overview(host, onRemove: () => _remove(context, ref, host)),
               if (tab == HostTab.updates)
                 HostUpdatesTab(key: ValueKey(host.id), host: host),
             ],
@@ -121,6 +123,46 @@ class HostPage extends ConsumerWidget {
         ),
       ],
     );
+  }
+
+  Future<void> _remove(
+    BuildContext context,
+    WidgetRef ref,
+    HostSummary host,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final router = GoRouter.of(context);
+    final hosts = ref.read(hostsProvider.notifier);
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (_) => ConfirmNameDialog(
+        name: host.name,
+        action: 'Remove',
+        text: [
+          'This removes ${host.name} from incus-ui, and its agent can no '
+              'longer connect.',
+          'Its instances stay as they are. To have it here again, add it as '
+              'a new host.',
+        ],
+      ),
+    );
+    if (sure != true || !context.mounted) return;
+    try {
+      final removed = await withFreshCode(
+        context,
+        ref,
+        () => hosts.remove(host.id),
+        reason: 'Removing ${host.name} needs a new code.',
+      );
+      // Unless they went somewhere else meanwhile.
+      if (removed && context.mounted) router.go('/hosts');
+    } on Object catch (error) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text("Couldn't remove ${host.name}: ${errorMessage(error)}"),
+        ),
+      );
+    }
   }
 }
 
@@ -164,9 +206,10 @@ class _Header extends StatelessWidget {
 
 /// What the Hosts page says about it, and its instances.
 class _Overview extends ConsumerWidget {
-  const _Overview(this.host);
+  const _Overview(this.host, {required this.onRemove});
 
   final HostSummary host;
+  final VoidCallback onRemove;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -215,6 +258,19 @@ class _Overview extends ConsumerWidget {
                       : const LinearProgressIndicator(),
                 ),
             ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            key: const ValueKey('remove-host'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: theme.colorScheme.error,
+            ),
+            onPressed: onRemove,
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Remove host'),
           ),
         ),
       ],

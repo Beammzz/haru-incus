@@ -56,7 +56,13 @@ class _AddHostDialogState extends ConsumerState<AddHostDialog> {
   @override
   Widget build(BuildContext context) {
     final created = _created;
-    return created == null ? _askName(context) : _showCommand(context, created);
+    return PopScope(
+      // Else Android's Back loses the command, which only Done may close.
+      canPop: created == null && !_busy,
+      child: created == null
+          ? _askName(context)
+          : _showCommand(context, created),
+    );
   }
 
   Widget _askName(BuildContext context) {
@@ -79,7 +85,7 @@ class _AddHostDialogState extends ConsumerState<AddHostDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
         FilledButton(

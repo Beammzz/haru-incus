@@ -221,6 +221,8 @@ class _CreatePageState extends ConsumerState<CreatePage> {
       }
       setState(() {
         _failure = why;
+        // It didn't make the instance: what is typed is a draft again.
+        if (error is ActionFailed) _accepted = false;
         if (error is ActionFailed && error.message.startsWith(_notStarted)) {
           _made = instance;
         }

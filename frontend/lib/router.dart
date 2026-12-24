@@ -2,6 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'core/api.dart';
+import 'core/session.dart';
 import 'features/auth/providers/auth_controller.dart';
 import 'features/auth/widgets/login_page.dart';
 import 'features/auth/widgets/settings_page.dart';
@@ -22,7 +24,7 @@ const _home = '/instances';
 /// `/login`, `/instances`, `/create`, `/hosts`, `/hosts/:h`,
 /// `/hosts/:h/instances/:n`, `/updates`, `/settings`, `/settings/snippets` with
 /// `/new` and `/:id`. Signed out, everything goes to `/login` (remembering where it was
-/// going); `/splash` while auth loads.
+/// going); `/splash` while auth loads, and while the hub can't be asked.
 final routerProvider = Provider<GoRouter>((ref) {
   final authChanged = ValueNotifier<int>(0);
   ref.listen(authProvider, (_, _) => authChanged.value++);
@@ -155,7 +157,7 @@ String? _redirect(AsyncValue<AuthState> auth, GoRouterState state) {
       : state.uri.toString();
   final carry = target == _home ? '' : '?from=${Uri.encodeComponent(target)}';
 
-  if (auth.isLoading && !auth.hasValue) {
+  if (auth.isLoading && !auth.hasValue || auth.value is Unreachable) {
     return at == '/splash' ? null : '/splash$carry';
   }
   if (auth.value is! SignedIn) {
@@ -164,10 +166,39 @@ String? _redirect(AsyncValue<AuthState> auth, GoRouterState state) {
   return at == '/splash' || at == '/login' ? target : null;
 }
 
-class _Splash extends StatelessWidget {
+class _Splash extends ConsumerWidget {
   const _Splash();
 
   @override
-  Widget build(BuildContext context) =>
-      const Scaffold(body: Center(child: CircularProgressIndicator()));
+  Widget build(BuildContext context, WidgetRef ref) {
+    final auth = ref.watch(authProvider);
+    return Scaffold(
+      body: Center(
+        child: switch (auth.value) {
+          Unreachable(:final error) when !auth.isLoading => Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 16,
+              children: [
+                Text(errorMessage(error), textAlign: TextAlign.center),
+                FilledButton(
+                  key: const ValueKey('retry'),
+                  onPressed: () => ref.invalidate(authProvider),
+                  child: const Text('Try again'),
+                ),
+                if (ref.watch(authModeProvider) == AuthMode.bearer)
+                  TextButton(
+                    key: const ValueKey('to-sign-in'),
+                    onPressed: ref.read(authProvider.notifier).toSignIn,
+                    child: const Text('Sign in again or change the server'),
+                  ),
+              ],
+            ),
+          ),
+          _ => const CircularProgressIndicator(),
+        },
+      ),
+    );
+  }
 }
