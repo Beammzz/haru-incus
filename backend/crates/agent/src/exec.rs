@@ -215,15 +215,19 @@ async fn close(
 }
 
 /// A started operation of class `websocket`.
-struct Operation {
+pub(crate) struct Operation {
     id: String,
     /// Paths of its two sockets. They hold secrets: never log them.
-    data: String,
-    control: String,
+    pub(crate) data: String,
+    pub(crate) control: String,
 }
 
 impl Operation {
-    async fn start(incus: &Incus, path: &str, body: Value) -> Result<Operation, RpcError> {
+    pub(crate) async fn start(
+        incus: &Incus,
+        path: &str,
+        body: Value,
+    ) -> Result<Operation, RpcError> {
         let (status, reply) = incus.call(Method::POST, path, Some(body)).await?;
         if status >= 400 {
             return Err(refusal(status, &reply));
@@ -271,11 +275,7 @@ impl Ended {
         if self.error.is_empty() {
             return Ok(());
         }
-        let no_agent = [
-            "VM agent isn't currently running",
-            "Failed to connect to the agent",
-        ];
-        let code = if no_agent.iter().any(|t| self.error.contains(t)) {
+        let code = if lacks_agent(&self.error) {
             "agent_unavailable"
         } else {
             "incus_error"
@@ -284,16 +284,27 @@ impl Ended {
     }
 }
 
-/// The error for a refused exec or console.
-fn refusal(status: u16, reply: &Value) -> RpcError {
+/// The error for a refused exec, console or file connection.
+pub(crate) fn refusal(status: u16, reply: &Value) -> RpcError {
     let text = error_text(status, reply);
     let code = match status {
         400 if text.contains("is not running") || text.contains("is frozen") => "not_running",
         404 => "not_found",
+        _ if lacks_agent(&text) => "agent_unavailable",
         500 if text.contains("Force is required to take it over") => "console_busy",
         _ => "incus_error",
     };
     err(code, text)
+}
+
+/// Whether Incus's error says that a VM has no running `incus-agent`.
+fn lacks_agent(error: &str) -> bool {
+    [
+        "VM agent isn't currently running",
+        "Failed to connect to the agent",
+    ]
+    .iter()
+    .any(|text| error.contains(text))
 }
 
 fn error_text(status: u16, reply: &Value) -> String {

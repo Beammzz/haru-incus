@@ -45,6 +45,9 @@ enum Command {
         /// The `login` that starts it.
         #[arg(long, default_value = "login")]
         login_program: PathBuf,
+        /// OpenSSH's `sftp-server`, for the host's files in the app (off without it).
+        #[arg(long)]
+        sftp_server: Option<PathBuf>,
         /// Local NixOS flake directory to update (enables OS update actions when set).
         #[arg(long)]
         update_flake: Option<PathBuf>,
@@ -190,6 +193,7 @@ async fn main() -> ExitCode {
             incus_socket,
             shell_user,
             login_program,
+            sftp_server,
             update_flake,
             update_target,
             update_incus_ui_input,
@@ -239,6 +243,7 @@ async fn main() -> ExitCode {
                 incus: incus::Incus::new(incus_socket),
                 root: PathBuf::from("/"),
                 host_shell,
+                sftp_server,
                 state_dir,
                 update,
                 is_hub_host,

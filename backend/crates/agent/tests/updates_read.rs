@@ -103,6 +103,7 @@ fn new_lock_incus_ui_only_json() -> &'static str {
 fn update_ctx(root: PathBuf, update: Option<UpdateConfig>, nix_bin: PathBuf) -> Arc<Ctx> {
     Arc::new(Ctx {
         incus: Incus::new("/nonexistent"),
+        sftp_server: None,
         state_dir: root.join("var/lib/incus-ui-agent"),
         root,
         host_shell: HostShell {

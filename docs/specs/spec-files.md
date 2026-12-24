@@ -1,0 +1,70 @@
+---
+id: spec-files
+type: spec
+status: active
+tags: [files, agent, backend, frontend, incus-api, auth]
+updated: 2026-12-25
+summary: File explorer for instances and hosts: SFTP on the agent, typed hub endpoints, streamed up- and downloads, access.
+---
+
+# File explorer
+
+## Context
+- Harumi wants to look at, change, upload and download files from the browser and the phone, in instances and on the hosts.
+- It has failed if a broken upload leaves half a file under the real name, or if a file in a container can run a script in the app's origin.
+- Not goals: searching, sharing links, archives of whole folders, changing owners or modes, moving files between instances.
+
+## Approaches
+- **SFTP for both (picked by Claude).** Incus has `GET /1.0/instances/{name}/sftp`, for a host the agent runs OpenSSH's `sftp-server`. One client for both, with sizes, dates and streaming.
+- Incus's `/files` endpoint: it lists names only, so each entry would need a request of its own, and hosts would need separate code.
+- Commands such as `ls` through a shell: needs tools in the image, and names would have to be parsed.
+
+## Agent
+- A small SFTP version 3 client in `sftp.rs`. Each request opens its own SFTP session and ends it.
+- Target: `{instance}` or, without it, the host. The host's needs `--sftp-server <path>`; the NixOS module passes OpenSSH's. Without it: `unsupported`.
+- Paths are absolute, at most 4,096 bytes, without NUL, `.` or `..` segments (`bad_args`).
+- Ops (no new protocol version: an older agent answers `unknown_op`, or `unknown_kind` for a stream):
+  - `files.list {instance?, path}` → `{entries, truncated}`; an entry is `{name, kind, size, mode, uid, gid, modified, target?, target_kind?}`, at most 5,000. `kind` is `file`, `folder`, `link` or `other`.
+  - `files.mkdir {path}`, `files.move {path, to}` (never over something that exists), `files.remove {path, recursive}` (never follows a link; `/` is refused).
+- Stream `files.read {path}`: the first line is JSON `{"size": n}`, then the file. Only regular files; a link is followed.
+- Stream `files.write {path, size, overwrite}`: the hub sends `size` bytes. Input to an agent has no window, so the agent answers each piece with its length as a big-endian `u32`,
+  and the hub keeps at most 512 KiB unanswered.
+  - It writes to a hidden temporary file beside the target, then renames it. A stream that ends early removes it.
+  - A replaced file keeps its mode and owner. A new one gets `0644` and its folder's owner. Through a link, the file it points to is replaced.
+- Codes: `not_found`, `denied`, `exists`, `not_empty`, `not_a_file`, `not_a_folder`, `not_running`, `agent_unavailable` (a VM without `incus-agent`), `unsupported`, `files_failed`.
+
+## Hub
+| Method | Path under `/hosts/{host}/instances/{name}` and `/hosts/{host}` | Does |
+|---|---|---|
+| GET | `/files?path=` | the folder's entries |
+| DELETE | `/files?path=&recursive=` | delete |
+| POST | `/files/folder` `{path}` | new folder |
+| POST | `/files/move` `{path, to}` | rename or move |
+| GET | `/files/content?path=` | download |
+| PUT | `/files/content?path=&overwrite=` | upload; needs a `Content-Length` (else `411`) |
+
+- Paths are in the query or the body, never in the URL's path: the access log and a key's activity leave both out.
+- A download is always `application/octet-stream`, `attachment`, `nosniff`, `no-store`, with a CSP `sandbox`: a page from a container must not run in the app's origin.
+- A download or upload ends when the session or key loses its access, and after 60 s without progress.
+- `409` for what the state forbids, `404` for no such file, `403 file_denied`, `502 files_failed`.
+
+## Access
+- Instance: any signed-in session. Host: a TOTP code within 10 minutes on each request (`403 reauth_required`), like its shell.
+- API keys: an instance's files need `shell`, a host's `host_shell`. Whoever has a shell has the files already, so no new area;
+  the areas are now called "Container shell and files" and "Host shell and files".
+  An instance that opens the host (`gives_host_access`) needs `host_shell` too, as for its shell.
+
+## App
+- A Files tab on an instance and on a host: path as breadcrumbs, folders first, name, size, date. The path is in the URL (`?path=`).
+- Upload, new folder, rename, delete (a folder that isn't empty asks for its name), download.
+- A text file up to 1 MiB opens in an editor. Saving warns if the file's date or size has changed since. Leaving with changes asks.
+- Android saves a download through the system's file dialog, in pieces, so its size doesn't matter.
+
+## Decisions
+- 2026-12-25 (Claude, overnight; for Harumi to confirm): host files too, behind a fresh code; keys reuse `shell` and `host_shell`.
+
+## Open
+- Names that aren't UTF-8 are listed with replacement characters and can't be opened.
+
+## See also
+- [spec-agent](spec-agent.md), [spec-backend](spec-backend.md), [spec-api-keys](spec-api-keys.md), [spec-frontend](spec-frontend.md)

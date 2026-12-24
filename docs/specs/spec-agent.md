@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-24
+updated: 2026-12-25
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -26,9 +26,10 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   ([guide-dev-setup](../guides/guide-dev-setup.md)). Tested by the flake's `checks.<system>.modules` VM test.
 - State in `/var/lib/incus-ui-agent/` (0700, `--state-dir`): `agent.crt`, `agent.key` (0600), `hub.toml` (`hub_urls`, `hub_fingerprint`, `host_id`).
 - CLI: `incus-ui-agent enroll <token|-> [--state-dir DIR] [--force]` and
-  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root] [--login-program login]`.
+  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root] [--login-program login] [--sftp-server PATH]`.
   `enroll -` reads the token from stdin (whitespace trimmed) and is the preferred form, since an argument shows in `/proc/<pid>/cmdline`;
   the token as an argument still works. `run` without a `hub.toml` logs "not enrolled; run `incus-ui-agent enroll <token>`" and exits 0, so systemd doesn't restart-loop on it.
+  `--sftp-server` is OpenSSH's, for the files of the host itself; without it they are `unsupported`. The module passes it.
   `--shell-user` must match `[a-z_][a-z0-9_-]*` as a whole, else `run` exits 1 (enrolled or not): `login` could take it for an option. The module's `shellUser` has the same rule.
 - Logs go to stderr (journald); `RUST_LOG` sets the level (default `info`). The token secret and keys are never logged.
   `tungstenite` never logs at `trace`, whatever `RUST_LOG` says: there it prints every frame (what is typed and shown in a shell) and the socket URLs with their secrets.
@@ -124,6 +125,9 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 - Stream kinds in v1:
   - `incus.exec {instance, command, cols, rows}` and `incus.console {instance, cols, rows, force}`:
     the agent starts the Incus operation and relays its `0` and `control` websockets (see [Incus exec and console](#incus-exec-and-console)).
+  - `incus.screen {instance, force}`: a VM's graphical console, as pictures (see [spec-screen](spec-screen.md)).
+  - `files.read {instance?, path}` and `files.write {instance?, path, size, overwrite}`: contents of a file. Folders are the ops
+    `files.list`, `files.mkdir`, `files.move` and `files.remove`. Without `instance` it is the host (see [spec-files](spec-files.md)).
   - `host.shell {cols, rows}`: `login -f <shell_user>` (default `root`) on a PTY (see [Host shell](#host-shell)).
 - Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation` and forwards each message as `event`.
   Connecting (socket + WebSocket handshake) times out after 10 s. It resubscribes with the same backoff if Incus restarts or the connect fails. Events only flow while the hub link is up: they are dropped, never buffered.
@@ -186,12 +190,13 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
 ## Security
 - The agent is root, so the hub is effectively root on every host. Hub-side safeguards:
   a fresh TOTP (within 10 min) before opening a host shell, and login rate limits ([spec-backend](spec-backend.md)).
+- The files of the host itself are as strong as its shell and have the same safeguards ([spec-files](spec-files.md)).
 - The agent accepts no inbound connections and only talks to the pinned hub.
 - The agent logs each `host.shell` open and close to the journal (`host shell <stream_id> opened for <user>`, `host shell <stream_id> closed after <n> s`), never what is typed or shown.
   An agent that is stopped logs no close. `login` adds its own PAM line.
 
 ## Later (v2 ideas, not designed)
-- Samba shares, a web file browser, package/OS update status, richer stats. Each adds ops or stream kinds.
+- Samba shares, package/OS update status, richer stats. Each adds ops or stream kinds.
 
 ## See also
 - [spec-backend](spec-backend.md), [spec-updates](spec-updates.md), [decision-host-agent](../decisions/decision-host-agent.md)

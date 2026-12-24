@@ -9,8 +9,10 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Bytes;
+use hyper::upgrade::Upgraded;
 use hyper::{Method, Request, header};
 use hyper_util::client::legacy::Client;
+use hyper_util::rt::TokioIo;
 use hyperlocal::{UnixClientExt, UnixConnector};
 use protocol::{AgentMsg, RpcError};
 use serde::Deserialize;
@@ -147,6 +149,21 @@ impl<E: Into<anyhow::Error>> From<E> for SendError {
     }
 }
 
+/// Open a WebSocket at `path` on the Incus socket `socket`.
+pub(crate) async fn websocket(
+    socket: &Path,
+    path: &str,
+) -> anyhow::Result<WebSocketStream<UnixStream>> {
+    let connect = async {
+        let stream = UnixStream::connect(socket).await?;
+        let url = format!("ws://localhost{path}");
+        anyhow::Ok(tokio_tungstenite::client_async(url, stream).await?.0)
+    };
+    tokio::time::timeout(WS_CONNECT_TIMEOUT, connect)
+        .await
+        .map_err(|_| anyhow::anyhow!("connecting timed out"))?
+}
+
 impl Incus {
     pub fn new(socket: impl Into<PathBuf>) -> Incus {
         Incus {
@@ -278,14 +295,44 @@ impl Incus {
 
     /// Open a WebSocket at `path` (with its query) on the Incus socket.
     pub async fn websocket(&self, path: &str) -> anyhow::Result<WebSocketStream<UnixStream>> {
+        websocket(&self.socket, path).await
+    }
+
+    /// Turn a request at `path` into a connection that speaks `protocol`.
+    pub(crate) async fn upgrade(
+        &self,
+        path: &str,
+        protocol: &str,
+    ) -> Result<TokioIo<Upgraded>, RpcError> {
+        let unavailable = |e: anyhow::Error| err("incus_unavailable", format!("{e:#}"));
         let connect = async {
             let stream = UnixStream::connect(&self.socket).await?;
-            let url = format!("ws://localhost{path}");
-            anyhow::Ok(tokio_tungstenite::client_async(url, stream).await?.0)
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+            tokio::spawn(connection.with_upgrades());
+            let request = Request::builder()
+                .uri(path)
+                .header(header::HOST, "localhost")
+                .header(header::CONNECTION, "Upgrade")
+                .header(header::UPGRADE, protocol)
+                .body(Full::<Bytes>::default())?;
+            anyhow::Ok(sender.send_request(request).await?)
         };
-        tokio::time::timeout(WS_CONNECT_TIMEOUT, connect)
+        let reply = tokio::time::timeout(REQUEST_TIMEOUT, connect)
             .await
-            .map_err(|_| anyhow::anyhow!("connecting timed out"))?
+            .map_err(|_| err("incus_unavailable", "Incus did not answer within 30 s"))?
+            .map_err(unavailable)?;
+        if reply.status() == hyper::StatusCode::SWITCHING_PROTOCOLS {
+            let upgraded = hyper::upgrade::on(reply).await;
+            return upgraded
+                .map(TokioIo::new)
+                .map_err(|e| unavailable(e.into()));
+        }
+        let status = reply.status().as_u16();
+        let body = Limited::new(reply.into_body(), MAX_BODY).collect().await;
+        let body = body.map(|b| b.to_bytes()).unwrap_or_default();
+        let body = serde_json::from_slice(&body).unwrap_or_default();
+        Err(crate::exec::refusal(status, &body))
     }
 
     async fn send(
