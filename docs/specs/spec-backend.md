@@ -47,7 +47,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Auth (user → backend)
 - No public sign-up. Make the user on the host: `incus-ui admin init` asks for a username and a password (twice, not echoed), prints a TOTP URI/QR in the terminal, and saves only after one valid code is typed.
 - Single user: `admin init` and the user-creation code refuse when a user already exists. Username: 1–64 characters of letters, digits, `.`, `_`, `-`, `@`. Password: at least 12 characters.
-- `incus-ui admin sign-out-all` ends every session, such as a lost phone's. `incus-ui admin reset-login` also gives the user a new password and TOTP secret, asked for and confirmed as in `admin init`;
+- `incus-ui admin sign-out-all` ends every session, such as a lost phone's, and turns off every API key. `incus-ui admin reset-login` also gives the user a new password and TOTP secret, asked for and confirmed as in `admin init`;
   nothing changes before that code. Both take `--config` and run like `admin init`, also while the hub runs. Open sockets end at their next check.
 - `POST /api/v1/auth/login` `{username, password, totp, bearer?}` → `200 {user: {id, username}}` + `Set-Cookie`. The body also has `token` only when the request
   has `"bearer": true` (default `false`): the web app never gets the token in JSON, only the HttpOnly cookie.

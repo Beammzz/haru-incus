@@ -162,3 +162,544 @@ async fn deleting_a_host_takes_it_off_the_key() {
         KeyHosts::Only(BTreeSet::from(["h2".to_owned()]))
     );
 }
+
+// ---- HTTP API (Task 3) ----
+
+mod common;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use axum::body::Body;
+use axum::extract::connect_info::MockConnectInfo;
+use axum::http::{Method, Request, Response, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use server::app::{AppState, router};
+use server::auth::{create_user, session};
+use server::clock::{Clock, TestClock};
+use tower::ServiceExt;
+
+const T: u64 = 1_700_000_000;
+
+fn at(secs: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+}
+
+struct KeyHub {
+    state: AppState,
+    clock: TestClock,
+    session: String,
+}
+
+impl KeyHub {
+    async fn new() -> Self {
+        let clock = TestClock::new(at(T));
+        let state = common::state_with(common::test_config(), Arc::new(clock.clone())).await;
+        create_user(
+            &state.db,
+            "alice",
+            "correct horse battery",
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        )
+        .await
+        .unwrap();
+        let session = session::create(&state.db, 1, clock.now()).await.unwrap();
+        Self {
+            state,
+            clock,
+            session,
+        }
+    }
+
+    async fn add_host(&self, id: &str, name: &str) {
+        insert_host(&self.state.db, id, name).await;
+    }
+
+    async fn req(&self, method: Method, uri: &str, body: Option<Value>) -> Response<Body> {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.session));
+        let body = match body {
+            Some(v) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(v.to_string())
+            }
+            None => Body::empty(),
+        };
+        let peer = SocketAddr::new("198.51.100.7".parse().unwrap(), 40000);
+        router(self.state.clone())
+            .layer(MockConnectInfo(peer))
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn json(&self, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let res = self.req(method, uri, body).await;
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let val = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, val)
+    }
+
+    async fn make_fresh(&self) {
+        let id: i64 = sqlx::query_scalar("SELECT id FROM sessions LIMIT 1")
+            .fetch_one(&self.state.db)
+            .await
+            .unwrap();
+        session::mark_fresh(&self.state.db, id, self.clock.now())
+            .await
+            .unwrap();
+    }
+
+    fn expire_fresh(&self) {
+        self.clock.advance(Duration::from_secs(11 * 60));
+    }
+
+    async fn create_key(&self, body: Value) -> (i64, String) {
+        self.make_fresh().await;
+        let (status, val) = self.json(Method::POST, "/api/v1/keys", Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "create_key failed: {val}");
+        (
+            val["key"]["id"].as_i64().unwrap(),
+            val["token"].as_str().unwrap().to_owned(),
+        )
+    }
+}
+
+#[tokio::test]
+async fn create_needs_a_fresh_code() {
+    let hub = KeyHub::new().await;
+    hub.expire_fresh();
+
+    // Even a key with no permissions needs a fresh TOTP code.
+    let (status, body) = hub
+        .json(Method::POST, "/api/v1/keys", Some(json!({"name": "empty"})))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "reauth_required");
+
+    // Once fresh, create succeeds with 201, Cache-Control: no-store, and token.
+    hub.make_fresh().await;
+    let res = hub
+        .req(Method::POST, "/api/v1/keys", Some(json!({"name": "empty"})))
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert_eq!(
+        res.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    let token = created["token"].as_str().unwrap();
+    assert!(is_valid_token(token));
+    assert_eq!(created["key"]["name"], "empty");
+    assert_eq!(created["key"]["enabled"], true);
+    assert_eq!(created["key"]["all_hosts"], false);
+    assert_eq!(created["key"]["host_ids"], json!([]));
+
+    // listKeys never exposes the token or hash.
+    let (status, listed) = hub.json(Method::GET, "/api/v1/keys", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = listed.to_string();
+    assert!(!text.contains(token));
+    assert!(!text.contains(&token_hash(token)));
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["name"], "empty");
+}
+
+#[tokio::test]
+async fn two_changes_at_once_keep_both() {
+    let hub = KeyHub::new().await;
+    let (id, _) = hub.create_key(json!({"name": "parallel"})).await;
+    hub.expire_fresh();
+
+    let path = format!("/api/v1/keys/{id}");
+    let (r1, r2) = tokio::join!(
+        hub.json(
+            Method::PATCH,
+            &path,
+            Some(json!({"permissions": {"logs": "read"}})),
+        ),
+        hub.json(
+            Method::PATCH,
+            &path,
+            Some(json!({"permissions": {"updates": "read"}})),
+        ),
+    );
+    assert_eq!(r1.0, StatusCode::OK, "r1: {}", r1.1);
+    assert_eq!(r2.0, StatusCode::OK, "r2: {}", r2.1);
+
+    let (status, listed) = hub.json(Method::GET, "/api/v1/keys", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let key = &listed[0];
+    assert_eq!(key["permissions"]["logs"], "read");
+    assert_eq!(key["permissions"]["updates"], "read");
+}
+
+#[tokio::test]
+async fn less_access_needs_no_code() {
+    let hub = KeyHub::new().await;
+    hub.add_host("a", "phone-1").await;
+    hub.add_host("b", "phone-2").await;
+
+    // 1. Key with updates: Write on {a}, 30 days.
+    let (id, _) = hub
+        .create_key(json!({
+            "name": "risky",
+            "host_ids": ["a"],
+            "permissions": {"updates": "write"},
+            "expires_in_days": 30,
+        }))
+        .await;
+    hub.expire_fresh();
+
+    let path = format!("/api/v1/keys/{id}");
+    for (label, patch) in [
+        (
+            "logs none -> read",
+            json!({"permissions": {"logs": "read"}}),
+        ),
+        ("name changed", json!({"name": "risky-renamed"})),
+        ("end date earlier", json!({"expires_in_days": 7})),
+        ("host a removed", json!({"host_ids": []})),
+        (
+            "updates write -> read",
+            json!({"permissions": {"updates": "read"}}),
+        ),
+        ("turned off", json!({"enabled": false})),
+    ] {
+        let (status, body) = hub.json(Method::PATCH, &path, Some(patch)).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {body}");
+    }
+
+    // 2. The five widenings on a read-only key: none need a fresh code.
+    let (ro_id, _) = hub
+        .create_key(json!({
+            "name": "readonly",
+            "host_ids": ["a"],
+            "permissions": {"hosts": "read", "instances": "read", "logs": "read"},
+            "expires_in_days": 7,
+        }))
+        .await;
+    let ro_path = format!("/api/v1/keys/{ro_id}");
+    hub.expire_fresh();
+
+    for (label, patch) in [
+        ("ro: host b added", json!({"host_ids": ["a", "b"]})),
+        ("ro: hosts -> All", json!({"all_hosts": true})),
+        ("ro: end date later", json!({"expires_in_days": 90})),
+        ("ro: off", json!({"enabled": false})),
+        ("ro: off -> on", json!({"enabled": true})),
+    ] {
+        let (status, body) = hub.json(Method::PATCH, &ro_path, Some(patch)).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {body}");
+    }
+
+    // Read-only key expired -> extended: no fresh code needed.
+    hub.json(Method::PATCH, &ro_path, Some(json!({"expires_in_days": 7})))
+        .await;
+    hub.clock.advance(Duration::from_secs(8 * DAY as u64));
+    let (status, body) = hub
+        .json(
+            Method::PATCH,
+            &ro_path,
+            Some(json!({"expires_in_days": 30})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "ro expired -> extended: {body}");
+
+    // 3. Turning delete on while the key is off needs no fresh code.
+    let (off_id, _) = hub
+        .create_key(json!({
+            "name": "off-key",
+            "host_ids": ["a"],
+            "permissions": {"updates": "write"},
+        }))
+        .await;
+    let off_path = format!("/api/v1/keys/{off_id}");
+    hub.expire_fresh();
+    let (status, _) = hub
+        .json(Method::PATCH, &off_path, Some(json!({"enabled": false})))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = hub
+        .json(
+            Method::PATCH,
+            &off_path,
+            Some(json!({"permissions": {"delete": true}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "delete on while off: {body}");
+
+    // 4. Delete never needs a fresh code.
+    let mut rx = hub.state.key_changes.subscribe();
+    let (status, _) = hub.json(Method::DELETE, &off_path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(rx.try_recv().unwrap(), off_id);
+    let (status, _) = hub.json(Method::DELETE, &off_path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn more_risk_needs_one() {
+    let hub = KeyHub::new().await;
+    hub.add_host("a", "phone-1").await;
+    hub.add_host("b", "phone-2").await;
+
+    let (id, _) = hub
+        .create_key(json!({
+            "name": "risky",
+            "host_ids": ["a"],
+            "permissions": {"updates": "write"},
+            "expires_in_days": 30,
+        }))
+        .await;
+    let path = format!("/api/v1/keys/{id}");
+    hub.expire_fresh();
+
+    for (label, patch) in [
+        ("delete on", json!({"permissions": {"delete": true}})),
+        ("shell on", json!({"permissions": {"shell": true}})),
+        ("host b added", json!({"host_ids": ["a", "b"]})),
+        ("hosts -> All", json!({"all_hosts": true})),
+        ("end date later", json!({"expires_in_days": 90})),
+        ("host_shell on", json!({"host_shell": true})),
+    ] {
+        let (status, body) = hub.json(Method::PATCH, &path, Some(patch)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{label}: {body}");
+        assert_eq!(body["error"]["code"], "reauth_required", "{label}");
+    }
+
+    // off -> on for a risky key needs a fresh code.
+    let (status, _) = hub
+        .json(Method::PATCH, &path, Some(json!({"enabled": false})))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = hub
+        .json(Method::PATCH, &path, Some(json!({"enabled": true})))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "off -> on: {body}");
+    assert_eq!(body["error"]["code"], "reauth_required");
+
+    // Turning on a key that got `delete: true` while off needs a fresh code.
+    let (status, _) = hub
+        .json(
+            Method::PATCH,
+            &path,
+            Some(json!({"permissions": {"delete": true}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = hub
+        .json(Method::PATCH, &path, Some(json!({"enabled": true})))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "off+delete -> on: {body}");
+    assert_eq!(body["error"]["code"], "reauth_required");
+
+    // host_shell_until moved later needs a fresh code.
+    let (hs_id, _) = hub
+        .create_key(json!({
+            "name": "hs-key",
+            "host_ids": ["a"],
+            "host_shell": true,
+        }))
+        .await;
+    let hs_path = format!("/api/v1/keys/{hs_id}");
+    hub.expire_fresh();
+    let (status, body) = hub
+        .json(Method::PATCH, &hs_path, Some(json!({"host_shell": true})))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "host_shell extended: {body}");
+    assert_eq!(body["error"]["code"], "reauth_required");
+
+    // expired -> extended for a risky key needs a fresh code.
+    let (exp_id, _) = hub
+        .create_key(json!({
+            "name": "exp-key",
+            "host_ids": ["a"],
+            "permissions": {"updates": "write"},
+            "expires_in_days": 7,
+        }))
+        .await;
+    let exp_path = format!("/api/v1/keys/{exp_id}");
+    hub.clock.advance(Duration::from_secs(8 * DAY as u64));
+    let (status, body) = hub
+        .json(
+            Method::PATCH,
+            &exp_path,
+            Some(json!({"expires_in_days": 30})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "expired -> extended: {body}");
+    assert_eq!(body["error"]["code"], "reauth_required");
+}
+
+#[tokio::test]
+async fn host_shell_true_starts_a_new_hour() {
+    let hub = KeyHub::new().await;
+    let (id, _) = hub.create_key(json!({"name": "shell-hour"})).await;
+    let path = format!("/api/v1/keys/{id}");
+
+    let now1 = session::unix(hub.clock.now());
+    let (status, body) = hub
+        .json(Method::PATCH, &path, Some(json!({"host_shell": true})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["host_shell_until"], now1 + 3600);
+
+    // Advance 10 min, re-enable host_shell: starts a new hour.
+    hub.clock.advance(Duration::from_secs(600));
+    hub.make_fresh().await;
+    let now2 = session::unix(hub.clock.now());
+    let (status, body) = hub
+        .json(Method::PATCH, &path, Some(json!({"host_shell": true})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["host_shell_until"], now2 + 3600);
+
+    // host_shell: false sets null (no fresh code needed).
+    hub.expire_fresh();
+    let (status, body) = hub
+        .json(Method::PATCH, &path, Some(json!({"host_shell": false})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["host_shell_until"].is_null());
+}
+
+#[tokio::test]
+async fn new_secret_ends_the_old_one() {
+    let hub = KeyHub::new().await;
+    let (id, old_token) = hub
+        .create_key(json!({
+            "name": "rotate-me",
+            "permissions": {"instances": "read", "logs": "read"},
+        }))
+        .await;
+    let path = format!("/api/v1/keys/{id}/secret");
+
+    // Needs a fresh code.
+    hub.expire_fresh();
+    let (status, body) = hub.json(Method::POST, &path, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "reauth_required");
+
+    hub.make_fresh().await;
+    let mut rx = hub.state.key_changes.subscribe();
+    let res = hub.req(Method::POST, &path, None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let new_token = body["token"].as_str().unwrap();
+    assert!(is_valid_token(new_token));
+    assert_ne!(new_token, old_token);
+    assert_eq!(rx.try_recv().unwrap(), id);
+
+    // Old token no longer resolves; new token resolves with permissions intact.
+    assert!(
+        store::find(&hub.state.db, &old_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let grant = store::find(&hub.state.db, new_token)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(grant.id, id);
+    assert_eq!(grant.permissions.instances, Level::Read);
+    assert_eq!(grant.permissions.logs, ReadLevel::Read);
+}
+
+#[tokio::test]
+async fn a_host_added_again_is_not_the_keys() {
+    let hub = KeyHub::new().await;
+    hub.add_host("host-old", "phone-1").await;
+    let (id, _) = hub
+        .create_key(json!({
+            "name": "scoped-host",
+            "host_ids": ["host-old"],
+        }))
+        .await;
+
+    sqlx::query("DELETE FROM hosts WHERE id = ?")
+        .bind("host-old")
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
+    hub.add_host("host-new", "phone-1").await;
+
+    let (status, listed) = hub.json(Method::GET, "/api/v1/keys", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let key = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == id)
+        .unwrap();
+    assert_eq!(key["host_ids"], json!([]));
+}
+
+#[tokio::test]
+async fn bad_values() {
+    let hub = KeyHub::new().await;
+    let (id, _) = hub.create_key(json!({"name": "valid"})).await;
+    let patch_path = format!("/api/v1/keys/{id}");
+
+    let long_name = "a".repeat(61);
+    let bad_creates = [
+        (
+            "hosts write",
+            json!({"name": "k1", "permissions": {"hosts": "write"}}),
+        ),
+        ("expires 31", json!({"name": "k2", "expires_in_days": 31})),
+        (
+            "unknown host",
+            json!({"name": "k3", "host_ids": ["no-such-host"]}),
+        ),
+        ("empty name", json!({"name": ""})),
+        ("blank name", json!({"name": "   "})),
+        ("61 char name", json!({"name": long_name})),
+        ("control char", json!({"name": "bad\nname"})),
+        ("unknown field", json!({"name": "k4", "extra": true})),
+        (
+            "unknown perm",
+            json!({"name": "k5", "permissions": {"admin": true}}),
+        ),
+    ];
+    for (label, body) in bad_creates {
+        let (status, res) = hub.json(Method::POST, "/api/v1/keys", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "create {label}: {res}");
+        assert_eq!(res["error"]["code"], "bad_request", "create {label}");
+    }
+
+    let bad_patches = [
+        ("hosts write", json!({"permissions": {"hosts": "write"}})),
+        ("expires 31", json!({"expires_in_days": 31})),
+        ("unknown host", json!({"host_ids": ["no-such-host"]})),
+        ("empty name", json!({"name": ""})),
+        ("61 char name", json!({"name": "b".repeat(61)})),
+        ("unknown field", json!({"extra": 1})),
+        ("unknown perm", json!({"permissions": {"admin": true}})),
+    ];
+    for (label, body) in bad_patches {
+        let (status, res) = hub.json(Method::PATCH, &patch_path, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "patch {label}: {res}");
+        assert_eq!(res["error"]["code"], "bad_request", "patch {label}");
+    }
+}

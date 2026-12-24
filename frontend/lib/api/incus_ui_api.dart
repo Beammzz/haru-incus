@@ -11,6 +11,7 @@ import 'exports.dart'
         HostsClient,
         InstancesClient,
         JobsClient,
+        KeysClient,
         PackagesClient,
         RegistriesClient,
         ShellsClient,
@@ -41,6 +42,7 @@ final class IncusUiApi {
     _client,
   );
   late final clients.JobsClient jobs = clients.JobsClient(_client);
+  late final clients.KeysClient keys = clients.KeysClient(_client);
   late final clients.PackagesClient packages = clients.PackagesClient(_client);
   late final clients.RegistriesClient registries = clients.RegistriesClient(
     _client,

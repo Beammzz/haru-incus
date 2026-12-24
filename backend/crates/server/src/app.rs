@@ -38,7 +38,7 @@ use crate::oci::registry::Registries;
 use crate::oci::{steps, swap};
 use crate::packages::{self, Packages};
 use crate::updates::{self, Updates};
-use crate::{access_log, diag, hosts, instances, jobs, oci, shells};
+use crate::{access_log, diag, hosts, instances, jobs, keys, oci, shells};
 
 /// State shared by all handlers.
 #[derive(Clone)]
@@ -86,6 +86,9 @@ pub struct AppState {
     /// Token hashes of the sessions that signed out, so their open sockets end
     /// at once.
     pub ended_sessions: broadcast::Sender<String>,
+    /// Ids of API keys that were changed, rotated or deleted, so their open
+    /// sockets react at once.
+    pub key_changes: broadcast::Sender<i64>,
     /// How often an open socket's session is checked again
     /// ([`guard::CHECK_EVERY`]; tests lower it).
     pub session_check: Duration,
@@ -125,6 +128,7 @@ impl AppState {
             changes,
             ping_every: events::PING_EVERY,
             ended_sessions: broadcast::channel(guard::CAPACITY).0,
+            key_changes: broadcast::channel(guard::CAPACITY).0,
             session_check: guard::CHECK_EVERY,
             shell_silence: shells::SILENCE,
             host_shell_idle: shells::HOST_IDLE,
@@ -178,6 +182,7 @@ pub fn router(state: AppState) -> Router {
         .merge(images::routes())
         .merge(instances::api::routes())
         .merge(jobs::routes())
+        .merge(keys::api::routes())
         .merge(oci::routes())
         .merge(packages::routes())
         .merge(shells::routes())
