@@ -280,6 +280,40 @@ void main() {
     expect(shells.all, isEmpty);
   });
 
+  testWidgets('a host is removed with its name and a fresh code', (
+    tester,
+  ) async {
+    const alpha = '/api/v1/hosts/h-a';
+    final hub = _hub()
+      ..reply(
+        'DELETE',
+        alpha,
+        FakeReply.error(403, 'reauth_required', 'a fresh TOTP code is needed'),
+      );
+    await _openPage(tester, hub: hub, tab: 'overview');
+    await _tap(tester, _key('remove-host'));
+    expect(tester.widget<FilledButton>(_key('confirm')).onPressed, isNull);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Type alpha to confirm'),
+      'alpha',
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, _key('confirm'));
+    expect(hub.sent('DELETE', alpha), hasLength(1));
+
+    hub
+      ..reply('DELETE', alpha, const FakeReply(204))
+      ..reply('GET', '/api/v1/hosts', FakeReply(200, [host('h-b', 'beta')]));
+    await _enterCode(tester);
+    expect(hub.sent('DELETE', alpha), hasLength(2));
+    expect(
+      _router(tester).routerDelegate.currentConfiguration.uri.path,
+      '/hosts',
+    );
+    expect(find.text('alpha'), findsNothing);
+    expect(find.text('beta'), findsOneWidget);
+  });
+
   testWidgets('an open shell stays when the host goes offline', (tester) async {
     final shells = FakeShells();
     final events = FakeEvents();

@@ -29,6 +29,8 @@ class HostsController extends AsyncNotifier<List<HostSummary>> {
         state = AsyncData([
           for (final h in hosts) h.id == hostId ? h.withStatus(status) : h,
         ]);
+        // Its agent has connected, maybe a newer one: the event has no version.
+        if (status is HostStatusOnline) ref.invalidateSelf();
       case AppEventHostRemoved(:final hostId):
         if (hosts == null) return;
         state = AsyncData([
@@ -51,6 +53,12 @@ class HostsController extends AsyncNotifier<List<HostSummary>> {
         .createHost(body: CreateRequest(name: name));
     ref.invalidateSelf();
     return reply;
+  }
+
+  /// Remove a host (needs a fresh code): its agent can't connect any more.
+  Future<void> remove(String id) async {
+    await ref.read(apiProvider).hosts.deleteHost(id: id);
+    if (ref.mounted) ref.invalidateSelf();
   }
 }
 

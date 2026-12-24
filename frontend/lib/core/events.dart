@@ -11,7 +11,8 @@ import 'session.dart';
 
 export 'hub_socket.dart';
 
-/// Every hub event, decoded. A local `resync` is added after a reconnect.
+/// Every hub event, decoded. A local `resync` is added after a connect that
+/// others failed or were lost before.
 final eventBusProvider = Provider<StreamController<AppEvent>>((ref) {
   final bus = StreamController<AppEvent>.broadcast();
   ref.onDispose(bus.close);
@@ -109,11 +110,13 @@ class _Connection {
       return;
     }
     _socket = socket;
+    // Also before the first connect: the lists were read while it failed.
+    final missedEvents = _wasConnected || _failedConnects > 0;
     _attempt = 0;
     _failedConnects = 0;
     onStatus(EventsStatus.connected);
-    // Events were missed while away: lists read themselves again.
-    if (_wasConnected) _add(AppEvent.fromJson(const {'type': 'resync'}));
+    // Lists read themselves again.
+    if (missedEvents) _add(AppEvent.fromJson(const {'type': 'resync'}));
     _wasConnected = true;
     _messages = socket.messages.listen(
       _onMessage,

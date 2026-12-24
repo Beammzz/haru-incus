@@ -65,6 +65,22 @@ void main() {
     expect(hub.sent('GET', '/api/v1/instances').length, reads + 1);
   });
 
+  testWidgets('a first connect that failed at first reads the lists again', (
+    tester,
+  ) async {
+    final events = FakeEvents()..refuse = true;
+    final hub = signedInHub();
+    await pumpApp(tester, hub: hub, events: events);
+    expect(events.refused, greaterThan(0));
+    final reads = hub.sent('GET', '/api/v1/instances').length;
+
+    events.refuse = false;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(events.connects, 1);
+    expect(hub.sent('GET', '/api/v1/instances').length, reads + 1);
+  });
+
   testWidgets('resync reads the lists again', (tester) async {
     final events = FakeEvents();
     final hub = signedInHub();

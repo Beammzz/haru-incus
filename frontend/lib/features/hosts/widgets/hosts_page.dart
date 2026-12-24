@@ -28,6 +28,8 @@ class HostsPage extends ConsumerWidget {
             FilledButton.icon(
               onPressed: () => showDialog<void>(
                 context: context,
+                // It shows a command that can't be shown again.
+                barrierDismissible: false,
                 builder: (_) => const AddHostDialog(),
               ),
               icon: const Icon(Icons.add),

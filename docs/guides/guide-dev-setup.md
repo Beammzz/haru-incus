@@ -151,8 +151,9 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   Both options add per-interface firewall rules only, never a global port. `settings.diag = true` turns on the reverse proxy diagnostics (`/diag`, behind sign-in).
   `settings` is written to `/etc/incus-ui/config.toml` (see `Config` for the keys). `data_dir` is fixed to `/var/lib/incus-ui` and `web_dir`
   defaults to the `web-release` package (`null` serves no web app). The service `incus-ui` runs as the system user `incus-ui`, hardened
-  (`ProtectSystem=strict`, no capabilities, IPv4/IPv6/unix sockets only), and restarts every 5 s if, say, the NetBird IP isn't up yet.
+  (`ProtectSystem=strict`, no capabilities, IPv4/IPv6/unix sockets only), and waits up to 2 min for the IP of `bind` if, say, NetBird isn't up yet.
   Make the user once: `sudo -u incus-ui incus-ui admin init --config /etc/incus-ui/config.toml`.
+  With a phone lost or a password known to someone, run it with `admin reset-login` (new password and code, signed out everywhere) or `admin sign-out-all` instead of `admin init`.
 - Agent (every host, the hub's too; needs `virtualisation.incus.enable`): `services.incus-ui-agent.enable = true;` (`shellUser` defaults to `root`).
   The service runs as root after `incus.service` and stays skipped until `/var/lib/incus-ui-agent/hub.toml` exists. Enroll with the token from
   Hosts → Add host, then start it (it starts on its own at boot from then on):
@@ -178,8 +179,9 @@ services.incus-ui-agent.update = {
   or it never has an update. Private inputs over SSH don't work: the agent has no `ssh`.
 - It may belong to a normal user, be a git repository or be behind a symlink. An update rewrites `flake.lock` and keeps its owner;
   committing it is up to you. In a git repository nix sees only tracked files.
-- Each host compiles incus-ui itself, and whatever else its caches lack: the preview says what. Check it before the first update on a slow host.
+- On the branch `stable` a host downloads incus-ui ([spec-releases](../specs/spec-releases.md)); on `main` it compiles it. It builds whatever else its caches lack: the preview says what. Check it before the first update on a slow host.
 - Deploying the same host from another machine too? Its copy of `flake.lock` is then older, and would undo the updates: copy it back first.
+- "Roll back" doesn't touch `flake.lock`, so the host then counts as "Up to date" on the older version. To go forward again, "Roll back" to the newer generation.
 - "Roll back" to a generation from before incus-ui 1.0 can't be undone from the app: its agent has no updates. Go forward again over SSH.
   On the hub's host, roll the other hosts back first: an older hub refuses newer agents.
 - If an update breaks the agent or the network, the app can't help either. On the host, as root: `nixos-rebuild switch --rollback`.

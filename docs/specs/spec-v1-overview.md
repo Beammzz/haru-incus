@@ -3,7 +3,7 @@ id: spec-v1-overview
 type: spec
 status: active
 tags: [overview, scope, roadmap, oci, auth, agent]
-updated: 2026-12-23
+updated: 2026-12-24
 summary: v1 design: what incus-ui is for, goals and non-goals, chosen architecture, v1 scope and phases.
 ---
 
@@ -89,6 +89,8 @@ browser / Android app ──HTTPS──▶ incus.example.com  (NetBird Reverse P
 | 4 | Shell | Instance and host shells usable on web and on the Android phone (extra keys row). |
 | 5 | Ship | Images: create form, NixOS modules (hub + agent), signed Android APK, docs. |
 | 6 | Updates | Check, preview, Update/Rollback buttons, live log, Update all. Updating all 3 hosts from the phone works. |
+
+All phases are done since 2026-12-24.
 
 OCI comes before the shell because it's Harumi's main pain with the current UI.
 

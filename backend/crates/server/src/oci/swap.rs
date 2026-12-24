@@ -6,8 +6,8 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 
 use crate::oci::steps::{
-    AUTOSTART, Change, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way, is_version, missing,
-    uuid,
+    AUTOSTART, Change, NEW_FOR, PREVIOUS_OF, SUCCESSOR, Target, config_value, in_the_way,
+    is_version, missing, uuid,
 };
 
 /// How long the swapped-in container must keep running, and how long Incus gets
@@ -108,6 +108,7 @@ pub(super) fn unmarked(record: &Value) -> Map<String, Value> {
         (AUTOSTART, ""),
         (NEW_FOR, ""),
         (PREVIOUS_OF, ""),
+        (SUCCESSOR, ""),
         (MACS, ""),
         (RUNNING, ""),
     ])
@@ -187,6 +188,7 @@ async fn plan(
     let mut steps = Vec::new();
     let mut marks = values([
         (PREVIOUS_OF, name),
+        (SUCCESSOR, uuid(&next)),
         (AUTOSTART, config_value(current, "boot.autostart")),
         ("boot.autostart", "false"),
     ]);

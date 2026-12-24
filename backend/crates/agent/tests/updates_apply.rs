@@ -1543,6 +1543,47 @@ async fn the_lock_on_disk_is_the_reference_of_an_update() {
     assert!(locks.iter().all(|l| l.contains(&reference)), "{calls}");
 }
 
+/// Locked anew, a pinned tarball loses its `rev`: nothing about it has changed,
+/// so neither the system is built from that nor the lock on disk gets it.
+#[tokio::test]
+async fn an_input_with_the_same_content_keeps_its_lock_entry() {
+    let host = FakeHost::new("pinned");
+    let built = host.bin.join("built.lock");
+    host.fake_nix(
+        &host.system("sys", true, 0),
+        &format!(
+            r#"if [ "$1" = build ]; then
+    last=
+    for arg in "$@"; do
+        if [ "$last" = --reference-lock-file ]; then cat "$arg" > "{}"; fi
+        last="$arg"
+    done
+fi"#,
+            built.display()
+        ),
+    );
+    let pinned = r#""narHash": "sha256-same",
+        "rev": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb""#;
+    let rev = r#""rev": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb""#;
+    let lock = host.flake.join("flake.lock");
+    std::fs::write(&lock, old_lock_json().replace(rev, pinned)).unwrap();
+    let relocked = new_lock_json().replace(rev, r#""narHash": "sha256-same""#);
+    std::fs::write(host.bin.join("new.lock"), relocked).unwrap();
+
+    let ctx = host.ctx();
+    unwrap_ok(start_all(&ctx, "run-pinned").await);
+    let status = wait_for_finish(&ctx, "run-pinned").await;
+    let run = status.run.unwrap();
+    assert_eq!(run.state, RunState::Succeeded, "{}", status.log_chunk);
+
+    let want: Value = serde_json::from_str(&new_lock_json().replace(rev, pinned)).unwrap();
+    for file in [&built, &lock] {
+        let got = std::fs::read_to_string(file).unwrap();
+        let got: Value = serde_json::from_str(&got).unwrap();
+        assert_eq!(got, want, "{}", file.display());
+    }
+}
+
 /// A garbage collection may come between the build and `nix-env --set`.
 #[tokio::test]
 async fn the_built_system_is_linked_until_the_profile_has_it() {

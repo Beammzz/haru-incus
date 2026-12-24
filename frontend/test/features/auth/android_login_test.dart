@@ -103,6 +103,43 @@ void main() {
     expect(find.widgetWithText(FilledButton, 'Sign in'), findsOneWidget);
   });
 
+  testWidgets('android keeps its token while the hub does not answer', (
+    tester,
+  ) async {
+    final hub = signedInHub()
+      ..reply(
+        'GET',
+        '/api/v1/auth/me',
+        FakeReply.error(502, 'bad_gateway', 'the hub is down'),
+      )
+      ..reply(
+        'POST',
+        '/api/v1/auth/login',
+        FakeReply.error(401, 'bad_credentials', 'bad credentials'),
+      );
+    final store = MemorySessionStore(
+      serverUrl: 'https://one.example.com',
+      token: 'tok-1',
+    );
+    await pumpApp(tester, hub: hub, mode: AuthMode.bearer, store: store);
+    expect(find.text('the hub is down'), findsOneWidget);
+    expect(await store.readToken(), 'tok-1');
+
+    // The way to another server, which doesn't get this one's token.
+    await tester.tap(find.byKey(const ValueKey('to-sign-in')));
+    await tester.pumpAndSettle();
+    expect(find.text('https://one.example.com'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server URL'),
+      'https://two.example.com',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+    await tester.pumpAndSettle();
+    final login = hub.sent('POST', '/api/v1/auth/login').single;
+    expect(login.options.uri.host, 'two.example.com');
+    expect(login.header('Authorization'), isNull);
+  });
+
   testWidgets('android refuses an http server', (tester) async {
     final hub = signedInHub();
     await pumpApp(

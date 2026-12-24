@@ -210,7 +210,14 @@ fn assert_one_of_two(incus: &FakeIncus, before: &Instances, what: &str) {
     assert_eq!(web["status"], "Running", "{what}");
     assert_eq!(mac(&web), mac(&before["web"]), "{what}");
     assert_eq!(web["config"]["boot.autostart"], "true", "{what}");
-    for mark in ["previous_of", "new_for", "autostart", "macs", "running"] {
+    for mark in [
+        "previous_of",
+        "successor",
+        "new_for",
+        "autostart",
+        "macs",
+        "running",
+    ] {
         let key = format!("user.incusui.{mark}");
         assert_eq!(web["config"].get(&key), None, "{what}: {key}");
     }

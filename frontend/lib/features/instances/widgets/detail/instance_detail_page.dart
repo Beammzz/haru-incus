@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../api/incus_ui_api.dart' show InstanceSummary;
 import '../../../../core/api.dart';
+import '../../../../core/confirm_name_dialog.dart';
 import '../../../hosts/providers/hosts_provider.dart';
 import '../../data/instance_availability.dart';
 import '../../data/instance_op.dart';
@@ -17,7 +18,6 @@ import '../instance_status.dart';
 import '../version_note.dart';
 import '../../../shell_layout/widgets/route_tabs.dart';
 import 'config_tab.dart';
-import 'delete_dialog.dart';
 import 'detail_placeholder.dart';
 import 'log_tab.dart';
 import 'out_of_date.dart';
@@ -201,8 +201,15 @@ class InstanceDetailPage extends ConsumerWidget {
     final warned = mustStop();
     final sure = await showDialog<bool>(
       context: context,
-      builder: (_) =>
-          DeleteInstanceDialog(name: instance.name, running: warned),
+      builder: (_) => ConfirmNameDialog(
+        name: instance.name,
+        action: 'Delete',
+        text: [
+          'This deletes ${instance.name} and its snapshots. '
+              "It can't be undone.",
+          if (warned) "It's running and will be force-stopped first.",
+        ],
+      ),
     );
     if (sure != true || !context.mounted) return;
     // It may have stopped or gone while the name was typed. One that started

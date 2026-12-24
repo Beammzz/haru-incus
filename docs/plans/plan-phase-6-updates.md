@@ -1,9 +1,9 @@
 ---
 id: plan-phase-6-updates
 type: plan
-status: active
+status: done
 tags: [plan, phase-6, updates, nix, agent, backend, frontend, rollout]
-updated: 2026-12-23
+updated: 2026-12-24
 summary: Build plan for phase 6: self-contained NixOS flake updates, dry-build preview, live logs, rollback, reboot, and v1 ship.
 ---
 
@@ -331,18 +331,31 @@ summary: Build plan for phase 6: self-contained NixOS flake updates, dry-build p
 **Files:**
 - Modify: `README.md`, `docs/specs/{spec-v1-overview.md,spec-agent.md,spec-backend.md,spec-frontend.md,spec-updates.md}`, `docs/guides/guide-dev-setup.md`, `docs/plans/plan-phase-6-updates.md`, `flake.nix`, `backend/Cargo.toml`, `backend/Cargo.lock`, `frontend/pubspec.yaml`, `frontend/lib/core/version.dart`
 
-- [ ] **Step 1:** Update `README.md`, `spec-v1-overview.md`, `spec-agent.md`, `spec-backend.md`, `spec-frontend.md`, and `guide-dev-setup.md` (document `services.incus-ui-agent.update`, `/updates`, `/hosts/:h?tab=updates`, remove "phase 6, not built" everywhere). Run `docs/index.sh`.
-- [ ] **Step 2:** Bump version to `1.0.0` (app `1.0.0+9`), verify backend gate, app gate, `nix build .#hub-aarch64 .#agent-aarch64 .#agent-x86_64 .#web`, and `nix flake check` (VM module test). Commit `chore: release 1.0.0`.
-- [ ] **Step 3 (ask Harumi first — touches live hosts):** Deploy v1.0.0 hub + agents to `phone-1` first (protocol v3 hub accepts v2 agents), then `homelab` and `phone-2`, enabling `services.incus-ui-agent.update` on each host's local flake directory.
-- [ ] **Step 4 (ask Harumi first):** Build release-signed Android APK `1.0.0+9` in the build container on `homelab`, verify signer `CN=incus-ui`, install on phone.
-- [ ] **Step 5 (ask Harumi first — live verification):** Verify on web and Android phone and record results here:
+- [x] **Step 1:** Update `README.md`, `spec-v1-overview.md`, `spec-agent.md`, `spec-backend.md`, `spec-frontend.md`, and `guide-dev-setup.md` (document `services.incus-ui-agent.update`, `/updates`, `/hosts/:h?tab=updates`, remove "phase 6, not built" everywhere). Run `docs/index.sh`.
+- [x] **Step 2:** Bump version to `1.0.0` (app `1.0.0+9`), verify backend gate, app gate, `nix build .#hub-aarch64 .#agent-aarch64 .#agent-x86_64 .#web`, and `nix flake check` (VM module test). Commit `chore: release 1.0.0`.
+- [x] **Step 3 (ask Harumi first — touches live hosts):** Deploy v1.0.0 hub + agents to `phone-1` first (protocol v3 hub accepts v2 agents), then `homelab` and `phone-2`, enabling `services.incus-ui-agent.update` on each host's local flake directory. (Done 2026-12-24.)
+- [x] **Step 4 (ask Harumi first):** Build release-signed Android APK `1.0.0+9` in the build container on `homelab`, verify signer `CN=incus-ui`, install on phone. (Done 2026-12-24 with 1.0.3+12, which GitHub built and signed instead: [spec-releases](../specs/spec-releases.md).)
+- [x] **Step 5 (ask Harumi first — live verification):** Verify on web and Android phone and record results here:
   - Check for updates across all 3 hosts.
   - Dry-build preview in manual Update dialog shows input changes + local builds + downloads.
   - Single-host update + live log streaming + reconnectable log + health check verification.
   - Host Detail Updates tab: generations list + rollback to previous generation + switch back.
   - Reboot button vs `reboot_note` on manual-flash host (`phone-1`).
   - "Update all" rollout across hosts (stopping cleanly or completing all 3 from the phone).
-- [ ] **Step 6:** Mark `plan-phase-6-updates` status `done`, mark Phase 6 done in `spec-v1-overview.md`, run `docs/index.sh`, commit `docs: phase 6 and v1.0.0 complete`.
+- [x] **Step 6:** Mark `plan-phase-6-updates` status `done`, mark Phase 6 done in `spec-v1-overview.md`, run `docs/index.sh`, commit `docs: phase 6 and v1.0.0 complete`.
+
+Results of step 5 (2026-12-24):
+- One host: `phone-2` compiled 1.0.1 itself in 13 min 47 s (2.9 GB of RAM at most) and switched. A full preview took it 176 s with a limit of 180 s, so 1.0.1 allows 10 min.
+- From 1.0.2 on, hosts download the release's files ([spec-releases](../specs/spec-releases.md)): 6 s on `homelab`, 36 s on `phone-1`, 37 s on `phone-2`.
+- "Update all" (1.0.3): all three hosts in 2 min 26 s. The hub updated its own host first, was away for 5 s and went on by itself.
+- Rollback on `phone-2` one generation back and forward again: 7 s and 6 s, without a reboot.
+- The app of 1.0.3 is installed on the Android phone. "Update all" and both rollbacks were started from it.
+- Not tried: a reboot from the app, which it offers only when a new kernel waits for one; "Update all inputs"; a preview of up to 10 min through the reverse proxy.
+
+Left for later:
+- After a rollback the host counts as "Up to date": the check compares `flake.lock`, which a rollback leaves alone.
+- An input locked without a `rev` shows as changed in the preview of "Update all inputs", though it stays the same.
+- The banner of a failed "Update all" can't be dismissed. A new host shows on `/updates` only after a refresh. Old update runs are never deleted.
 
 ## Order
 - Tasks 1 → 2 → 3 → 4 → 5 in order (each builds on the previous layer's types).

@@ -1,21 +1,28 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Asks to type the instance's name. Pops `true` when it matches.
-class DeleteInstanceDialog extends StatefulWidget {
-  const DeleteInstanceDialog({
+/// Asks to type [name] before something that can't be undone. Pops `true` when
+/// it matches.
+class ConfirmNameDialog extends StatefulWidget {
+  const ConfirmNameDialog({
     super.key,
     required this.name,
-    required this.running,
+    required this.action,
+    required this.text,
   });
 
   final String name;
-  final bool running;
+
+  /// The verb: it is in the title, before the name, and on the button.
+  final String action;
+
+  /// The paragraphs of what will happen.
+  final List<String> text;
 
   @override
-  State<DeleteInstanceDialog> createState() => _DeleteInstanceDialogState();
+  State<ConfirmNameDialog> createState() => _ConfirmNameDialogState();
 }
 
-class _DeleteInstanceDialogState extends State<DeleteInstanceDialog> {
+class _ConfirmNameDialogState extends State<ConfirmNameDialog> {
   final _typed = TextEditingController();
 
   @override
@@ -27,22 +34,18 @@ class _DeleteInstanceDialogState extends State<DeleteInstanceDialog> {
   @override
   Widget build(BuildContext context) {
     final matches = _typed.text.trim() == widget.name;
-    void delete() => Navigator.pop(context, true);
+    void confirm() => Navigator.pop(context, true);
     return AlertDialog(
-      title: Text('Delete ${widget.name}?'),
+      title: Text('${widget.action} ${widget.name}?'),
       content: SizedBox(
         width: 400,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'This deletes ${widget.name} and its snapshots. '
-              "It can't be undone.",
-            ),
-            if (widget.running) ...[
-              const SizedBox(height: 8),
-              const Text("It's running and will be force-stopped first."),
+            for (final (i, text) in widget.text.indexed) ...[
+              if (i > 0) const SizedBox(height: 8),
+              Text(text),
             ],
             const SizedBox(height: 16),
             TextField(
@@ -54,7 +57,7 @@ class _DeleteInstanceDialogState extends State<DeleteInstanceDialog> {
                 labelText: 'Type ${widget.name} to confirm',
               ),
               onChanged: (_) => setState(() {}),
-              onSubmitted: (_) => matches ? delete() : null,
+              onSubmitted: (_) => matches ? confirm() : null,
             ),
           ],
         ),
@@ -70,8 +73,8 @@ class _DeleteInstanceDialogState extends State<DeleteInstanceDialog> {
             backgroundColor: Theme.of(context).colorScheme.error,
             foregroundColor: Theme.of(context).colorScheme.onError,
           ),
-          onPressed: matches ? delete : null,
-          child: const Text('Delete'),
+          onPressed: matches ? confirm : null,
+          child: Text(widget.action),
         ),
       ],
     );

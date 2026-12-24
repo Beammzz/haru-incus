@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-23
+updated: 2026-12-24
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -43,14 +43,16 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Built: the server URL is a field on the Android sign-in form (https only: Android blocks cleartext); it and the token are stored after the first good sign-in.
   Every sign-in and sign-out starts a new session epoch: lists, filters and pending actions are read afresh, never carried over.
   While the stored session is checked (`GET /auth/me`) the app shows `/splash`; signed out, any route goes to `/login?from=<route>`.
+  If the hub can't be reached or fails then, that is no sign-out: `/splash` says why, with "Try again", and on Android with a way to the sign-in form, where the server can be changed. The token is kept, but never sent to another server.
+- "Sign out" on the web needs the hub, as only it can end the cookie: if it doesn't answer, the app says "Still signed in: …" and stays. Android forgets its token either way.
 - Web routes are hash URLs (`/#/instances`), so the hub only has to serve `index.html` at `/`.
 
 ## Screens
 | Route | Screen |
 |---|---|
 | `/instances` | All instances. Columns: name, host, type (container / VM / OCI), status, IPv4, image. Filters: host, status, type. Search. |
-| `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy. |
-| `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts and the host's instances), Shell and Updates (status, last log, generations, roll back). Later: stats. |
+| `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy; only Done closes that, as it is shown once. |
+| `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts, the host's instances and "Remove host", which asks to type the name and for a fresh code), Shell and Updates (status, last log, generations, roll back). Later: stats. |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). The tab is in the URL. |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
@@ -229,8 +231,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - An open instance page reads itself again on `instance.changed`, on `instance.updated` and when its host comes back online.
 - One `/api/v1/events` socket per app session. Events refresh the matching Riverpod providers.
 - On disconnect: a small "reconnecting" banner, retry with backoff (1 s doubling to 30 s), then refetch lists.
-  The app turns a reconnect into a local `resync`; on `resync` it also asks `GET /jobs/{id}` about jobs it still waits for
-  (a `404` there shows "finished, result unknown"). After every 3 failed upgrades in a row it asks `GET /auth/me`, so an
+  The app turns a reconnect, and a first connect after failed ones, into a local `resync`; on `resync` it also asks `GET /jobs/{id}` about jobs it still waits for, with the same backoff until the hub has answered
+  (a `404` there shows "finished, result unknown"). When a host comes online, the host list is read again: its agent may be another version. After every 3 failed upgrades in a row it asks `GET /auth/me`, so an
   expired cookie (the browser hides the upgrade's `401`) still reaches sign-in.
 - Code: `lib/core/events.dart` (socket, bus), list providers in `lib/features/{hosts,instances}/providers/`.
 

@@ -14,8 +14,8 @@ use crate::agents::registry::HubEvent;
 use crate::app::AppState;
 use crate::events::{self, AppEvent};
 use crate::hosts::status::HostStatus;
-use crate::incus;
 use crate::instances::model::{InstanceSummary, summaries};
+use crate::instances::read;
 
 /// How often every online host is refreshed.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(30);
@@ -265,7 +265,7 @@ fn trigger(state: &AppState, host_id: &str) {
 }
 
 async fn refresh(state: &AppState, host_id: &str) {
-    let list = incus::get(&state.registry, host_id, "/1.0/instances?recursion=2").await;
+    let list = read::list(&state.registry, host_id).await;
     let name: Result<Option<(String,)>, _> = sqlx::query_as("SELECT name FROM hosts WHERE id = ?")
         .bind(host_id)
         .fetch_optional(&state.db)

@@ -268,27 +268,9 @@ impl Updates {
             ));
         }
 
-        let new_lock = match tokio::fs::read_to_string(&tmp.lock_path).await {
-            Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                // Ensure `--reference-lock-file` exists even if nix wrote no lock changes.
-                tokio::fs::write(&tmp.lock_path, old_lock.as_bytes())
-                    .await
-                    .map_err(|we| {
-                        rpc_err(
-                            "preview_failed",
-                            format!("writing {}: {we}", tmp.lock_path.display()),
-                        )
-                    })?;
-                old_lock.clone()
-            }
-            Err(e) => {
-                return Err(rpc_err(
-                    "preview_failed",
-                    format!("reading {}: {e}", tmp.lock_path.display()),
-                ));
-            }
-        };
+        let new_lock = settle_lock(&tmp.lock_path, &old_lock)
+            .await
+            .map_err(|msg| rpc_err("preview_failed", msg))?;
         let inputs = flake::diff_locks(&old_lock, &new_lock)
             .map_err(|e| rpc_err("preview_failed", format!("diffing flake.lock: {e:#}")))?;
 
@@ -629,6 +611,28 @@ async fn read_updated_lock(tmp_lock: &Path, fallback: &str) -> Result<String, St
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(fallback.to_owned()),
         Err(e) => Err(format!("reading {}: {e}", tmp_lock.display())),
     }
+}
+
+/// The lock to build with after a `nix flake update` that wrote `tmp_lock`,
+/// also left there: `old` if nix wrote none, as it had nothing to change, and
+/// with the entries of `old` for the inputs whose content is the same.
+pub(crate) async fn settle_lock(tmp_lock: &Path, old: &str) -> Result<String, String> {
+    let written = match tokio::fs::read_to_string(tmp_lock).await {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("reading {}: {e}", tmp_lock.display())),
+    };
+    let settled = match &written {
+        // One that can't be read is for nix to complain about.
+        Some(new) => flake::keep_unchanged_pins(old, new).unwrap_or_else(|_| new.clone()),
+        None => old.to_owned(),
+    };
+    if written.as_ref() != Some(&settled) {
+        tokio::fs::write(tmp_lock, &settled)
+            .await
+            .map_err(|e| format!("writing {}: {e}", tmp_lock.display()))?;
+    }
+    Ok(settled)
 }
 
 pub(crate) fn format_nix_failure(

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
-use serde_json::json;
+use serde_json::{Value, json};
 use server::hosts::status::HostStatus;
 use server::instances::cache;
 use server::instances::model::{Kind, summaries};
@@ -15,7 +15,7 @@ mod common;
 
 use common::hub::{Hub, T, at, wait_until};
 use common::incus::{
-    Env, Fake, LIST, NEVER, env, fixture, incus, operation, sync, wait_until_async,
+    Env, Fake, LIST, NEVER, TOO_LARGE, env, fixture, incus, operation, sync, wait_until_async,
 };
 use common::tls::AgentCert;
 
@@ -205,6 +205,49 @@ async fn failed_refresh_flags_the_entries_stale() {
         "{log}"
     );
     assert!(log.contains(&env.host), "{log}");
+}
+
+/// With enough snapshots the whole list is more than the agent passes on.
+#[tokio::test]
+async fn a_list_that_is_too_large_is_read_one_by_one() {
+    let env = env(|call| {
+        assert_eq!(call.method, "GET");
+        if call.path.contains("recursion") {
+            return (TOO_LARGE, Value::Null);
+        }
+        let all = fixture();
+        let all = all.as_array().unwrap();
+        let Some(path) = call.path.strip_prefix("/1.0/instances/") else {
+            let names = all.iter().map(|r| r["name"].as_str().unwrap());
+            let paths = names.chain(["gone"]).map(|n| format!("/1.0/instances/{n}"));
+            return sync(paths.collect());
+        };
+        let name = path.trim_end_matches("/state");
+        let Some(record) = all.iter().find(|r| r["name"] == name) else {
+            let body = json!({"type": "error", "error": "Instance not found", "error_code": 404});
+            return (404, body);
+        };
+        if path != name {
+            return sync(record["state"].clone());
+        }
+        let mut record = record.clone();
+        let fields = record.as_object_mut().unwrap();
+        fields.remove("state");
+        fields.remove("snapshots");
+        sync(record)
+    })
+    .await;
+    let list = env.wait_instances(4).await;
+    let whole = summaries(&env.host, "web-1", &fixture());
+    for instance in &list {
+        let same = whole.iter().find(|i| instance["name"] == i.name.as_str());
+        assert_eq!(*instance, serde_json::to_value(same.unwrap()).unwrap());
+    }
+
+    let url = format!("/api/v1/hosts/{}/instances/App-CT", env.host);
+    let (status, detail) = env.hub.get(&url).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["running"]["processes"], 20);
 }
 
 #[tokio::test]

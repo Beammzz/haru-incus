@@ -16,9 +16,8 @@ use utoipa::ToSchema;
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
-use crate::incus;
 use crate::instances::model::{InstanceSummary, summary};
-use crate::instances::target;
+use crate::instances::{read, target};
 use crate::oci::steps::IMAGE;
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -249,8 +248,7 @@ pub async fn detail(
     Path((host, name)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
     let host_name = target::check(&state, &host, &name).await?;
-    let path = format!("/1.0/instances/{name}?recursion=1");
-    let record = incus::get(&state.registry, &host, &path).await?;
+    let record = read::one(&state.registry, &host, &name).await?;
     let now = state.clock.now().duration_since(UNIX_EPOCH);
     let now_ms = now.map_or(0, |d| d.as_millis() as i64);
     let detail = from_record(&host, &host_name, &record, now_ms)

@@ -150,6 +150,13 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Sign out everywhere, and give how many sessions there were. An open socket
+/// of one ends at its next check.
+pub async fn delete_all(pool: &SqlitePool) -> anyhow::Result<u64> {
+    let done = sqlx::query("DELETE FROM sessions").execute(pool).await?;
+    Ok(done.rows_affected())
+}
+
 async fn delete_expired(pool: &SqlitePool, now: i64) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM sessions WHERE last_seen <= ? OR created_at <= ?")
         .bind(now - secs(IDLE))

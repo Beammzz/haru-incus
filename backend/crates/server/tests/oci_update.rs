@@ -83,6 +83,8 @@ fn assert_swapped(incus: &FakeIncus, before: &Value) {
         config.insert("user.incusui.autostart".into(), own);
     }
     config.insert("user.incusui.previous_of".into(), "web".into());
+    let successor = web["config"]["volatile.uuid"].clone();
+    config.insert("user.incusui.successor".into(), successor);
     let macs = json!({"volatile.eth0.hwaddr": mac(before)}).to_string();
     config.insert("user.incusui.macs".into(), macs.into());
     if before["status"] == "Running" {
@@ -339,6 +341,27 @@ async fn foreign_old_name_is_in_the_way() {
         );
         assert_eq!(t.writes(), [] as [&str; 0], "{other} {config}");
     }
+}
+
+/// `web` was deleted and made again: `web-old` is all that is left of the first.
+#[tokio::test]
+async fn version_kept_for_a_deleted_container_is_in_the_way() {
+    const IN_THE_WAY: &str = "web-old is in the way; rename or delete it first";
+    let mut t = setup().await;
+    t.updated().await;
+    let mut instances = t.incus.instances();
+    instances.remove("web");
+    t.incus.set_instances(instances);
+    t.incus.add_oci("web", OLD);
+    assert_eq!(t.refused().await, IN_THE_WAY);
+
+    // One that doesn't say whose it is, of another image.
+    let mut t = setup().await;
+    with_a_kept_one(&t.incus);
+    t.incus.edit("web-old", |old| {
+        old["config"]["user.incusui.image"] = "docker.io/library/redis:7".into();
+    });
+    assert_eq!(t.refused().await, IN_THE_WAY);
 }
 
 /// Someone makes a `web-old` during the swap: it is neither deleted nor taken
