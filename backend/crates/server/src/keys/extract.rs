@@ -20,6 +20,7 @@ use crate::auth::extract::{self, AuthUser};
 use crate::auth::session::unix;
 use crate::error::ApiError;
 use crate::keys::access::{Area, KeyGrant, Level};
+use crate::keys::activity::{self, KeyUse};
 use crate::keys::store::{self, TOKEN_PREFIX};
 
 /// Who is making this request: a signed-in person, or a live API key.
@@ -83,14 +84,53 @@ impl Caller {
     }
 }
 
-/// Authenticate a bearer `iui_...` API key against the database.
-/// Returns `401 unauthorized` if the key does not exist, is off, or has expired.
-pub(crate) async fn authenticate_key(state: &AppState, token: &str) -> Result<KeyGrant, ApiError> {
-    let grant = store::find(&state.db, token)
-        .await?
-        .ok_or(ApiError::UNAUTHORIZED)?;
-    if !grant.live(unix(state.clock.now())) {
+/// Authenticate a bearer `iui_...` API key against the database, enforce its
+/// per-minute request limit, and mark [`KeyUse`] on failures (never for unknown
+/// tokens). When `always_refused` is `true` (person-only endpoints), a live key
+/// is marked refused and rejected with `403 key_forbidden`.
+pub(crate) async fn authenticate_key(
+    parts: &Parts,
+    state: &AppState,
+    token: &str,
+    area: Option<Area>,
+    always_refused: bool,
+) -> Result<KeyGrant, ApiError> {
+    let Some(grant) = store::find(&state.db, token).await? else {
         return Err(ApiError::UNAUTHORIZED);
+    };
+    let now = state.clock.now();
+    if let Err(err) = state.key_limits.request(grant.id, now) {
+        activity::mark(
+            &parts.extensions,
+            KeyUse {
+                id: grant.id,
+                area,
+                refused: true,
+            },
+        );
+        return Err(err);
+    }
+    if !grant.live(unix(now)) {
+        activity::mark(
+            &parts.extensions,
+            KeyUse {
+                id: grant.id,
+                area,
+                refused: true,
+            },
+        );
+        return Err(ApiError::UNAUTHORIZED);
+    }
+    if always_refused {
+        activity::mark(
+            &parts.extensions,
+            KeyUse {
+                id: grant.id,
+                area: None,
+                refused: true,
+            },
+        );
+        return Err(ApiError::KEY_FORBIDDEN);
     }
     Ok(grant)
 }
@@ -101,7 +141,15 @@ impl FromRequestParts<AppState> for Caller {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let (token, from_cookie) = extract::token(&parts.headers)?;
         if !from_cookie && token.starts_with(TOKEN_PREFIX) {
-            let grant = authenticate_key(state, token).await?;
+            let grant = authenticate_key(parts, state, token, None, false).await?;
+            activity::mark(
+                &parts.extensions,
+                KeyUse {
+                    id: grant.id,
+                    area: None,
+                    refused: false,
+                },
+            );
             return Ok(Self::Key(grant));
         }
         let user = AuthUser::from_request_parts(parts, state).await?;
@@ -132,21 +180,51 @@ impl<P: Permission + Send + Sync> FromRequestParts<AppState> for Allow<P> {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let caller = Caller::from_request_parts(parts, state).await?;
-        if let Caller::Key(_) = caller {
+        let (token, from_cookie) = extract::token(&parts.headers)?;
+        if !from_cookie && token.starts_with(TOKEN_PREFIX) {
+            let grant = authenticate_key(parts, state, token, Some(P::AREA), false).await?;
+            let id = grant.id;
             if let Ok(params) = RawPathParams::from_request_parts(parts, state).await {
                 for (name, raw_value) in &params {
                     if name == "host" {
                         let host = percent_decode_str(raw_value).decode_utf8_lossy();
-                        if !caller.sees(&host) {
+                        if !grant.sees(&host) {
+                            activity::mark(
+                                &parts.extensions,
+                                KeyUse {
+                                    id,
+                                    area: Some(P::AREA),
+                                    refused: true,
+                                },
+                            );
                             return Err(ApiError::HOST_NOT_FOUND);
                         }
                     }
                 }
             }
-            caller.require(P::AREA, P::LEVEL, unix(state.clock.now()))?;
+            if !grant.may(P::AREA, P::LEVEL, unix(state.clock.now())) {
+                activity::mark(
+                    &parts.extensions,
+                    KeyUse {
+                        id,
+                        area: Some(P::AREA),
+                        refused: true,
+                    },
+                );
+                return Err(ApiError::key_forbidden(P::AREA, P::LEVEL));
+            }
+            activity::mark(
+                &parts.extensions,
+                KeyUse {
+                    id,
+                    area: Some(P::AREA),
+                    refused: false,
+                },
+            );
+            return Ok(Self(Caller::Key(grant), PhantomData));
         }
-        Ok(Self(caller, PhantomData))
+        let user = AuthUser::from_request_parts(parts, state).await?;
+        Ok(Self(Caller::Person(user), PhantomData))
     }
 }
 

@@ -46,6 +46,22 @@ impl Area {
     pub const fn is_toggle(self) -> bool {
         matches!(self, Self::Delete | Self::Shell | Self::HostShell)
     }
+
+    /// Machine-readable name (`snake_case`, matching serde and `spec-api-keys.md`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hosts => "hosts",
+            Self::Instances => "instances",
+            Self::Settings => "settings",
+            Self::Logs => "logs",
+            Self::SystemLogs => "system_logs",
+            Self::Snippets => "snippets",
+            Self::Updates => "updates",
+            Self::Delete => "delete",
+            Self::Shell => "shell",
+            Self::HostShell => "host_shell",
+        }
+    }
 }
 
 /// Access level for an area that has none, read, and write.

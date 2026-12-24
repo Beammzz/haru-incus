@@ -533,3 +533,120 @@ async fn a_privileged_container_needs_host_shell() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn a_shell_is_noted_twice() {
+    let (hub, addr, host, mut agent) = open_shell_setup(None).await;
+
+    let (key_id, token) = make_key(
+        &hub,
+        "shell-activity",
+        KeyHosts::Only(BTreeSet::from([host.clone()])),
+        Permissions {
+            shell: true,
+            ..Permissions::default()
+        },
+        None,
+    )
+    .await;
+
+    let path = format!("/api/v1/hosts/{host}/instances/web/shell?kind=exec");
+    let mut app = try_connect_to(addr, &path, Auth::Bearer(&token))
+        .await
+        .unwrap();
+    let stream_id = accept_key_instance_shell(&mut agent, &mut app, json!({}), json!({})).await;
+
+    // Close the shell cleanly from the agent side.
+    agent
+        .send(&AgentMsg::StreamClose {
+            stream_id,
+            code: Some(0),
+            error: None,
+        })
+        .await;
+    assert_eq!(
+        next_json(&mut app).await,
+        json!({"type": "exit", "code": 0})
+    );
+    // Wait for the WebSocket close frame so the hub's serve() has finished noting the close.
+    let _ = timeout(Duration::from_secs(2), async {
+        while app.next().await.is_some() {}
+    })
+    .await;
+
+    let (status, body) = hub
+        .request(
+            Method::GET,
+            &format!("/api/v1/keys/{key_id}/activity"),
+            Some(&hub.session),
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entries = body.as_array().expect("activity array");
+    assert_eq!(
+        entries.len(),
+        2,
+        "expected open and close entries: {entries:#?}"
+    );
+    // Newest first: close, then open. Neither has the query string.
+    let expected_path = format!("/api/v1/hosts/{host}/instances/web/shell");
+    assert_eq!(entries[0]["path"], expected_path);
+    assert_eq!(entries[1]["path"], expected_path);
+    assert_eq!(entries[0]["area"], "shell");
+    assert_eq!(entries[1]["area"], "shell");
+    assert_ne!(entries[0]["method"], entries[1]["method"]);
+}
+
+#[tokio::test]
+async fn dropped_sockets_free_their_place() {
+    let hub = Hub::new().await;
+    let addr = serve(&hub).await;
+
+    let (_key_id, token) = make_key(
+        &hub,
+        "socket-limit",
+        KeyHosts::All,
+        Permissions {
+            hosts: ReadLevel::Read,
+            ..Permissions::default()
+        },
+        None,
+    )
+    .await;
+
+    // Open 4 concurrent WebSockets (events).
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        let ws = try_connect_to(addr, "/api/v1/events", Auth::Bearer(&token))
+            .await
+            .unwrap();
+        open.push(ws);
+    }
+
+    // 5th concurrent socket -> 429 rate_limited.
+    let (status, body) =
+        refusal(try_connect_to(addr, "/api/v1/events", Auth::Bearer(&token)).await);
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"]["code"], "rate_limited");
+    assert_eq!(
+        body["error"]["message"],
+        "at most 4 open connections with this key"
+    );
+
+    // Drop the 4 TCP connections abruptly without sending a WebSocket Close frame.
+    drop(open);
+
+    // A new socket can now open once the hub observes EOF and drops the slots.
+    timeout(Duration::from_secs(2), async {
+        loop {
+            match try_connect_to(addr, "/api/v1/events", Auth::Bearer(&token)).await {
+                Ok(_ws) => return,
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .expect("dropped sockets should free their places");
+}

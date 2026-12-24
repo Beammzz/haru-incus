@@ -3542,6 +3542,70 @@
         ]
       }
     },
+    "/api/v1/keys/{id}/activity": {
+      "get": {
+        "tags": [
+          "keys"
+        ],
+        "summary": "Recent writes, shells and refusals of an API key",
+        "operationId": "keyActivity",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "API key id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Activity entries, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ActivityEntry"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/keys/{id}/secret": {
       "post": {
         "tags": [
@@ -4103,6 +4167,59 @@
           "job_id": {
             "type": "string",
             "description": "Follow it with `GET /api/v1/jobs/{id}` or `job.updated` events."
+          }
+        }
+      },
+      "ActivityEntry": {
+        "type": "object",
+        "description": "One row returned by `GET /api/v1/keys/{id}/activity` (newest first).",
+        "required": [
+          "first_at",
+          "last_at",
+          "count",
+          "method",
+          "path",
+          "status"
+        ],
+        "properties": {
+          "area": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of consecutive identical entries merged into this row."
+          },
+          "first_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds of the first occurrence in this run."
+          },
+          "ip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds of the most recent occurrence in this run."
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Request path without query string."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },

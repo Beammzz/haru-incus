@@ -55,6 +55,7 @@ export 'jobs/jobs_client.dart';
 export 'jobs/models/job.dart';
 export 'jobs/models/job_state.dart';
 export 'keys/keys_client.dart';
+export 'keys/models/activity_entry.dart';
 export 'keys/models/api_key.dart';
 export 'keys/models/create_key.dart';
 export 'keys/models/created_key.dart';

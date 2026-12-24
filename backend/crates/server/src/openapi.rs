@@ -85,6 +85,7 @@ impl Modify for Security {
         crate::keys::api::update,
         crate::keys::api::remove,
         crate::keys::api::new_secret,
+        crate::keys::api::key_activity,
     ),
     components(schemas(crate::events::AppEvent, crate::shells::ShellKind)),
     modifiers(&Security),

@@ -89,6 +89,8 @@ pub struct AppState {
     /// Ids of API keys that were changed, rotated or deleted, so their open
     /// sockets react at once.
     pub key_changes: broadcast::Sender<i64>,
+    /// Per-key request rate limit, open socket cap, and `last_used` throttle.
+    pub key_limits: Arc<keys::limits::KeyLimits>,
     /// How often an open socket's session is checked again
     /// ([`guard::CHECK_EVERY`]; tests lower it).
     pub session_check: Duration,
@@ -129,6 +131,7 @@ impl AppState {
             ping_every: events::PING_EVERY,
             ended_sessions: broadcast::channel(guard::CAPACITY).0,
             key_changes: broadcast::channel(guard::CAPACITY).0,
+            key_limits: Arc::default(),
             session_check: guard::CHECK_EVERY,
             shell_silence: shells::SILENCE,
             host_shell_idle: shells::HOST_IDLE,
@@ -192,6 +195,8 @@ pub fn router(state: AppState) -> Router {
             let web = web.clone();
             async move { fallback(web, req).await }
         })
+        // Records API key activity and passes `KeyUse` to `access_log`.
+        .layer(from_fn_with_state(state.clone(), keys::activity::record))
         // Last, so it sees every request, unmatched ones included.
         .layer(from_fn_with_state(state.clone(), access_log::log))
         // HSTS on every response; outermost so none can skip it.

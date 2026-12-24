@@ -4,6 +4,7 @@ import 'dart:convert' as convert;
 
 import 'package:dio/dio.dart' show Dio, Options, ResponseType, CancelToken;
 
+import 'models/activity_entry.dart' as models show ActivityEntry;
 import 'models/api_key.dart' as models show ApiKey;
 import 'models/create_key.dart' as models show CreateKey;
 import 'models/created_key.dart' as models show CreatedKey;
@@ -193,6 +194,46 @@ class KeysClient {
       cancelToken: cancelToken,
     );
     return models.ApiKey.fromJson(response.data as Map<String, Object?>);
+  }
+
+  /// Recent writes, shells and refusals of an API key
+  Future<List<models.ActivityEntry>> keyActivity({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// API key id
+    required int id,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(id.toString()))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "GET",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/json"},
+      validateStatus: (status) => status != null && (status == 200),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/keys/" + Uri.encodeComponent(id.toString()) + "/activity",
+      options: _options,
+      cancelToken: cancelToken,
+    );
+    return (response.data as List<Object?>)
+        .map(
+          (item) => models.ActivityEntry.fromJson(item as Map<String, Object?>),
+        )
+        .toList();
   }
 
   /// Replace an API key's secret

@@ -19,6 +19,7 @@ use crate::auth::extract::{AuthUser, FreshAuthUser};
 use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::keys::access::{HOST_SHELL_SECS, KeyHosts, Level, Permissions, ReadLevel};
+use crate::keys::activity::{self, ActivityEntry};
 use crate::keys::extract::Caller;
 use crate::keys::store::{self, KeyPatch, KeyRecord, NewKey, PermissionsPatch, StoreError};
 
@@ -31,6 +32,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/keys", get(list).post(create))
         .route("/api/v1/keys/{id}", patch(update).delete(remove))
         .route("/api/v1/keys/{id}/secret", post(new_secret))
+        .route("/api/v1/keys/{id}/activity", get(key_activity))
 }
 
 /// An API key as returned by the hub (never includes the token or its hash).
@@ -421,4 +423,31 @@ pub async fn current(caller: Caller) -> Result<Json<KeyInfo>, ApiError> {
         host_shell_until: grant.host_shell_until,
         expires_at: grant.expires_at,
     }))
+}
+
+/// `GET /api/v1/keys/{id}/activity` → `[ActivityEntry]`, newest first.
+#[utoipa::path(
+    get,
+    path = "/api/v1/keys/{id}/activity",
+    operation_id = "keyActivity",
+    summary = "Recent writes, shells and refusals of an API key",
+    tag = "keys",
+    security(("bearer" = []), ("cookie" = [])),
+    params(("id" = i64, Path, description = "API key id")),
+    responses(
+        (status = 200, description = "Activity entries, newest first", body = Vec<ActivityEntry>),
+        (status = 401, description = "Not signed in or the session has expired", body = ErrorResponse),
+        (status = 404, description = "No such API key", body = ErrorResponse),
+    ),
+)]
+pub async fn key_activity(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    id: Result<Path<i64>, PathRejection>,
+) -> Result<Json<Vec<ActivityEntry>>, ApiError> {
+    let id = known_id(id)?;
+    let entries = activity::list(&state.db, id)
+        .await?
+        .ok_or(ApiError::KEY_NOT_FOUND)?;
+    Ok(Json(entries))
 }

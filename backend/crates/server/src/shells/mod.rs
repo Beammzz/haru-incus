@@ -138,6 +138,7 @@ async fn instance_shell(
     State(state): State<AppState>,
     Allow(caller, _): Allow<Shell>,
     Path((host, name)): Path<(String, String)>,
+    extensions: axum::http::Extensions,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
     query: Result<Query<ShellQuery>, QueryRejection>,
@@ -149,8 +150,22 @@ async fn instance_shell(
         cols,
         rows,
     } = app_query(query)?;
+    let ip = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(p)| client_ip::resolve(p.ip(), &headers, &state.config.trusted_proxies));
+    let path = format!("/api/v1/hosts/{host}/instances/{name}/shell");
     let of = Of::Instance { name, kind, force };
-    upgrade(ws, state, &headers, caller, host, of, (cols, rows))
+    upgrade(
+        ws,
+        state,
+        &headers,
+        caller,
+        host,
+        of,
+        ip,
+        path,
+        (cols, rows),
+    )
 }
 
 /// `GET /api/v1/hosts/{host}/shell`: the same for a root shell on the host
@@ -187,11 +202,23 @@ async fn host_shell(
     let ws = app_socket(&headers, ws)?;
     let HostShellQuery { cols, rows } = app_query(query)?;
     let ip = client_ip::resolve(peer.ip(), &headers, &state.config.trusted_proxies);
+    let path = format!("/api/v1/hosts/{host}/shell");
     let of = Of::Host { ip };
-    upgrade(ws, state, &headers, caller, host, of, (cols, rows))
+    upgrade(
+        ws,
+        state,
+        &headers,
+        caller,
+        host,
+        of,
+        Some(ip),
+        path,
+        (cols, rows),
+    )
 }
 
 /// The last checks that a browser can't be told about, then the upgrade.
+#[allow(clippy::too_many_arguments)]
 fn upgrade(
     ws: WebSocketUpgrade,
     state: AppState,
@@ -199,22 +226,25 @@ fn upgrade(
     caller: Caller,
     host: String,
     of: Of,
+    ip: Option<IpAddr>,
+    path: String,
     size: (u16, u16),
 ) -> Result<Response, ApiError> {
     if !SIZES.contains(&size.0) || !SIZES.contains(&size.1) {
         return Err(ApiError::BAD_QUERY);
     }
-    let (guard, who) = match caller {
+    let (guard, who, slot) = match caller {
         Caller::Person(user) => {
             let guard = SessionGuard::new(&state, headers)?;
             let who = Who::Session {
                 check: guard.session(),
                 session_id: user.session_id,
             };
-            (Guard::Session(guard), who)
+            (Guard::Session(guard), who, None)
         }
         Caller::Key(grant) => {
             let key_id = grant.id;
+            let slot = state.key_limits.socket(key_id)?;
             let area = match of {
                 Of::Instance { .. } => Area::Shell,
                 Of::Host { .. } => Area::HostShell,
@@ -225,22 +255,26 @@ fn upgrade(
                 key_id,
                 host_shell_flag: guard.host_shell_flag(),
             };
-            (Guard::Key(guard), who)
+            (Guard::Key(guard), who, Some(slot))
         }
     };
     let wanted = Wanted {
         who,
         host,
         of,
+        ip,
+        path,
         size,
     };
     Ok(ws
         .max_message_size(MAX_CLIENT_MESSAGE)
         .max_frame_size(MAX_CLIENT_MESSAGE)
-        .on_upgrade(move |socket| {
+        .on_upgrade(move |socket| async move {
+            let _slot = slot;
             guarded(socket, guard, async move |socket| {
                 serve(socket, state, wanted).await
             })
+            .await
         }))
 }
 
@@ -263,6 +297,10 @@ struct Wanted {
     /// The host's id, as the app gave it.
     host: String,
     of: Of,
+    /// Client IP, for key activity entries.
+    ip: Option<IpAddr>,
+    /// Request path without query string, for key activity entries.
+    path: String,
     /// Columns and rows.
     size: (u16, u16),
 }
@@ -284,12 +322,26 @@ async fn serve<S>(socket: &mut S, state: AppState, wanted: Wanted)
 where
     S: Stream<Item = Result<Message, axum::Error>> + Sink<Message> + Unpin,
 {
-    let mut log = ShellLog::new(&wanted);
+    let mut log = ShellLog::new(&state, &wanted);
     let host_name = match check(&state, &wanted).await {
         Ok(Some(host_name)) => host_name,
         // The guard sees the same and closes the socket with its reason.
         Ok(None) => return std::future::pending().await,
         Err(e) => {
+            if let Who::Key { key_id, .. } = wanted.who {
+                crate::keys::activity::note(
+                    &state,
+                    key_id,
+                    crate::keys::activity::Entry {
+                        method: "GET".into(),
+                        path: wanted.path.clone(),
+                        status: e.status.as_u16(),
+                        area: Some(shell_area(&wanted.of)),
+                        ip: wanted.ip.map(|ip| ip.to_string()),
+                    },
+                )
+                .await;
+            }
             let e = rpc::error(e.code, e.message);
             log.close(Ended::Error(e.clone()));
             return refuse(socket, &e).await;
@@ -299,6 +351,20 @@ where
     let stream = match state.registry.open_stream(&wanted.host, kind, args) {
         Ok(stream) => {
             log.open(host_name);
+            if let Who::Key { key_id, .. } = wanted.who {
+                crate::keys::activity::note(
+                    &state,
+                    key_id,
+                    crate::keys::activity::Entry {
+                        method: "OPEN".into(),
+                        path: wanted.path.clone(),
+                        status: 101,
+                        area: Some(shell_area(&wanted.of)),
+                        ip: wanted.ip.map(|ip| ip.to_string()),
+                    },
+                )
+                .await;
+            }
             stream
         }
         Err(e) => {
@@ -314,7 +380,30 @@ where
             Of::Host { .. } => Some(state.host_shell_idle),
         },
     };
-    log.close(relay(socket, stream, limits).await);
+    let ended = relay(socket, stream, limits).await;
+    if let Who::Key { key_id, .. } = wanted.who {
+        log.close_noted = true;
+        crate::keys::activity::note(
+            &state,
+            key_id,
+            crate::keys::activity::Entry {
+                method: "CLOSE".into(),
+                path: wanted.path.clone(),
+                status: 200,
+                area: Some(shell_area(&wanted.of)),
+                ip: wanted.ip.map(|ip| ip.to_string()),
+            },
+        )
+        .await;
+    }
+    log.close(ended);
+}
+
+fn shell_area(of: &Of) -> Area {
+    match of {
+        Of::Instance { .. } => Area::Shell,
+        Of::Host { .. } => Area::HostShell,
+    }
 }
 
 /// Whether the shell may be opened now: the host's name, or `None` if the
@@ -451,22 +540,36 @@ struct ShellLog {
     host_id: String,
     session: Option<i64>,
     key: Option<i64>,
+    /// Context for noting an API key shell close if `serve` is cancelled by `guarded`.
+    key_activity: Option<(AppState, i64, String, Option<String>)>,
+    close_noted: bool,
     /// The host's name, and since when.
     opened: Option<(String, Instant)>,
     ended: Option<Ended>,
 }
 
 impl ShellLog {
-    fn new(wanted: &Wanted) -> Self {
-        let (session, key) = match wanted.who {
-            Who::Session { session_id, .. } => (Some(session_id), None),
-            Who::Key { key_id, .. } => (None, Some(key_id)),
+    fn new(state: &AppState, wanted: &Wanted) -> Self {
+        let (session, key, key_activity) = match wanted.who {
+            Who::Session { session_id, .. } => (Some(session_id), None, None),
+            Who::Key { key_id, .. } => (
+                None,
+                Some(key_id),
+                Some((
+                    state.clone(),
+                    key_id,
+                    wanted.path.clone(),
+                    wanted.ip.map(|ip| ip.to_string()),
+                )),
+            ),
         };
         Self {
             of: wanted.of.clone(),
             host_id: wanted.host.clone(),
             session,
             key,
+            key_activity,
+            close_noted: false,
             opened: None,
             ended: None,
         }
@@ -519,6 +622,27 @@ impl Drop for ShellLog {
             None if self.key.is_some() => (None, Some("access_ended")),
             None => (None, Some("session_ended")),
         };
+        if self.opened.is_some()
+            && !self.close_noted
+            && let Some((state, key_id, path, ip)) = self.key_activity.take()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let area = shell_area(&self.of);
+            handle.spawn(async move {
+                crate::keys::activity::note(
+                    &state,
+                    key_id,
+                    crate::keys::activity::Entry {
+                        method: "CLOSE".into(),
+                        path,
+                        status: 200,
+                        area: Some(area),
+                        ip,
+                    },
+                )
+                .await;
+            });
+        }
         let (kind, instance, ip) = self.shell();
         match &self.opened {
             Some((host, since)) => tracing::info!(
@@ -615,6 +739,8 @@ mod tests {
             },
             host: "h".into(),
             of,
+            ip: None,
+            path: "/api/v1/hosts/h/shell".into(),
             size: (80, 24),
         }
     }
@@ -724,6 +850,8 @@ mod tests {
                 host_id: "h".into(),
                 session: Some(1),
                 key: None,
+                key_activity: None,
+                close_noted: false,
                 opened: None,
                 ended: None,
             };

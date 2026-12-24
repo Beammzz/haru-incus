@@ -258,12 +258,17 @@ async fn events(
         return Err(ApiError::KEY_FORBIDDEN);
     }
     let ws = app_socket(&headers, ws)?;
-    let (guard, grant) = match caller {
-        Caller::Person(_) => (Guard::Session(SessionGuard::new(&state, &headers)?), None),
+    let (guard, grant, slot) = match caller {
+        Caller::Person(_) => (
+            Guard::Session(SessionGuard::new(&state, &headers)?),
+            None,
+            None,
+        ),
         Caller::Key(grant) => {
+            let slot = state.key_limits.socket(grant.id)?;
             let key_guard = KeyGuard::new(&state, grant, None);
             let rx = key_guard.grant();
-            (Guard::Key(key_guard), Some(rx))
+            (Guard::Key(key_guard), Some(rx), Some(slot))
         }
     };
     // Subscribe before the upgrade completes, so nothing in between is missed.
@@ -276,10 +281,12 @@ async fn events(
     Ok(ws
         .max_message_size(MAX_CLIENT_MESSAGE)
         .max_frame_size(MAX_CLIENT_MESSAGE)
-        .on_upgrade(move |socket| {
+        .on_upgrade(move |socket| async move {
+            let _slot = slot;
             guarded(socket, guard, async move |socket| {
                 run(socket, feed, grant, clock, ping_every).await
             })
+            .await
         })
         .into_response())
 }

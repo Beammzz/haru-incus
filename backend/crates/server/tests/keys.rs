@@ -1723,3 +1723,420 @@ async fn delete_alone_can_follow_its_job() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["error"]["code"], "not_found");
 }
+
+// ---------------------------------------------------------------------------
+// Task 7: Activity and limits
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn writes_and_refusals_are_noted() {
+    let hub = KeyHub::new().await;
+    hub.add_host("host-a", "phone-1").await;
+    hub.add_host("host-b", "phone-2").await;
+
+    let now = server::auth::session::unix(hub.clock.now());
+    let (key_id, token) = store::create(
+        &hub.state.db,
+        &NewKey {
+            name: "activity-key".into(),
+            hosts: KeyHosts::Only(BTreeSet::from(["host-a".to_owned()])),
+            permissions: Permissions {
+                hosts: ReadLevel::Read,
+                snippets: Level::Write,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    // 1. A read that works is NOT noted in activity.
+    let (status, _, _) = send_bearer(&hub.state, &token, Method::GET, "/api/v1/hosts", None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 2. A write IS noted.
+    let (status, _, _) = send_bearer(
+        &hub.state,
+        &token,
+        Method::POST,
+        "/api/v1/cloud-init/snippets",
+        Some(json!({"name": "base", "text": "#cloud-config\n"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // 3. A 403 refusal IS noted.
+    let (status, _, _) = send_bearer(
+        &hub.state,
+        &token,
+        Method::GET,
+        "/api/v1/hosts/host-a/instances/web/log",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 4. A 404 for another host IS noted.
+    let (status, _, _) = send_bearer(
+        &hub.state,
+        &token,
+        Method::GET,
+        "/api/v1/hosts/host-b/instances/web/log",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // 5. A 401 of a key that is off IS noted.
+    sqlx::query("UPDATE api_keys SET enabled = 0 WHERE id = ?")
+        .bind(key_id)
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
+    let (status, _, _) = send_bearer(&hub.state, &token, Method::GET, "/api/v1/hosts", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 6. An unknown token is NOT noted anywhere.
+    let (status, _, _) = send_bearer(
+        &hub.state,
+        "iui_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        Method::GET,
+        "/api/v1/hosts",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Person reads GET /api/v1/keys/{id}/activity -> newest first.
+    let (status, body) = hub
+        .json(
+            Method::GET,
+            &format!("/api/v1/keys/{key_id}/activity"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entries = body.as_array().expect("activity array");
+    assert_eq!(entries.len(), 4, "{entries:#?}");
+
+    // Newest first: 401 off, 404 other host, 403 forbidden, 201 write.
+    assert_eq!(entries[0]["status"], 401);
+    assert_eq!(entries[0]["method"], "GET");
+    assert_eq!(entries[0]["path"], "/api/v1/hosts");
+    assert_eq!(entries[0]["area"], "hosts");
+    assert_eq!(entries[0]["count"], 1);
+    assert_eq!(entries[0]["ip"], "198.51.100.7");
+
+    assert_eq!(entries[1]["status"], 404);
+    assert_eq!(entries[1]["path"], "/api/v1/hosts/host-b/instances/web/log");
+    assert_eq!(entries[1]["area"], "logs");
+
+    assert_eq!(entries[2]["status"], 403);
+    assert_eq!(entries[2]["path"], "/api/v1/hosts/host-a/instances/web/log");
+    assert_eq!(entries[2]["area"], "logs");
+
+    assert_eq!(entries[3]["status"], 201);
+    assert_eq!(entries[3]["method"], "POST");
+    assert_eq!(entries[3]["path"], "/api/v1/cloud-init/snippets");
+    assert_eq!(entries[3]["area"], "snippets");
+
+    // Nonexistent key returns 404 KEY_NOT_FOUND.
+    let (status, body) = hub
+        .json(Method::GET, "/api/v1/keys/999999/activity", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], "not_found");
+}
+
+#[tokio::test]
+async fn equal_ones_become_one() {
+    let hub = KeyHub::new().await;
+    let now = server::auth::session::unix(hub.clock.now());
+    let (key_id, token) = store::create(
+        &hub.state.db,
+        &NewKey {
+            name: "dedup-key".into(),
+            hosts: KeyHosts::All,
+            permissions: Permissions::default(),
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    // 3 equal refusals in a row -> one entry with count == 3 and updated last_at.
+    for i in 0..3 {
+        if i > 0 {
+            hub.clock.advance(Duration::from_secs(10));
+        }
+        let (status, _, _) =
+            send_bearer(&hub.state, &token, Method::GET, "/api/v1/hosts", None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    let (status, body) = hub
+        .json(
+            Method::GET,
+            &format!("/api/v1/keys/{key_id}/activity"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entries = body.as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{entries:#?}");
+    assert_eq!(entries[0]["count"], 3);
+    assert_eq!(entries[0]["first_at"], now);
+    assert_eq!(entries[0]["last_at"], now + 20);
+
+    // 501st different entry drops the oldest (the initial /api/v1/hosts entry).
+    for i in 0..500 {
+        hub.clock.advance(Duration::from_secs(1));
+        server::keys::activity::note(
+            &hub.state,
+            key_id,
+            server::keys::activity::Entry {
+                method: "POST".into(),
+                path: format!("/api/v1/test/{i}"),
+                status: 201,
+                area: Some(server::keys::access::Area::Snippets),
+                ip: Some("198.51.100.7".into()),
+            },
+        )
+        .await;
+    }
+
+    let (status, body) = hub
+        .json(
+            Method::GET,
+            &format!("/api/v1/keys/{key_id}/activity"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let entries = body.as_array().unwrap();
+    assert_eq!(entries.len(), 500);
+    assert_eq!(entries[0]["path"], "/api/v1/test/499");
+    assert_eq!(entries[499]["path"], "/api/v1/test/0");
+    assert!(
+        !entries.iter().any(|e| e["path"] == "/api/v1/hosts"),
+        "oldest entry must have been pruned"
+    );
+}
+
+#[tokio::test]
+async fn nothing_secret_is_noted() {
+    let hub = KeyHub::new().await;
+    hub.add_host("host-a", "phone-1").await;
+    let now = server::auth::session::unix(hub.clock.now());
+    let (key_id, token) = store::create(
+        &hub.state.db,
+        &NewKey {
+            name: "secret-check".into(),
+            hosts: KeyHosts::Only(BTreeSet::from(["host-a".to_owned()])),
+            permissions: Permissions {
+                instances: Level::Write,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    let log = common::capture_logs_with("trace");
+    let body = json!({
+        "kind": "oci",
+        "name": "web",
+        "image": "ghcr.io/example/app:latest",
+        "env": {
+            "API_SECRET": "super-secret-env-value-9876"
+        }
+    });
+    let _ = send_bearer(
+        &hub.state,
+        &token,
+        Method::POST,
+        "/api/v1/hosts/host-a/instances?x=query-secret-5432",
+        Some(body),
+    )
+    .await;
+
+    let (status, activity) = hub
+        .json(
+            Method::GET,
+            &format!("/api/v1/keys/{key_id}/activity"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{activity}");
+    let entries = activity.as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{entries:#?}");
+    assert_eq!(entries[0]["path"], "/api/v1/hosts/host-a/instances");
+
+    let activity_text = serde_json::to_string(&activity).unwrap();
+    let log_text = log.text();
+    let token_suffix = token.strip_prefix("iui_").unwrap();
+    for secret in [
+        "super-secret-env-value-9876",
+        "query-secret-5432",
+        token.as_str(),
+        token_suffix,
+    ] {
+        assert!(
+            !activity_text.contains(secret),
+            "secret {secret:?} leaked into activity: {activity_text}"
+        );
+        assert!(
+            !log_text.contains(secret),
+            "secret {secret:?} leaked into logs:\n{log_text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_121st_request_in_a_minute() {
+    let hub = KeyHub::new().await;
+    let now = server::auth::session::unix(hub.clock.now());
+    let (key_id, token) = store::create(
+        &hub.state.db,
+        &NewKey {
+            name: "rate-limit-key".into(),
+            hosts: KeyHosts::All,
+            permissions: Permissions {
+                hosts: ReadLevel::Read,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    for i in 0..120 {
+        let (status, body, _) =
+            send_bearer(&hub.state, &token, Method::GET, "/api/v1/hosts", None).await;
+        assert_eq!(status, StatusCode::OK, "request #{i}: {body}");
+    }
+
+    // 121st request within 1 minute -> 429 rate_limited, and NOT recorded in activity.
+    let (status, body, _) =
+        send_bearer(&hub.state, &token, Method::GET, "/api/v1/hosts", None).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"]["code"], "rate_limited");
+    assert_eq!(
+        body["error"]["message"],
+        "at most 120 requests a minute with this key"
+    );
+
+    let (status, activity) = hub
+        .json(
+            Method::GET,
+            &format!("/api/v1/keys/{key_id}/activity"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        activity.as_array().unwrap().len(),
+        0,
+        "429 must not write to api_key_activity: {activity}"
+    );
+
+    // One minute later on the hub clock -> 200 OK again.
+    hub.clock.advance(Duration::from_secs(60));
+    let (status, body, _) =
+        send_bearer(&hub.state, &token, Method::GET, "/api/v1/hosts", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn last_used_is_written_once_a_minute() {
+    let mut hub = KeyHub::new().await;
+    let mut config = (*hub.state.config).clone();
+    config.trusted_proxies = vec!["192.0.2.1".parse().unwrap()];
+    hub.state.config = config.into();
+
+    let now = server::auth::session::unix(hub.clock.now());
+    let (key_id, token) = store::create(
+        &hub.state.db,
+        &NewKey {
+            name: "touch-key".into(),
+            hosts: KeyHosts::All,
+            permissions: Permissions {
+                hosts: ReadLevel::Read,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    let send_from = |peer: &str, xff: Option<&str>| {
+        let state = hub.state.clone();
+        let token = token.clone();
+        let peer: SocketAddr = peer.parse().unwrap();
+        let xff = xff.map(str::to_owned);
+        async move {
+            let mut b = Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/hosts")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"));
+            if let Some(xff) = xff {
+                b = b.header("x-forwarded-for", xff);
+            }
+            let res = router(state)
+                .layer(MockConnectInfo(peer))
+                .oneshot(b.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+    };
+
+    // First request at T from trusted proxy forwarding 203.0.113.10.
+    send_from("192.0.2.1:40000", Some("203.0.113.10")).await;
+    let (last_used, last_ip): (Option<i64>, Option<String>) =
+        sqlx::query_as("SELECT last_used, last_ip FROM api_keys WHERE id = ?")
+            .bind(key_id)
+            .fetch_one(&hub.state.db)
+            .await
+            .unwrap();
+    assert_eq!(last_used, Some(now));
+    assert_eq!(last_ip.as_deref(), Some("203.0.113.10"));
+
+    // 30 seconds later from another IP -> throttled, DB unchanged.
+    hub.clock.advance(Duration::from_secs(30));
+    send_from("203.0.113.20:40000", Some("198.51.100.99")).await;
+    let (last_used, last_ip): (Option<i64>, Option<String>) =
+        sqlx::query_as("SELECT last_used, last_ip FROM api_keys WHERE id = ?")
+            .bind(key_id)
+            .fetch_one(&hub.state.db)
+            .await
+            .unwrap();
+    assert_eq!(last_used, Some(now));
+    assert_eq!(last_ip.as_deref(), Some("203.0.113.10"));
+
+    // 60 seconds after the first write -> updated; untrusted peer ignores X-Forwarded-For.
+    hub.clock.advance(Duration::from_secs(30));
+    send_from("203.0.113.20:40000", Some("198.51.100.99")).await;
+    let (last_used, last_ip): (Option<i64>, Option<String>) =
+        sqlx::query_as("SELECT last_used, last_ip FROM api_keys WHERE id = ?")
+            .bind(key_id)
+            .fetch_one(&hub.state.db)
+            .await
+            .unwrap();
+    assert_eq!(last_used, Some(now + 60));
+    assert_eq!(last_ip.as_deref(), Some("203.0.113.20"));
+}
