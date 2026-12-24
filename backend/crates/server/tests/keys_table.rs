@@ -27,8 +27,6 @@ enum Rule {
     Public,
     Needs(Area, Level),
     AnyKey,
-    #[allow(dead_code)]
-    Later,
 }
 
 const RULES: &[(&str, Rule)] = &[
@@ -351,7 +349,7 @@ fn every_operation_is_decided() {
 }
 
 #[tokio::test]
-async fn never_and_later_are_forbidden_for_keys() {
+async fn never_is_forbidden_for_keys() {
     let mut hub = TableHub::new().await;
     let ops = operations();
     let live = hub
@@ -374,7 +372,7 @@ async fn never_and_later_are_forbidden_for_keys() {
         .await;
 
     for (op_id, rule) in RULES {
-        if !matches!(rule, Rule::Never | Rule::Later) {
+        if !matches!(rule, Rule::Never) {
             continue;
         }
         let (method, path) = &ops[*op_id];

@@ -2140,3 +2140,46 @@ async fn last_used_is_written_once_a_minute() {
     assert_eq!(last_used, Some(now + 60));
     assert_eq!(last_ip.as_deref(), Some("203.0.113.20"));
 }
+
+#[tokio::test]
+async fn deleting_a_key_removes_its_activity() {
+    let hub = KeyHub::new().await;
+    let (id, token) = hub
+        .create_key(json!({
+            "name": "ephemeral",
+            "all_hosts": true,
+            "permissions": {"hosts": "read"},
+        }))
+        .await;
+
+    // Trigger a refusal so an activity entry is recorded.
+    let (status, _, _) =
+        send_bearer(&hub.state, &token, Method::GET, "/api/v1/instances", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM api_key_activity WHERE key_id = ?")
+        .bind(id)
+        .fetch_one(&hub.state.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+
+    // Delete the key and confirm both the API and DB have no activity left.
+    hub.expire_fresh();
+    let (status, _) = hub
+        .json(Method::DELETE, &format!("/api/v1/keys/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _) = hub
+        .json(Method::GET, &format!("/api/v1/keys/{id}/activity"), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM api_key_activity WHERE key_id = ?")
+        .bind(id)
+        .fetch_one(&hub.state.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}

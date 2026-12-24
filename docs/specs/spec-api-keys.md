@@ -131,4 +131,4 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 - (Resolved, 2026-12-24) Verified from cloud sessions that they can reach the hub without CrowdSec blocking.
 
 ## See also
-- [spec-backend](spec-backend.md), [spec-frontend](spec-frontend.md), [spec-agent](spec-agent.md), [spec-updates](spec-updates.md), [reference-proxy](../reference/reference-proxy.md), [plan-phase-7-api-keys](../plans/plan-phase-7-api-keys.md)
+- [spec-backend](spec-backend.md), [spec-frontend](spec-frontend.md), [spec-agent](spec-agent.md), [spec-updates](spec-updates.md), [reference-proxy](../reference/reference-proxy.md), [plan-phase-7-api-keys](../plans/plan-phase-7-api-keys.md), [guide-agent-api](../guides/guide-agent-api.md)
