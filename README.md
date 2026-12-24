@@ -32,8 +32,8 @@ between versions. The agent runs as root on each host, so read [docs/specs/spec-
 There are NixOS modules for the hub and the agent. See "Deploy with the NixOS modules" in
 [docs/guides/guide-dev-setup.md](docs/guides/guide-dev-setup.md). Put the hub behind a reverse proxy that does HTTPS.
 
-The Android app isn't published anywhere. You build the APK yourself and sign it with your own key: see "Build the Android app"
-in the same guide.
+The Android app (arm64) is in each [release](https://github.com/Beammzz/haru-incus/releases) from 1.0.3 on. To build it yourself and sign it with your
+own key, see "Build the Android app" in the same guide.
 
 ## Develop
 

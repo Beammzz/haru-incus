@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the release APK from a source tar (`git archive`). Run as the user `build`, after setup.sh and,
-# once, keygen.sh.
+# once, keygen.sh. With --debug-key no key is needed: a throwaway one signs, for sign.sh to replace.
 # Leaves app-release.apk and app-release.apk.sha256 in ~/out.
 set -euo pipefail
 
@@ -12,10 +12,18 @@ die() {
 [[ $(id -un) == build ]] || die "run as the user 'build'"
 # First, so that no APK of an earlier build stays behind when this one fails, whatever fails.
 rm -rf "$HOME/out"
-[[ $# -eq 1 && -f $1 ]] || die "usage: build.sh <source.tar>"
-# Gradle signs with the key that this file names (frontend/android/app/build.gradle.kts).
-export INCUS_UI_KEY_PROPERTIES=$HOME/keys/key.properties
-[[ -f $INCUS_UI_KEY_PROPERTIES ]] || die "no signing key: run keygen.sh first"
+debug_key=
+if [[ ${1:-} == --debug-key ]]; then
+  debug_key=1
+  shift
+fi
+[[ $# -eq 1 && -f $1 ]] || die "usage: build.sh [--debug-key] <source.tar>"
+unset INCUS_UI_KEY_PROPERTIES
+if [[ -z $debug_key ]]; then
+  # Gradle signs with the key that this file names (frontend/android/app/build.gradle.kts).
+  export INCUS_UI_KEY_PROPERTIES=$HOME/keys/key.properties
+  [[ -f $INCUS_UI_KEY_PROPERTIES ]] || die "no signing key: run keygen.sh first"
+fi
 
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 export ANDROID_HOME=$HOME/android-sdk
@@ -38,20 +46,12 @@ cd "$src/frontend"
 "$HOME/flutter/bin/flutter" build apk --no-pub --no-android-gradle-daemon --release --target-platform android-arm64 \
   --split-per-abi -P force-version-code-ignoring-abi=true
 
-certs=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")
-echo "$certs"
-# One line per signer, so a second signer fails this too.
-signers=$(sed -n 's/^.*certificate SHA-256 digest: //p' <<<"$certs")
-[[ $signers == "$release_cert" ]] || die "the APK is not signed with the release key of release-cert.sha256"
-
-entries=$(unzip -Z1 "$apk")
-if grep '^lib/' <<<"$entries" | grep -v '^lib/arm64-v8a/' >&2; then
-  die "the APK holds native libraries for other ABIs than arm64-v8a"
+if [[ -n $debug_key ]]; then
+  release_cert=$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android \
+    -alias androiddebugkey | sha256sum)
+  release_cert=${release_cert%% *}
 fi
-version_code=$(sed -n 's/^version:[^+]*+\([0-9][0-9]*\).*/\1/p' pubspec.yaml)
-[[ -n $version_code ]] || die "no version code in pubspec.yaml"
-badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk")
-[[ $badging == *" versionCode='$version_code' "* ]] || die "the APK's version code is not $version_code"
+"$src/tools/apk/check.sh" "$apk" "$release_cert"
 
 cp "$apk" "$out/app-release.apk"
 cd "$out"
