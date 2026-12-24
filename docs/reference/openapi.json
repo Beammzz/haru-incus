@@ -635,7 +635,7 @@
           "events"
         ],
         "summary": "Event stream (WebSocket)",
-        "description": "Auth is the usual `AuthUser` (a bearer token, or the session cookie whose\n`Origin` must be `public_origin`). Browsers always send an `Origin` on a\nWebSocket, so a cookie request without one is refused too: `403 csrf`.",
+        "description": "Accepts a person's session (a bearer token, or the session cookie whose\n`Origin` must be `public_origin`; a cookie request without an `Origin` is\nrefused with `403 csrf`) or a live API key that has at least one of\n`hosts`, `instances` or `updates` at `read` or above (`403 key_forbidden`\notherwise).",
         "operationId": "connectEvents",
         "responses": {
           "101": {
@@ -662,7 +662,7 @@
             }
           },
           "403": {
-            "description": "Cookie without the right Origin",
+            "description": "Cookie without the right Origin, or API key with no event area",
             "content": {
               "application/json": {
                 "schema": {
@@ -1923,7 +1923,17 @@
             }
           },
           "403": {
-            "description": "Cookie without the right Origin",
+            "description": "Cookie without the right Origin, or API key without shell permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Host outside API key scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -2707,7 +2717,17 @@
             }
           },
           "403": {
-            "description": "Cookie without the right Origin",
+            "description": "Cookie without the right Origin, or API key without host_shell permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Host outside API key scope",
             "content": {
               "application/json": {
                 "schema": {

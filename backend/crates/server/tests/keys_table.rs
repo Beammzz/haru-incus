@@ -27,6 +27,7 @@ enum Rule {
     Public,
     Needs(Area, Level),
     AnyKey,
+    #[allow(dead_code)]
     Later,
 }
 
@@ -96,9 +97,9 @@ const RULES: &[(&str, Rule)] = &[
     ),
     ("rebootHost", Rule::Needs(Area::Updates, Level::Write)),
     // Sockets (Task 6)
-    ("connectEvents", Rule::Later),
-    ("instanceShell", Rule::Later),
-    ("hostShell", Rule::Later),
+    ("connectEvents", Rule::AnyKey),
+    ("instanceShell", Rule::Needs(Area::Shell, Level::Write)),
+    ("hostShell", Rule::Needs(Area::HostShell, Level::Write)),
 ];
 
 fn operations() -> BTreeMap<String, (Method, String)> {
@@ -466,11 +467,20 @@ async fn needs_table_enforced() {
         // 2. on_another_host -> 404 with exact same body as unknown host
         if is_host_scoped(op_id, path) {
             let (uri_b, body_b) = materialize(op_id, path, "host-b");
-            let (uri_unknown, body_u) = materialize(op_id, path, "no-such-host");
             let (status, res) = hub.send(&only_host_a, method.clone(), &uri_b, body_b).await;
-            let (u_status, u_res) = hub
-                .send(&hub.session, method.clone(), &uri_unknown, body_u)
-                .await;
+            let (u_status, u_res) = if matches!(*op_id, "instanceShell" | "hostShell") {
+                hub.send(
+                    &hub.session,
+                    Method::GET,
+                    "/api/v1/hosts/no-such-host",
+                    None,
+                )
+                .await
+            } else {
+                let (uri_unknown, body_u) = materialize(op_id, path, "no-such-host");
+                hub.send(&hub.session, method.clone(), &uri_unknown, body_u)
+                    .await
+            };
             assert_eq!(
                 status,
                 StatusCode::NOT_FOUND,

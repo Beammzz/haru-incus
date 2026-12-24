@@ -5,6 +5,8 @@
 pub mod relay;
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -24,12 +26,16 @@ use utoipa::{IntoParams, ToSchema};
 use crate::access_log::cut;
 use crate::agents::rpc;
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
-use crate::auth::guard::{SessionCheck, SessionGuard, app_query, app_socket, guarded};
+use crate::auth::guard::{
+    Guard, KeyCheck, KeyGuard, SessionCheck, SessionGuard, app_query, app_socket, guarded,
+};
 use crate::client_ip;
 use crate::error::{ApiError, ErrorResponse};
+use crate::images::create::gives_host_access;
 use crate::instances::model::Kind;
-use crate::instances::target;
+use crate::instances::{read, target};
+use crate::keys::access::{Area, Level};
+use crate::keys::extract::{Allow, Caller, HostShell, Shell};
 use crate::shells::relay::{Ended, Limits, MAX_CLIENT_MESSAGE, SIZES, refuse, relay};
 
 /// How long a shell is kept for a client that is silent, pongs included, or
@@ -124,12 +130,13 @@ fn default_rows() -> u16 {
             `1000`. The app sends `{\"type\":\"resize\",\"cols\":80,\"rows\":24}`."),
         (status = 400, description = "Not a WebSocket upgrade, or a bad query", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
-        (status = 403, description = "Cookie without the right Origin", body = ErrorResponse),
+        (status = 403, description = "Cookie without the right Origin, or API key without shell permission", body = ErrorResponse),
+        (status = 404, description = "Host outside API key scope", body = ErrorResponse),
     ),
 )]
 async fn instance_shell(
     State(state): State<AppState>,
-    user: AuthUser,
+    Allow(caller, _): Allow<Shell>,
     Path((host, name)): Path<(String, String)>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
@@ -143,11 +150,12 @@ async fn instance_shell(
         rows,
     } = app_query(query)?;
     let of = Of::Instance { name, kind, force };
-    upgrade(ws, state, &headers, user, host, of, (cols, rows))
+    upgrade(ws, state, &headers, caller, host, of, (cols, rows))
 }
 
 /// `GET /api/v1/hosts/{host}/shell`: the same for a root shell on the host
-/// itself. It needs a fresh session, which is a message too when it isn't.
+/// itself. A person needs a fresh session (an `error` message when it isn't);
+/// an API key needs `host_shell` on this host.
 #[utoipa::path(
     get,
     path = "/api/v1/hosts/{host}/shell",
@@ -163,12 +171,13 @@ async fn instance_shell(
             error `idle` after 1 hour without a binary message from the app."),
         (status = 400, description = "Not a WebSocket upgrade, or a bad query", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
-        (status = 403, description = "Cookie without the right Origin", body = ErrorResponse),
+        (status = 403, description = "Cookie without the right Origin, or API key without host_shell permission", body = ErrorResponse),
+        (status = 404, description = "Host outside API key scope", body = ErrorResponse),
     ),
 )]
 async fn host_shell(
     State(state): State<AppState>,
-    user: AuthUser,
+    Allow(caller, _): Allow<HostShell>,
     Path(host): Path<String>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
@@ -179,7 +188,7 @@ async fn host_shell(
     let HostShellQuery { cols, rows } = app_query(query)?;
     let ip = client_ip::resolve(peer.ip(), &headers, &state.config.trusted_proxies);
     let of = Of::Host { ip };
-    upgrade(ws, state, &headers, user, host, of, (cols, rows))
+    upgrade(ws, state, &headers, caller, host, of, (cols, rows))
 }
 
 /// The last checks that a browser can't be told about, then the upgrade.
@@ -187,7 +196,7 @@ fn upgrade(
     ws: WebSocketUpgrade,
     state: AppState,
     headers: &HeaderMap,
-    user: AuthUser,
+    caller: Caller,
     host: String,
     of: Of,
     size: (u16, u16),
@@ -195,10 +204,32 @@ fn upgrade(
     if !SIZES.contains(&size.0) || !SIZES.contains(&size.1) {
         return Err(ApiError::BAD_QUERY);
     }
-    let guard = SessionGuard::new(&state, headers)?;
+    let (guard, who) = match caller {
+        Caller::Person(user) => {
+            let guard = SessionGuard::new(&state, headers)?;
+            let who = Who::Session {
+                check: guard.session(),
+                session_id: user.session_id,
+            };
+            (Guard::Session(guard), who)
+        }
+        Caller::Key(grant) => {
+            let key_id = grant.id;
+            let area = match of {
+                Of::Instance { .. } => Area::Shell,
+                Of::Host { .. } => Area::HostShell,
+            };
+            let guard = KeyGuard::new(&state, grant, Some((area, host.clone())));
+            let who = Who::Key {
+                check: guard.check(),
+                key_id,
+                host_shell_flag: guard.host_shell_flag(),
+            };
+            (Guard::Key(guard), who)
+        }
+    };
     let wanted = Wanted {
-        session: guard.session(),
-        session_id: user.session_id,
+        who,
         host,
         of,
         size,
@@ -213,10 +244,22 @@ fn upgrade(
         }))
 }
 
+/// Who opened the shell: a person's session or an API key.
+enum Who {
+    Session {
+        check: SessionCheck,
+        session_id: i64,
+    },
+    Key {
+        check: KeyCheck,
+        key_id: i64,
+        host_shell_flag: Arc<AtomicBool>,
+    },
+}
+
 /// The shell an app asked for.
 struct Wanted {
-    session: SessionCheck,
-    session_id: i64,
+    who: Who,
     /// The host's id, as the app gave it.
     host: String,
     of: Of,
@@ -275,7 +318,7 @@ where
 }
 
 /// Whether the shell may be opened now: the host's name, or `None` if the
-/// session is gone.
+/// session or API key access is gone.
 async fn check(state: &AppState, wanted: &Wanted) -> Result<Option<String>, ApiError> {
     // First, so a session that isn't fresh learns nothing about the hosts.
     if matches!(wanted.of, Of::Host { .. }) && !may_open(wanted).await? {
@@ -293,17 +336,73 @@ async fn check(state: &AppState, wanted: &Wanted) -> Result<Option<String>, ApiE
     })
     .await
     .map_err(ApiError::internal)??;
-    // Last, so no shell starts for a session that has just been signed out.
+    // For API keys only, an instance whose expanded config or devices give host
+    // access needs `host_shell` as well (fail closed if the read fails).
+    if let (
+        Who::Key {
+            check,
+            host_shell_flag,
+            ..
+        },
+        Of::Instance { name, .. },
+    ) = (&wanted.who, &wanted.of)
+    {
+        let needs_host = match read::one(&state.registry, &wanted.host, name).await {
+            Ok(record) => {
+                gives_host_access(&record["expanded_config"], &record["expanded_devices"])
+            }
+            Err(_) => true,
+        };
+        if needs_host {
+            let Some(grant) = check.peek().await? else {
+                return Ok(None);
+            };
+            let now = check.now();
+            if !grant.live(now)
+                || !grant.sees(&wanted.host)
+                || !grant.may(Area::Shell, Level::Write, now)
+            {
+                return Ok(None);
+            }
+            if !grant.may(Area::HostShell, Level::Write, now) {
+                return Err(ApiError::key_forbidden(Area::HostShell, Level::Write));
+            }
+            host_shell_flag.store(true, Ordering::Release);
+        }
+    }
+    // Last, so no shell starts for a session or key that has just lost access.
     Ok(may_open(wanted).await?.then_some(host_name))
 }
 
-/// Whether the session still exists. A host shell needs it fresh as well, by
-/// its row now and not when the request came in.
+/// Whether the session or key still has access. A person's host shell needs
+/// freshness by its row now and not when the request came in.
 async fn may_open(wanted: &Wanted) -> Result<bool, ApiError> {
-    match (wanted.session.peek().await?, &wanted.of) {
-        (None, _) => Ok(false),
-        (Some(session), Of::Host { .. }) if !session.fresh => Err(ApiError::REAUTH_REQUIRED),
-        (Some(_), _) => Ok(true),
+    match &wanted.who {
+        Who::Session { check, .. } => match (check.peek().await?, &wanted.of) {
+            (None, _) => Ok(false),
+            (Some(session), Of::Host { .. }) if !session.fresh => Err(ApiError::REAUTH_REQUIRED),
+            (Some(_), _) => Ok(true),
+        },
+        Who::Key {
+            check,
+            host_shell_flag,
+            ..
+        } => {
+            let Some(grant) = check.peek().await? else {
+                return Ok(false);
+            };
+            let now = check.now();
+            let area = match wanted.of {
+                Of::Instance { .. } => Area::Shell,
+                Of::Host { .. } => Area::HostShell,
+            };
+            let ok = grant.live(now)
+                && grant.sees(&wanted.host)
+                && grant.may(area, Level::Write, now)
+                && (!host_shell_flag.load(Ordering::Acquire)
+                    || grant.may(Area::HostShell, Level::Write, now));
+            Ok(ok)
+        }
     }
 }
 
@@ -350,7 +449,8 @@ struct ShellLog {
     of: Of,
     /// The host's id as the app gave it, which can be any text.
     host_id: String,
-    session: i64,
+    session: Option<i64>,
+    key: Option<i64>,
     /// The host's name, and since when.
     opened: Option<(String, Instant)>,
     ended: Option<Ended>,
@@ -358,10 +458,15 @@ struct ShellLog {
 
 impl ShellLog {
     fn new(wanted: &Wanted) -> Self {
+        let (session, key) = match wanted.who {
+            Who::Session { session_id, .. } => (Some(session_id), None),
+            Who::Key { key_id, .. } => (None, Some(key_id)),
+        };
         Self {
             of: wanted.of.clone(),
             host_id: wanted.host.clone(),
-            session: wanted.session_id,
+            session,
+            key,
             opened: None,
             ended: None,
         }
@@ -374,6 +479,7 @@ impl ShellLog {
             host = host.as_str(),
             instance,
             session = self.session,
+            key = self.key,
             ip = ip.as_deref(),
             "shell opened"
         );
@@ -410,6 +516,7 @@ impl Drop for ShellLog {
             Some(Ended::ClientClosed) => (None, Some("client_closed")),
             Some(Ended::TooLarge) => (None, Some(rpc::TOO_LARGE)),
             None if std::thread::panicking() => (None, Some("internal")),
+            None if self.key.is_some() => (None, Some("access_ended")),
             None => (None, Some("session_ended")),
         };
         let (kind, instance, ip) = self.shell();
@@ -419,6 +526,7 @@ impl Drop for ShellLog {
                 host = host.as_str(),
                 instance,
                 session = self.session,
+                key = self.key,
                 ip = ip.as_deref(),
                 duration_s = since.elapsed().as_secs(),
                 exit,
@@ -431,6 +539,7 @@ impl Drop for ShellLog {
                 kind,
                 host_id = cut(&self.host_id),
                 session = self.session,
+                key = self.key,
                 ip = ip.as_deref(),
                 error,
                 "shell refused"
@@ -500,8 +609,10 @@ mod tests {
 
     fn wanted(guard: &SessionGuard, of: Of) -> Wanted {
         Wanted {
-            session: guard.session(),
-            session_id: 1,
+            who: Who::Session {
+                check: guard.session(),
+                session_id: 1,
+            },
             host: "h".into(),
             of,
             size: (80, 24),
@@ -580,11 +691,17 @@ mod tests {
     async fn a_session_that_goes_stale_during_the_checks_opens_no_host_shell() {
         let (state, guard, mut link) = online().await;
         let mut wanted = wanted(&guard, host());
-        let clock = TenMinutesOn(AtomicBool::new(false));
-        wanted.session = wanted.session.with_clock(clock);
+        if let Who::Session { check, .. } = &mut wanted.who {
+            *check = check
+                .clone()
+                .with_clock(TenMinutesOn(AtomicBool::new(false)));
+        }
         assert!(may_open(&wanted).await.unwrap(), "it was fresh at first");
-        let clock = TenMinutesOn(AtomicBool::new(false));
-        wanted.session = wanted.session.with_clock(clock);
+        if let Who::Session { check, .. } = &mut wanted.who {
+            *check = check
+                .clone()
+                .with_clock(TenMinutesOn(AtomicBool::new(false)));
+        }
         let mut client = Reader::default();
         let served = serve(&mut client, state.clone(), wanted);
         assert!(
@@ -605,7 +722,8 @@ mod tests {
             let mut shell = ShellLog {
                 of: web(),
                 host_id: "h".into(),
-                session: 1,
+                session: Some(1),
+                key: None,
                 opened: None,
                 ended: None,
             };

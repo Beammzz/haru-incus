@@ -53,6 +53,20 @@ pub struct Job {
     started_by: Option<i64>,
 }
 
+#[cfg(test)]
+impl Job {
+    pub(crate) fn dummy(kind: &str, host_id: &str) -> Self {
+        Self {
+            id: "j1".into(),
+            kind: kind.into(),
+            host_id: host_id.into(),
+            status: JobStatus::Running,
+            finished: None,
+            started_by: None,
+        }
+    }
+}
+
 /// Where a job is.
 #[derive(ToSchema)]
 #[schema(rename_all = "snake_case")]
