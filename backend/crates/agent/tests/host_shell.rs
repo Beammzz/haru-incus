@@ -208,8 +208,10 @@ async fn no_file_of_the_agent_is_open_in_the_shell() {
     let fd = unsafe { libc::open(file.as_ptr(), libc::O_RDONLY) };
     assert!(fd > 2);
     assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, 0);
-    let mut hub = open(sh("ls /proc/$$/fd | tr '\\n' ' '; echo")).await;
-    assert_eq!(rest(&mut hub).await, "0 1 2 \r\n");
+    // No pipe: the shell has its ends open itself for a moment. With `:`, `ls`
+    // isn't run in the shell's place, where it would list its own files.
+    let mut hub = open(sh("ls -1 /proc/$$/fd; :")).await;
+    assert_eq!(rest(&mut hub).await, "0\r\n1\r\n2\r\n");
     unsafe { libc::close(fd) };
 }
 
