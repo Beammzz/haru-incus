@@ -88,6 +88,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - **Update execution (`apply-update --kind update`):**
   1. Record `previous_system` (`/run/current-system`).
   2. Run `nix flake update [incus_ui_input] --flake <flake> --output-lock-file <tmp_lock> --reference-lock-file <flake>/flake.lock`.
+     For root inputs with the same `narHash` (and the same `original`), `<tmp_lock>` then gets the `locked` entry of `<flake>/flake.lock` back, in the preview too: neither the build nor the saved lock loses the `rev` and date of a pinned tarball (since 1.0.4).
   3. Run `nix build <flake>#nixosConfigurations.<target>.config.system.build.toplevel --reference-lock-file <tmp_lock> --no-write-lock-file --out-link <tmp>/system --print-out-paths` (the real `flake.lock` is untouched while building; the link, in the run's temp directory, keeps a garbage collection from taking the result before the profile has it).
   4. Only if build succeeds: log `nix store diff-closures /run/current-system <store_path>` (best-effort, so exact package version diffs appear in the run log), then atomically write `<tmp_lock>` over `<flake>/flake.lock`, keeping its mode, uid and gid.
   5. Run `nix-env -p /nix/var/nix/profiles/system --set <store_path>`.

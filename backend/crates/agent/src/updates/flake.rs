@@ -164,6 +164,50 @@ pub fn diff_locks(old_json: &str, new_json: &str) -> anyhow::Result<Vec<FlakeInp
     Ok(statuses)
 }
 
+/// `new_json` with the `locked` entry of `old_json` for every root input whose
+/// content is the same. [`diff_locks`] calls those unchanged, so they are: a
+/// tarball locked anew would lose its `rev` and `lastModified`, which the
+/// system it builds can depend on. With nothing changed at all, it is `old_json`.
+pub fn keep_unchanged_pins(old_json: &str, new_json: &str) -> anyhow::Result<String> {
+    let old: Value = serde_json::from_str(old_json).context("parsing current flake.lock")?;
+    let mut new: Value = serde_json::from_str(new_json).context("parsing updated flake.lock")?;
+    let mut kept = false;
+    for (name, id) in root_nodes(&new) {
+        // A node's id can differ between the two, its input's name can't.
+        let Some((_, old_id)) = root_nodes(&old).into_iter().find(|(n, _)| *n == name) else {
+            continue;
+        };
+        let before = &old["nodes"][&old_id];
+        let Some(after) = new["nodes"].get_mut(&id) else {
+            continue;
+        };
+        let same = before["locked"]["narHash"].is_string()
+            && before["locked"]["narHash"] == after["locked"]["narHash"]
+            && before["original"] == after["original"];
+        if same && before["locked"] != after["locked"] {
+            after["locked"] = before["locked"].clone();
+            kept = true;
+        }
+    }
+    if !kept {
+        return Ok(new_json.to_owned());
+    }
+    if new == old {
+        return Ok(old_json.to_owned());
+    }
+    // As nix writes it.
+    let text = serde_json::to_string_pretty(&new).context("writing flake.lock")?;
+    Ok(text + "\n")
+}
+
+/// The root inputs that have a node of their own: name and node id.
+fn root_nodes(lock: &Value) -> Vec<(String, String)> {
+    let root = lock["root"].as_str().unwrap_or("root");
+    let inputs = lock["nodes"][root]["inputs"].as_object();
+    let own = |(name, id): (&String, &Value)| Some((name.clone(), id.as_str()?.to_owned()));
+    inputs.into_iter().flatten().filter_map(own).collect()
+}
+
 enum DryRunSection {
     Build,
     Fetch,
@@ -445,6 +489,38 @@ mod tests {
         let diff = diff_locks(&old, &moved).unwrap();
         assert!(diff[0].update_available);
         assert_eq!(diff[0].latest_rev.as_deref(), Some("sha256-other"));
+    }
+
+    #[test]
+    fn keep_unchanged_pins_restores_what_was_lost() {
+        let lock = |kernel_id: &str, kernel: &str, nixpkgs: &str| {
+            format!(
+                r#"{{"version": 7, "root": "root", "nodes": {{
+                    "root": {{"inputs": {{"kernel": "{kernel_id}", "nixpkgs": "nixpkgs", "f": ["kernel"]}}}},
+                    "{kernel_id}": {{"locked": {kernel}, "original": {{"type": "tarball"}}}},
+                    "nixpkgs": {{"locked": {{"narHash": "{nixpkgs}"}}}}
+                }}}}"#
+            )
+        };
+        let pinned = r#"{"lastModified": 1700000100, "narHash": "sha256-same", "rev": "2222"}"#;
+        let bare = r#"{"narHash": "sha256-same"}"#;
+        let old = lock("kernel", pinned, "sha256-old");
+
+        // The other input moved: only the kernel's entry is put back.
+        let kept = keep_unchanged_pins(&old, &lock("kernel_2", bare, "sha256-new")).unwrap();
+        let want: Value = serde_json::from_str(&lock("kernel_2", pinned, "sha256-new")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), want);
+        assert!(kept.ends_with("}\n"), "{kept}");
+
+        // Nothing else changed: the file stays as it is, byte for byte.
+        let relocked = lock("kernel", bare, "sha256-old");
+        assert_eq!(keep_unchanged_pins(&old, &relocked).unwrap(), old);
+
+        // Other content, or another source in the flake.nix, is a real change.
+        let moved = lock("kernel", r#"{"narHash": "sha256-other"}"#, "sha256-old");
+        assert_eq!(keep_unchanged_pins(&old, &moved).unwrap(), moved);
+        let elsewhere = relocked.replace("tarball", "github");
+        assert_eq!(keep_unchanged_pins(&old, &elsewhere).unwrap(), elsewhere);
     }
 
     #[test]

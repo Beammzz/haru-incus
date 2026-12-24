@@ -19,6 +19,7 @@ use tokio::process::Command;
 use super::flake::UpdateScope;
 use super::{
     TempLockDir, flake_command, flake_update_args, generations, nix_command, now_unix, rpc_err,
+    settle_lock,
 };
 use crate::info;
 use crate::link::UpdateConfig;
@@ -795,7 +796,7 @@ async fn run_update(
     }
 
     let lock_path = flake.join("flake.lock");
-    let old_lock = std::fs::read(&lock_path)
+    let old_lock = std::fs::read_to_string(&lock_path)
         .map_err(|e| RunFailure::msg(format!("reading {}: {e}", lock_path.display())))?;
     let (lock_mode, lock_owner) = lock_mode_and_owner(flake, &lock_path)
         .map_err(|e| RunFailure::msg(format!("reading {}: {e}", lock_path.display())))?;
@@ -818,22 +819,9 @@ async fn run_update(
         });
     }
 
-    // Ensure `--reference-lock-file` exists even when nix wrote no lock changes.
-    let new_lock = match std::fs::read(&tmp.lock_path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            std::fs::write(&tmp.lock_path, &old_lock).map_err(|we| {
-                RunFailure::msg(format!("writing {}: {we}", tmp.lock_path.display()))
-            })?;
-            old_lock.clone()
-        }
-        Err(e) => {
-            return Err(RunFailure::msg(format!(
-                "reading {}: {e}",
-                tmp.lock_path.display()
-            )));
-        }
-    };
+    let new_lock = settle_lock(&tmp.lock_path, &old_lock)
+        .await
+        .map_err(RunFailure::msg)?;
 
     write_line(log, "==> Building system configuration");
     let build_args = real_build_args(flake, target, &tmp);
@@ -878,7 +866,7 @@ async fn run_update(
 
     if new_lock != old_lock {
         write_line(log, "==> Updating flake.lock");
-        write_atomic(&lock_path, &new_lock, lock_mode, Some(lock_owner))
+        write_atomic(&lock_path, new_lock.as_bytes(), lock_mode, Some(lock_owner))
             .map_err(|e| RunFailure::msg(format!("replacing {}: {e}", lock_path.display())))?;
     } else {
         write_line(log, "==> flake.lock unchanged");
