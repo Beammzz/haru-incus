@@ -13,7 +13,7 @@ use protocol::RpcError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -27,6 +27,9 @@ use crate::streams::{Input, InputRx, StreamEnd, StreamIo};
 const FRAME: Duration = Duration::from_millis(33);
 /// QEMU answers at once, unless it hangs.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// Frames on their way that the app hasn't shown yet. The stream's window alone
+/// leaves room for old pictures in all the buffers up to the app.
+const MAX_UNSHOWN: usize = 3;
 /// Changes are kept for squares of this many pixels.
 const TILE: usize = 64;
 /// A PNG over this is compared with a JPEG.
@@ -35,9 +38,11 @@ const JPEG_QUALITY: u8 = 85;
 
 const TO_APP_SIZE: u8 = 1;
 const TO_APP_PICTURE: u8 = 2;
+const TO_APP_FRAME_END: u8 = 3;
 const KEY: u8 = 1;
 const POINTER: u8 = 2;
 const WHEEL: u8 = 3;
+const FRAME_SHOWN: u8 = 4;
 /// The longest message from the app: a pointer's.
 const MAX_INPUT: usize = 6;
 
@@ -534,7 +539,8 @@ pub async fn run(dial: &Dial, io: &mut StreamIo) -> Result<(), RpcError> {
         while inputs.next().await?.is_some() {}
         anyhow::Ok(())
     };
-    let typed = take_input(&mut io.input, &keys, &absolute);
+    let unshown = Semaphore::new(MAX_UNSHOWN);
+    let typed = take_input(&mut io.input, &keys, &absolute, &unshown);
     let output = &io.output;
     let sent = async {
         let mut next = Instant::now();
@@ -543,6 +549,8 @@ pub async fn run(dial: &Dial, io: &mut StreamIo) -> Result<(), RpcError> {
                 shown.news.notified().await;
             }
             sleep_until(next).await;
+            // Its place comes back when the app has shown it.
+            unshown.acquire().await?.forget();
             next = Instant::now() + FRAME;
             // What changes meanwhile is in the next frame, or a later part of this one.
             loop {
@@ -562,6 +570,7 @@ pub async fn run(dial: &Dial, io: &mut StreamIo) -> Result<(), RpcError> {
                 let file = tokio::task::spawn_blocking(move || part.message()).await??;
                 let _ = output.data(&file).await;
             }
+            let _ = output.data(&to_app(TO_APP_FRAME_END, &[])).await;
         }
     };
     tokio::select! {
@@ -579,6 +588,7 @@ async fn take_input(
     input: &mut InputRx,
     keys: &Writer,
     absolute: &AtomicBool,
+    unshown: &Semaphore,
 ) -> anyhow::Result<()> {
     let mut waiting = Vec::new();
     let mut pointer = Pointer::default();
@@ -586,6 +596,12 @@ async fn take_input(
         let Input::Data(bytes) = input else { continue };
         waiting.extend(bytes);
         while let Some((kind, data)) = from_app(&mut waiting)? {
+            if kind == FRAME_SHOWN {
+                if unshown.available_permits() < MAX_UNSHOWN {
+                    unshown.add_permits(1);
+                }
+                continue;
+            }
             let absolute = absolute.load(Ordering::Relaxed);
             for message in pointer.translate(kind, &data, absolute)? {
                 keys.send(message).await?;

@@ -113,6 +113,9 @@ fn open_screen() -> Value {
 struct App {
     hub: HubEnd,
     waiting: Vec<u8>,
+    /// Whether it says that it has shown a frame, and how many it got.
+    shows: bool,
+    frames: usize,
 }
 
 impl App {
@@ -124,6 +127,8 @@ impl App {
         App {
             hub,
             waiting: Vec::new(),
+            shows: true,
+            frames: 0,
         }
     }
 
@@ -135,6 +140,13 @@ impl App {
                 if self.waiting.len() >= end {
                     let rest = self.waiting.split_off(end);
                     let message = std::mem::replace(&mut self.waiting, rest);
+                    if message[4] == 3 {
+                        if self.shows {
+                            self.send(4, &[]).await;
+                        }
+                        self.frames += 1;
+                        continue;
+                    }
                     return (message[4], message[5..].to_vec());
                 }
             }
@@ -267,7 +279,11 @@ async fn spice_channel(mut socket: UnixStream, inputs: mpsc::UnboundedSender<(u1
             );
             assert_eq!(spice_receive(&mut socket).await.unwrap(), (2, vec![]));
             tokio::time::sleep(Duration::from_millis(100)).await;
-            socket.write_all(&fill(0x0000_00ff)).await.unwrap();
+            for shade in 0..10 {
+                let color = 0x0000_00ff | shade << 16;
+                socket.write_all(&fill(color)).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         }
         3 => {
             assert_eq!(session, 77);
@@ -296,14 +312,14 @@ async fn the_screen_is_shown_and_typed_on() {
     assert_eq!((kind, numbers(&size)), (1, [100, 80]));
     // Red, perhaps in several pieces, then blue.
     let mut last = Vec::new();
-    while last != [0, 0, 255] {
+    while last != [9, 0, 255] {
         let (kind, piece) = app.next().await;
         assert_eq!(kind, 2);
         let [_, _, width, height] = numbers(&piece);
         let pixels = decode(&piece[8..]);
         assert_eq!(pixels.len(), usize::from(width) * usize::from(height) * 3);
         last = pixels[..3].to_vec();
-        assert!(last == [255, 0, 0] || last == [0, 0, 255] || last == [0; 3]);
+        assert!(last == [255, 0, 0] || last[2] == 255 || last == [0; 3]);
     }
 
     app.send(1, &[1, 0, 0x1e]).await;
@@ -326,6 +342,24 @@ async fn the_screen_is_shown_and_typed_on() {
         }
     };
     timeout(Duration::from_secs(5), closed).await.unwrap();
+}
+
+/// An app that is behind gets no more frames, and then the newest one.
+#[tokio::test]
+async fn a_slow_app_misses_frames() {
+    let (spice, _inputs) = spice_server();
+    let (_, socket) = Incus::start(&spice, None);
+    let mut app = App::open(&socket).await;
+    app.shows = false;
+    let mut last = Vec::new();
+    while let Ok((_, piece)) = timeout(Duration::from_secs(1), app.next()).await {
+        last = piece;
+    }
+    assert_eq!(app.frames, 3);
+    assert_ne!(decode(&last[8..])[..3], [9, 0, 255]);
+    app.send(4, &[]).await;
+    let (_, piece) = app.next().await;
+    assert_eq!(decode(&piece[8..])[..3], [9, 0, 255]);
 }
 
 #[tokio::test]

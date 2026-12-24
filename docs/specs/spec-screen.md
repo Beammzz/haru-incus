@@ -33,13 +33,17 @@ Both ways the stream is bytes in pieces of any size. Each message is `[u32 lengt
 | To the app | Data |
 |---|---|
 | 1 size | `u16` width, `u16` height; the picture is black after it |
-| 2 picture | `u16` x, y, width, height, then a PNG or JPEG file |
+| 2 picture | `u16` x, y, width, height, then a PNG or JPEG file. x and y are multiples of 64 |
+| 3 end of a frame | nothing |
 
 | From the app | Data |
 |---|---|
 | 1 key | `u8` down (1) or up (0), `u16` PC scan code (set 1; `0xE0xx` for the extended ones) |
 | 2 pointer | `u16` x, `u16` y, `u8` buttons (1 left, 2 middle, 4 right) |
 | 3 wheel | `u8` up (1) or down (0) |
+| 4 shown | nothing; the answer to each end of a frame |
+
+- At most 3 frames are on their way without that answer. The stream's window alone isn't enough: a reverse proxy and the browser buffer more, and the picture would lag behind.
 
 - A piece is a PNG, or a JPEG (quality 85) where that is smaller and the PNG is over 32 KiB. So text stays sharp and photos stay small.
 - With a tablet device in the VM the pointer is absolute. Else the agent turns positions into movements.
