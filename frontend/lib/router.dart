@@ -14,6 +14,7 @@ import 'features/hosts/widgets/host_page.dart';
 import 'features/hosts/widgets/hosts_page.dart';
 import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
+import 'features/keys/widgets/keys_page.dart';
 import 'features/shell_layout/widgets/route_tabs.dart';
 import 'features/shell_layout/widgets/shell_layout.dart';
 import 'features/terminal/providers/open_shells.dart';
@@ -99,6 +100,10 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: '/settings',
             pageBuilder: (_, _) =>
                 const NoTransitionPage(child: SettingsPage()),
+          ),
+          GoRoute(
+            path: '/settings/keys',
+            pageBuilder: (_, _) => const NoTransitionPage(child: KeysPage()),
           ),
           GoRoute(
             path: '/settings/snippets',

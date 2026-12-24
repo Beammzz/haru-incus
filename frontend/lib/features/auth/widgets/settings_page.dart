@@ -72,6 +72,19 @@ class SettingsPage extends ConsumerWidget {
             ),
           ],
         ),
+        _Section(
+          title: 'Access',
+          children: [
+            ListTile(
+              key: const ValueKey('api-keys'),
+              leading: const Icon(Icons.key_outlined),
+              title: const Text('API keys'),
+              subtitle: const Text('Keys for scripts and AI agents'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.go('/settings/keys'),
+            ),
+          ],
+        ),
         const _Section(
           title: 'About',
           children: [
