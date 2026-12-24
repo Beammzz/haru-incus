@@ -128,7 +128,7 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 - 2026-12-24 (approved by Harumi): `hosts` is read only; keys always end; a code for creating any key; the hub and agent log only, no other units.
 
 ## Open
-- The reverse proxy's CrowdSec may ban a cloud address for many `403`s, or already refuse it. Try one key from a cloud session after step 1, before building the rest.
+- The reverse proxy's CrowdSec may ban a cloud address for many `403`s, or already refuse it. To be tried from a cloud session before anything is built (plan, Task 1): it needs no key, only the public address.
 
 ## See also
-- [spec-backend](spec-backend.md), [spec-frontend](spec-frontend.md), [spec-agent](spec-agent.md), [spec-updates](spec-updates.md), [reference-proxy](../reference/reference-proxy.md)
+- [spec-backend](spec-backend.md), [spec-frontend](spec-frontend.md), [spec-agent](spec-agent.md), [spec-updates](spec-updates.md), [reference-proxy](../reference/reference-proxy.md), [plan-phase-7-api-keys](../plans/plan-phase-7-api-keys.md)
