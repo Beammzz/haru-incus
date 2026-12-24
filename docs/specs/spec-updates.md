@@ -25,7 +25,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - Require a fresh TOTP for every update, rollout, rollback, and reboot.
 
 ## Non-goals (v1)
-- Binary caches (Attic), central manifest repos, or CI/laptop `publish` scripts.
+- Binary caches (Attic), central manifest repos, or a laptop `publish` script. (Since 1.0.2, GitHub Actions releases incus-ui itself: [spec-releases](spec-releases.md).)
 - Auto-running `git pull` or `git commit` on host flake directories; hosts manage their local `flake.lock` on disk, and git remains the operator's job.
 - Automatic scheduled installs (updates only run when triggered in the UI).
 - Cancelling an in-flight `switch-to-configuration` or mid-build cancellation.
@@ -61,7 +61,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - `rebootNote` (`nullOr str`, default `null`): optional instructions shown in the UI when `allowReboot` is `false` and a reboot/reflash is needed.
 - `isHubHost` (`bool`, default `config.services.incus-ui-hub.enable`, or `false` where the hub module isn't imported): automatically flags the host running the hub so rollout ordering needs no manual hub config (our call).
 - When `update.enable` is `true`, the agent unit adds `config.nix.package`, `pkgs.git`, `pkgs.coreutils`, and `config.systemd.package` to its `PATH`.
-- Both modules install builds without the tests (`agent-nocheck`, `hub-nocheck`), since each host builds them on every update. `.#agent` and `.#hub` run them, for the dev machine.
+- On the branch `stable`, both modules install the released files, so an update of incus-ui only downloads them ([spec-releases](spec-releases.md)). Elsewhere the host builds them, without the tests.
 - The agent's unit and the updater's transient unit have `OOMPolicy=continue`: a nix killed for want of memory ends neither the agent, with its open shells, nor the updater, which reports the failure.
 
 ### `Hello` additions (`protocol` crate)

@@ -6,6 +6,7 @@
 Times are taken on the VM's own clock. Nothing typed here may end up in a log,
 which the last check looks for."""
 
+import contextlib
 import json
 import os
 import re
@@ -107,6 +108,19 @@ def host_state():
     return [h["status"]["state"] for h in api("GET", "/hosts")]
 
 
+class Client(websocket.WebSocket):
+    """The hub closes the connection right after its Close. On a slow VM the
+    answers to its earlier pings, and to the Close, then have nowhere to go."""
+
+    def pong(self, *args, **kwargs):
+        with contextlib.suppress(ConnectionError):
+            super().pong(*args, **kwargs)
+
+    def send_close(self, *args, **kwargs):
+        with contextlib.suppress(ConnectionError):
+            super().send_close(*args, **kwargs)
+
+
 class Shell:
     def __init__(self, path, token=TOKEN, host=HOST, open=True, buffer=None):
         path += ("&" if "?" in path else "?") + "cols=200&rows=24"
@@ -114,6 +128,7 @@ class Shell:
             f"ws://{ADDR}/api/v1/hosts/{host}/{path}",
             header=[f"Authorization: Bearer {token}"],
             timeout=60,
+            class_=Client,
             sockopt=[(socket.SOL_SOCKET, socket.SO_RCVBUF, buffer)] if buffer else [],
         )
         self.raw = b""

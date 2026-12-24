@@ -24,9 +24,9 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      # Every host builds it on every update: without the tests.
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.agent-nocheck;
-      defaultText = lib.literalExpression "incus-ui.packages.\${system}.agent-nocheck";
+      # Downloaded on the branch `stable`, else built without the tests.
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.agent-release;
+      defaultText = lib.literalExpression "incus-ui.packages.\${system}.agent-release";
       description = "The agent package (binary `incus-ui-agent`).";
     };
 

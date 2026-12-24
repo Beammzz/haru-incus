@@ -196,7 +196,8 @@ async fn ctrl_c_interrupts() {
 
 #[tokio::test]
 async fn environment_is_clean() {
-    let mut hub = open(sh("tr '\\0' '\\n' < /proc/$$/environ")).await;
+    // `:` keeps busybox's sh from becoming `tr`, which empties the open file.
+    let mut hub = open(sh("tr '\\0' '\\n' < /proc/$$/environ; :")).await;
     assert_eq!(rest(&mut hub).await, "TERM=xterm-256color\r\n");
 }
 
