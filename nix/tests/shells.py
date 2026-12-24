@@ -38,7 +38,10 @@ ANSI = re.compile(
 
 def sh(command, exits=(0,)):
     """What `command` prints. It must exit with one of `exits`."""
-    done = subprocess.run(command, shell=True, text=True, capture_output=True)
+    # The journal's export format has raw bytes: the length of a binary field.
+    done = subprocess.run(
+        command, shell=True, encoding="utf-8", errors="replace", capture_output=True
+    )
     assert done.returncode in exits, f"{command}: {done.returncode} {done.stderr}{done.stdout}"
     return done.stdout
 
