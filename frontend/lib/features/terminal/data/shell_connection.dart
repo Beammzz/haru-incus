@@ -46,7 +46,12 @@ class ShellCancelled implements Exception {
 
 /// One open shell: a socket of its own, gone when either side closes it.
 class ShellConnection {
-  ShellConnection._(this._socket, this._size, this._onLost) {
+  ShellConnection._(
+    this._socket,
+    this._size,
+    this._onLost, {
+    required this._binary,
+  }) {
     _messages = _socket.messages.listen(
       _onMessage,
       onDone: _lost,
@@ -107,7 +112,12 @@ class ShellConnection {
         return giveUp(const HubError('unreachable', "Can't reach the server."));
       }
       if (result.isCompleted) return socket.close().ignore();
-      final started = connection = ShellConnection._(socket, size, probe);
+      final started = connection = ShellConnection._(
+        socket,
+        size,
+        probe,
+        binary: target.screen,
+      );
       try {
         await started._opened.future;
       } on HubError catch (error) {
@@ -135,7 +145,9 @@ class ShellConnection {
       opened.close().ignore();
       throw const ShellCancelled();
     }
-    final ShellTarget(:console, :name) = target;
+    final name = target.name;
+    // Closing either ends nothing in the instance.
+    final console = target.console || target.screen;
     openShells.add(console: console, name: name);
     opened.done
         .then((_) => openShells.remove(console: console, name: name))
@@ -154,6 +166,10 @@ class ShellConnection {
   final _done = Completer<ShellEnd>();
   final _output = StreamController<String>();
 
+  /// Whether what comes is not text: a screen.
+  final bool _binary;
+  final _bytes = StreamController<List<int>>();
+
   /// One for the whole shell: a character can be split over two messages.
   late final ByteConversionSink _decoder = const Utf8Decoder(
     allowMalformed: true,
@@ -161,6 +177,9 @@ class ShellConnection {
 
   /// What the shell prints. Listen once; it is kept until then.
   Stream<String> get output => _output.stream;
+
+  /// What a screen sends. Listen once; it is kept until then.
+  Stream<List<int>> get bytes => _bytes.stream;
 
   Future<ShellEnd> get done => _done.future;
 
@@ -172,6 +191,9 @@ class ShellConnection {
       );
     }
   }
+
+  /// One message to a screen.
+  void sendBytes(Uint8List bytes) => _send(bytes);
 
   void resize(int cols, int rows) {
     final size = _clamp(cols, rows);
@@ -192,7 +214,9 @@ class ShellConnection {
   }
 
   void _onMessage(Object? message) {
-    if (message is List<int>) return _decoder.add(message);
+    if (message is List<int>) {
+      return _binary ? _bytes.add(message) : _decoder.add(message);
+    }
     if (message is! String) return;
     final Object? json;
     try {
@@ -228,6 +252,7 @@ class ShellConnection {
     _done.complete(end);
     _messages.cancel().ignore();
     _decoder.close();
+    _bytes.close().ignore();
     _socket.close().ignore();
     if (!_opened.isCompleted) {
       _opened.completeError(

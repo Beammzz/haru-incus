@@ -6,6 +6,8 @@ import '../../../api/incus_ui_api.dart' show HostSummary, InstanceSummary;
 import '../../../core/api.dart';
 import '../../../core/confirm_name_dialog.dart';
 import '../../../core/reauth.dart';
+import '../../files/data/file_paths.dart';
+import '../../files/widgets/files_tab.dart';
 import '../../instances/data/instance_availability.dart';
 import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instances_provider.dart';
@@ -25,6 +27,7 @@ import 'host_status.dart';
 enum HostTab implements PageTab {
   overview('Overview'),
   shell('Shell'),
+  files('Files'),
   updates('Updates');
 
   const HostTab(this.label);
@@ -38,12 +41,15 @@ enum HostTab implements PageTab {
 
 /// One host: `/hosts/:h?tab=`.
 class HostPage extends ConsumerWidget {
-  const HostPage({super.key, required this.hostId, this.tab});
+  const HostPage({super.key, required this.hostId, this.tab, this.folder});
 
   final String hostId;
 
   /// The `tab` of the URL; anything unknown is Overview.
   final String? tab;
+
+  /// The `path` of the URL: the folder in the Files tab.
+  final String? folder;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -54,11 +60,15 @@ class HostPage extends ConsumerWidget {
       first: hostPath(hostId, tab: HostTab.values.first.name),
     );
     return PageBack(
-      toFirstTab: toFirstTab,
+      toFirstTab:
+          toFirstTab ??
+          (tab == HostTab.files ? folderUp(context, _files, folder) : null),
       list: '/hosts',
       child: _page(context, ref, tab, toFirstTab),
     );
   }
+
+  FileOwner get _files => (hostId: hostId, instance: null);
 
   /// [toFirstTab] is there while the terminal has the whole screen.
   Widget _page(
@@ -116,6 +126,13 @@ class HostPage extends ConsumerWidget {
               ),
               if (tab == HostTab.overview)
                 _Overview(host, onRemove: () => _remove(context, ref, host)),
+              if (tab == HostTab.files)
+                FilesTab(
+                  owner: _files,
+                  ownerName: host.name,
+                  folder: cleanFolder(folder),
+                  online: host.isOnline,
+                ),
               if (tab == HostTab.updates)
                 HostUpdatesTab(key: ValueKey(host.id), host: host),
             ],

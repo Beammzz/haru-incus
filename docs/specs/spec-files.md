@@ -57,13 +57,16 @@ summary: File explorer for instances and hosts: SFTP on the agent, typed hub end
 ## App
 - A Files tab on an instance and on a host: path as breadcrumbs, folders first, name, size, date. The path is in the URL (`?path=`).
 - Upload, new folder, rename, delete (a folder that isn't empty asks for its name), download.
-- A text file up to 1 MiB opens in an editor. Saving warns if the file's date or size has changed since. Leaving with changes asks.
+- A UTF-8 text file up to 256 KiB opens in an editor (above that, a text field gets slow). Windows line ends and a byte order mark are kept; mixed line ends are refused.
+- Saving reads the file again first and asks if it isn't what was opened. Between that and the write there is a moment in which a change is lost. Leaving with changes asks.
+- An upload over an existing file asks first. A browser's upload needs no memory; its download is the browser's own.
 - Android saves a download through the system's file dialog, in pieces, so its size doesn't matter.
 
 ## Decisions
 - 2026-12-25 (Claude, overnight; for Harumi to confirm): host files too, behind a fresh code; keys reuse `shell` and `host_shell`.
 
 ## Open
+- The Android file dialogs have not been tried on a phone.
 - Names that aren't UTF-8 are listed with replacement characters and can't be opened.
 
 ## See also

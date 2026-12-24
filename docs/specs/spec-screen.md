@@ -58,7 +58,8 @@ Both ways the stream is bytes in pieces of any size. Each message is `[u32 lengt
 - Touch: tap is a click, a long press a right click, a drag moves with the button down, two fingers scroll. A row has Ctrl, Alt, Win, Esc, Tab, arrows and Ctrl+Alt+Del.
 
 ## Open
-- Not seen with a real Incus VM yet: cloud sessions have no KVM. Tested against QEMU with the options Incus gives it.
+- Not seen with a real Incus VM yet: cloud sessions have no KVM. Tested in a browser against a real hub, agent and QEMU with the options Incus gives it, with a fake Incus between them. Only keys were seen to arrive in the guest there, as it had no mouse driver.
+- No zoom: a large desktop is tiny on an upright phone. On its side it gets the whole screen.
 - A guest without a driver for `virtio-tablet` (Windows before its virtio drivers) gets no pointer; the keyboard works.
 
 ## See also

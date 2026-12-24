@@ -1,0 +1,134 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
+
+import 'device_files.dart';
+import 'hub_files.dart';
+
+DeviceFiles createDeviceFiles(
+  Dio dio, {
+  required void Function() onUnauthorized,
+}) => AndroidFiles(dio);
+
+class _Document implements DeviceFile {
+  _Document(Map<Object?, Object?> json)
+    : uri = json['uri']! as String,
+      name = json['name']! as String,
+      size = json['size']! as int;
+
+  final String uri;
+  @override
+  final String name;
+  @override
+  final int size;
+}
+
+/// Android's documents. `DocumentsChannel.kt` has the other end. Files go
+/// through in pieces, so that their size doesn't matter.
+class AndroidFiles implements DeviceFiles {
+  AndroidFiles(this._dio);
+
+  final Dio _dio;
+  static const _channel = MethodChannel('dev.harumi.haruincus/documents');
+  static const _piece = 256 * 1024;
+
+  @override
+  Future<List<DeviceFile>> pick() async => [
+    for (final Map<Object?, Object?> json
+        in await _channel.invokeListMethod<Map<Object?, Object?>>('pick') ??
+            const [])
+      _Document(json),
+  ];
+
+  @override
+  Transfer upload(
+    DeviceFile file,
+    HubFiles to,
+    String path, {
+    required bool overwrite,
+  }) =>
+      (OnProgress onProgress, CancelToken cancel) => _dio.put<dynamic>(
+        to.contentEndpoint,
+        queryParameters: {'path': path, 'overwrite': overwrite},
+        data: _read((file as _Document).uri),
+        options: Options(
+          contentType: 'application/octet-stream',
+          headers: {Headers.contentLengthHeader: file.size},
+          receiveTimeout: HubFiles.writeTimeout,
+        ),
+        onSendProgress: onProgress,
+        cancelToken: cancel,
+      );
+
+  Stream<Uint8List> _read(String uri) async* {
+    final id = await _channel.invokeMethod<int>('openRead', uri);
+    try {
+      while (true) {
+        final piece = await _channel.invokeMethod<Uint8List>('read', {
+          'id': id,
+          'max': _piece,
+        });
+        if (piece == null) return;
+        yield piece;
+      }
+    } finally {
+      await _channel.invokeMethod<void>('close', id);
+    }
+  }
+
+  @override
+  Future<Transfer?> download(HubFiles from, String path, String name) async {
+    final uri = await _channel.invokeMethod<String>('create', name);
+    if (uri == null) return null;
+    return (OnProgress onProgress, CancelToken cancel) async {
+      try {
+        await _save(from, path, uri, onProgress, cancel);
+      } on Object {
+        // Half a file under the name that was chosen helps nobody.
+        await _channel.invokeMethod<void>('delete', uri);
+        rethrow;
+      }
+    };
+  }
+
+  Future<void> _save(
+    HubFiles from,
+    String path,
+    String uri,
+    OnProgress onProgress,
+    CancelToken cancel,
+  ) async {
+    final Response<ResponseBody> response;
+    try {
+      response = await _dio.get<ResponseBody>(
+        from.contentEndpoint,
+        queryParameters: {'path': path},
+        options: Options(responseType: ResponseType.stream),
+        cancelToken: cancel,
+      );
+    } on DioException catch (error) {
+      throw await withReadableBody(error);
+    }
+    final body = response.data!;
+    final total = body.contentLength;
+    final id = await _channel.invokeMethod<int>('openWrite', uri);
+    var done = 0;
+    try {
+      // Each piece is on the disk before the next one is asked for.
+      await for (final piece in body.stream) {
+        await _channel.invokeMethod<void>('write', {'id': id, 'bytes': piece});
+        done += piece.length;
+        onProgress(done, total < 0 ? 0 : total);
+      }
+    } finally {
+      await _channel.invokeMethod<void>('close', id);
+    }
+    if (total >= 0 && done != total) {
+      throw DioException.connectionError(
+        requestOptions: response.requestOptions,
+        reason: 'The download was cut off.',
+      );
+    }
+  }
+}

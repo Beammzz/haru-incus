@@ -183,14 +183,14 @@ const areas = <KeyArea>[
   ),
   KeyArea(
     id: AreaId.shell,
-    title: 'Container shell',
+    title: 'Container shell and files',
     levels: _toggle,
     risky: true,
     warning: 'Can read and change everything in the containers.',
   ),
   KeyArea(
     id: AreaId.hostShell,
-    title: 'Host shell',
+    title: 'Host shell and files',
     levels: _toggle,
     risky: true,
     warning: "Full control of the host. The other switches can't limit it.",

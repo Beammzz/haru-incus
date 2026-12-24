@@ -43,6 +43,8 @@ dependencies:
   wakelock_plus: ^1.8.0
   yaml: ^3.1.4
   collection: ^1.19.1
+  # For the browser's own upload and download.
+  web: ^1.1.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

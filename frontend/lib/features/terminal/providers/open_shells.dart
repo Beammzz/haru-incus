@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/confirm.dart';
 import '../../../core/unload.dart';
 import '../../auth/providers/auth_controller.dart';
+import '../../files/providers/files_providers.dart';
 
 /// How many shells are connected, consoles included.
 class OpenShells extends Notifier<int> {
@@ -60,23 +61,26 @@ class OpenShells extends Notifier<int> {
 
 final openShellsProvider = NotifierProvider<OpenShells, int>(OpenShells.new);
 
-/// While a shell is connected, has the browser ask before its page is closed or
+/// While a shell is connected or a file has unsaved changes, has the browser ask before its page is closed or
 /// loaded again. Not when signed out: nothing may hold up the way to sign-in.
 /// The app keeps it alive.
 final unloadQuestionProvider = Provider<void>((ref) {
   final ask = ref.watch(askBeforeUnloadProvider);
+  final unsavedFile = ref.watch(unsavedFileProvider);
   var asking = false;
   void set(bool on) {
     if (on != asking) ask(asking = on);
   }
 
   void update() => set(
-    ref.read(openShellsProvider) > 0 &&
+    (ref.read(openShellsProvider) > 0 || unsavedFile.value) &&
         ref.read(authProvider).value is SignedIn,
   );
   // Listened to, not watched: that would wait for a frame, and a page in the
   // background has none.
+  unsavedFile.addListener(update);
   ref
+    ..onDispose(() => unsavedFile.removeListener(update))
     ..listen(openShellsProvider, (_, _) => update())
     ..listen(authProvider, (_, _) => update())
     ..onDispose(() => set(false));

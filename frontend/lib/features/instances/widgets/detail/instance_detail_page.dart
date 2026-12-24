@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../api/incus_ui_api.dart' show InstanceSummary;
 import '../../../../core/api.dart';
 import '../../../../core/confirm_name_dialog.dart';
+import '../../../files/data/file_paths.dart';
+import '../../../files/widgets/files_tab.dart';
 import '../../../hosts/providers/hosts_provider.dart';
 import '../../data/instance_availability.dart';
 import '../../data/instance_op.dart';
@@ -30,6 +32,7 @@ enum DetailTab implements PageTab {
   overview('Overview'),
   snapshots('Snapshots'),
   terminal('Terminal'),
+  files('Files'),
   log('Log'),
   config('Config');
 
@@ -44,12 +47,20 @@ enum DetailTab implements PageTab {
 
 /// One instance: `/hosts/:h/instances/:n?tab=`.
 class InstanceDetailPage extends ConsumerWidget {
-  const InstanceDetailPage({super.key, required this.instance, this.tab});
+  const InstanceDetailPage({
+    super.key,
+    required this.instance,
+    this.tab,
+    this.folder,
+  });
 
   final InstanceRef instance;
 
   /// The `tab` of the URL; anything unknown is Overview.
   final String? tab;
+
+  /// The `path` of the URL: the folder in the Files tab.
+  final String? folder;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -60,11 +71,15 @@ class InstanceDetailPage extends ConsumerWidget {
       first: instancePath(instance, tab: DetailTab.values.first.name),
     );
     return PageBack(
-      toFirstTab: toFirstTab,
+      toFirstTab:
+          toFirstTab ??
+          (tab == DetailTab.files ? folderUp(context, _files, folder) : null),
       list: '/instances',
       child: _page(context, ref, tab, toFirstTab),
     );
   }
+
+  FileOwner get _files => (hostId: instance.hostId, instance: instance.name);
 
   /// [toFirstTab] is there while the terminal has the whole screen.
   Widget _page(
@@ -171,6 +186,12 @@ class InstanceDetailPage extends ConsumerWidget {
         running: summary?.isRunning ?? false,
       ),
       DetailTab.terminal => const SizedBox.shrink(), // kept in the page itself
+      DetailTab.files => FilesTab(
+        owner: _files,
+        ownerName: instance.name,
+        folder: cleanFolder(folder),
+        online: online,
+      ),
       DetailTab.log => LogTab(instance: instance, online: online),
       DetailTab.config when detail != null => ConfigTab(detail: detail),
       DetailTab.config => DetailPlaceholder(

@@ -106,9 +106,9 @@ void main() {
 
     expect(
       [for (final tab in tester.widgetList<Tab>(find.byType(Tab))) tab.text],
-      ['Overview', 'Shell', 'Updates'],
+      ['Overview', 'Shell', 'Files', 'Updates'],
     );
-    expect(tester.widget<TabBar>(find.byType(TabBar)).controller!.index, 2);
+    expect(tester.widget<TabBar>(find.byType(TabBar)).controller!.index, 3);
     expect(_key('updates:h-a'), findsOneWidget);
     expect(find.text('Generations'), findsOneWidget);
     expect(_in('generation:42', 'Generation 42'), findsOneWidget);

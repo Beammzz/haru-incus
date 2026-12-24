@@ -1,7 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../api/incus_ui_api.dart' show InstanceSummary;
+import '../../../../api/incus_ui_api.dart' show InstanceSummary, Kind;
+import '../../../screen/widgets/screen_pane.dart';
 import '../../../terminal/data/shell_target.dart';
 import '../../../terminal/providers/open_shells.dart';
 import '../../../terminal/widgets/terminal_bar.dart';
@@ -9,7 +10,17 @@ import '../../../terminal/widgets/terminal_pane.dart';
 import '../../data/instance_view.dart';
 import 'detail_placeholder.dart';
 
-/// A shell in the instance, or its console. Opened when first [shown] with the
+enum _View {
+  shell('Shell'),
+  console('Console'),
+  screen('Screen');
+
+  const _View(this.label);
+
+  final String label;
+}
+
+/// A shell in the instance, its console, or the screen of a VM. Opened when first [shown] with the
 /// instance running, then kept: also behind other tabs, and with what it said
 /// after the instance has stopped.
 class TerminalTab extends ConsumerStatefulWidget {
@@ -47,7 +58,16 @@ class TerminalTab extends ConsumerStatefulWidget {
 
 class _TerminalTabState extends ConsumerState<TerminalTab> {
   bool _started = false;
-  bool _console = false;
+  var _view = _View.shell;
+
+  bool get _console => _view == _View.console;
+
+  /// Only a VM has a screen.
+  List<_View> get _views => [
+    _View.shell,
+    _View.console,
+    if (widget.summary?.kind == Kind.vm || _view == _View.screen) _View.screen,
+  ];
 
   /// A new one for each kind: a console doesn't go on below a shell's output.
   var _pane = GlobalKey<TerminalPaneState>();
@@ -68,11 +88,11 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
       _started ||
       widget.shown && widget.online && (widget.summary?.isRunning ?? false);
 
-  Future<void> _use({required bool console}) async {
-    if (console == _console || !await mayLeaveShell(context, ref)) return;
+  Future<void> _use(_View view) async {
+    if (view == _view || !await mayLeaveShell(context, ref)) return;
     if (!mounted) return;
     setState(() {
-      _console = console;
+      _view = view;
       _pane = GlobalKey();
     });
   }
@@ -87,7 +107,7 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
   @override
   Widget build(BuildContext context) {
     if (!_started && !widget.shown) return const SizedBox.shrink();
-    void openConsole() => _use(console: true);
+    void openConsole() => _use(_View.console);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -98,35 +118,43 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
         if (!_started) Expanded(child: _why()),
         if (_started)
           Expanded(
-            child: TerminalPane(
-              key: _pane,
-              target: _target(),
-              title: widget.instance.name,
-              autoStart: true,
-              actions: [
-                if (!_console)
-                  for (final code in const ['agent_unavailable', 'no_shell'])
-                    ShellAction(
-                      code: code,
-                      label: 'Open the console',
-                      onTap: openConsole,
-                    ),
-                if (_console)
-                  ShellAction(
-                    code: 'console_busy',
-                    label: 'Take over',
-                    // Only now: a later Reconnect takes it from nobody.
-                    onTap: () =>
-                        _pane.currentState?.connect(_target(force: true)),
+            child: _view == _View.screen
+                ? ScreenPane(
+                    hostId: widget.instance.hostId,
+                    name: widget.instance.name,
+                  )
+                : TerminalPane(
+                    key: _pane,
+                    target: _target(),
+                    title: widget.instance.name,
+                    autoStart: true,
+                    actions: [
+                      if (!_console)
+                        for (final code in const [
+                          'agent_unavailable',
+                          'no_shell',
+                        ])
+                          ShellAction(
+                            code: code,
+                            label: 'Open the console',
+                            onTap: openConsole,
+                          ),
+                      if (_console)
+                        ShellAction(
+                          code: 'console_busy',
+                          label: 'Take over',
+                          // Only now: a later Reconnect takes it from nobody.
+                          onTap: () =>
+                              _pane.currentState?.connect(_target(force: true)),
+                        ),
+                    ],
                   ),
-              ],
-            ),
           ),
       ],
     );
   }
 
-  /// The choice between Shell and Console.
+  /// The choice between them.
   Widget _choice(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
     child: Wrap(
@@ -134,13 +162,13 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
       spacing: 16,
       runSpacing: 8,
       children: [
-        SegmentedButton<bool>(
-          segments: const [
-            ButtonSegment(value: false, label: Text('Shell')),
-            ButtonSegment(value: true, label: Text('Console')),
+        SegmentedButton<_View>(
+          segments: [
+            for (final view in _views)
+              ButtonSegment(value: view, label: Text(view.label)),
           ],
-          selected: {_console},
-          onSelectionChanged: (picked) => _use(console: picked.single),
+          selected: {_view},
+          onSelectionChanged: (picked) => _use(picked.single),
         ),
         if (_console)
           Text(
@@ -161,24 +189,21 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
         ? null
         : _console
         ? 'Console. In an OCI container, Ctrl-C stops the app.'
-        : 'Shell',
+        : _view.label,
     onBack: onBack,
     menu: !_started
         ? null
-        : PopupMenuButton<bool>(
+        : PopupMenuButton<_View>(
             key: const ValueKey('shell-kind'),
-            tooltip: 'Shell or console',
+            tooltip: 'Shell, console or screen',
             style: TerminalBar.buttonStyle,
-            onSelected: (console) => _use(console: console),
+            onSelected: _use,
             itemBuilder: (_) => [
-              for (final (console, label) in const [
-                (false, 'Shell'),
-                (true, 'Console'),
-              ])
+              for (final view in _views)
                 CheckedPopupMenuItem(
-                  value: console,
-                  checked: console == _console,
-                  child: Text(label),
+                  value: view,
+                  checked: view == _view,
+                  child: Text(view.label),
                 ),
             ],
           ),
