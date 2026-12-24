@@ -74,21 +74,27 @@ const RULES: &[(&str, Rule)] = &[
         Rule::Needs(Area::Updates, Level::Read),
     ),
     // Write endpoints (Task 5)
-    ("instanceAction", Rule::Later),
-    ("deleteInstance", Rule::Later),
-    ("createSnapshot", Rule::Later),
-    ("restoreSnapshot", Rule::Later),
-    ("deleteSnapshot", Rule::Later),
-    ("createInstance", Rule::Later),
-    ("updateInstance", Rule::Later),
-    ("rollbackInstance", Rule::Later),
-    ("createSnippet", Rule::Later),
-    ("updateSnippet", Rule::Later),
-    ("deleteSnippet", Rule::Later),
-    ("startRollout", Rule::Later),
-    ("startHostUpdate", Rule::Later),
-    ("startHostRollback", Rule::Later),
-    ("rebootHost", Rule::Later),
+    ("instanceAction", Rule::Needs(Area::Instances, Level::Write)),
+    ("deleteInstance", Rule::Needs(Area::Delete, Level::Write)),
+    ("createSnapshot", Rule::Needs(Area::Instances, Level::Write)),
+    ("restoreSnapshot", Rule::Needs(Area::Delete, Level::Write)),
+    ("deleteSnapshot", Rule::Needs(Area::Delete, Level::Write)),
+    ("createInstance", Rule::Needs(Area::Instances, Level::Write)),
+    ("updateInstance", Rule::Needs(Area::Instances, Level::Write)),
+    (
+        "rollbackInstance",
+        Rule::Needs(Area::Instances, Level::Write),
+    ),
+    ("createSnippet", Rule::Needs(Area::Snippets, Level::Write)),
+    ("updateSnippet", Rule::Needs(Area::Snippets, Level::Write)),
+    ("deleteSnippet", Rule::Needs(Area::Snippets, Level::Write)),
+    ("startRollout", Rule::Needs(Area::Updates, Level::Write)),
+    ("startHostUpdate", Rule::Needs(Area::Updates, Level::Write)),
+    (
+        "startHostRollback",
+        Rule::Needs(Area::Updates, Level::Write),
+    ),
+    ("rebootHost", Rule::Needs(Area::Updates, Level::Write)),
     // Sockets (Task 6)
     ("connectEvents", Rule::Later),
     ("instanceShell", Rule::Later),
@@ -184,6 +190,14 @@ fn materialize(op_id: &str, path: &str, host: &str) -> (String, Option<Value>) {
     let body = match op_id {
         "previewHostUpdate" | "startHostUpdate" | "startRollout" => Some(json!({"scope": "all"})),
         "checkUpdates" => Some(json!({})),
+        "instanceAction" => Some(json!({"action": "start", "force": false})),
+        "createInstance" => Some(json!({
+            "kind": "image",
+            "name": "web",
+            "type": "container",
+            "alias": "debian/12",
+            "profile": "default",
+        })),
         _ => None,
     };
     (uri, body)
@@ -234,6 +248,19 @@ impl TableHub {
         enabled: bool,
         expires_at: i64,
     ) -> String {
+        self.make_key_with_id(hosts, permissions, host_shell_until, enabled, expires_at)
+            .await
+            .1
+    }
+
+    async fn make_key_with_id(
+        &mut self,
+        hosts: KeyHosts,
+        permissions: Permissions,
+        host_shell_until: Option<i64>,
+        enabled: bool,
+        expires_at: i64,
+    ) -> (i64, String) {
         self.key_seq += 1;
         let (id, token) = store::create(
             &self.state.db,
@@ -255,7 +282,15 @@ impl TableHub {
                 .await
                 .unwrap();
         }
-        token
+        (id, token)
+    }
+
+    async fn delete_key(&self, id: i64) {
+        sqlx::query("DELETE FROM api_keys WHERE id = ?")
+            .bind(id)
+            .execute(&self.state.db)
+            .await
+            .unwrap();
     }
 
     async fn send(
@@ -392,11 +427,6 @@ async fn needs_table_enforced() {
         )
         .await;
 
-    // Cache one key per (area, level) for without_the_area and with_exactly_the_area.
-    let mut without_keys: BTreeMap<(u8, u8), String> = BTreeMap::new();
-    let mut exact_keys: BTreeMap<(u8, u8), String> = BTreeMap::new();
-    let area_key = |a: Area, l: Level| (a as u8, l as u8);
-
     for (op_id, rule) in RULES {
         let Rule::Needs(area, level) = *rule else {
             continue;
@@ -405,31 +435,24 @@ async fn needs_table_enforced() {
         let (uri_a, body) = materialize(op_id, path, "host-a");
 
         // 1. without_the_area -> 403 key_forbidden
-        let k = area_key(area, level);
-        let without_tok = match without_keys.get(&k) {
-            Some(t) => t.clone(),
-            None => {
-                let hs = if area == Area::HostShell {
-                    None
-                } else {
-                    Some(NOW + HOST_SHELL_SECS)
-                };
-                let t = hub
-                    .make_key(
-                        KeyHosts::All,
-                        without_area(area, level),
-                        hs,
-                        true,
-                        NOW + 30 * DAY,
-                    )
-                    .await;
-                without_keys.insert(k, t.clone());
-                t
-            }
+        let hs = if area == Area::HostShell {
+            None
+        } else {
+            Some(NOW + HOST_SHELL_SECS)
         };
+        let (without_id, without_tok) = hub
+            .make_key_with_id(
+                KeyHosts::All,
+                without_area(area, level),
+                hs,
+                true,
+                NOW + 30 * DAY,
+            )
+            .await;
         let (status, res) = hub
             .send(&without_tok, method.clone(), &uri_a, body.clone())
             .await;
+        hub.delete_key(without_id).await;
         assert_eq!(
             status,
             StatusCode::FORBIDDEN,
@@ -468,18 +491,12 @@ async fn needs_table_enforced() {
         }
 
         // 4. with_exactly_the_area -> neither 401 nor 403
-        let exact_tok = match exact_keys.get(&k) {
-            Some(t) => t.clone(),
-            None => {
-                let (perms, hs) = only_area(area, level);
-                let t = hub
-                    .make_key(KeyHosts::All, perms, hs, true, NOW + 30 * DAY)
-                    .await;
-                exact_keys.insert(k, t.clone());
-                t
-            }
-        };
+        let (perms, hs) = only_area(area, level);
+        let (exact_id, exact_tok) = hub
+            .make_key_with_id(KeyHosts::All, perms, hs, true, NOW + 30 * DAY)
+            .await;
         let (status, res) = hub.send(&exact_tok, method.clone(), &uri_a, body).await;
+        hub.delete_key(exact_id).await;
         assert!(
             status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN,
             "with_exactly_the_area {op_id} was rejected ({status}): {res}"

@@ -7,9 +7,9 @@ use axum::http::StatusCode;
 use serde_json::{Map, Value};
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::target::{self, ActionResponse};
+use crate::keys::extract::{Allow, WriteInstances};
 use crate::oci::lock::Claim;
 use crate::oci::steps::{
     Change, IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way, is_disposable,
@@ -275,7 +275,7 @@ async fn clean_up_new(target: &Target, [name, ..]: [&str; 3], found: &Found) {
 )]
 pub async fn rollback(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<WriteInstances>,
     Path((host, name)): Path<(String, String)>,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     target::check(&state, &host, &name).await?;
@@ -284,5 +284,8 @@ pub async fn rollback(
     let job_id = state
         .jobs
         .spawn("instance.rollback", &host, run(target, name, claim));
+    if let Some(key) = caller.key() {
+        state.jobs.started_by(&job_id, key.id);
+    }
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
 }

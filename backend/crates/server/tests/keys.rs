@@ -1340,3 +1340,386 @@ async fn current_key_info() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["error"]["code"], "not_found");
 }
+
+// ---- API keys acting (Task 5) ----
+
+#[tokio::test]
+async fn updates_need_no_code_from_a_key() {
+    use common::tls::AgentCert;
+    use common::updates::{connect_host, setup_hub};
+    use protocol::{AgentMsg, HubMsg};
+
+    let hub = setup_hub(Duration::from_secs(2)).await;
+    let cert_a = AgentCert::new();
+    let cert_b = AgentCert::new();
+    let cert_c = AgentCert::new();
+    let id_a = hub.host("phone-1", Some(&cert_a)).await;
+    let id_b = hub.host("phone-2", Some(&cert_b)).await;
+    let id_c = hub.host("phone-3", Some(&cert_c)).await;
+
+    let mut agent_a = connect_host(&hub, &id_a, &cert_a, "phone-1", false, "/sys/a", "6.12").await;
+    let mut agent_b = connect_host(&hub, &id_b, &cert_b, "phone-2", false, "/sys/b", "6.12").await;
+    let mut agent_c = connect_host(&hub, &id_c, &cert_c, "phone-3", false, "/sys/c", "6.12").await;
+
+    let now = server::auth::session::unix(hub.clock.now());
+    let (_, key_tok) = store::create(
+        &hub.state.db,
+        &NewKey {
+            name: "updater".into(),
+            hosts: KeyHosts::All,
+            permissions: Permissions {
+                updates: Level::Write,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    // 1. Update host-a: 202 without reauth_required.
+    let update_url = format!("/api/v1/hosts/{id_a}/update");
+    let (res, _) = tokio::join!(
+        send_bearer(
+            &hub.state,
+            &key_tok,
+            Method::POST,
+            &update_url,
+            Some(json!({"scope": "all"})),
+        ),
+        async {
+            let HubMsg::Req { id, op, .. } = agent_a.msg().await else {
+                panic!("expected host.update.start");
+            };
+            assert_eq!(op, "host.update.start");
+            agent_a
+                .send(&AgentMsg::Res {
+                    id,
+                    ok: true,
+                    data: Some(json!({})),
+                    error: None,
+                })
+                .await;
+        }
+    );
+    assert_eq!(res.0, StatusCode::ACCEPTED, "update: {}", res.1);
+    assert!(res.1["run_id"].is_string());
+
+    // 2. Rollback host-b: 202 without reauth_required.
+    let rollback_url = format!("/api/v1/hosts/{id_b}/rollback");
+    let (res, _) = tokio::join!(
+        send_bearer(
+            &hub.state,
+            &key_tok,
+            Method::POST,
+            &rollback_url,
+            Some(json!({})),
+        ),
+        async {
+            let HubMsg::Req { id, op, .. } = agent_b.msg().await else {
+                panic!("expected host.rollback");
+            };
+            assert_eq!(op, "host.rollback");
+            agent_b
+                .send(&AgentMsg::Res {
+                    id,
+                    ok: true,
+                    data: Some(json!({})),
+                    error: None,
+                })
+                .await;
+        }
+    );
+    assert_eq!(res.0, StatusCode::ACCEPTED, "rollback: {}", res.1);
+    assert!(res.1["run_id"].is_string());
+
+    // 3. Reboot host-c: 202 without reauth_required.
+    let reboot_url = format!("/api/v1/hosts/{id_c}/reboot");
+    let (status, body, _) =
+        send_bearer(&hub.state, &key_tok, Method::POST, &reboot_url, None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "reboot: {body}");
+    assert!(body["job_id"].is_string());
+    let HubMsg::Req { id, op, .. } = agent_c.msg().await else {
+        panic!("expected host.reboot");
+    };
+    assert_eq!(op, "host.reboot");
+    agent_c
+        .send(&AgentMsg::Res {
+            id,
+            ok: true,
+            data: Some(json!({})),
+            error: None,
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn update_all_needs_all_hosts() {
+    let hub = KeyHub::new().await;
+    hub.add_host("host-a", "phone-1").await;
+
+    let (_, scoped_tok) = hub
+        .create_key(json!({
+            "name": "scoped-updater",
+            "host_ids": ["host-a"],
+            "permissions": {"updates": "write"},
+        }))
+        .await;
+    let (_, all_tok) = hub
+        .create_key(json!({
+            "name": "all-updater",
+            "all_hosts": true,
+            "permissions": {"updates": "write"},
+        }))
+        .await;
+
+    // Key with a host list gets 403 key_forbidden.
+    let (status, body, _) = send_bearer(
+        &hub.state,
+        &scoped_tok,
+        Method::POST,
+        "/api/v1/updates/rollout",
+        Some(json!({"scope": "all"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "key_forbidden");
+
+    // Key with all_hosts gets past the permission check (409 conflict: no updates available).
+    let (status, body, _) = send_bearer(
+        &hub.state,
+        &all_tok,
+        Method::POST,
+        "/api/v1/updates/rollout",
+        Some(json!({"scope": "all"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "conflict");
+}
+
+#[tokio::test]
+async fn host_path_needs_host_shell() {
+    use common::incus::{Call, env, incus, sync};
+
+    let env = env(incus(|call: &Call| {
+        if call.method == "GET" && call.path == "/1.0/profiles/default" {
+            return sync(json!({"name": "default", "config": {}, "devices": {}}));
+        }
+        sync(json!({}))
+    }))
+    .await;
+
+    let now = server::auth::session::unix(env.hub.clock.now());
+    let (key_id, token) = store::create(
+        &env.hub.state.db,
+        &NewKey {
+            name: "creator".into(),
+            hosts: KeyHosts::All,
+            permissions: Permissions {
+                instances: Level::Write,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    let url = format!("/api/v1/hosts/{}/instances", env.host);
+    let body = json!({
+        "kind": "oci",
+        "name": "app",
+        "registry": "docker.io",
+        "image": "library/nginx",
+        "tag": "latest",
+        "env": [],
+        "ports": [],
+        "volumes": [{"kind": "path", "source": "/var/data", "path": "/data"}],
+        "entrypoint": null,
+    });
+
+    // Without host_shell -> 403 key_forbidden.
+    let (status, res, _) = send_bearer(
+        &env.hub.state,
+        &token,
+        Method::POST,
+        &url,
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    assert_eq!(res["error"]["code"], "key_forbidden");
+
+    // Turn host_shell on -> 202 {job_id}.
+    sqlx::query("UPDATE api_keys SET host_shell_until = ? WHERE id = ?")
+        .bind(now + 3600)
+        .bind(key_id)
+        .execute(&env.hub.state.db)
+        .await
+        .unwrap();
+
+    let (status, res, _) =
+        send_bearer(&env.hub.state, &token, Method::POST, &url, Some(body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{res}");
+    assert!(res["job_id"].is_string());
+}
+
+#[tokio::test]
+async fn privileged_profile_needs_host_shell() {
+    use common::incus::{Call, env, incus, sync};
+
+    let env = env(incus(|call: &Call| {
+        if call.method == "GET" && call.path == "/1.0/profiles/default" {
+            return sync(json!({
+                "name": "default",
+                "config": {"security.privileged": "true"},
+                "devices": {},
+            }));
+        }
+        sync(json!({}))
+    }))
+    .await;
+
+    let now = server::auth::session::unix(env.hub.clock.now());
+    let (key_id, token) = store::create(
+        &env.hub.state.db,
+        &NewKey {
+            name: "creator-priv".into(),
+            hosts: KeyHosts::All,
+            permissions: Permissions {
+                instances: Level::Write,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    let url = format!("/api/v1/hosts/{}/instances", env.host);
+    let body = json!({
+        "kind": "oci",
+        "name": "privapp",
+        "registry": "docker.io",
+        "image": "library/nginx",
+        "tag": "latest",
+        "env": [],
+        "ports": [],
+        "volumes": [],
+        "entrypoint": null,
+    });
+
+    // Without host_shell -> 403 key_forbidden.
+    let (status, res, _) = send_bearer(
+        &env.hub.state,
+        &token,
+        Method::POST,
+        &url,
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{res}");
+    assert_eq!(res["error"]["code"], "key_forbidden");
+
+    // Turn host_shell on -> 202 {job_id}.
+    sqlx::query("UPDATE api_keys SET host_shell_until = ? WHERE id = ?")
+        .bind(now + 3600)
+        .bind(key_id)
+        .execute(&env.hub.state.db)
+        .await
+        .unwrap();
+
+    let (status, res, _) =
+        send_bearer(&env.hub.state, &token, Method::POST, &url, Some(body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{res}");
+    assert!(res["job_id"].is_string());
+}
+
+#[tokio::test]
+async fn delete_alone_can_follow_its_job() {
+    use common::incus::{Call, env, incus, sync};
+
+    let env = env(incus(|call: &Call| {
+        assert_eq!(call.method, "DELETE");
+        assert_eq!(call.path, "/1.0/instances/web");
+        sync(json!({}))
+    }))
+    .await;
+
+    let now = server::auth::session::unix(env.hub.clock.now());
+    let (deleter_id, deleter_tok) = store::create(
+        &env.hub.state.db,
+        &NewKey {
+            name: "deleter-1".into(),
+            hosts: KeyHosts::Only(BTreeSet::from([env.host.clone()])),
+            permissions: Permissions {
+                delete: true,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+    let (_, other_tok) = store::create(
+        &env.hub.state.db,
+        &NewKey {
+            name: "deleter-2".into(),
+            hosts: KeyHosts::Only(BTreeSet::from([env.host.clone()])),
+            permissions: Permissions {
+                delete: true,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    let delete_url = format!("/api/v1/hosts/{}/instances/web", env.host);
+    let (status, body, _) = send_bearer(
+        &env.hub.state,
+        &deleter_tok,
+        Method::DELETE,
+        &delete_url,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let job_id = body["job_id"].as_str().unwrap();
+    let job_url = format!("/api/v1/jobs/{job_id}");
+
+    // The key that started the job can read it even without instances: read.
+    let (status, body, _) =
+        send_bearer(&env.hub.state, &deleter_tok, Method::GET, &job_url, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["id"], job_id);
+
+    // Another key on the same host without instances: read gets 403 key_forbidden.
+    let (status, body, _) =
+        send_bearer(&env.hub.state, &other_tok, Method::GET, &job_url, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "key_forbidden");
+
+    // Removing the host from the starter key hides the job with 404.
+    sqlx::query("DELETE FROM api_key_hosts WHERE key_id = ?")
+        .bind(deleter_id)
+        .execute(&env.hub.state.db)
+        .await
+        .unwrap();
+    let (status, body, _) =
+        send_bearer(&env.hub.state, &deleter_tok, Method::GET, &job_url, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], "not_found");
+}

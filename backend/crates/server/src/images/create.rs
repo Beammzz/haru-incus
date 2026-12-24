@@ -7,15 +7,16 @@ use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
+use crate::auth::session::unix;
 use crate::cloud_init;
 use crate::error::ApiError;
 use crate::images::SERVER;
 use crate::images::catalog::Product;
 use crate::incus;
 use crate::instances::target::{self, ActionResponse};
+use crate::keys::extract::Caller;
 use crate::oci::options::vm_support;
-use crate::oci::steps::{Target, config_value, is_lost};
+use crate::oci::steps::{Target, is_lost};
 
 #[derive(Deserialize, ToSchema, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -142,12 +143,16 @@ fn nic_key(profile: &Value) -> &str {
         .unwrap_or("eth0")
 }
 
-/// Whether an instance with this profile can reach into the host, which is as
-/// strong as a host shell. Devices that aren't known to be harmless count.
-pub fn gives_host_access(profile: &Value) -> bool {
-    let privileged = config_value(profile, "security.privileged").to_lowercase();
-    let mut config = profile["config"].as_object().into_iter().flatten();
-    let mut devices = profile["devices"].as_object().into_iter().flatten();
+/// Whether an instance with this config and devices can reach into the host,
+/// which is as strong as a host shell. Devices that aren't known to be
+/// harmless count.
+pub fn gives_host_access(config: &Value, devices: &Value) -> bool {
+    let privileged = config["security.privileged"]
+        .as_str()
+        .unwrap_or_default()
+        .to_lowercase();
+    let mut config = config.as_object().into_iter().flatten();
+    let mut devices = devices.as_object().into_iter().flatten();
     // What Incus takes for true.
     matches!(privileged.as_str(), "true" | "1" | "yes" | "on")
         || config.any(|(key, _)| opens_host(key))
@@ -199,7 +204,7 @@ async fn run(target: Target, name: String, body: Value) -> Result<(), String> {
 /// `POST /api/v1/hosts/{host}/instances` with `kind: image`.
 pub async fn create(
     state: &AppState,
-    user: &AuthUser,
+    caller: &Caller,
     host: &str,
     req: CreateImage,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
@@ -235,8 +240,8 @@ pub async fn create(
             "disk_gib: the profile has no root disk",
         ));
     }
-    if gives_host_access(profile) && !user.fresh {
-        return Err(ApiError::REAUTH_REQUIRED);
+    if gives_host_access(&profile["config"], &profile["devices"]) {
+        caller.host_access(host, unix(state.clock.now()))?;
     }
 
     let body = req.body(root, nic_key(profile), image);
@@ -247,5 +252,5 @@ pub async fn create(
         }
     }
     let job = run(target, req.name.clone(), body);
-    target::spawn_write(state, "instance.create", host, &req.name, job)
+    target::spawn_write(state, caller, "instance.create", host, &req.name, job)
 }

@@ -59,6 +59,28 @@ impl Caller {
             Self::Key(grant) => Some(grant),
         }
     }
+
+    /// Require host-level access on `host` at `now`: a person needs a fresh
+    /// TOTP code (`403 reauth_required`), a key needs `HostShell` on `host`
+    /// (`403 key_forbidden`).
+    pub fn host_access(&self, host: &str, now: i64) -> Result<(), ApiError> {
+        match self {
+            Self::Person(user) => {
+                if user.fresh {
+                    Ok(())
+                } else {
+                    Err(ApiError::REAUTH_REQUIRED)
+                }
+            }
+            Self::Key(grant) => {
+                if grant.sees(host) && grant.may(Area::HostShell, Level::Write, now) {
+                    Ok(())
+                } else {
+                    Err(ApiError::key_forbidden(Area::HostShell, Level::Write))
+                }
+            }
+        }
+    }
 }
 
 /// Authenticate a bearer `iui_...` API key against the database.

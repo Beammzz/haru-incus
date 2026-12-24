@@ -49,6 +49,8 @@ pub struct Job {
     pub status: JobStatus,
     #[serde(skip)]
     finished: Option<SystemTime>,
+    #[serde(skip)]
+    started_by: Option<i64>,
 }
 
 /// Where a job is.
@@ -129,6 +131,7 @@ impl Jobs {
                 host_id: host_id.to_owned(),
                 status: JobStatus::Running,
                 finished: None,
+                started_by: None,
             };
             // Sent with the lock held, so updates go out in the order they happen.
             let _ = self.changes.send(AppEvent::JobUpdated { job: job.clone() });
@@ -158,6 +161,14 @@ impl Jobs {
             }
         });
         id
+    }
+
+    /// Record that API key `key` started job `id`, so it may follow that job
+    /// even without `instances: read`.
+    pub fn started_by(&self, id: &str, key: i64) {
+        if let Some(job) = self.jobs.lock().unwrap().get_mut(id) {
+            job.started_by = Some(key);
+        }
     }
 
     /// The job, or `None` if unknown or finished more than an hour ago.
@@ -205,12 +216,15 @@ async fn show(
     if !caller.sees(&job.host_id) {
         return Err(ApiError::JOB_NOT_FOUND);
     }
-    let area = if job.kind == "host.reboot" {
-        Area::Updates
-    } else {
-        Area::Instances
-    };
-    caller.require(area, Level::Read, unix(state.clock.now()))?;
+    let own = caller.key().is_some_and(|k| job.started_by == Some(k.id));
+    if !own {
+        let area = if job.kind == "host.reboot" {
+            Area::Updates
+        } else {
+            Area::Instances
+        };
+        caller.require(area, Level::Read, unix(state.clock.now()))?;
+    }
     Ok(Json(job))
 }
 

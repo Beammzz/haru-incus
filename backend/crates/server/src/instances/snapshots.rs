@@ -11,12 +11,11 @@ use serde_json::{Value, json};
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::incus;
 use crate::instances::detail::unix_seconds;
 use crate::instances::target::{self, ActionResponse};
-use crate::keys::extract::{Allow, ReadInstances};
+use crate::keys::extract::{Allow, Delete, ReadInstances, WriteInstances};
 use crate::oci::steps::{NEW_FOR, PREVIOUS_OF, Target, config_value, is_version};
 use crate::oci::update::hide_secrets;
 
@@ -138,7 +137,7 @@ pub async fn list(
 )]
 pub async fn create(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<WriteInstances>,
     Path((host, name)): Path<(String, String)>,
     body: Result<Json<CreateSnapshotRequest>, JsonRejection>,
 ) -> Result<Accepted, ApiError> {
@@ -153,6 +152,7 @@ pub async fn create(
     let body = json!({"name": req.name.unwrap_or_default(), "stateful": false});
     target::spawn_request(
         &state,
+        &caller,
         "snapshot.create",
         &host,
         &name,
@@ -224,7 +224,7 @@ async fn run_restore(mut target: Target, name: String, snap: String) -> Result<(
 )]
 pub async fn restore(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<Delete>,
     Path((host, name, snap)): Path<(String, String, String)>,
 ) -> Result<Accepted, ApiError> {
     if !valid_existing_name(&snap) {
@@ -233,7 +233,7 @@ pub async fn restore(
     target::check(&state, &host, &name).await?;
     let target = Target::new(state.clone(), host.clone());
     let job = run_restore(target, name.clone(), snap);
-    target::spawn_write(&state, "snapshot.restore", &host, &name, job)
+    target::spawn_write(&state, &caller, "snapshot.restore", &host, &name, job)
 }
 
 /// `DELETE .../{name}/snapshots/{snap}` → `202 {job_id}`.
@@ -260,7 +260,7 @@ pub async fn restore(
 )]
 pub async fn remove(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<Delete>,
     Path((host, name, snap)): Path<(String, String, String)>,
 ) -> Result<Accepted, ApiError> {
     if !valid_existing_name(&snap) {
@@ -270,6 +270,7 @@ pub async fn remove(
     let snap = utf8_percent_encode(&snap, NON_ALPHANUMERIC);
     target::spawn_request(
         &state,
+        &caller,
         "snapshot.delete",
         &host,
         &name,
@@ -303,12 +304,13 @@ pub async fn remove(
 )]
 pub async fn remove_instance(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<Delete>,
     Path((host, name)): Path<(String, String)>,
 ) -> Result<Accepted, ApiError> {
     target::check(&state, &host, &name).await?;
     target::spawn_request(
         &state,
+        &caller,
         "instance.delete",
         &host,
         &name,

@@ -14,13 +14,14 @@ use url::Url;
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
+use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::images;
 use crate::images::create::CreateImage;
 use crate::incus;
 use crate::instances::detail::ConfigEntry;
 use crate::instances::target::{self, ActionResponse};
+use crate::keys::extract::{Allow, WriteInstances};
 use crate::oci;
 use crate::oci::image::ImageRef;
 use crate::oci::steps::Target;
@@ -362,7 +363,7 @@ async fn run(
 )]
 pub async fn create(
     State(state): State<AppState>,
-    user: AuthUser,
+    caller: Allow<WriteInstances>,
     Path(host): Path<String>,
     body: Result<Json<CreateInstance>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
@@ -371,7 +372,7 @@ pub async fn create(
     let req = match req {
         CreateInstance::Oci(req) => req,
         CreateInstance::Image(req) => {
-            return images::create::create(&state, &user, &host, req).await;
+            return images::create::create(&state, &caller, &host, req).await;
         }
     };
     let image = req.check().map_err(ApiError::bad_request)?;
@@ -379,17 +380,17 @@ pub async fn create(
         .await?
         .ok_or_else(|| ApiError::bad_request("registry: unknown registry"))?;
     let url = Url::parse(&server).map_err(ApiError::internal)?;
-    if req.volumes.iter().any(|v| v.kind == VolumeKind::Path) && !user.fresh {
-        return Err(ApiError::REAUTH_REQUIRED);
+    if req.volumes.iter().any(|v| v.kind == VolumeKind::Path) {
+        caller.host_access(&host, unix(state.clock.now()))?;
     }
     target::check_host(&state, &host).await?;
     let profile = incus::get(&state.registry, &host, "/1.0/profiles/default").await?;
-    if images::create::gives_host_access(&profile) && !user.fresh {
-        return Err(ApiError::REAUTH_REQUIRED);
+    if images::create::gives_host_access(&profile["config"], &profile["devices"]) {
+        caller.host_access(&host, unix(state.clock.now()))?;
     }
 
     let target = Target::new(state.clone(), host.clone());
     let name = req.name.clone();
     let job = run(target, req, image, server, url, profile);
-    target::spawn_write(&state, "instance.create", &host, &name, job)
+    target::spawn_write(&state, &caller, "instance.create", &host, &name, job)
 }
