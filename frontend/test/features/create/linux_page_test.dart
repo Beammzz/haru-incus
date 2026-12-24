@@ -948,6 +948,38 @@ void main() {
     expect(typed(tester, 'ci-user'), 'harumi');
   });
 
+  testWidgets('expired_session_keeps_the_draft_after_a_failed_create', (
+    tester,
+  ) async {
+    final hub = createHub();
+    final events = await openCreate(tester, hub);
+    await fillBasics(tester);
+    await tap(tester, 'submit');
+    await jobEnds(tester, events, "image not found, or it's private");
+
+    // Corrected, but the session has expired meanwhile.
+    await type(tester, 'image', 'redis');
+    hub
+      ..reply(
+        'POST',
+        createA,
+        FakeReply.error(401, 'unauthorized', 'session expired'),
+      )
+      ..reply(
+        'POST',
+        '/api/v1/auth/login',
+        const FakeReply(200, {
+          'user': {'id': 1, 'username': 'owner'},
+        }),
+      );
+    await tap(tester, 'submit');
+    await tester.pumpAndSettle();
+    await signIn(tester);
+
+    expect(typed(tester, 'name'), 'app');
+    expect(typed(tester, 'image'), 'redis');
+  });
+
   testWidgets('snippet_load_disables_create_while_loading', (tester) async {
     final load = Completer<void>();
     final hub = createHub()

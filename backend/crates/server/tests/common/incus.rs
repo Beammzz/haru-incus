@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use futures_util::StreamExt;
-use protocol::{AgentMsg, HubMsg};
+use protocol::{AgentMsg, HubMsg, RpcError};
 use serde_json::{Value, json};
 use server::hosts::status::HostStatus;
 use server::instances::cache;
@@ -31,6 +31,8 @@ pub struct Call {
 
 /// The status of a handler's reply that drops the link instead of answering.
 pub const LINK_LOST: u16 = 0;
+/// The status of a reply that is more than the agent passes on.
+pub const TOO_LARGE: u16 = 1;
 
 /// The agent end, answering every `incus.request` from `handler` (which gives
 /// the HTTP status and Incus's body) and pushing events given to it.
@@ -88,11 +90,15 @@ impl Fake {
                         if status == LINK_LOST {
                             return;
                         }
+                        let error = (status == TOO_LARGE).then(|| RpcError {
+                            code: "too_large".into(),
+                            message: "the reply is over 4 MiB".into(),
+                        });
                         let res = AgentMsg::Res {
                             id,
-                            ok: true,
+                            ok: error.is_none(),
                             data: Some(json!({"status": status, "body": body})),
-                            error: None,
+                            error,
                         };
                         agent.send(&res).await;
                     }

@@ -324,6 +324,7 @@ void main() {
     expect(_key('generation:41'), findsNothing);
     expect(hub.sent('GET', _generations), isEmpty);
 
+    hub.reply('GET', '/api/v1/hosts', FakeReply(200, [host('h-a', 'homelab')]));
     events.emit({
       'type': 'host.status',
       'host_id': 'h-a',

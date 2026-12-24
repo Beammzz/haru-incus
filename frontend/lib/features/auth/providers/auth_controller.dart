@@ -18,6 +18,13 @@ class SignedIn extends AuthState {
   final User user;
 }
 
+/// The hub didn't say who is signed in: it can't be reached, or it failed.
+class Unreachable extends AuthState {
+  const Unreachable(this.error);
+
+  final Object error;
+}
+
 /// The hub signed Android in but sent no token to use as a bearer.
 class MissingTokenError implements Exception {
   const MissingTokenError();
@@ -42,7 +49,8 @@ class AuthController extends AsyncNotifier<AuthState> {
       final me = await ref.read(apiProvider).auth.getMe();
       return SignedIn(me.user);
     } on Object catch (error) {
-      if (errorCode(error) == 'unauthorized') await session.clearToken();
+      if (errorCode(error) != 'unauthorized') return Unreachable(error);
+      await session.clearToken();
       return const SignedOut();
     }
   }
@@ -80,11 +88,23 @@ class AuthController extends AsyncNotifier<AuthState> {
     state = AsyncData(SignedIn(reply.user));
   }
 
+  /// To the sign-in form although the hub hasn't answered (Android), as that
+  /// is where the server can be changed.
+  void toSignIn() {
+    if (state.value is Unreachable) state = const AsyncData(SignedOut());
+  }
+
+  /// Throws the call's error if that leaves the session signed in.
   Future<void> logout() async {
     try {
       await ref.read(apiProvider).auth.logout();
-    } on Object {
-      // Signed out either way: the token is forgotten below.
+    } on Object catch (error) {
+      // Android forgets its token below, so it is signed out either way. The
+      // web's cookie is only the hub's to end: it would still sign in.
+      if (ref.read(authModeProvider) == AuthMode.cookie &&
+          errorCode(error) != 'unauthorized') {
+        rethrow;
+      }
     }
     await ref.read(sessionProvider.notifier).clearToken();
     ref.read(sessionEpochProvider.notifier).next();

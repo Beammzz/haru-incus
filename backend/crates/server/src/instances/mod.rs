@@ -5,5 +5,6 @@ pub mod cache;
 pub mod detail;
 pub mod log;
 pub mod model;
+pub mod read;
 pub mod snapshots;
 pub mod target;

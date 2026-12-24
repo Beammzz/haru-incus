@@ -26,11 +26,7 @@ pub async fn create_user(
     secret: &str,
 ) -> anyhow::Result<()> {
     validate_username(username)?;
-    anyhow::ensure!(
-        password.chars().count() >= MIN_PASSWORD_LEN,
-        "password must be at least {MIN_PASSWORD_LEN} characters"
-    );
-    anyhow::ensure!(totp::is_valid_secret(secret), "invalid TOTP secret");
+    validate_login(password, secret)?;
 
     let hash = password::hash(password);
     let created_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
@@ -46,6 +42,36 @@ pub async fn create_user(
     .execute(pool)
     .await?;
     anyhow::ensure!(done.rows_affected() == 1, "a user already exists");
+    Ok(())
+}
+
+/// Give the user a new password and base32 TOTP secret, and end every session,
+/// all or nothing. Fails without a user, or on what `create_user` refuses.
+pub async fn reset_login(pool: &SqlitePool, password: &str, secret: &str) -> anyhow::Result<()> {
+    validate_login(password, secret)?;
+    let hash = password::hash(password);
+    let mut tx = pool.begin().await?;
+    // The last accepted step is of the old secret.
+    let done =
+        sqlx::query("UPDATE users SET password_hash = ?, totp_secret = ?, last_totp_step = NULL")
+            .bind(hash)
+            .bind(secret)
+            .execute(&mut *tx)
+            .await?;
+    anyhow::ensure!(done.rows_affected() == 1, "there is no user yet");
+    sqlx::query("DELETE FROM sessions")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+fn validate_login(password: &str, secret: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        password.chars().count() >= MIN_PASSWORD_LEN,
+        "password must be at least {MIN_PASSWORD_LEN} characters"
+    );
+    anyhow::ensure!(totp::is_valid_secret(secret), "invalid TOTP secret");
     Ok(())
 }
 
@@ -76,6 +102,13 @@ pub async fn check_totp(
     .execute(pool)
     .await?;
     Ok(done.rows_affected() == 1)
+}
+
+/// The name of the one user, `None` before there is one.
+pub async fn username(pool: &SqlitePool) -> anyhow::Result<Option<String>> {
+    Ok(sqlx::query_scalar("SELECT username FROM users")
+        .fetch_optional(pool)
+        .await?)
 }
 
 /// Whether the user has been created yet.

@@ -83,6 +83,30 @@ void main() {
     expect(find.textContaining('host alpha is offline'), findsOneWidget);
   });
 
+  testWidgets('a job is asked about until the hub answers', (tester) async {
+    const job = '/api/v1/jobs/j4';
+    final hub = signedInHub()
+      ..reply('POST', actions, const FakeReply(202, {'job_id': 'j4'}))
+      ..reply('GET', job, FakeReply.error(502, 'bad_gateway', 'no hub'));
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await tester.tap(find.byKey(const ValueKey('start:h-a/db1')));
+    await deliver(tester);
+
+    // Its end was missed, and the first answer about it is lost.
+    events.emit({'type': 'resync'});
+    await deliver(tester);
+    await deliver(tester);
+    expect(hub.sent('GET', job), hasLength(1));
+    expect(find.byKey(busy), findsOneWidget);
+
+    hub.reply('GET', job, FakeReply(200, jobUpdated('j4', 'success')['job']));
+    await tester.pump(const Duration(seconds: 1));
+    await deliver(tester);
+    expect(hub.sent('GET', job), hasLength(2));
+    expect(find.byKey(busy), findsNothing);
+  });
+
   testWidgets('a job the hub forgot ends as "result unknown", not success', (
     tester,
   ) async {

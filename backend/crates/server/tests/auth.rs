@@ -9,7 +9,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use server::app::{AppState, router};
 use server::auth::extract::{AuthUser, FreshAuthUser};
-use server::auth::{check_totp, create_user, session};
+use server::auth::{check_totp, create_user, password, reset_login, session};
 use server::client_ip;
 use server::clock::TestClock;
 use server::db;
@@ -93,6 +93,60 @@ async fn unknown_user_is_rejected() {
 }
 
 // ---- HTTP API ----
+
+#[tokio::test]
+async fn sign_out_all_ends_every_session() {
+    let (pool, id) = pool_with_user().await;
+    let tokens = [
+        session::create(&pool, id, at(T)).await.unwrap(),
+        session::create(&pool, id, at(T)).await.unwrap(),
+    ];
+    assert_eq!(session::delete_all(&pool).await.unwrap(), 2);
+    for token in tokens {
+        assert_eq!(session::lookup(&pool, &token, at(T)).await.unwrap(), None);
+    }
+    // The login itself is as it was.
+    assert!(check_totp(&pool, id, &code_at(T), at(T)).await.unwrap());
+}
+
+#[tokio::test]
+async fn reset_login_replaces_password_and_secret_and_signs_out() {
+    const NEW_SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+    let (pool, id) = pool_with_user().await;
+    let token = session::create(&pool, id, at(T)).await.unwrap();
+    // A step used with the old secret doesn't count for the new one.
+    assert!(check_totp(&pool, id, &code_at(T), at(T)).await.unwrap());
+
+    // What is refused changes nothing.
+    assert!(reset_login(&pool, "too short", NEW_SECRET).await.is_err());
+    assert!(reset_login(&pool, "another long one", "x").await.is_err());
+    assert!(
+        session::lookup(&pool, &token, at(T))
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    reset_login(&pool, "another long one", NEW_SECRET)
+        .await
+        .unwrap();
+    assert_eq!(session::lookup(&pool, &token, at(T)).await.unwrap(), None);
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ?")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(password::verify("another long one", &hash));
+    assert!(!password::verify(PASSWORD, &hash));
+    assert!(!check_totp(&pool, id, &code_at(T), at(T)).await.unwrap());
+    let secret = totp_rs::Secret::try_from_base32(NEW_SECRET).unwrap();
+    let totp = totp_rs::Builder::new().with_secret(secret).build().unwrap();
+    let code = totp.generate(T).to_string();
+    assert!(check_totp(&pool, id, &code, at(T)).await.unwrap());
+
+    let empty = db::open_in_memory().await.unwrap();
+    assert!(reset_login(&empty, PASSWORD, SECRET).await.is_err());
+}
 
 const DAY: Duration = Duration::from_secs(24 * 3600);
 const PROXY: &str = "192.0.2.1";

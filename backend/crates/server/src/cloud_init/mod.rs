@@ -3,7 +3,7 @@
 
 pub mod snippets;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::{Marker, TScalarStyle};
@@ -55,6 +55,7 @@ fn check_yaml(text: &str) -> Result<(), String> {
         .collect();
     let mut parser = Parser::new_from_str(text);
     let (mut depth, mut documents) = (0, 0);
+    let mut scalars = HashMap::new();
     // In the root mapping, a key and a value take turns.
     let (mut keys, mut is_key) = (HashSet::new(), true);
     loop {
@@ -66,6 +67,11 @@ fn check_yaml(text: &str) -> Result<(), String> {
                 invalid(e.marker())
             }
         })?;
+        if let Event::Scalar(value, style, ..) = &event
+            && let Some(scalar) = Scalar::new(*style, value)
+        {
+            scalars.insert((mark.line(), mark.col()), scalar);
+        }
         if depth == 1 && event != Event::MappingEnd {
             if let Event::Scalar(key, ..) = &event
                 && is_key
@@ -77,7 +83,14 @@ fn check_yaml(text: &str) -> Result<(), String> {
         }
         let is_root = depth == 0;
         let fits_root = match event {
-            Event::StreamEnd => return Ok(()),
+            Event::StreamEnd => {
+                return match stray_tab(text, &scalars) {
+                    Some((line, column)) => {
+                        Err(format!("line {line}, column {column}: not valid YAML"))
+                    }
+                    None => Ok(()),
+                };
+            }
             Event::DocumentStart => {
                 documents += 1;
                 // cloud-init drops a text with more than one.
@@ -114,6 +127,98 @@ fn check_yaml(text: &str) -> Result<(), String> {
     }
 }
 
+/// A scalar that can have tabs in it.
+enum Scalar {
+    /// Starts at the quote.
+    Quoted(char),
+    /// Starts at its first line's text, not at the `|` or `>`: its column is the
+    /// indent of the whole block.
+    Block,
+}
+
+impl Scalar {
+    fn new(style: TScalarStyle, value: &str) -> Option<Scalar> {
+        Some(match style {
+            TScalarStyle::Plain => return None,
+            TScalarStyle::SingleQuoted => Scalar::Quoted('\''),
+            TScalarStyle::DoubleQuoted => Scalar::Quoted('"'),
+            // Without text, it starts at whatever comes next.
+            TScalarStyle::Literal | TScalarStyle::Folded => {
+                return value.contains(|c: char| c != '\n').then_some(Scalar::Block);
+            }
+        })
+    }
+}
+
+/// The line and column of the first tab that is neither in a comment nor in one
+/// of the `scalars`, given by the line and column (from 0) each starts at.
+/// cloud-init's parser refuses such a tab, also after a value or on a line of
+/// its own, and cloud-init then ignores the whole text. This one takes it.
+fn stray_tab(text: &str, scalars: &HashMap<(usize, usize), Scalar>) -> Option<(usize, usize)> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<Vec<char>> = text.split('\n').map(|l| l.chars().collect()).collect();
+    let (mut row, mut col) = (0, 0);
+    while let Some(line) = lines.get(row) {
+        match scalars.get(&(row + 1, col)) {
+            Some(Scalar::Quoted(quote)) => {
+                (row, col) = end_of_quoted(&lines, row, col + 1, *quote)?;
+                continue;
+            }
+            Some(Scalar::Block) => {
+                (row, col) = (end_of_block(&lines, row, col), 0);
+                continue;
+            }
+            None => {}
+        }
+        let is_comment = line.get(col) == Some(&'#')
+            && (col == 0
+                || matches!(
+                    line[col - 1],
+                    ' ' | ',' | '[' | ']' | '{' | '}' | '\'' | '"'
+                ));
+        if col >= line.len() || is_comment {
+            (row, col) = (row + 1, 0);
+            continue;
+        }
+        if line[col] == '\t' {
+            return Some((row + 1, col + 1));
+        }
+        col += 1;
+    }
+    None
+}
+
+/// Where the text goes on after a quoted scalar whose content is at `row`, `col`.
+fn end_of_quoted(
+    lines: &[Vec<char>],
+    mut row: usize,
+    mut col: usize,
+    quote: char,
+) -> Option<(usize, usize)> {
+    loop {
+        let line = lines.get(row)?;
+        match line.get(col) {
+            None => (row, col) = (row + 1, 0),
+            Some('\\') if quote == '"' => col += 2,
+            Some(c) if *c != quote => col += 1,
+            // Twice, it is a quote in the text.
+            Some(_) if quote == '\'' && line.get(col + 1) == Some(&quote) => col += 2,
+            Some(_) => return Some((row, col + 1)),
+        }
+    }
+}
+
+/// The first line after the block scalar that starts on line `row`.
+fn end_of_block(lines: &[Vec<char>], row: usize, indent: usize) -> usize {
+    let ends = |line: &Vec<char>| {
+        line.iter()
+            .position(|c| *c != ' ')
+            .is_some_and(|i| i < indent)
+    };
+    let after = lines.iter().skip(row + 1).position(ends);
+    after.map_or(lines.len(), |n| row + 1 + n)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -134,6 +239,12 @@ mod tests {
             "#cloud-config\r\nuser:\r\n  name: harumi\r\n",
             "#cloud-config\n{\"packages\": [\"git\"]}",
             "#cloud-config\nwrite_files:\n- path: /a\n  content: |\n    a: [\n    \tb\n",
+            // Tabs in text and in comments.
+            "#cloud-config\na: \"b\tc\\\"\t\" #\td\ne: 'f''\tg\n  \th'\n",
+            "#cloud-config\r\na: |2 #\tb\r\n\r\n   c\r\n  \td\r\n\r\ne: >-\r\n f\r\n \tf\r\n#\tg\r\n",
+            "#cloud-config\na: |\n  b\tc\n\n  \td\ne: >1-\n  #\tf\n \tg\nh: |1\n \ti\n",
+            "#cloud-config\na: |\nb: \"\t\"\nc: |+\n\n",
+            "#cloud-config\na: [&x \"b\tc\", !!str 'd\te']\n",
             // Only the settings themselves have to differ.
             "#cloud-config\na: &x {b: b, c: c}\nb: a\nc: *x\nd: [a, a]\ne:\n",
             "#!/bin/sh\necho 'a: ['\n",
@@ -197,6 +308,29 @@ mod tests {
         }
         let too_long = format!("#!/bin/sh\n{}", "#".repeat(MAX - 9));
         assert_eq!(check(&too_long), Err("at most 64 KiB".to_owned()));
+    }
+
+    /// PyYAML refuses each of these, and yaml-rust2 takes them.
+    #[test]
+    fn refuses_tabs_that_cloud_init_does() {
+        for text in [
+            "a: 1\n\t# c\nb: 2\n",
+            "a: 1\n\t\nb: 2\n",
+            "a: x\t\n",
+            "a: x\t# c\n",
+            "a: x\ty\n",
+            "a:\tx\n",
+            "a: \"x\"\t\n",
+            "a: |\t\n  x\n",
+            "a: |\n  x\n\t\nb: 1\n",
+            "a: |\n  x\n \ty\nb: 1\n",
+            "user:\n  name: harumi\n\t# note\npackages: [git]\n",
+        ] {
+            let Err(why) = check(&format!("#cloud-config\n{text}")) else {
+                panic!("{text:?} was accepted");
+            };
+            assert!(why.ends_with(": not valid YAML"), "{text:?}: {why}");
+        }
     }
 
     #[test]

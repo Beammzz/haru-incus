@@ -126,6 +126,58 @@ void main() {
     expect(find.widgetWithText(FilledButton, 'Sign in'), findsOneWidget);
   });
 
+  testWidgets('a sign-out the hub did not do is not shown as one', (
+    tester,
+  ) async {
+    final hub = signedInHub()
+      ..reply(
+        'POST',
+        '/api/v1/auth/logout',
+        FakeReply.error(502, 'bad_gateway', 'the hub is down'),
+      );
+    await pumpApp(tester, hub: hub);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text('Settings'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Still signed in: the hub is down'), findsOneWidget);
+    expect(find.text('owner'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Sign in'), findsNothing);
+  });
+
+  testWidgets('a hub that does not answer is no sign-out', (tester) async {
+    final hub = signedInHub()
+      ..reply(
+        'GET',
+        '/api/v1/auth/me',
+        FakeReply.error(502, 'bad_gateway', 'the hub is down'),
+      );
+    await pumpApp(tester, hub: hub);
+
+    expect(find.text('the hub is down'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Sign in'), findsNothing);
+    // The server is the web app's own.
+    expect(find.byKey(const ValueKey('to-sign-in')), findsNothing);
+
+    hub.reply(
+      'GET',
+      '/api/v1/auth/me',
+      const FakeReply(200, {
+        'user': {'id': 1, 'username': 'owner'},
+        'fresh': false,
+      }),
+    );
+    await tester.tap(find.byKey(const ValueKey('retry')));
+    await tester.pumpAndSettle();
+    expect(find.text('web1'), findsOneWidget);
+  });
+
   testWidgets('after a 401 and signing in again, offline rows are disabled', (
     tester,
   ) async {

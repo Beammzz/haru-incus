@@ -8,7 +8,7 @@ use anyhow::{Context, bail};
 use qrcode::QrCode;
 use qrcode::render::unicode::Dense1x2;
 
-use crate::auth::{self, MIN_PASSWORD_LEN, totp};
+use crate::auth::{self, MIN_PASSWORD_LEN, session, totp};
 use crate::config::Config;
 use crate::db;
 
@@ -23,9 +23,39 @@ pub async fn admin_init(config: &Config) -> anyhow::Result<()> {
 
     let username = prompt_username()?;
     let password = prompt_new_password()?;
+    let secret = new_confirmed_secret(&username)?;
+    auth::create_user(&pool, &username, &password, &secret).await?;
+    println!("User '{username}' created.");
+    Ok(())
+}
 
+/// `incus-ui admin reset-login`: a new password and TOTP secret for the user,
+/// for when either is lost or known to someone else. Signs out everywhere.
+pub async fn admin_reset_login(config: &Config) -> anyhow::Result<()> {
+    let pool = db::open(&config.data_dir).await?;
+    let Some(username) = auth::username(&pool).await? else {
+        bail!("there is no user yet; make one with `incus-ui admin init`");
+    };
+    println!("New password and authenticator code for '{username}'. The old ones stop working.");
+    let password = prompt_new_password()?;
+    let secret = new_confirmed_secret(&username)?;
+    auth::reset_login(&pool, &password, &secret).await?;
+    println!("Sign-in of '{username}' changed, and signed out everywhere.");
+    Ok(())
+}
+
+/// `incus-ui admin sign-out-all`: end every session, such as a lost phone's.
+pub async fn admin_sign_out_all(config: &Config) -> anyhow::Result<()> {
+    let pool = db::open(&config.data_dir).await?;
+    let count = session::delete_all(&pool).await?;
+    println!("Signed out everywhere ({count} sessions).");
+    Ok(())
+}
+
+/// A new TOTP secret, shown as a QR code and confirmed with a code.
+fn new_confirmed_secret(username: &str) -> anyhow::Result<String> {
     let secret = totp::new_secret();
-    let uri = totp::otpauth_uri(&secret, &username)?;
+    let uri = totp::otpauth_uri(&secret, username)?;
     println!();
     println!("Scan this with your authenticator app:");
     println!();
@@ -34,9 +64,7 @@ pub async fn admin_init(config: &Config) -> anyhow::Result<()> {
     println!();
 
     confirm_code(&secret)?;
-    auth::create_user(&pool, &username, &password, &secret).await?;
-    println!("User '{username}' created.");
-    Ok(())
+    Ok(secret)
 }
 
 fn prompt_username() -> anyhow::Result<String> {

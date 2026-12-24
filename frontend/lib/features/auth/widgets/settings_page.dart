@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/api.dart';
 import '../../../core/session.dart';
 import '../../../core/version.dart';
 import '../../shell_layout/widgets/page_header.dart';
@@ -11,6 +12,17 @@ import '../providers/auth_controller.dart';
 /// Sign out and app info. Registries and sessions come later.
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
+
+  Future<void> _signOut(BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref.read(authProvider.notifier).logout();
+    } on Object catch (error) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Still signed in: ${errorMessage(error)}')),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -39,7 +51,7 @@ class SettingsPage extends ConsumerWidget {
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: OutlinedButton.icon(
-                  onPressed: () => ref.read(authProvider.notifier).logout(),
+                  onPressed: () => _signOut(context, ref),
                   icon: const Icon(Icons.logout),
                   label: const Text('Sign out'),
                 ),

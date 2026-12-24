@@ -102,10 +102,12 @@ class SessionController extends Notifier<Session> {
     state = Session(serverUrl: serverUrl, token: token);
   }
 
-  /// Use [url] from now on (Android); stored once sign-in works.
+  /// Use [url] from now on (Android); stored once sign-in works. Another
+  /// server never gets the token of this one.
   void useServer(String url) {
     if (_mode == AuthMode.bearer) {
-      state = Session(serverUrl: url, token: state.token);
+      final token = url == state.serverUrl ? state.token : null;
+      state = Session(serverUrl: url, token: token);
     }
   }
 
