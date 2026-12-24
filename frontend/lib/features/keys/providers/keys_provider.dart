@@ -74,3 +74,6 @@ final keysProvider =
     AsyncNotifierProvider.autoDispose<KeysController, List<ApiKey>>(
       KeysController.new,
     );
+
+/// Clock used for key expiry and host-shell countdowns; overridden in tests.
+final keysClockProvider = Provider<DateTime Function()>((_) => DateTime.now);
