@@ -19,6 +19,7 @@ use crate::auth::extract::{AuthUser, FreshAuthUser};
 use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::keys::access::{HOST_SHELL_SECS, KeyHosts, Level, Permissions, ReadLevel};
+use crate::keys::extract::Caller;
 use crate::keys::store::{self, KeyPatch, KeyRecord, NewKey, PermissionsPatch, StoreError};
 
 const DAY_SECS: i64 = 86_400;
@@ -26,6 +27,7 @@ const DEFAULT_EXPIRES_DAYS: i64 = 30;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/key", get(current))
         .route("/api/v1/keys", get(list).post(create))
         .route("/api/v1/keys/{id}", patch(update).delete(remove))
         .route("/api/v1/keys/{id}/secret", post(new_secret))
@@ -376,4 +378,47 @@ pub async fn new_secret(
         Json(NewSecretResponse { token }),
     )
         .into_response())
+}
+
+/// What `GET /api/v1/key` returns to an API key about itself.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct KeyInfo {
+    pub name: String,
+    pub all_hosts: bool,
+    pub host_ids: Vec<String>,
+    pub permissions: Permissions,
+    /// Unix seconds when `host_shell` ends, or null when off.
+    pub host_shell_until: Option<i64>,
+    /// Unix seconds.
+    pub expires_at: i64,
+}
+
+/// `GET /api/v1/key` → `200 KeyInfo` for an API key; `404` for a person.
+#[utoipa::path(
+    get,
+    path = "/api/v1/key",
+    operation_id = "currentKey",
+    summary = "Show the API key used for this request",
+    tag = "keys",
+    security(("bearer" = []), ("cookie" = [])),
+    responses(
+        (status = 200, description = "This API key's scope and permissions", body = KeyInfo),
+        (status = 401, description = "Not signed in, or the key is off or expired", body = ErrorResponse),
+        (status = 404, description = "Request did not use an API key", body = ErrorResponse),
+    ),
+)]
+pub async fn current(caller: Caller) -> Result<Json<KeyInfo>, ApiError> {
+    let grant = caller.key().ok_or(ApiError::KEY_NOT_FOUND)?;
+    let (all_hosts, host_ids) = match &grant.hosts {
+        KeyHosts::All => (true, Vec::new()),
+        KeyHosts::Only(ids) => (false, ids.iter().cloned().collect()),
+    };
+    Ok(Json(KeyInfo {
+        name: grant.name.clone(),
+        all_hosts,
+        host_ids,
+        permissions: grant.permissions,
+        host_shell_until: grant.host_shell_until,
+        expires_at: grant.expires_at,
+    }))
 }

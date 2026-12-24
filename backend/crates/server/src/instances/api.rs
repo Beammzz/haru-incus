@@ -15,6 +15,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::instances::model::InstanceSummary;
 use crate::instances::target::{self, ActionResponse};
 use crate::instances::{detail, log, snapshots};
+use crate::keys::extract::{Allow, ReadInstances};
 use crate::oci::steps::{IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value};
 use crate::oci::update::hide_secrets;
 use crate::oci::{create, options, rollback, update};
@@ -88,10 +89,12 @@ struct ListQuery {
 )]
 async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<ReadInstances>,
     Query(query): Query<ListQuery>,
 ) -> Json<Vec<InstanceSummary>> {
-    Json(state.instances.list(query.host.as_deref()))
+    let mut items = state.instances.list(query.host.as_deref());
+    items.retain(|item| caller.sees(&item.host_id));
+    Json(items)
 }
 
 #[derive(Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]

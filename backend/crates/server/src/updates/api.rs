@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::{AuthUser, FreshAuthUser};
+use crate::auth::extract::FreshAuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::target::ActionResponse;
+use crate::keys::access::KeyHosts;
+use crate::keys::extract::{Allow, ReadUpdates};
 
 use super::{HostGeneration, UpdatePreview, UpdateRunDetail, UpdateScope, UpdatesOverview};
 
@@ -85,9 +87,15 @@ fn scope(body: Result<Json<UpdateScopeRequest>, JsonRejection>) -> Result<Update
 )]
 pub async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<ReadUpdates>,
 ) -> Result<Json<UpdatesOverview>, ApiError> {
-    Ok(Json(state.updates.summary().await?))
+    let mut overview = state.updates.summary().await?;
+    overview.hosts.retain(|h| caller.sees(&h.host_id));
+    if caller.key().is_some_and(|k| k.hosts != KeyHosts::All) {
+        overview.active_rollout = None;
+        overview.last_rollout = None;
+    }
+    Ok(Json(overview))
 }
 
 /// `POST /api/v1/updates/check {host_id?}` → `202`. The results arrive as
@@ -111,10 +119,14 @@ pub async fn list(
 )]
 pub async fn check(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<ReadUpdates>,
     req: Result<Json<CheckUpdatesRequest>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
-    state.updates.trigger_check(body(req)?.host_id).await?;
+    let host_id = body(req)?.host_id;
+    state
+        .updates
+        .trigger_check_for(host_id, |id| caller.sees(id))
+        .await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -162,11 +174,18 @@ pub async fn rollout(
 )]
 pub async fn run(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<ReadUpdates>,
     Path(id): Path<String>,
 ) -> Result<Json<UpdateRunDetail>, ApiError> {
-    let run = state.updates.get_run(&id).await?;
-    run.map(Json).ok_or(ApiError::RUN_NOT_FOUND)
+    let run = state
+        .updates
+        .get_run(&id)
+        .await?
+        .ok_or(ApiError::RUN_NOT_FOUND)?;
+    if !caller.sees(&run.host_id) {
+        return Err(ApiError::RUN_NOT_FOUND);
+    }
+    Ok(Json(run))
 }
 
 /// `POST /api/v1/hosts/{host}/update/preview {scope}`: a dry build on the
@@ -193,7 +212,7 @@ pub async fn run(
 )]
 pub async fn preview(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadUpdates>,
     Path(host): Path<String>,
     req: Result<Json<UpdateScopeRequest>, JsonRejection>,
 ) -> Result<Json<UpdatePreview>, ApiError> {
@@ -285,7 +304,7 @@ pub async fn rollback(
 )]
 pub async fn generations(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadUpdates>,
     Path(host): Path<String>,
 ) -> Result<Json<Vec<HostGeneration>>, ApiError> {
     Ok(Json(state.updates.list_generations(&host).await?))

@@ -16,6 +16,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::incus;
 use crate::instances::detail::unix_seconds;
 use crate::instances::target::{self, ActionResponse};
+use crate::keys::extract::{Allow, ReadInstances};
 use crate::oci::steps::{NEW_FOR, PREVIOUS_OF, Target, config_value, is_version};
 use crate::oci::update::hide_secrets;
 
@@ -97,7 +98,7 @@ type Accepted = (StatusCode, Json<ActionResponse>);
 )]
 pub async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadInstances>,
     Path((host, name)): Path<(String, String)>,
 ) -> Result<Json<Vec<Snapshot>>, ApiError> {
     target::check(&state, &host, &name).await?;

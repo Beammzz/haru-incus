@@ -703,3 +703,640 @@ async fn bad_values() {
         assert_eq!(res["error"]["code"], "bad_request", "patch {label}");
     }
 }
+
+// ---- API keys reading (Task 4) ----
+
+async fn send_bearer(
+    state: &AppState,
+    bearer: &str,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value, String) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+    let body = match body {
+        Some(v) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let peer = SocketAddr::new("198.51.100.7".parse().unwrap(), 40000);
+    let res = router(state.clone())
+        .layer(MockConnectInfo(peer))
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    let val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, val, raw)
+}
+
+#[tokio::test]
+async fn lists_show_only_the_keys_hosts() {
+    let hub = KeyHub::new().await;
+    hub.add_host("host-a", "phone-1").await;
+    hub.add_host("host-b", "phone-2").await;
+
+    // Seed cached instances on both hosts.
+    use server::instances::model::{InstanceSummary, Kind};
+    hub.state.instances.set(
+        "host-a",
+        vec![InstanceSummary {
+            host_id: "host-a".into(),
+            host_name: "phone-1".into(),
+            name: "web-a".into(),
+            kind: Kind::Container,
+            status: "Running".into(),
+            ipv4: vec![],
+            image: None,
+            previous_of: None,
+            new_for: None,
+            stale: false,
+        }],
+    );
+    hub.state.instances.set(
+        "host-b",
+        vec![InstanceSummary {
+            host_id: "host-b".into(),
+            host_name: "phone-2".into(),
+            name: "web-b".into(),
+            kind: Kind::Container,
+            status: "Running".into(),
+            ipv4: vec![],
+            image: None,
+            previous_of: None,
+            new_for: None,
+            stale: false,
+        }],
+    );
+
+    // Seed an active rollout and a finished rollout in update_rollouts.
+    sqlx::query(
+        "INSERT INTO update_rollouts \
+         (id, scope, state, host_ids, current_index, message, started_at, finished_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind("rollout-done")
+    .bind("all")
+    .bind("succeeded")
+    .bind(r#"["host-a","host-b"]"#)
+    .bind(2_i64)
+    .bind(Option::<String>::None)
+    .bind(NOW - 200)
+    .bind(Some(NOW - 100))
+    .execute(&hub.state.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO update_rollouts \
+         (id, scope, state, host_ids, current_index, message, started_at, finished_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind("rollout-active")
+    .bind("all")
+    .bind("running")
+    .bind(r#"["host-a","host-b"]"#)
+    .bind(0_i64)
+    .bind(Option::<String>::None)
+    .bind(NOW - 10)
+    .bind(Option::<i64>::None)
+    .execute(&hub.state.db)
+    .await
+    .unwrap();
+
+    let (_, scoped_tok) = hub
+        .create_key(json!({
+            "name": "only-a",
+            "host_ids": ["host-a"],
+            "permissions": {"hosts": "read", "instances": "read", "updates": "read"},
+        }))
+        .await;
+    let (_, all_tok) = hub
+        .create_key(json!({
+            "name": "all-hosts",
+            "all_hosts": true,
+            "permissions": {"hosts": "read", "instances": "read", "updates": "read"},
+        }))
+        .await;
+
+    // GET /api/v1/hosts
+    let (status, hosts, _) =
+        send_bearer(&hub.state, &scoped_tok, Method::GET, "/api/v1/hosts", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&str> = hosts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["host-a"]);
+
+    // GET /api/v1/instances (all and ?host=host-b)
+    let (status, insts, _) = send_bearer(
+        &hub.state,
+        &scoped_tok,
+        Method::GET,
+        "/api/v1/instances",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<&str> = insts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["web-a"]);
+
+    let (status, insts_b, _) = send_bearer(
+        &hub.state,
+        &scoped_tok,
+        Method::GET,
+        "/api/v1/instances?host=host-b",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(insts_b, json!([]));
+
+    // GET /api/v1/updates: scoped key sees only host-a and both rollouts null.
+    let (status, updates, _) = send_bearer(
+        &hub.state,
+        &scoped_tok,
+        Method::GET,
+        "/api/v1/updates",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let host_ids: Vec<&str> = updates["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["host_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(host_ids, vec!["host-a"]);
+    assert!(updates["active_rollout"].is_null());
+    assert!(updates["last_rollout"].is_null());
+
+    // All-hosts key sees both hosts and both rollouts.
+    let (status, updates_all, _) =
+        send_bearer(&hub.state, &all_tok, Method::GET, "/api/v1/updates", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updates_all["hosts"].as_array().unwrap().len(), 2);
+    assert_eq!(updates_all["active_rollout"]["id"], "rollout-active");
+    assert_eq!(updates_all["last_rollout"]["id"], "rollout-active");
+}
+
+#[tokio::test]
+async fn runs_and_jobs_of_another_host_are_not_found() {
+    let hub = KeyHub::new().await;
+    hub.add_host("host-a", "phone-1").await;
+    hub.add_host("host-b", "phone-2").await;
+
+    // Insert an update run on host-a and one on host-b.
+    for (run_id, host_id) in [("run-a", "host-a"), ("run-b", "host-b")] {
+        sqlx::query(
+            "INSERT INTO host_update_runs \
+             (id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, log, started_at, finished_at) \
+             VALUES (?, ?, NULL, 'update', 'all', 'succeeded', NULL, NULL, NULL, '', ?, ?)",
+        )
+        .bind(run_id)
+        .bind(host_id)
+        .bind(NOW - 50)
+        .bind(NOW - 10)
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
+    }
+
+    // Spawn instance and reboot jobs on host-a and host-b.
+    let inst_job_a = hub
+        .state
+        .jobs
+        .spawn("instance.action", "host-a", async { Ok(()) });
+    let inst_job_b = hub
+        .state
+        .jobs
+        .spawn("instance.action", "host-b", async { Ok(()) });
+    let reboot_job_a = hub
+        .state
+        .jobs
+        .spawn("host.reboot", "host-a", async { Ok(()) });
+    let reboot_job_b = hub
+        .state
+        .jobs
+        .spawn("host.reboot", "host-b", async { Ok(()) });
+
+    let (_, updates_only_a) = hub
+        .create_key(json!({
+            "name": "updates-a",
+            "host_ids": ["host-a"],
+            "permissions": {"updates": "read"},
+        }))
+        .await;
+    let (_, inst_only_a) = hub
+        .create_key(json!({
+            "name": "inst-a",
+            "host_ids": ["host-a"],
+            "permissions": {"instances": "read"},
+        }))
+        .await;
+
+    // Update runs: host-a -> 200, host-b -> 404 (same as unknown).
+    let (status, _) = (
+        send_bearer(
+            &hub.state,
+            &updates_only_a,
+            Method::GET,
+            "/api/v1/updates/runs/run-a",
+            None,
+        )
+        .await
+        .0,
+        (),
+    );
+    assert_eq!(status, StatusCode::OK);
+    let (status_b, body_b, _) = send_bearer(
+        &hub.state,
+        &updates_only_a,
+        Method::GET,
+        "/api/v1/updates/runs/run-b",
+        None,
+    )
+    .await;
+    let (status_u, body_u, _) = send_bearer(
+        &hub.state,
+        &hub.session,
+        Method::GET,
+        "/api/v1/updates/runs/no-such-run",
+        None,
+    )
+    .await;
+    assert_eq!(status_b, StatusCode::NOT_FOUND);
+    assert_eq!(status_u, StatusCode::NOT_FOUND);
+    assert_eq!(body_b, body_u);
+
+    // Jobs on host-b -> 404 (same as unknown).
+    let (status_jb, body_jb, _) = send_bearer(
+        &hub.state,
+        &inst_only_a,
+        Method::GET,
+        &format!("/api/v1/jobs/{inst_job_b}"),
+        None,
+    )
+    .await;
+    let (status_ju, body_ju, _) = send_bearer(
+        &hub.state,
+        &hub.session,
+        Method::GET,
+        "/api/v1/jobs/no-such-job",
+        None,
+    )
+    .await;
+    assert_eq!(status_jb, StatusCode::NOT_FOUND);
+    assert_eq!(status_ju, StatusCode::NOT_FOUND);
+    assert_eq!(body_jb, body_ju);
+
+    let (status_rb, _, _) = send_bearer(
+        &hub.state,
+        &updates_only_a,
+        Method::GET,
+        &format!("/api/v1/jobs/{reboot_job_b}"),
+        None,
+    )
+    .await;
+    assert_eq!(status_rb, StatusCode::NOT_FOUND);
+
+    // Area check on host-a: host.reboot needs updates, others need instances.
+    let (s, _, _) = send_bearer(
+        &hub.state,
+        &inst_only_a,
+        Method::GET,
+        &format!("/api/v1/jobs/{inst_job_a}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, body, _) = send_bearer(
+        &hub.state,
+        &inst_only_a,
+        Method::GET,
+        &format!("/api/v1/jobs/{reboot_job_a}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "key_forbidden");
+
+    let (s, _, _) = send_bearer(
+        &hub.state,
+        &updates_only_a,
+        Method::GET,
+        &format!("/api/v1/jobs/{reboot_job_a}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, body, _) = send_bearer(
+        &hub.state,
+        &updates_only_a,
+        Method::GET,
+        &format!("/api/v1/jobs/{inst_job_a}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "key_forbidden");
+}
+
+#[tokio::test]
+async fn settings_are_hidden() {
+    use common::incus::{Call, env, fixture, incus, sync};
+
+    const SECRET: &str = "s3cr3t-test-password-xyz";
+    let env = env(incus(move |call: &Call| {
+        assert_eq!(call.path, "/1.0/instances/App-CT?recursion=1");
+        let mut rec = fixture()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "App-CT")
+            .unwrap()
+            .clone();
+        rec["expanded_config"]["environment.DB_PASS"] = json!(SECRET);
+        rec["expanded_devices"]["secret_disk"] = json!({"type": "disk", "path": "/secret"});
+        sync(rec)
+    }))
+    .await;
+
+    let now = server::auth::session::unix(env.hub.clock.now());
+    let (_, no_settings) = store::create(
+        &env.hub.state.db,
+        &NewKey {
+            name: "no-settings".into(),
+            hosts: KeyHosts::All,
+            permissions: Permissions {
+                instances: Level::Read,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+    let (_, with_settings) = store::create(
+        &env.hub.state.db,
+        &NewKey {
+            name: "with-settings".into(),
+            hosts: KeyHosts::All,
+            permissions: Permissions {
+                instances: Level::Read,
+                settings: ReadLevel::Read,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    let url = format!("/api/v1/hosts/{}/instances/App-CT", env.host);
+
+    // Without settings: config and devices are empty, settings_hidden is true, secret absent.
+    let (status, body, raw) =
+        send_bearer(&env.hub.state, &no_settings, Method::GET, &url, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["config"], json!([]));
+    assert_eq!(body["devices"], json!([]));
+    assert_eq!(body["settings_hidden"], true);
+    assert!(!raw.contains(SECRET), "secret leaked in response: {raw}");
+
+    // With settings: config and devices populated, settings_hidden is false.
+    let (status, body, raw) =
+        send_bearer(&env.hub.state, &with_settings, Method::GET, &url, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["settings_hidden"], false);
+    assert!(!body["config"].as_array().unwrap().is_empty());
+    assert!(!body["devices"].as_array().unwrap().is_empty());
+    assert!(raw.contains(SECRET));
+
+    // A person also gets full settings and settings_hidden == false.
+    let (status, body, raw) =
+        send_bearer(&env.hub.state, &env.hub.session, Method::GET, &url, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["settings_hidden"], false);
+    assert!(raw.contains(SECRET));
+}
+
+#[tokio::test]
+async fn check_without_a_host_checks_only_the_keys() {
+    use common::tls::AgentCert;
+    use common::updates::{check_reply, connect_host, setup_hub};
+    use protocol::{AgentMsg, HubMsg};
+
+    let hub = setup_hub(Duration::from_secs(2)).await;
+    let cert_a = AgentCert::new();
+    let cert_b = AgentCert::new();
+    let id_a = hub.host("phone-1", Some(&cert_a)).await;
+    let id_b = hub.host("phone-2", Some(&cert_b)).await;
+
+    let mut agent_a = connect_host(&hub, &id_a, &cert_a, "phone-1", false, "/sys/a", "6.12").await;
+    let mut agent_b = connect_host(&hub, &id_b, &cert_b, "phone-2", false, "/sys/b", "6.12").await;
+
+    let now = server::auth::session::unix(hub.clock.now());
+    let (_, key_a) = store::create(
+        &hub.state.db,
+        &NewKey {
+            name: "updates-a".into(),
+            hosts: KeyHosts::Only(BTreeSet::from([id_a.clone()])),
+            permissions: Permissions {
+                updates: Level::Read,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    // Asking for host-b explicitly is 404.
+    let (status, _, _) = send_bearer(
+        &hub.state,
+        &key_a,
+        Method::POST,
+        "/api/v1/updates/check",
+        Some(json!({"host_id": id_b})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Asking without host_id checks host-a only, never host-b.
+    let (status, _, _) = send_bearer(
+        &hub.state,
+        &key_a,
+        Method::POST,
+        "/api/v1/updates/check",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let msg_a = tokio::time::timeout(Duration::from_secs(2), agent_a.msg())
+        .await
+        .expect("agent_a should receive host.update.check");
+    match msg_a {
+        HubMsg::Req { id, op, .. } => {
+            assert_eq!(op, "host.update.check");
+            agent_a
+                .send(&AgentMsg::Res {
+                    id,
+                    ok: true,
+                    data: Some(check_reply("/sys/a", "6.12", false, false)),
+                    error: None,
+                })
+                .await;
+        }
+        other => panic!("unexpected message on agent_a: {other:?}"),
+    }
+
+    let res_b = tokio::time::timeout(Duration::from_millis(200), agent_b.msg()).await;
+    assert!(
+        res_b.is_err(),
+        "agent_b should not have been checked, got: {:?}",
+        res_b.ok()
+    );
+}
+
+#[tokio::test]
+async fn a_change_counts_from_the_next_request() {
+    use common::incus::{Call, env, incus};
+
+    let env = env(incus(|call: &Call| {
+        assert_eq!(call.path, "/1.0/instances/web/console");
+        (200, json!("hello from console\n"))
+    }))
+    .await;
+
+    let now = server::auth::session::unix(env.hub.clock.now());
+    let (key_id, token) = store::create(
+        &env.hub.state.db,
+        &NewKey {
+            name: "log-reader".into(),
+            hosts: KeyHosts::All,
+            permissions: Permissions {
+                logs: ReadLevel::Read,
+                ..Permissions::default()
+            },
+            host_shell_until: None,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    let url = format!("/api/v1/hosts/{}/instances/web/log", env.host);
+    let (status, body, _) = send_bearer(&env.hub.state, &token, Method::GET, &url, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["text"], "hello from console\n");
+
+    // Turn logs off via PATCH as a person.
+    let (status, patch_res, _) = send_bearer(
+        &env.hub.state,
+        &env.hub.session,
+        Method::PATCH,
+        &format!("/api/v1/keys/{key_id}"),
+        Some(json!({"permissions": {"logs": "none"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patch_res}");
+
+    // The very next request with the same key is refused with 403 key_forbidden.
+    let (status, body, _) = send_bearer(&env.hub.state, &token, Method::GET, &url, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "key_forbidden");
+    assert_eq!(
+        body["error"]["message"],
+        "this key may not: Container logs, read"
+    );
+}
+
+#[tokio::test]
+async fn a_key_in_the_cookie_is_nothing() {
+    let hub = KeyHub::new().await;
+    let (_, token) = hub
+        .create_key(json!({
+            "name": "cookie-test",
+            "all_hosts": true,
+            "permissions": {"hosts": "read"},
+        }))
+        .await;
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/hosts")
+        .header(header::COOKIE, format!("__Host-session={token}"))
+        .body(Body::empty())
+        .unwrap();
+    let peer = SocketAddr::new("198.51.100.7".parse().unwrap(), 40000);
+    let res = router(hub.state.clone())
+        .layer(MockConnectInfo(peer))
+        .oneshot(req)
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "unauthorized");
+}
+
+#[tokio::test]
+async fn current_key_info() {
+    let hub = KeyHub::new().await;
+    hub.add_host("host-a", "phone-1").await;
+    let (_, token) = hub
+        .create_key(json!({
+            "name": "self-info",
+            "host_ids": ["host-a"],
+            "permissions": {"hosts": "read", "instances": "read"},
+            "expires_in_days": 7,
+        }))
+        .await;
+
+    // Key gets 200 with its info.
+    let (status, body, _) = send_bearer(&hub.state, &token, Method::GET, "/api/v1/key", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "self-info");
+    assert_eq!(body["all_hosts"], false);
+    assert_eq!(body["host_ids"], json!(["host-a"]));
+    assert_eq!(body["permissions"]["hosts"], "read");
+    assert_eq!(body["permissions"]["instances"], "read");
+    assert!(body["host_shell_until"].is_null());
+    assert_eq!(body["expires_at"], NOW + 7 * DAY);
+
+    // Person gets 404.
+    let (status, body, _) =
+        send_bearer(&hub.state, &hub.session, Method::GET, "/api/v1/key", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], "not_found");
+}

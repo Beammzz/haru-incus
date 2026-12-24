@@ -111,6 +111,7 @@ Map<String, Object?> instanceDetail(
       : null,
   'config': config,
   'devices': devices,
+  'settings_hidden': false,
 };
 
 /// A row of `GET .../images`, with the aliases the hub gives it.

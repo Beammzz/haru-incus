@@ -15,6 +15,7 @@ use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::incus;
 use crate::instances::target::{self, ActionResponse};
+use crate::keys::extract::{Allow, ReadInstances};
 use crate::oci;
 use crate::oci::image::ImageRef;
 use crate::oci::lock::Claim;
@@ -80,7 +81,7 @@ async fn read(state: &AppState, host: &str, name: &str) -> Result<(Value, Source
 )]
 pub async fn check(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadInstances>,
     Path((host, name)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
     target::check(&state, &host, &name).await?;

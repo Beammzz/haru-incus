@@ -15,10 +15,12 @@ use utoipa::ToSchema;
 
 use crate::agents::enroll::random_b64;
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
+use crate::auth::session::unix;
 use crate::clock::Clock;
 use crate::error::{ApiError, ErrorResponse};
 use crate::events::AppEvent;
+use crate::keys::access::{Area, Level};
+use crate::keys::extract::Caller;
 
 /// How long a finished job stays readable.
 pub const KEEP: Duration = Duration::from_secs(3600);
@@ -196,10 +198,20 @@ pub fn routes() -> Router<AppState> {
 )]
 async fn show(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Caller,
     Path(id): Path<String>,
 ) -> Result<Json<Job>, ApiError> {
-    state.jobs.get(&id).map(Json).ok_or(ApiError::JOB_NOT_FOUND)
+    let job = state.jobs.get(&id).ok_or(ApiError::JOB_NOT_FOUND)?;
+    if !caller.sees(&job.host_id) {
+        return Err(ApiError::JOB_NOT_FOUND);
+    }
+    let area = if job.kind == "host.reboot" {
+        Area::Updates
+    } else {
+        Area::Instances
+    };
+    caller.require(area, Level::Read, unix(state.clock.now()))?;
+    Ok(Json(job))
 }
 
 #[cfg(test)]

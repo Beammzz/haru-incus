@@ -58,6 +58,7 @@ export 'keys/keys_client.dart';
 export 'keys/models/api_key.dart';
 export 'keys/models/create_key.dart';
 export 'keys/models/created_key.dart';
+export 'keys/models/key_info.dart';
 export 'keys/models/level.dart';
 export 'keys/models/new_secret_response.dart';
 export 'keys/models/permissions.dart';

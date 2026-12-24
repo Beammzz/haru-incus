@@ -41,6 +41,12 @@ impl FromRequestParts<AppState> for AuthUser {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let (token, from_cookie) = token(&parts.headers)?;
+        if !from_cookie && token.starts_with(crate::keys::store::TOKEN_PREFIX) {
+            // Authenticate first so an unknown, off, or expired key is 401 unauthorized;
+            // only a live key gets 403 key_forbidden on person-only endpoints.
+            let _ = crate::keys::extract::authenticate_key(state, token).await?;
+            return Err(ApiError::KEY_FORBIDDEN);
+        }
         if from_cookie && !origin_ok(&parts.headers, &state.config.public_origin) {
             return Err(ApiError::CSRF);
         }

@@ -25,6 +25,29 @@ pub enum Area {
     HostShell,
 }
 
+impl Area {
+    /// Human-readable title from `spec-api-keys.md`, used in `key_forbidden` messages.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Hosts => "Hosts and status",
+            Self::Instances => "Containers and VMs",
+            Self::Settings => "Container settings",
+            Self::Logs => "Container logs",
+            Self::SystemLogs => "System logs",
+            Self::Snippets => "Cloud-init snippets",
+            Self::Updates => "Host updates and reboot",
+            Self::Delete => "Delete and restore",
+            Self::Shell => "Container shell",
+            Self::HostShell => "Host shell",
+        }
+    }
+
+    /// True for on/off areas (`delete`, `shell`, `host_shell`).
+    pub const fn is_toggle(self) -> bool {
+        matches!(self, Self::Delete | Self::Shell | Self::HostShell)
+    }
+}
+
 /// Access level for an area that has none, read, and write.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize, ToSchema,

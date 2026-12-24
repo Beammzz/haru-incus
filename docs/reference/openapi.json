@@ -3191,6 +3191,55 @@
         ]
       }
     },
+    "/api/v1/key": {
+      "get": {
+        "tags": [
+          "keys"
+        ],
+        "summary": "Show the API key used for this request",
+        "operationId": "currentKey",
+        "responses": {
+          "200": {
+            "description": "This API key's scope and permissions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the key is off or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Request did not use an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/keys": {
       "get": {
         "tags": [
@@ -5317,7 +5366,8 @@
           "oci_image",
           "running",
           "config",
-          "devices"
+          "devices",
+          "settings_hidden"
         ],
         "properties": {
           "addresses": {
@@ -5396,6 +5446,10 @@
                 "type": "null"
               }
             ]
+          },
+          "settings_hidden": {
+            "type": "boolean",
+            "description": "True when an API key without `settings: read` asked for the detail;\n`config` and `devices` are then empty."
           },
           "summary": {
             "$ref": "#/components/schemas/InstanceSummary"
@@ -5521,6 +5575,47 @@
           "success",
           "failure"
         ]
+      },
+      "KeyInfo": {
+        "type": "object",
+        "description": "What `GET /api/v1/key` returns to an API key about itself.",
+        "required": [
+          "name",
+          "all_hosts",
+          "host_ids",
+          "permissions",
+          "expires_at"
+        ],
+        "properties": {
+          "all_hosts": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "host_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "host_shell_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds when `host_shell` ends, or null when off."
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/Permissions"
+          }
+        }
       },
       "Kind": {
         "type": "string",

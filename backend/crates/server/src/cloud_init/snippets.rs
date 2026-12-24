@@ -14,6 +14,7 @@ use crate::auth::extract::AuthUser;
 use crate::auth::session::unix;
 use crate::cloud_init;
 use crate::error::{ApiError, ErrorResponse};
+use crate::keys::extract::{Allow, ReadSnippets};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -99,7 +100,7 @@ fn write_error(err: sqlx::Error) -> ApiError {
 )]
 async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadSnippets>,
 ) -> Result<Json<Vec<SnippetSummary>>, ApiError> {
     let rows = sqlx::query_as(
         "SELECT id, name, updated_at FROM cloud_init_snippets ORDER BY name COLLATE NOCASE, name",
@@ -168,7 +169,7 @@ async fn create(
 )]
 async fn show(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadSnippets>,
     id: Result<Path<i64>, PathRejection>,
 ) -> Result<Json<Snippet>, ApiError> {
     let row =

@@ -7,6 +7,7 @@ import 'package:dio/dio.dart' show Dio, Options, ResponseType, CancelToken;
 import 'models/api_key.dart' as models show ApiKey;
 import 'models/create_key.dart' as models show CreateKey;
 import 'models/created_key.dart' as models show CreatedKey;
+import 'models/key_info.dart' as models show KeyInfo;
 import 'models/new_secret_response.dart' as models show NewSecretResponse;
 import 'models/update_key.dart' as models show UpdateKey;
 
@@ -14,6 +15,36 @@ class KeysClient {
   KeysClient(this._transport);
 
   final Dio _transport;
+
+  /// Show the API key used for this request
+  Future<models.KeyInfo> currentKey({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+  }) async {
+    final _options = (options ?? Options()).copyWith(
+      method: "GET",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/json"},
+      validateStatus: (status) => status != null && (status == 200),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/key",
+      options: _options,
+      cancelToken: cancelToken,
+    );
+    return models.KeyInfo.fromJson(response.data as Map<String, Object?>);
+  }
 
   /// List the API keys
   Future<List<models.ApiKey>> listKeys({

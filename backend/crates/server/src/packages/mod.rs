@@ -14,10 +14,10 @@ use url::Url;
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
 use crate::auth::guard::app_query;
 use crate::error::{ApiError, ErrorResponse};
 use crate::fetch::Fetch;
+use crate::keys::extract::{Allow, ReadInstances};
 use alpine::Alpine;
 use apt::{Apt, Distro};
 
@@ -176,7 +176,7 @@ pub fn routes() -> Router<AppState> {
 )]
 async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadInstances>,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Result<Json<Vec<PackageCheck>>, ApiError> {
     let asked = asked(app_query(query)?)?;

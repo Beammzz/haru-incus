@@ -79,6 +79,7 @@ impl Modify for Security {
         crate::updates::api::rollback,
         crate::updates::api::generations,
         crate::updates::api::reboot,
+        crate::keys::api::current,
         crate::keys::api::list,
         crate::keys::api::create,
         crate::keys::api::update,
