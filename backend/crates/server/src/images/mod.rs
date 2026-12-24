@@ -13,10 +13,10 @@ use tokio::time::Instant;
 use url::Url;
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::fetch::{Fetch, FetchError};
 use crate::instances::target;
+use crate::keys::extract::{Allow, ReadInstances};
 use catalog::{Catalog, LinuxImage};
 
 pub mod catalog;
@@ -160,7 +160,7 @@ pub fn routes() -> Router<AppState> {
 )]
 async fn list(
     State(state): State<AppState>,
-    _user: AuthUser,
+    _caller: Allow<ReadInstances>,
     Path(host): Path<String>,
 ) -> Result<Json<Vec<LinuxImage>>, ApiError> {
     target::check_host(&state, &host).await?;

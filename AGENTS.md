@@ -9,3 +9,4 @@ incus-ui: one dashboard over several independent Incus hosts. Hub + per-host age
   domains or how to log in to the hosts.
 - Private host details (addresses, SSH, deploy commands, links to the phones' docs) are in `local/README.md`
   when present. It's gitignored. Read it when you need to reach a host. Never copy from it into tracked files.
+- When `INCUS_UI_URL` and `INCUS_UI_KEY` are set, the hosts can be read (and acted on where allowed) through the hub API: see `docs/guides/guide-agent-api.md`.

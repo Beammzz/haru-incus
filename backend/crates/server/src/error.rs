@@ -74,6 +74,11 @@ impl ApiError {
         "reauth_required",
         "enter a fresh TOTP code first",
     );
+    pub const KEY_FORBIDDEN: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "key_forbidden",
+        "API keys may not use this endpoint",
+    );
     pub const ENROLL_REFUSED: Self = Self::new(
         StatusCode::FORBIDDEN,
         "enroll_refused",
@@ -167,6 +172,18 @@ impl ApiError {
         StatusCode::CONFLICT,
         "conflict",
         "there is already a snippet with this name",
+    );
+    pub const KEY_NOT_FOUND: Self =
+        Self::new(StatusCode::NOT_FOUND, "not_found", "no such API key");
+    pub const KEY_EXISTS: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "an API key with that name already exists",
+    );
+    pub const TOO_MANY_KEYS: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "at most 20 API keys may exist",
     );
     pub const RUN_NOT_FOUND: Self = Self::new(StatusCode::NOT_FOUND, "not_found", "no such run");
     pub const BAD_UPDATE_BODY: Self = Self::new(
@@ -272,6 +289,30 @@ impl ApiError {
             status: StatusCode::BAD_GATEWAY,
             code: "agent_error",
             message: message.into(),
+        }
+    }
+
+    /// A `403 key_forbidden` naming the missing area and level.
+    pub fn key_forbidden(
+        area: crate::keys::access::Area,
+        level: crate::keys::access::Level,
+    ) -> Self {
+        let level_text = if area.is_toggle() {
+            match level {
+                crate::keys::access::Level::None => "off",
+                crate::keys::access::Level::Read | crate::keys::access::Level::Write => "on",
+            }
+        } else {
+            match level {
+                crate::keys::access::Level::None => "none",
+                crate::keys::access::Level::Read => "read",
+                crate::keys::access::Level::Write => "write",
+            }
+        };
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "key_forbidden",
+            message: Cow::Owned(format!("this key may not: {}, {level_text}", area.title())),
         }
     }
 

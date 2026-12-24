@@ -14,6 +14,7 @@ use axum::response::Response;
 use crate::app::AppState;
 use crate::client_ip;
 use crate::error::ErrorCode;
+use crate::keys::activity::KeyUse;
 
 /// Longest path or `User-Agent` written, in characters: the client chooses
 /// them, and must not be able to fill the journal.
@@ -46,6 +47,8 @@ pub async fn log(State(state): State<AppState>, req: Request, next: Next) -> Res
 
     let res = next.run(req).await;
 
+    let key = res.extensions().get::<KeyUse>().map(|k| k.id);
+
     // `event!` needs a constant level, hence the macro.
     macro_rules! access {
         ($level:ident) => {
@@ -58,6 +61,7 @@ pub async fn log(State(state): State<AppState>, req: Request, next: Next) -> Res
                 latency_ms = started.elapsed().as_millis() as u64,
                 user_agent = user_agent.as_deref(),
                 code = res.extensions().get::<ErrorCode>().map(|c| c.0),
+                key,
             )
         };
     }

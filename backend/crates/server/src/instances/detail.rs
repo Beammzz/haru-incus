@@ -14,10 +14,12 @@ use time::format_description::well_known::Rfc3339;
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
+use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::model::{InstanceSummary, summary};
 use crate::instances::{read, target};
+use crate::keys::access::{Area, Level};
+use crate::keys::extract::{Allow, ReadInstances};
 use crate::oci::steps::IMAGE;
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -48,6 +50,9 @@ pub struct InstanceDetail {
     pub config: Vec<ConfigEntry>,
     /// Profiles included, by name.
     pub devices: Vec<Device>,
+    /// True when an API key without `settings: read` asked for the detail;
+    /// `config` and `devices` are then empty.
+    pub settings_hidden: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -215,6 +220,7 @@ fn from_record(
         running,
         config,
         devices,
+        settings_hidden: false,
     })
 }
 
@@ -244,15 +250,24 @@ fn from_record(
 )]
 pub async fn detail(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Allow<ReadInstances>,
     Path((host, name)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
     let host_name = target::check(&state, &host, &name).await?;
     let record = read::one(&state.registry, &host, &name).await?;
-    let now = state.clock.now().duration_since(UNIX_EPOCH);
+    let now_time = state.clock.now();
+    let now = now_time.duration_since(UNIX_EPOCH);
     let now_ms = now.map_or(0, |d| d.as_millis() as i64);
-    let detail = from_record(&host, &host_name, &record, now_ms)
+    let mut detail = from_record(&host, &host_name, &record, now_ms)
         .ok_or_else(|| ApiError::internal("an instance record without a name"))?;
+    if caller
+        .key()
+        .is_some_and(|k| !k.may(Area::Settings, Level::Read, unix(now_time)))
+    {
+        detail.config.clear();
+        detail.devices.clear();
+        detail.settings_hidden = true;
+    }
     Ok((
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(detail),

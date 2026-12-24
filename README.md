@@ -21,10 +21,11 @@ so the hosts need no open port for it. The app (Flutter) runs in the browser, on
 - Updates the hosts themselves, if you turn it on: each NixOS host builds and switches to its own flake, only incus-ui or every input, with a preview
   first and a live log. One host or all in turn, stopping at the first failure; go back to an earlier generation, reboot for a new kernel.
 - Sign-in with a password and a TOTP code, for one user.
+- API keys for scripts and AI agents, with per-area and per-host permissions changeable while in use, activity log, and hub/agent journal logs ([docs/guides/guide-agent-api.md](docs/guides/guide-agent-api.md)).
 
 What it is for, and what it leaves out: [docs/specs/spec-v1-overview.md](docs/specs/spec-v1-overview.md).
 
-**Status:** version 1.0, made for the author's own hosts (NixOS, Incus 7.0). It's young: expect changes
+**Status:** version 1.1, made for the author's own hosts (NixOS, Incus 7.0). It's young: expect changes
 between versions. The agent runs as root on each host, so read [docs/specs/spec-agent.md](docs/specs/spec-agent.md) before you install it.
 
 ## Install

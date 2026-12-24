@@ -9,9 +9,11 @@ class EventsClient {
 
   /// Event stream (WebSocket)
   ///
-  /// Auth is the usual `AuthUser` (a bearer token, or the session cookie whose
-  /// `Origin` must be `public_origin`). Browsers always send an `Origin` on a
-  /// WebSocket, so a cookie request without one is refused too: `403 csrf`.
+  /// Accepts a person's session (a bearer token, or the session cookie whose
+  /// `Origin` must be `public_origin`; a cookie request without an `Origin` is
+  /// refused with `403 csrf`) or a live API key that has at least one of
+  /// `hosts`, `instances` or `updates` at `read` or above (`403 key_forbidden`
+  /// otherwise).
   Future<void> connectEvents({
     Map<String, Object?> extra = const {
       "openapi.security": [

@@ -47,7 +47,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Auth (user → backend)
 - No public sign-up. Make the user on the host: `incus-ui admin init` asks for a username and a password (twice, not echoed), prints a TOTP URI/QR in the terminal, and saves only after one valid code is typed.
 - Single user: `admin init` and the user-creation code refuse when a user already exists. Username: 1–64 characters of letters, digits, `.`, `_`, `-`, `@`. Password: at least 12 characters.
-- `incus-ui admin sign-out-all` ends every session, such as a lost phone's. `incus-ui admin reset-login` also gives the user a new password and TOTP secret, asked for and confirmed as in `admin init`;
+- `incus-ui admin sign-out-all` ends every session, such as a lost phone's, and turns off every API key. `incus-ui admin reset-login` also gives the user a new password and TOTP secret, asked for and confirmed as in `admin init`;
   nothing changes before that code. Both take `--config` and run like `admin init`, also while the hub runs. Open sockets end at their next check.
 - `POST /api/v1/auth/login` `{username, password, totp, bearer?}` → `200 {user: {id, username}}` + `Set-Cookie`. The body also has `token` only when the request
   has `"bearer": true` (default `false`): the web app never gets the token in JSON, only the HttpOnly cookie.
@@ -151,9 +151,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Events
 - Agents push Incus events up their link. The hub turns them into its own events and sends them
   to every app client on `GET /api/v1/events` (WS). Raw Incus events are not forwarded.
-- Auth: the usual `AuthUser` (bearer token, or the session cookie). A cookie request needs an `Origin` equal to `public_origin`
+- Auth: a person's session (bearer token or session cookie) or a live API key (`Caller`). A cookie request needs an `Origin` equal to `public_origin`
   (rule R10); a cookie request with no `Origin` is refused too, because browsers always send one on a WebSocket: `403 csrf`.
-  Not signed in: `401`. Signed in but not a WebSocket upgrade: `400 bad_request`.
+  Not signed in (or key off/expired): `401`. An API key with none of `hosts`, `instances` or `updates` at `read` or above: `403 key_forbidden`. Signed in but not a WebSocket upgrade: `400 bad_request`.
+- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` and `job.updated` need `instances: read` and the host (`host.reboot` jobs need `updates: read`); `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
 - Messages (server to app, one JSON text message each, `type` first; the `AppEvent` schema in `openapi.json` describes them):
   | `type` | Other fields | When |
   |---|---|---|
@@ -164,7 +165,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   | `instance.changed` | `host_id`, `name` | Incus raised a lifecycle event for the instance or one of its snapshots (project `default`, not the `*-retrieved` reads): read its open page again |
   | `instance.removed` | `host_id`, `name` | an instance vanished, or its host was deleted |
   | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`) or ended (`success`, `failure`) |
-  | `resync` | none | this client was too slow and missed events: read the lists again |
+  | `resync` | none | this client was too slow and missed events, or its API key's permissions changed: read the lists again |
 - `host.removed` and the `instance.removed` of that host's instances may arrive in either order (they come from two channels).
 - Nothing is replayed. The app connects first, then fetches `/hosts` and `/instances`, then applies events on top.
 - Slow client: each connection reads from broadcast channels (capacity 1024). If it lags, the hub sends one `{"type":"resync"}`
@@ -172,11 +173,13 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Messages from the app are ignored; at most 4 KiB each, a bigger one closes the socket. The hub pings every 20 s, and closes
   a socket that does not take a message within 40 s (a client that stopped reading).
 - One guard for every app socket (`auth/guard.rs`; also `/api/v1/diag/echo`): the `Origin` and upgrade checks above (then a bad query is
-  `400 bad_request`), then it ends the socket as soon as the session is gone. A logout ends that session's sockets at once. A deleted row or an expiry (idle or absolute, hub clock) is
-  noticed by a check every 5 s; a failed database check ends the socket too. The check is by token hash and writes nothing: an open socket
-  does not count as use, so it does not put off the idle expiry.
-- When the session ends, the socket's work is dropped wherever it is, also in the middle of a send to a client that stopped reading. The hub
-  then sends Close `1008` `session ended`, giving the client 5 s to take it.
+  `400 bad_request`), then it ends the socket as soon as the session or API key access is gone. A logout ends that session's sockets at once;
+  a key change (`key_changes`) re-reads the key at once — an events socket sends `resync` and continues with the new grant while the key stays live,
+  and ends if the key is turned off, expired or deleted. A deleted row or an expiry (idle, absolute, key expiry, or `host_shell` hour, hub clock) is
+  noticed by a check every 5 s; a failed database check ends the socket too. The check writes nothing: an open socket
+  does not count as use, so it does not put off idle expiry.
+- When access ends, the socket's work is dropped wherever it is, also in the middle of a send to a client that stopped reading. The hub
+  then sends Close `1008` `session ended` (for a person) or `1008` `access ended` (for an API key), giving the client 5 s to take it.
 - Inside the hub: `Registry::subscribe()` gives a broadcast (capacity 1024; a lagging receiver misses events) of
   `HostStatus` (on change only), `HostRemoved`, `IncusEvent` (raw agent `event`) and `HostStats` (raw agent `stats`).
   `AppState::changes` is a second broadcast (capacity 1024) of `AppEvent`s the hub makes itself: `Jobs` sends `job.updated` on every
@@ -294,9 +297,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   the app sends `{"type":"resize","cols":N,"rows":N}`; the hub sends `{"type":"opened"}` first, then at the end `{"type":"exit","code":N}` (`null` when there is none)
   or `{"type":"error","code":"...","message":"..."}`, and closes with `1000`. A resize out of range and any other text from the app are ignored; a message over 64 KiB ends the shell with Close `1009`.
   A Close from the app is answered.
-- Browsers hide the status and body of a failed upgrade. So only `401`, `403 csrf` and `400` (not an upgrade, bad query) come before it, as for `/events`. All other refusals are an `error` message after it:
-  - from the hub: `reauth_required`, `bad_request` (name), `not_found`, `host_offline`, `agent_too_old` (protocol version 1), `busy`.
-    Checked in this order: for a host shell a fresh session, then the name, the host, online, then the session once more (for a host shell its freshness too), so no shell starts for one that has just been signed out; then the agent;
+- Browsers hide the status and body of a failed upgrade. So only `401`, `403 csrf`, `403 key_forbidden` / `404 not_found` (for an API key without the area or host), and `400` (not an upgrade, bad query) come before it, as for `/events`. All other refusals are an `error` message after it:
+  - from the hub: `reauth_required`, `key_forbidden` (API key opening a shell in an instance that gives host access without `host_shell`, or when reading the instance fails), `bad_request` (name), `not_found`, `host_offline`, `agent_too_old` (protocol version 1), `busy`.
+    Checked in this order: for a host shell a fresh session, then the name, the host, online, for an API key's instance shell `gives_host_access` on the instance's `expanded_config`/`expanded_devices` (a person's shell skips that read), then the session or key once more (for a person's host shell its freshness too), so no shell starts for one that has just lost access; then the agent;
   - at any time: `host_offline` when the link is lost, replaced or removed (at once), `protocol_error` when the agent sends more than its window;
   - from the agent: `not_running`, `not_found`, `console_busy`, `agent_unavailable`, `no_shell`, `busy`, `incus_error`, ...
 - Hub side: each app shell opens one agent stream (`incus.exec`, `incus.console` or `host.shell`, see [spec-agent](spec-agent.md))
@@ -311,18 +314,18 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   For OCI containers (by the instance cache; an instance not in it yet counts as a normal one) without `-l`: a login shell reads `/etc/profile`, which replaces the `PATH` set by the image.
 - A VM without `incus-agent` gives `agent_unavailable`, and the UI offers the console. It comes after the opening, see spec-agent.
 - `console_busy`: someone else has the console open; `force=true` takes it over.
-- A shell ends at once when its session is signed out, and within 5 s when the session's row is deleted or expires, also when the client has stopped reading.
+- A shell ends at once when its session is signed out or its API key loses its area, host, `host_shell` or is turned off/deleted (`1008` `session ended` / `access ended`), and within 5 s when the row is deleted or expires (including a key's 1-hour `host_shell` window), also when the client has stopped reading.
 - The hub pings every 20 s, so idle proxies don't cut the socket. A client that is silent, pongs included, or doesn't read keeps its shell for 5 minutes (a phone without a network for a moment); one send may be stuck for as long.
   A closed socket ends it at once. There is no reattach (Harumi, 2026-12-22).
-- Host shells need a fresh TOTP, checked at the opening only and before the host is looked up, and close after 1 hour without input from the app (`idle`).
+- Host shells need a fresh TOTP for a person (checked at the opening only and before the host is looked up) or `host_shell` on that host for an API key, and close after 1 hour without input from the app (`idle`).
   Freshness is read from the session's row after the upgrade, not taken from the request. A session that isn't fresh gets the same `reauth_required` for every host, known, online or not, and the agent isn't asked.
   Only binary messages count as input: output, resizes and pongs don't.
   Programs that make the terminal answer by itself, such as a repeated cursor position query, count as input.
-- Shells in privileged containers, or ones with a host path, ask for no code, although they can reach the host (Harumi, 2026-12-22).
-- The hub logs each open and close (kind, host, instance, session id, duration, exit or error code; for host shells the client IP too, see Auth), never the content.
+- For a person, shells in privileged containers, or ones with a host path, ask for no code, although they can reach the host (Harumi, 2026-12-22). For an API key, they need `host_shell` on that host (fail closed with `key_forbidden` if reading the instance fails).
+- The hub logs each open and close (kind, host, instance, session or key id, duration, exit or error code; for host shells the client IP too, see Auth), never the content.
   A host shell that is refused after the upgrade is logged as "shell refused" with the same fields, but the host's id as the client gave it instead of its name. One refused before it is in the access log, with IP and code.
   "shell opened" means that the hub has asked the agent. If the agent then refuses, before or after its `stream_opened`, the line "shell closed" follows with the agent's code. A refusal by the hub itself (`agent_too_old`, `busy`, ... too) is never an opening.
-  Besides the codes above, `error` can be `client_closed`, `client_silent`, `session_ended`, `too_large` (a message over 64 KiB) or `internal` (a panic). An instance shell refused before the agent is asked is only in the access log, as `101`.
+  Besides the codes above, `error` can be `client_closed`, `client_silent`, `session_ended`, `access_ended`, `too_large` (a message over 64 KiB) or `internal` (a panic). An instance shell refused before the agent is asked is only in the access log, as `101`.
   `RUST_LOG` can't turn on `tungstenite` at `trace`: it logs whole frames and handshakes.
 - The flake's VM test opens these shells with the real `login` and Incus (`nix/tests/shells.py`): host shell, and exec and console of a container. Instances that are VMs aren't in it.
 

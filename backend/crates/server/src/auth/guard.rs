@@ -4,6 +4,7 @@
 //! its session is gone ([`guarded`]).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::extract::Query;
@@ -15,22 +16,25 @@ use futures_util::{Sink, SinkExt};
 use sqlx::SqlitePool;
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::app::AppState;
 use crate::auth::extract;
-use crate::auth::session::{self, Session};
+use crate::auth::session::{self, Session, unix};
 use crate::clock::Clock;
 use crate::error::ApiError;
+use crate::keys::access::{Area, KeyGrant, Level};
+use crate::keys::store as key_store;
 
-/// How often an open socket's session is checked in the database, for what no
-/// logout announces: a deleted row or an expiry.
+/// How often an open socket's session or API key is checked in the database,
+/// for what no logout or key change announces: a deleted row or an expiry.
 pub const CHECK_EVERY: Duration = Duration::from_secs(5);
 
 /// Capacity of the channel of signed-out token hashes.
 pub const CAPACITY: usize = 64;
 
-/// How long the client gets to take the `session ended` Close.
+/// How long the client gets to take the `session ended` / `access ended` Close.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Asks the database about one session. By token hash and without writing, so
@@ -116,6 +120,162 @@ impl SessionGuard {
     }
 }
 
+/// Asks the database about one API key by id, without writing.
+#[derive(Clone)]
+pub struct KeyCheck {
+    key_id: i64,
+    db: SqlitePool,
+    clock: Arc<dyn Clock>,
+}
+
+impl KeyCheck {
+    /// The key as it is now, or `None` if it was deleted. Runs in a task of
+    /// its own so dropping this future never cuts a SQLite query short.
+    pub async fn peek(&self) -> anyhow::Result<Option<KeyGrant>> {
+        let (db, id) = (self.db.clone(), self.key_id);
+        tokio::spawn(async move { key_store::by_id(&db, id).await }).await?
+    }
+
+    /// Current unix seconds on the hub's clock.
+    pub fn now(&self) -> i64 {
+        unix(self.clock.now())
+    }
+}
+
+/// The API key of one open socket.
+pub struct KeyGuard {
+    check: KeyCheck,
+    changes: Receiver<i64>,
+    every: Duration,
+    next_check: Instant,
+    needs: Option<(Area, String)>,
+    needs_host_shell: Arc<AtomicBool>,
+    grant: watch::Sender<KeyGrant>,
+}
+
+impl KeyGuard {
+    /// Watch the API key of this request. Subscribes to `key_changes` right
+    /// away and schedules an immediate first DB check, so no change falls
+    /// between authentication and the upgrade completing.
+    pub fn new(state: &AppState, grant: KeyGrant, needs: Option<(Area, String)>) -> Self {
+        let key_id = grant.id;
+        let (tx, _) = watch::channel(grant);
+        Self {
+            check: KeyCheck {
+                key_id,
+                db: state.db.clone(),
+                clock: state.clock.clone(),
+            },
+            changes: state.key_changes.subscribe(),
+            every: state.session_check,
+            next_check: Instant::now(),
+            needs,
+            needs_host_shell: Arc::new(AtomicBool::new(false)),
+            grant: tx,
+        }
+    }
+
+    /// Live view of the key's current grant, updated whenever a DB check sees
+    /// a change.
+    pub fn grant(&self) -> watch::Receiver<KeyGrant> {
+        self.grant.subscribe()
+    }
+
+    /// Handle for one-off DB checks beside `serve` (e.g. right before opening
+    /// a shell).
+    pub fn check(&self) -> KeyCheck {
+        self.check.clone()
+    }
+
+    /// Flag that `shells` sets when an instance shell is in a privileged
+    /// container and therefore also requires `HostShell` to stay open.
+    pub fn host_shell_flag(&self) -> Arc<AtomicBool> {
+        self.needs_host_shell.clone()
+    }
+
+    fn satisfied(&self, grant: &KeyGrant, now: i64) -> bool {
+        if !grant.live(now) {
+            return false;
+        }
+        if let Some((area, host)) = &self.needs {
+            if !grant.sees(host) || !grant.may(*area, Level::Write, now) {
+                return false;
+            }
+            if self.needs_host_shell.load(Ordering::Acquire)
+                && !grant.may(Area::HostShell, Level::Write, now)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns once the key is gone, off, expired, failed to check, or no
+    /// longer satisfies `needs`. Cancel-safe.
+    pub async fn ended(&mut self) {
+        loop {
+            tokio::select! {
+                id = self.changes.recv() => match id {
+                    Ok(id) if id == self.check.key_id => self.next_check = Instant::now(),
+                    Ok(_) => {}
+                    // Ours may be among the missed ones: ask now.
+                    Err(RecvError::Lagged(_)) => self.next_check = Instant::now(),
+                    Err(RecvError::Closed) => return,
+                },
+                grant = async {
+                    sleep_until(self.next_check).await;
+                    self.check.peek().await
+                } => {
+                    match grant {
+                        Ok(Some(grant)) => {
+                            let now = self.check.now();
+                            if !self.satisfied(&grant, now) {
+                                return;
+                            }
+                            self.grant.send_if_modified(|current| {
+                                if *current != grant {
+                                    *current = grant;
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                            self.next_check = Instant::now() + self.every;
+                        }
+                        Ok(None) => return,
+                        Err(e) => {
+                            tracing::warn!("can't check a socket's API key: {e:#}");
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Either a person's session guard or an API key guard for an open socket.
+pub enum Guard {
+    Session(SessionGuard),
+    Key(KeyGuard),
+}
+
+impl Guard {
+    pub async fn ended(&mut self) {
+        match self {
+            Self::Session(guard) => guard.ended().await,
+            Self::Key(guard) => guard.ended().await,
+        }
+    }
+
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::Session(_) => "session ended",
+            Self::Key(_) => "access ended",
+        }
+    }
+}
+
 /// What every app socket asks of its request after `AuthUser`: a cookie
 /// request needs an `Origin` (browsers always send one on a WebSocket, and
 /// `AuthUser` has compared it), and it must be a WebSocket upgrade.
@@ -139,10 +299,11 @@ pub fn app_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiErr
         .map_err(|_| ApiError::BAD_QUERY)
 }
 
-/// Serve `socket` until `serve` returns or the session ends. Then `serve` is
-/// dropped wherever it is, even stuck in a send, and the client is sent Close
-/// `1008` `session ended` if it takes it within 5 s.
-pub async fn guarded<S>(mut socket: S, mut guard: SessionGuard, serve: impl AsyncFnOnce(&mut S))
+/// Serve `socket` until `serve` returns or the session/key access ends. Then
+/// `serve` is dropped wherever it is, even stuck in a send, and the client is
+/// sent Close `1008` (`session ended` or `access ended`) if it takes it within
+/// 5 s.
+pub async fn guarded<S>(mut socket: S, mut guard: Guard, serve: impl AsyncFnOnce(&mut S))
 where
     S: Sink<Message> + Unpin,
 {
@@ -153,7 +314,7 @@ where
     }
     let close = CloseFrame {
         code: close_code::POLICY,
-        reason: "session ended".into(),
+        reason: guard.reason().into(),
     };
     let _ = timeout(CLOSE_TIMEOUT, socket.send(Message::Close(Some(close)))).await;
 }
@@ -282,9 +443,13 @@ pub(crate) mod tests {
         );
         tokio::time::pause();
         let hash = guard.session.token_hash.clone();
-        let socket = tokio::spawn(guarded(Stuck, guard, async |socket: &mut Stuck| {
-            let _ = socket.send(Message::text("output")).await;
-        }));
+        let socket = tokio::spawn(guarded(
+            Stuck,
+            Guard::Session(guard),
+            async |socket: &mut Stuck| {
+                let _ = socket.send(Message::text("output")).await;
+            },
+        ));
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!socket.is_finished(), "ended with a live session");
         let signed_out = Instant::now();

@@ -254,6 +254,13 @@ in
         assert hosts[0]["id"] == host["host_id"], hosts
         assert hosts[0]["incus_version"] not in (None, "unknown"), hosts
 
+    with subtest("the agent returns its own log through the hub"):
+        logs = json.loads(machine.succeed(
+            f"curl -sf -D /tmp/log-headers '{api}/hosts/{host['host_id']}/logs?unit=agent' {auth}"
+        ))
+        machine.succeed("grep -q '^HTTP/.* 200 ' /tmp/log-headers")
+        assert "incus-ui-agent" in logs["text"], logs
+
     with subtest("updates are off by default"):
         updates = json.loads(machine.succeed(f"curl -sf {api}/updates {auth}"))
         [summary] = updates["hosts"]

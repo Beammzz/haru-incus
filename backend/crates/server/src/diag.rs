@@ -20,7 +20,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
-use crate::auth::guard::{SessionGuard, app_query, app_socket, guarded};
+use crate::auth::guard::{Guard, SessionGuard, app_query, app_socket, guarded};
 use crate::error::{ApiError, ErrorResponse};
 
 const DIAG_PAGE: &str = include_str!("../assets/diag.html");
@@ -148,7 +148,7 @@ async fn echo(
 ) -> Result<Response, ApiError> {
     let ws = app_socket(&headers, ws)?;
     let q = app_query(query)?;
-    let guard = SessionGuard::new(&state, &headers)?;
+    let guard = Guard::Session(SessionGuard::new(&state, &headers)?);
     let ping = Duration::from_secs(q.ping.min(MAX_PING_SECS));
     Ok(ws
         .max_message_size(MAX_ECHO_BYTES)

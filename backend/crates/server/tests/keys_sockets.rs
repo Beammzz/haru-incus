@@ -1,0 +1,652 @@
+//! Open WebSockets (events and shells) following an API key's permissions.
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use axum::http::{Method, StatusCode};
+use futures_util::StreamExt;
+use protocol::{AgentMsg, HubMsg, RpcError};
+use serde_json::{Value, json};
+use server::auth::session::unix;
+use server::clock::Clock;
+use server::events::AppEvent;
+use server::keys::access::{HOST_SHELL_SECS, KeyHosts, Level, Permissions, ReadLevel};
+use server::keys::store::{self, NewKey};
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+
+mod common;
+
+use common::hub::{Auth, Hub, TestAgent, Ws, refusal, res_ok, serve, try_connect_to};
+use common::tls::AgentCert;
+
+const DAY: i64 = 86_400;
+
+/// The hub sends Close `1008` `access ended` within 1 s.
+async fn expect_access_ended(ws: &mut Ws) {
+    timeout(Duration::from_secs(1), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => {
+                    assert_eq!(u16::from(frame.code), 1008);
+                    assert_eq!(frame.reason.as_str(), "access ended");
+                    return;
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(Message::Text(_) | Message::Binary(_))) => {}
+                other => panic!("expected Close 1008 access ended, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("no Close 1008 access ended within 1 s");
+}
+
+/// The next JSON text frame (skipping pings/pongs), within 5 s.
+async fn next_json(ws: &mut Ws) -> Value {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match ws.next().await.expect("socket ended").unwrap() {
+                Message::Text(t) => return serde_json::from_str(&t).unwrap(),
+                Message::Ping(_) | Message::Pong(_) => {}
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("no JSON message within 5 s")
+}
+
+async fn make_key(
+    hub: &Hub,
+    name: &str,
+    hosts: KeyHosts,
+    permissions: Permissions,
+    host_shell_until: Option<i64>,
+) -> (i64, String) {
+    let now = unix(hub.clock.now());
+    store::create(
+        &hub.state.db,
+        &NewKey {
+            name: name.into(),
+            hosts,
+            permissions,
+            host_shell_until,
+            expires_at: now + 30 * DAY,
+        },
+        now,
+    )
+    .await
+    .unwrap()
+}
+
+/// Answer one `incus.request` on `agent` with an instance record (`expanded_config`, `expanded_devices`),
+/// then expect `StreamOpen` and reply `StreamOpened`.
+async fn accept_key_instance_shell(
+    agent: &mut TestAgent,
+    app: &mut Ws,
+    expanded_config: Value,
+    expanded_devices: Value,
+) -> u32 {
+    let (req_id, op, args) = agent.req().await;
+    assert_eq!(op, "incus.request");
+    assert_eq!(args["method"], "GET");
+    agent
+        .send(&res_ok(
+            req_id,
+            json!({
+                "status_code": 200,
+                "body": {
+                    "type": "sync",
+                    "status_code": 200,
+                    "metadata": {
+                        "name": "web",
+                        "expanded_config": expanded_config,
+                        "expanded_devices": expanded_devices,
+                    }
+                }
+            }),
+        ))
+        .await;
+    let stream_id = match agent.msg().await {
+        HubMsg::StreamOpen { stream_id, .. } => stream_id,
+        other => panic!("expected stream_open, got {other:?}"),
+    };
+    agent.send(&AgentMsg::StreamOpened { stream_id }).await;
+    assert_eq!(next_json(app).await, json!({"type": "opened"}));
+    stream_id
+}
+
+async fn open_shell_setup(session_check: Option<Duration>) -> (Hub, SocketAddr, String, TestAgent) {
+    let mut hub = Hub::new().await;
+    if let Some(every) = session_check {
+        hub.state.session_check = every;
+    }
+    let cert = AgentCert::new();
+    let host = hub.host("phone-1", Some(&cert)).await;
+    let agent = hub.agent(&host, &cert).await;
+    let addr = serve(&hub).await;
+    (hub, addr, host, agent)
+}
+
+#[tokio::test]
+async fn events_follow_a_change() {
+    let hub = Hub::new().await;
+    let host_a = hub.host("phone-1", None).await;
+    let host_b = hub.host("phone-2", None).await;
+    let addr = serve(&hub).await;
+
+    let (key_id, token) = make_key(
+        &hub,
+        "events-key",
+        KeyHosts::Only(BTreeSet::from([host_a.clone()])),
+        Permissions {
+            hosts: ReadLevel::Read,
+            instances: Level::Read,
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+
+    let mut ws = try_connect_to(addr, "/api/v1/events", Auth::Bearer(&token))
+        .await
+        .unwrap();
+
+    // Events on another host are filtered out; events on host_a arrive.
+    hub.state
+        .changes
+        .send(AppEvent::InstanceRemoved {
+            host_id: host_b.clone(),
+            name: "other".into(),
+        })
+        .unwrap();
+    hub.state
+        .changes
+        .send(AppEvent::InstanceRemoved {
+            host_id: host_a.clone(),
+            name: "web".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        next_json(&mut ws).await,
+        json!({"type": "instance.removed", "host_id": host_a, "name": "web"})
+    );
+
+    // Turn off `instances` -> client gets `resync`, then no more `instance.*`.
+    let (status, _) = hub
+        .request(
+            Method::PATCH,
+            &format!("/api/v1/keys/{key_id}"),
+            Some(&hub.session),
+            &[],
+            Some(json!({"permissions": {"instances": "none"}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next_json(&mut ws).await, json!({"type": "resync"}));
+
+    hub.state
+        .changes
+        .send(AppEvent::InstanceRemoved {
+            host_id: host_a.clone(),
+            name: "hidden".into(),
+        })
+        .unwrap();
+    hub.state
+        .changes
+        .send(AppEvent::HostRemoved {
+            host_id: host_a.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        next_json(&mut ws).await,
+        json!({"type": "host.removed", "host_id": host_a})
+    );
+
+    // Turn `instances` back on -> client gets `resync`, then `instance.*` resumes on the same socket.
+    let (status, _) = hub
+        .request(
+            Method::PATCH,
+            &format!("/api/v1/keys/{key_id}"),
+            Some(&hub.session),
+            &[],
+            Some(json!({"permissions": {"instances": "read"}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next_json(&mut ws).await, json!({"type": "resync"}));
+
+    hub.state
+        .changes
+        .send(AppEvent::InstanceRemoved {
+            host_id: host_a.clone(),
+            name: "back".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        next_json(&mut ws).await,
+        json!({"type": "instance.removed", "host_id": host_a, "name": "back"})
+    );
+}
+
+#[tokio::test]
+async fn events_without_any_area_are_refused() {
+    let hub = Hub::new().await;
+    let addr = serve(&hub).await;
+
+    let (_, empty_tok) = make_key(&hub, "empty", KeyHosts::All, Permissions::default(), None).await;
+    let (_, non_event_tok) = make_key(
+        &hub,
+        "non-event",
+        KeyHosts::All,
+        Permissions {
+            logs: ReadLevel::Read,
+            snippets: Level::Write,
+            delete: true,
+            shell: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+
+    for tok in [&empty_tok, &non_event_tok] {
+        let (status, body) =
+            refusal(try_connect_to(addr, "/api/v1/events", Auth::Bearer(tok)).await);
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "key_forbidden");
+    }
+}
+
+#[tokio::test]
+async fn a_shell_ends_with_its_permission() {
+    // Default session_check (5 s): only the `key_changes` announcement can end it within 1 s.
+    let (hub, addr, host, mut agent) = open_shell_setup(None).await;
+    let path = format!("/api/v1/hosts/{host}/instances/web/shell?kind=exec");
+
+    let cases: [(&str, Method, Option<Value>); 4] = [
+        (
+            "shell-off",
+            Method::PATCH,
+            Some(json!({"permissions": {"shell": false}})),
+        ),
+        (
+            "host-removed",
+            Method::PATCH,
+            Some(json!({"all_hosts": false, "host_ids": []})),
+        ),
+        ("key-off", Method::PATCH, Some(json!({"enabled": false}))),
+        ("key-deleted", Method::DELETE, None),
+    ];
+
+    for (name, method, body) in cases {
+        let (key_id, token) = make_key(
+            &hub,
+            name,
+            KeyHosts::Only(BTreeSet::from([host.clone()])),
+            Permissions {
+                shell: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .await;
+
+        let mut app = try_connect_to(addr, &path, Auth::Bearer(&token))
+            .await
+            .unwrap();
+        let stream_id = accept_key_instance_shell(&mut agent, &mut app, json!({}), json!({})).await;
+
+        let (status, res) = hub
+            .request(
+                method,
+                &format!("/api/v1/keys/{key_id}"),
+                Some(&hub.session),
+                &[],
+                body,
+            )
+            .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::NO_CONTENT,
+            "{name}: {status} {res}"
+        );
+
+        expect_access_ended(&mut app).await;
+        // The agent stream is closed as well.
+        let closed = agent.msg().await;
+        assert!(
+            matches!(closed, HubMsg::StreamClose { stream_id: id, .. } if id == stream_id),
+            "{name}: expected stream_close for {stream_id}, got {closed:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_check_catches_what_nobody_announced() {
+    let (hub, addr, host, mut agent) = open_shell_setup(Some(Duration::from_millis(50))).await;
+    let path = format!("/api/v1/hosts/{host}/instances/web/shell?kind=exec");
+
+    let (_, token) = make_key(
+        &hub,
+        "db-off",
+        KeyHosts::All,
+        Permissions {
+            shell: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+
+    let mut app = try_connect_to(addr, &path, Auth::Bearer(&token))
+        .await
+        .unwrap();
+    let _stream_id = accept_key_instance_shell(&mut agent, &mut app, json!({}), json!({})).await;
+
+    // Straight in the database, as `admin sign-out-all` does, with no broadcast.
+    store::turn_off_all(&hub.state.db).await.unwrap();
+
+    expect_access_ended(&mut app).await;
+}
+
+#[tokio::test]
+async fn a_host_shell_ends_with_its_hour() {
+    let (hub, addr, host, mut agent) = open_shell_setup(Some(Duration::from_millis(50))).await;
+    let now = unix(hub.clock.now());
+    let (_, token) = make_key(
+        &hub,
+        "host-shell-hour",
+        KeyHosts::All,
+        Permissions::default(),
+        Some(now + HOST_SHELL_SECS),
+    )
+    .await;
+
+    let mut app = try_connect_to(
+        addr,
+        &format!("/api/v1/hosts/{host}/shell"),
+        Auth::Bearer(&token),
+    )
+    .await
+    .unwrap();
+    let stream_id = match agent.msg().await {
+        HubMsg::StreamOpen {
+            stream_id, kind, ..
+        } => {
+            assert_eq!(kind, "host.shell");
+            stream_id
+        }
+        other => panic!("expected stream_open, got {other:?}"),
+    };
+    agent.send(&AgentMsg::StreamOpened { stream_id }).await;
+    assert_eq!(next_json(&mut app).await, json!({"type": "opened"}));
+
+    // One second before the hour ends: still open.
+    hub.clock
+        .advance(Duration::from_secs(HOST_SHELL_SECS as u64 - 1));
+    assert!(
+        timeout(Duration::from_millis(150), app.next())
+            .await
+            .is_err(),
+        "host shell closed before its hour ended"
+    );
+
+    // At 3600 s: closed at the next check with 1008 access ended.
+    hub.clock.advance(Duration::from_secs(1));
+    expect_access_ended(&mut app).await;
+}
+
+#[tokio::test]
+async fn a_privileged_container_needs_host_shell() {
+    let (hub, addr, host, mut agent) = open_shell_setup(None).await;
+    let path = format!("/api/v1/hosts/{host}/instances/web/shell?kind=exec");
+
+    let (key_id, token) = make_key(
+        &hub,
+        "shell-only",
+        KeyHosts::All,
+        Permissions {
+            shell: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+
+    // 1. security.privileged=true -> error key_forbidden, no stream_open.
+    let mut app = try_connect_to(addr, &path, Auth::Bearer(&token))
+        .await
+        .unwrap();
+    let (req_id, op, _) = agent.req().await;
+    assert_eq!(op, "incus.request");
+    agent
+        .send(&res_ok(
+            req_id,
+            json!({
+                "status_code": 200,
+                "body": {
+                    "type": "sync",
+                    "status_code": 200,
+                    "metadata": {
+                        "name": "web",
+                        "expanded_config": {"security.privileged": "true"},
+                        "expanded_devices": {},
+                    }
+                }
+            }),
+        ))
+        .await;
+    let msg = next_json(&mut app).await;
+    assert_eq!(msg["type"], "error");
+    assert_eq!(msg["code"], "key_forbidden");
+    assert!(
+        timeout(Duration::from_millis(150), agent.msg())
+            .await
+            .is_err(),
+        "agent must not be asked to open a stream"
+    );
+
+    // 2. Host path device -> error key_forbidden, no stream_open.
+    let mut app = try_connect_to(addr, &path, Auth::Bearer(&token))
+        .await
+        .unwrap();
+    let (req_id, op, _) = agent.req().await;
+    assert_eq!(op, "incus.request");
+    agent
+        .send(&res_ok(
+            req_id,
+            json!({
+                "status_code": 200,
+                "body": {
+                    "type": "sync",
+                    "status_code": 200,
+                    "metadata": {
+                        "name": "web",
+                        "expanded_config": {},
+                        "expanded_devices": {
+                            "hostdir": {"type": "disk", "source": "/srv/data", "path": "/data"}
+                        },
+                    }
+                }
+            }),
+        ))
+        .await;
+    let msg = next_json(&mut app).await;
+    assert_eq!(msg["type"], "error");
+    assert_eq!(msg["code"], "key_forbidden");
+    assert!(
+        timeout(Duration::from_millis(150), agent.msg())
+            .await
+            .is_err(),
+        "agent must not be asked to open a stream"
+    );
+
+    // 3. Instance read fails -> fail closed with error key_forbidden, no stream_open.
+    let mut app = try_connect_to(addr, &path, Auth::Bearer(&token))
+        .await
+        .unwrap();
+    let (req_id, op, _) = agent.req().await;
+    assert_eq!(op, "incus.request");
+    agent
+        .send(&AgentMsg::Res {
+            id: req_id,
+            ok: false,
+            data: None,
+            error: Some(RpcError {
+                code: "incus_error".into(),
+                message: "boom".into(),
+            }),
+        })
+        .await;
+    let msg = next_json(&mut app).await;
+    assert_eq!(msg["type"], "error");
+    assert_eq!(msg["code"], "key_forbidden");
+    assert!(
+        timeout(Duration::from_millis(150), agent.msg())
+            .await
+            .is_err(),
+        "agent must not be asked to open a stream"
+    );
+
+    // 4. With host_shell turned on, the privileged container shell opens.
+    let (status, _) = hub
+        .request(
+            Method::PATCH,
+            &format!("/api/v1/keys/{key_id}"),
+            Some(&hub.session),
+            &[],
+            Some(json!({"host_shell": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut app = try_connect_to(addr, &path, Auth::Bearer(&token))
+        .await
+        .unwrap();
+    let _stream_id = accept_key_instance_shell(
+        &mut agent,
+        &mut app,
+        json!({"security.privileged": "true"}),
+        json!({}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_shell_is_noted_twice() {
+    let (hub, addr, host, mut agent) = open_shell_setup(None).await;
+
+    let (key_id, token) = make_key(
+        &hub,
+        "shell-activity",
+        KeyHosts::Only(BTreeSet::from([host.clone()])),
+        Permissions {
+            shell: true,
+            ..Permissions::default()
+        },
+        None,
+    )
+    .await;
+
+    let path = format!("/api/v1/hosts/{host}/instances/web/shell?kind=exec");
+    let mut app = try_connect_to(addr, &path, Auth::Bearer(&token))
+        .await
+        .unwrap();
+    let stream_id = accept_key_instance_shell(&mut agent, &mut app, json!({}), json!({})).await;
+
+    // Close the shell cleanly from the agent side.
+    agent
+        .send(&AgentMsg::StreamClose {
+            stream_id,
+            code: Some(0),
+            error: None,
+        })
+        .await;
+    assert_eq!(
+        next_json(&mut app).await,
+        json!({"type": "exit", "code": 0})
+    );
+    // Wait for the WebSocket close frame so the hub's serve() has finished noting the close.
+    let _ = timeout(Duration::from_secs(2), async {
+        while app.next().await.is_some() {}
+    })
+    .await;
+
+    let (status, body) = hub
+        .request(
+            Method::GET,
+            &format!("/api/v1/keys/{key_id}/activity"),
+            Some(&hub.session),
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entries = body.as_array().expect("activity array");
+    assert_eq!(
+        entries.len(),
+        2,
+        "expected open and close entries: {entries:#?}"
+    );
+    // Newest first: close, then open. Neither has the query string.
+    let expected_path = format!("/api/v1/hosts/{host}/instances/web/shell");
+    assert_eq!(entries[0]["path"], expected_path);
+    assert_eq!(entries[1]["path"], expected_path);
+    assert_eq!(entries[0]["area"], "shell");
+    assert_eq!(entries[1]["area"], "shell");
+    assert_ne!(entries[0]["method"], entries[1]["method"]);
+}
+
+#[tokio::test]
+async fn dropped_sockets_free_their_place() {
+    let hub = Hub::new().await;
+    let addr = serve(&hub).await;
+
+    let (_key_id, token) = make_key(
+        &hub,
+        "socket-limit",
+        KeyHosts::All,
+        Permissions {
+            hosts: ReadLevel::Read,
+            ..Permissions::default()
+        },
+        None,
+    )
+    .await;
+
+    // Open 4 concurrent WebSockets (events).
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        let ws = try_connect_to(addr, "/api/v1/events", Auth::Bearer(&token))
+            .await
+            .unwrap();
+        open.push(ws);
+    }
+
+    // 5th concurrent socket -> 429 rate_limited.
+    let (status, body) =
+        refusal(try_connect_to(addr, "/api/v1/events", Auth::Bearer(&token)).await);
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"]["code"], "rate_limited");
+    assert_eq!(
+        body["error"]["message"],
+        "at most 4 open connections with this key"
+    );
+
+    // Drop the 4 TCP connections abruptly without sending a WebSocket Close frame.
+    drop(open);
+
+    // A new socket can now open once the hub observes EOF and drops the slots.
+    timeout(Duration::from_secs(2), async {
+        loop {
+            match try_connect_to(addr, "/api/v1/events", Auth::Bearer(&token)).await {
+                Ok(_ws) => return,
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .expect("dropped sockets should free their places");
+}

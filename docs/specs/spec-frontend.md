@@ -56,7 +56,9 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). The tab is in the URL. |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
-| `/settings` | Account and sign out, app info. Leads to the [Snippets page](#snippets-page). |
+| `/settings` | Account and sign out, app info. Leads to the [API keys](#api-keys) and [Snippets page](#snippets-page). |
+| `/settings/keys` | API keys: name, on/off switch, hosts, end date, last use. "New key" creates one and shows its token once. |
+| `/settings/keys/:id` | One API key: on/off, hosts, end date (Extend), permissions per area, New secret, Delete and recent activity. |
 | `/settings/snippets` | Saved cloud-init snippets, by name. |
 | `/settings/snippets/new`, `/settings/snippets/:id` | A new or a saved snippet in the editor. |
 - Host page: opened from the name in the table or the whole card; Hosts stays highlighted, and Android's Back goes to the Hosts page.
@@ -145,6 +147,16 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   signs in to the same server and opens that page again. It is dropped once saved or left on purpose; closing or reloading the app loses it.
 - A rename whose old snippet can't be deleted says that the text was saved. A snippet deleted elsewhere says so on Save, and the next Save makes a new one; Delete then counts as done.
 - A leave question that is still open when a running save succeeds closes and goes on.
+
+## API keys
+- Settings → API keys: `/settings/keys`, `/settings/keys/:id`. Settings stays highlighted; Back goes one level up.
+- The list shows name, on/off switch, hosts, end date, last use, and "Off"/"Expired" badges. "New key" asks for name, hosts, end date (7, 30 or 90 days; 30 by default) and permissions (all None/Off at first), asks for a fresh code, and shows the token once; only Done closes that. A create whose reply is lost reloads the list so the key still shows up.
+- A key's page (`/settings/keys/:id`) shows its name and on/off switch, hosts (editable), end date with Extend (7, 30 or 90 days), last use and IP, all ten permission areas, New secret, Delete and Activity. An unknown id shows "This key no longer exists."
+- Each switch saves immediately with a minimal `PATCH` of only the changed area and shows the new value at once; on error it reverts and shows the error in a snack bar.
+- Areas marked `(!)` open a short warning before turning on, and widening a `(!)` area, hosts, end date or turning a key back on asks for a fresh code (`withFreshCode`); turning off or narrowing asks nothing. Container settings, both logs and snippets show their notes from [spec-api-keys](spec-api-keys.md).
+- Host shell shows "On until HH:MM" and switches itself back to Off when that hour ends.
+- New secret and Delete ask first; New secret asks for a fresh code and shows the new token once; Delete returns to `/settings/keys`.
+- Activity lists recent writes, shells and refusals (newest first) with time, method, path, "refused" for 401/403/404 and `×N` for consecutive identical entries.
 
 ## OCI update and roll back
 - Image card, on Overview when the detail has `oci_image`: the reference, "Digest" with the first 12 characters of the running one, "Up to date", an "Update available" badge
@@ -240,4 +252,4 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Light and dark, following the system. Status colours: running green, stopped grey, error red, offline/stale amber.
 
 ## See also
-- [spec-v1-overview](spec-v1-overview.md), [spec-backend](spec-backend.md), [spec-agent](spec-agent.md)
+- [spec-v1-overview](spec-v1-overview.md), [spec-backend](spec-backend.md), [spec-agent](spec-agent.md), [spec-api-keys](spec-api-keys.md)

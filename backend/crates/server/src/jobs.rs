@@ -15,10 +15,12 @@ use utoipa::ToSchema;
 
 use crate::agents::enroll::random_b64;
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
+use crate::auth::session::unix;
 use crate::clock::Clock;
 use crate::error::{ApiError, ErrorResponse};
 use crate::events::AppEvent;
+use crate::keys::access::{Area, Level};
+use crate::keys::extract::Caller;
 
 /// How long a finished job stays readable.
 pub const KEEP: Duration = Duration::from_secs(3600);
@@ -47,6 +49,22 @@ pub struct Job {
     pub status: JobStatus,
     #[serde(skip)]
     finished: Option<SystemTime>,
+    #[serde(skip)]
+    started_by: Option<i64>,
+}
+
+#[cfg(test)]
+impl Job {
+    pub(crate) fn dummy(kind: &str, host_id: &str) -> Self {
+        Self {
+            id: "j1".into(),
+            kind: kind.into(),
+            host_id: host_id.into(),
+            status: JobStatus::Running,
+            finished: None,
+            started_by: None,
+        }
+    }
 }
 
 /// Where a job is.
@@ -127,6 +145,7 @@ impl Jobs {
                 host_id: host_id.to_owned(),
                 status: JobStatus::Running,
                 finished: None,
+                started_by: None,
             };
             // Sent with the lock held, so updates go out in the order they happen.
             let _ = self.changes.send(AppEvent::JobUpdated { job: job.clone() });
@@ -156,6 +175,14 @@ impl Jobs {
             }
         });
         id
+    }
+
+    /// Record that API key `key` started job `id`, so it may follow that job
+    /// even without `instances: read`.
+    pub fn started_by(&self, id: &str, key: i64) {
+        if let Some(job) = self.jobs.lock().unwrap().get_mut(id) {
+            job.started_by = Some(key);
+        }
     }
 
     /// The job, or `None` if unknown or finished more than an hour ago.
@@ -196,10 +223,23 @@ pub fn routes() -> Router<AppState> {
 )]
 async fn show(
     State(state): State<AppState>,
-    _user: AuthUser,
+    caller: Caller,
     Path(id): Path<String>,
 ) -> Result<Json<Job>, ApiError> {
-    state.jobs.get(&id).map(Json).ok_or(ApiError::JOB_NOT_FOUND)
+    let job = state.jobs.get(&id).ok_or(ApiError::JOB_NOT_FOUND)?;
+    if !caller.sees(&job.host_id) {
+        return Err(ApiError::JOB_NOT_FOUND);
+    }
+    let own = caller.key().is_some_and(|k| job.started_by == Some(k.id));
+    if !own {
+        let area = if job.kind == "host.reboot" {
+            Area::Updates
+        } else {
+            Area::Instances
+        };
+        caller.require(area, Level::Read, unix(state.clock.now()))?;
+    }
+    Ok(Json(job))
 }
 
 #[cfg(test)]
