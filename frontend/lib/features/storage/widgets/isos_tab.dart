@@ -121,31 +121,39 @@ Future<void> ejectIso(
 
 /// The ISOs that hosts are getting just now, from the tasks, so also after a
 /// reload. One that ends well goes; one that fails says why until dismissed.
-class AddingIsos extends ConsumerWidget {
+class AddingIsos extends ConsumerStatefulWidget {
   const AddingIsos({super.key, this.hostId});
 
   /// Only those of this host.
   final String? hostId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AddingIsos> createState() => _AddingIsosState();
+}
+
+class _AddingIsosState extends ConsumerState<AddingIsos> {
+  @override
+  Widget build(BuildContext context) {
     // Those seen running here: an older failure is only in Tasks.
     final seen = ref.watch(seenIsoJobsProvider);
-    final shown = [
-      for (final task
-          in ref.watch(tasksProvider).value?.tasks ?? const <Task>[])
-        if (seen.contains(task.id) && (hostId == null || task.hostId == hostId))
-          task,
-    ];
+    final shown = <Task>[];
+    for (final task
+        in ref.watch(tasksProvider).value?.tasks ?? const <Task>[]) {
+      if (task.kind != 'iso.download' && task.kind != 'iso.import') continue;
+      if (task.state == TaskState.running) seen.add(task.id);
+      if (task.state == TaskState.success) seen.remove(task.id);
+      if (widget.hostId != null && task.hostId != widget.hostId) continue;
+      if (seen.contains(task.id)) shown.add(task);
+    }
     if (shown.isEmpty) return const SizedBox.shrink();
     return Section(
       title: 'Being added',
       rows: true,
-      children: [for (final task in shown) _row(context, ref, task)],
+      children: [for (final task in shown) _row(seen, task)],
     );
   }
 
-  Widget _row(BuildContext context, WidgetRef ref, Task task) {
+  Widget _row(Set<String> seen, Task task) {
     final theme = Theme.of(context);
     final running = task.state == TaskState.running;
     // Of a running one: how far it is, once the host has said.
@@ -193,8 +201,7 @@ class AddingIsos extends ConsumerWidget {
               key: ValueKey('dismiss:${task.id}'),
               tooltip: 'Dismiss',
               icon: const Icon(Icons.close),
-              onPressed: () =>
-                  ref.read(seenIsoJobsProvider.notifier).dismiss(task.id),
+              onPressed: () => setState(() => seen.remove(task.id)),
             ),
         ],
       ),

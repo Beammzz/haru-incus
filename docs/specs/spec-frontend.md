@@ -124,9 +124,9 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
   A cut one says "The upload stopped. Nothing was kept." If it broke after the whole file was sent, it says to look in the list instead, as the host may have it. With all of it sent, the question says that the host may still keep it, and Stop says to look in the list too.
   The hub's own refusals are shown as they are. No time limit while sending; after the last byte, Android waits 5 minutes for the answer.
 - Over the ISOs, "Being added": the running `iso.download` and `iso.import` tasks with their progress, so also after closing the dialog or a reload.
-  A success goes; a failure seen there says why until dismissed, also after leaving the tab.
+  A success goes; a failure seen there says why until dismissed, also after leaving the tab, but not past the session.
 - An ISO's menu: Attach (to a VM that doesn't have it), Rename, Delete, and "Eject from <VM>" for each that has it, under the device's own name.
-  One that a profile gives can't be ejected, and says so. If Incus refuses while the VM runs, its message is shown, then "Stop <VM> first." (the Overview card too).
+  One that a profile gives can't be ejected, and says so. If Incus refuses while the VM runs, its message is shown, then "Stop <VM> first." (the Overview card too); not when the hub is why the job failed, as with a lost link.
   "Eject from" is off while its job runs. If a profile gives the VM the ISO as well, a snack bar says that it still has it.
 - On a phone both mark Hosts in the bottom bar. Back, and the arrow, lead to the picked host's page, or to the Hosts page.
 

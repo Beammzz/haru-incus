@@ -36,6 +36,18 @@ class VolumeActions {
   }
 }
 
+/// How the hub words a job that failed on its way to the host, or after it
+/// (`storage/volumes.rs`, `agents/`, `incus.rs`, `jobs.rs` of the hub).
+const _notTheHosts = [
+  'it was changed meanwhile',
+  "the host's agent is not connected",
+  'no reply from the agent',
+  'too many requests queued',
+  'the request is over',
+  'gave up waiting',
+  'the job crashed',
+];
+
 /// Why an ISO wasn't ejected. Incus doesn't say that a running VM may have to
 /// be stopped for it.
 String ejectError(
@@ -44,7 +56,8 @@ String ejectError(
   required bool running,
 }) {
   final why = errorMessage(error);
-  if (error is! ActionFailed || !running) return why;
+  final onHost = error is ActionFailed && !_notTheHosts.any(why.startsWith);
+  if (!onHost || !running) return why;
   return '${why.endsWith('.') ? why : '$why.'} Stop $instance first.';
 }
 

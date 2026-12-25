@@ -146,6 +146,7 @@ class _AddIsoDialogState extends ConsumerState<AddIsoDialog> {
       );
       if (!mounted) return;
       if (!sent) {
+        _uploading = false;
         // Stopped, but the host may have had all of it by then.
         if (sentAll) {
           ref.invalidate(storageProvider(host));
@@ -160,13 +161,13 @@ class _AddIsoDialogState extends ConsumerState<AddIsoDialog> {
         return;
       }
     } on Object catch (error) {
+      _uploading = false;
       if (mounted) {
         setState(() => _problem = _whyNot(error, sentAll: sentAll));
       }
       return;
-    } finally {
-      _uploading = false;
     }
+    // It stays set: the dialog goes, and the ISO's name is taken by now.
     // The event that says so can get lost.
     ref.invalidate(storageProvider(host));
     messenger.showSnackBar(
@@ -300,7 +301,8 @@ class _AddIsoDialogState extends ConsumerState<AddIsoDialog> {
           enableSuggestions: false,
           decoration: fieldDecoration(
             'Name',
-            _tried ? _nameError(storage, pool) : null,
+            // Not while its own job runs: that makes a volume of this name.
+            _tried && enabled && !_uploading ? _nameError(storage, pool) : null,
           ),
           onChanged: (_) => setState(() {}),
         ),

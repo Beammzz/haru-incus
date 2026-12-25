@@ -4,7 +4,9 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:incusui/features/auth/providers/auth_controller.dart';
 import 'package:incusui/features/storage/providers/storage_provider.dart';
+import 'package:incusui/features/tasks/providers/tasks_provider.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../support/fake_device.dart';
@@ -628,6 +630,146 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('db1 still has debian from profile lan.'), findsOneWidget);
   });
+
+  // Another user, or another hub, must see nothing of the last one's.
+  for (final how in ['failing', 'slow']) {
+    testWidgets('a_new_session_with_${how}_tasks_shows_no_old_failure', (
+      tester,
+    ) async {
+      final hub = _hub()
+        ..reply('POST', '/api/v1/auth/logout', const FakeReply(204, null))
+        ..reply(
+          'POST',
+          '/api/v1/auth/login',
+          const FakeReply(200, {
+            'user': {'id': 2, 'username': 'other'},
+          }),
+        );
+      final events = await _open(tester, hub);
+      await _job(tester, events, 'running');
+      await _job(tester, events, 'failure', message: "this isn't an ISO");
+      await tester.pumpAndSettle();
+      expect(find.text("Failed: this isn't an ISO"), findsOneWidget);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(Scaffold).first),
+      );
+      final auth = container.read(authProvider.notifier);
+      // From here on the hub doesn't say: what was read before must not stand.
+      final never = Completer<void>();
+      if (how == 'slow') {
+        hub.hold('GET', '/api/v1/tasks', never.future);
+      } else {
+        hub.reply(
+          'GET',
+          '/api/v1/tasks',
+          FakeReply.error(500, 'internal', 'no'),
+        );
+      }
+      unawaited(auth.logout());
+      await tester.pumpAndSettle();
+      unawaited(auth.login(username: 'other', password: 'p', totp: '123456'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      GoRouter.of(tester.element(find.byType(Scaffold).first))
+          .go('/storage?tab=isos');
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+
+      expect(_key('add-iso'), findsOneWidget);
+      expect(find.text('netinst · alpha'), findsNothing);
+      expect(container.read(tasksProvider).value, isNull);
+      never.complete();
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+    });
+  }
+
+  const taken = 'There is already a volume with this name in this pool.';
+
+  /// The host has the ISO that the dialog is adding.
+  Future<void> arrives(WidgetTester tester, FakeHub hub, String name) async {
+    hub.reply(
+      'GET',
+      _storage,
+      FakeReply(
+        200,
+        hostStorage(
+          pools: [storagePool('default', used: 1, total: 107374182400)],
+          volumes: [storedVolume(name, kind: 'iso', size: 1)],
+        ),
+      ),
+    );
+    ProviderScope.containerOf(tester.element(_key('iso-name')))
+        .invalidate(storageProvider('h-a'));
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+  }
+
+  testWidgets('the_iso_being_downloaded_is_not_a_taken_name', (tester) async {
+    final hub = _hub();
+    final events = await _open(tester, hub);
+    await _tap(tester, _key('add-iso'));
+    await _type(tester, 'iso-name', 'netinst');
+    await _type(tester, 'iso-url', 'https://example.com/netinst.iso');
+    await _press(tester, _key('confirm'));
+    await deliver(tester);
+
+    await arrives(tester, hub, 'netinst');
+    expect(find.text(taken), findsNothing);
+    await _job(tester, events, 'success');
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('the_iso_being_uploaded_is_not_a_taken_name', (tester) async {
+    final gate = Completer<void>();
+    final hub = _hub();
+    final device = FakeDevice()
+      ..picks = [_iso]
+      ..gate = gate.future;
+    await _open(tester, hub, device: device);
+    await _openUpload(tester);
+    await _chooseAndSend(tester);
+
+    await arrives(tester, hub, 'Debian-13');
+    expect(find.text(taken), findsNothing);
+    gate.complete();
+    // Nor while the dialog goes.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text(taken), findsNothing);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  // The hub's own reasons: the eject didn't fail on the host.
+  for (final why in [
+    'it was changed meanwhile; try again',
+    "the host's agent is not connected",
+    'no reply from the agent within 30 s',
+    'gave up waiting for the operation',
+  ]) {
+    testWidgets('no_stop_it_first_for: $why', (tester) async {
+      final running = _detail([_disk('vol-3', 'debian')], status: 'Running');
+      final hub = _hub()..reply('GET', _db1, FakeReply(200, running));
+      final events = await _open(tester, hub);
+      await _tap(tester, _key('more-volume:h-a/default/debian'));
+      await _tap(tester, _key('eject-volume:db1'));
+      await _press(tester, _key('confirm'));
+      await deliver(tester);
+      await _job(
+        tester,
+        events,
+        'failure',
+        kind: 'volume.detach',
+        message: why,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("Couldn't eject debian: $why"), findsOneWidget);
+    });
+  }
 
   testWidgets('an_iso_that_does_not_fit_is_not_sent', (tester) async {
     final device = FakeDevice()
