@@ -99,6 +99,31 @@ const RULES: &[(&str, Rule)] = &[
     ("connectEvents", Rule::AnyKey),
     ("instanceShell", Rule::Needs(Area::Shell, Level::Write)),
     ("hostShell", Rule::Needs(Area::HostShell, Level::Write)),
+    // Files
+    ("listInstanceFiles", Rule::Needs(Area::Shell, Level::Write)),
+    ("deleteInstanceFile", Rule::Needs(Area::Shell, Level::Write)),
+    (
+        "createInstanceFolder",
+        Rule::Needs(Area::Shell, Level::Write),
+    ),
+    ("moveInstanceFile", Rule::Needs(Area::Shell, Level::Write)),
+    (
+        "downloadInstanceFile",
+        Rule::Needs(Area::Shell, Level::Write),
+    ),
+    ("uploadInstanceFile", Rule::Needs(Area::Shell, Level::Write)),
+    ("listHostFiles", Rule::Needs(Area::HostShell, Level::Write)),
+    ("deleteHostFile", Rule::Needs(Area::HostShell, Level::Write)),
+    (
+        "createHostFolder",
+        Rule::Needs(Area::HostShell, Level::Write),
+    ),
+    ("moveHostFile", Rule::Needs(Area::HostShell, Level::Write)),
+    (
+        "downloadHostFile",
+        Rule::Needs(Area::HostShell, Level::Write),
+    ),
+    ("uploadHostFile", Rule::Needs(Area::HostShell, Level::Write)),
     // System logs (Task 8)
     ("hostLogs", Rule::Needs(Area::SystemLogs, Level::Read)),
 ];

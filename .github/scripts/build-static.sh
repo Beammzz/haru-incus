@@ -4,9 +4,11 @@
 # this machine's arch into dist/ (`incus-ui-aarch64-linux` and so on).
 set -eu
 
-apk add --no-cache bash binutils cmake coreutils git linux-headers make musl-dev perl procps util-linux
+apk add --no-cache bash binutils cmake coreutils git linux-headers make musl-dev openssh-sftp-server perl procps util-linux
 
 system="$(uname -m)-linux"
+# For the agent's file tests.
+export SFTP_SERVER=/usr/lib/ssh/sftp-server
 cd backend
 cargo test --locked --workspace --no-fail-fast
 CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --locked --release -p server -p agent

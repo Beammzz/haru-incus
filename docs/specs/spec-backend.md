@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-24
+updated: 2026-12-25
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -233,7 +233,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET, PUT, DELETE | `/cloud-init/snippets/{id}` | one snippet with its text / change `{name, text}` / delete |
 | GET | `/jobs/{id}` | job status |
 | WS | `/events` | event stream |
-| WS | `.../{name}/shell?kind=exec|console&force=&cols=&rows=` | instance terminal, see [Shells](#shells) |
+| WS | `.../{name}/shell?kind=exec|console|screen&force=&cols=&rows=` | instance terminal, see [Shells](#shells); `screen` is a VM's graphical console, see [spec-screen](spec-screen.md) |
+| * | `.../{name}/files...`, `/hosts/{host}/files...` | list, change, up- and download files, see [spec-files](spec-files.md) |
 | WS | `/hosts/{host}/shell?cols=&rows=` | host terminal (needs a fresh TOTP), see [Shells](#shells) |
 - OpenAPI (`utoipa`, annotations next to the handlers, list in `server/src/openapi.rs`): `incus-ui openapi` prints it. The committed copy is
   `docs/reference/openapi.json` and the Dart client is generated from it. After changing a route or a type run
@@ -302,7 +303,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     Checked in this order: for a host shell a fresh session, then the name, the host, online, for an API key's instance shell `gives_host_access` on the instance's `expanded_config`/`expanded_devices` (a person's shell skips that read), then the session or key once more (for a person's host shell its freshness too), so no shell starts for one that has just lost access; then the agent;
   - at any time: `host_offline` when the link is lost, replaced or removed (at once), `protocol_error` when the agent sends more than its window;
   - from the agent: `not_running`, `not_found`, `console_busy`, `agent_unavailable`, `no_shell`, `busy`, `incus_error`, ...
-- Hub side: each app shell opens one agent stream (`incus.exec`, `incus.console` or `host.shell`, see [spec-agent](spec-agent.md))
+- Hub side: each app shell opens one agent stream (`incus.exec`, `incus.console`, `incus.screen` or `host.shell`, see [spec-agent](spec-agent.md))
   and relays bytes and resizes. It acknowledges output to the agent once the app's socket has taken it, so a slow client slows down only its own shell
   and the hub holds at most one window (256 KiB) of output per shell; small chunks are merged, so many of them don't cost more. Reading the link never waits for a shell.
 - Stream frames to the agent have a queue of their own, so calls to the host don't become `busy`. At most 2 frames of input (32 KiB) per shell are in it: a big paste waits for its turn,

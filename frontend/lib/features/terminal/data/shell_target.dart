@@ -1,20 +1,24 @@
 import 'package:flutter/foundation.dart';
 
-/// Where a shell runs: in an instance, on its console, or on a host itself.
+/// Where a shell runs: in an instance, on its console or screen, or on a host
+/// itself.
 @immutable
 class ShellTarget {
-  /// A shell in the instance, or with [console] its own text console, which
-  /// [force] takes over from whoever has it open.
+  /// A shell in the instance, or with [console] its own text console or with
+  /// [screen] the picture of a VM, which [force] takes over from whoever has it
+  /// open.
   const ShellTarget.instance(
     this.hostId,
     String this.name, {
     this.console = false,
+    this.screen = false,
     this.force = false,
   });
 
   const ShellTarget.host(this.hostId)
     : name = null,
       console = false,
+      screen = false,
       force = false;
 
   final String hostId;
@@ -22,6 +26,7 @@ class ShellTarget {
   /// The instance; null for the host itself.
   final String? name;
   final bool console;
+  final bool screen;
   final bool force;
 
   /// The hub's endpoint for it, with the first size of the terminal.
@@ -34,7 +39,11 @@ class ShellTarget {
           : '$host/instances/${Uri.encodeComponent(name)}/shell',
       queryParameters: {
         if (name != null) ...{
-          'kind': console ? 'console' : 'exec',
+          'kind': screen
+              ? 'screen'
+              : console
+              ? 'console'
+              : 'exec',
           'force': '$force',
         },
         'cols': '$cols',
@@ -49,8 +58,9 @@ class ShellTarget {
       other.hostId == hostId &&
       other.name == name &&
       other.console == console &&
+      other.screen == screen &&
       other.force == force;
 
   @override
-  int get hashCode => Object.hash(hostId, name, console, force);
+  int get hashCode => Object.hash(hostId, name, console, screen, force);
 }

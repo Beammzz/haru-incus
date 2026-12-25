@@ -4,6 +4,7 @@
 pub mod backoff;
 pub mod enroll;
 pub mod exec;
+pub mod files;
 pub mod host_shell;
 pub mod incus;
 pub mod info;
@@ -11,6 +12,9 @@ pub mod journal;
 pub mod link;
 pub mod process;
 pub mod pty;
+pub mod screen;
+pub mod sftp;
+pub mod spice;
 pub mod state;
 pub mod streams;
 pub mod tls;

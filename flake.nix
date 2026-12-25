@@ -37,6 +37,7 @@
           inherit doCheck;
           # The registry client needs TLS roots, even for the tests' plain HTTP.
           nativeCheckInputs = [ p.cacert ];
+          preCheck = "export SFTP_SERVER=${p.buildPackages.openssh}/libexec/sftp-server";
           # nixpkgs' cargo hook points libsqlite3-sys at the system sqlite. We use
           # the bundled copy instead (one static binary, no host/target sqlite
           # mismatch when cross-compiling).
@@ -155,6 +156,8 @@
             pkg-config
           ];
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+          # For the agent's tests: it isn't on the PATH.
+          SFTP_SERVER = "${pkgs.openssh}/libexec/sftp-server";
           # Lets plain `dart run` (e.g. `dart run swagger_parser`) resolve the
           # Flutter SDK packages of a Flutter project.
           shellHook = ''

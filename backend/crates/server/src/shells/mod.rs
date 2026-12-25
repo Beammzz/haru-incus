@@ -66,13 +66,15 @@ pub enum ShellKind {
     Exec,
     /// The instance's own console.
     Console,
+    /// A VM's graphical console, as pictures: see `docs/specs/spec-screen.md`.
+    Screen,
 }
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 struct ShellQuery {
     kind: ShellKind,
-    /// Take the console over from whoever has it open.
+    /// Take the console or screen over from whoever has it open.
     #[serde(default)]
     force: bool,
     /// Width of the terminal.
@@ -524,6 +526,11 @@ fn agent_stream(state: &AppState, wanted: &Wanted) -> (&'static str, Value) {
             "incus.console",
             json!({"instance": name, "cols": cols, "rows": rows, "force": force}),
         ),
+        Of::Instance {
+            name,
+            kind: ShellKind::Screen,
+            force,
+        } => ("incus.screen", json!({"instance": name, "force": force})),
     }
 }
 
@@ -600,6 +607,7 @@ impl ShellLog {
                 let kind = match kind {
                     ShellKind::Exec => "exec",
                     ShellKind::Console => "console",
+                    ShellKind::Screen => "screen",
                 };
                 (kind, Some(name), None)
             }

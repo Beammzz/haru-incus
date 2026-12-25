@@ -3,7 +3,7 @@ id: spec-api-keys
 type: spec
 status: active
 tags: [backend, frontend, agent, auth, shell, events]
-updated: 2026-12-24
+updated: 2026-12-25
 summary: API keys for scripts and AI agents, with none/read/write per area and per host, changeable while in use.
 ---
 
@@ -32,8 +32,8 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 | Cloud-init snippets (`snippets`) | none, read, write | the saved texts |
 | Host updates and reboot (`updates`) | none, read, write (!) | read: status, runs with their logs, generations, check, preview. Write: update, roll back, reboot |
 | Delete and restore (`delete`) | off, on (!) | delete an instance or a snapshot, restore a snapshot |
-| Container shell (`shell`) | off, on (!) | shell and console of an instance |
-| Host shell (`host_shell`) | off, on (!) for 1 h | root shell on a host, and what is as strong as one (below) |
+| Container shell and files (`shell`) | off, on (!) | shell, console, screen and files of an instance |
+| Host shell and files (`host_shell`) | off, on (!) for 1 h | root shell on a host, its files, and what is as strong as one (below) |
 
 - Write includes read. `settings` adds to the detail, so it needs `instances` read as well; every other area works on its own. Everything starts at none or off. An area the hub doesn't know, or that is missing in the stored key, is none.
 - Never, whatever a key has: sign-in and session endpoints, keys, adding or removing hosts, `/diag`. So `hosts` has no write level.
@@ -75,7 +75,7 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 - **System logs:** `GET /hosts/{host}/logs?unit=hub|agent&lines=` → `{text, truncated}`, newest lines last, 200 by default, at most 1,000 and 256 KiB. `Cache-Control: no-store`. For people too.
   - New agent op `host.logs {unit, lines}`: `journalctl -u <unit> -n <lines> -o short-iso --no-pager` for `incus-ui.service` or `incus-ui-agent.service`, chosen by the two names, never by a unit from outside.
   - No new protocol version. An older agent answers `unknown_op`: `409 conflict`, "update incus-ui on this host first". `unit=hub` on a host without the hub: `404`.
-- **Activity:** each write, shell (open and close), and refusal is an entry, also those of a known key that is off or has expired: time, method, path without query, status, area, IP. Never a body, a query or what is typed. Equal ones in a row become one with a count.
+- **Activity:** each write, shell (open and close), read of a file or folder, and refusal is an entry, also those of a known key that is off or has expired: time, method, path without query, status, area, IP. Never a body, a query or what is typed. Equal ones in a row become one with a count.
   Reads that worked only update `last_used` (at most once a minute). The newest 500 entries per key are kept. The access log gets the key's id as `key`.
 
 ## API for the app (a person's session only)
