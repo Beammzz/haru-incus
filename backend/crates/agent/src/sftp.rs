@@ -22,10 +22,13 @@ const MAX_PACKET: usize = 1 << 20;
 /// The longest name and link target in bytes: more than Linux has.
 const MAX_NAME: usize = 1024;
 const MAX_TARGET: usize = 4096;
+/// Characters kept of an error's text.
+const MAX_REASON: usize = 300;
 /// For the answer to one request.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(35);
-/// For all of a large file to get to a slow disk. The hub waits a bit longer.
-const SYNC_TIMEOUT: Duration = Duration::from_secs(100);
+/// For all of a large file to get to a slow disk, or to be deleted from it. The
+/// hub waits a bit longer.
+const DISK_TIMEOUT: Duration = Duration::from_secs(100);
 
 /// As many as Linux follows.
 const MAX_LINKS: usize = 40;
@@ -127,6 +130,8 @@ pub struct Handle(Vec<u8>);
 pub struct Sftp {
     io: Box<dyn Io>,
     next_id: u32,
+    /// An answer is missing or belongs to nothing.
+    broken: bool,
 }
 
 /// The rest of a packet.
@@ -201,6 +206,7 @@ impl Sftp {
         Sftp {
             io: Box::new(io),
             next_id: 1,
+            broken: false,
         }
     }
 
@@ -241,6 +247,11 @@ impl Sftp {
         self.ask_within(ANSWER_TIMEOUT, kind, parts).await
     }
 
+    /// Whether the connection is of no use any more.
+    pub fn is_broken(&self) -> bool {
+        self.broken
+    }
+
     /// [`Self::ask`]. The connection is of no use after a timeout.
     async fn ask_within(
         &mut self,
@@ -248,6 +259,8 @@ impl Sftp {
         kind: u8,
         parts: &[u8],
     ) -> Result<Option<(u8, Vec<u8>)>> {
+        // Until the answer is here.
+        self.broken = true;
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
         let mut body = id.to_be_bytes().to_vec();
@@ -262,6 +275,7 @@ impl Sftp {
         if reply.len() < 4 || reply[..4] != id.to_be_bytes() {
             return Err(Error::Broken("an answer to nothing".to_owned()));
         }
+        self.broken = false;
         reply.drain(..4);
         if kind != STATUS {
             return Ok(Some((kind, reply)));
@@ -274,14 +288,17 @@ impl Sftp {
             3 => Err(Error::Denied),
             code => {
                 let text = status.bytes().unwrap_or_default();
-                let text = String::from_utf8_lossy(text).into_owned();
-                Err(Error::Failed(match text.as_str() {
+                let text = String::from_utf8_lossy(text);
+                // Its end, as Go puts the reason after the paths.
+                let cut = text.char_indices().rev().nth(MAX_REASON - 1);
+                let text = &text[cut.map_or(0, |(at, _)| at)..];
+                Err(Error::Failed(match text {
                     "" => format!("the file server answered with error {code}"),
                     // All that OpenSSH says about most errors.
                     "Failure" => "the file server refused it without a reason: the disk may \
                                   be full or read-only, or it leads to another disk"
                         .to_owned(),
-                    _ => text,
+                    _ => text.to_owned(),
                 }))
             }
         }
@@ -409,7 +426,7 @@ impl Sftp {
         let mut parts = Vec::new();
         put(&mut parts, b"fsync@openssh.com");
         put(&mut parts, &handle.0);
-        let answer = self.ask_within(SYNC_TIMEOUT, EXTENDED, &parts).await?;
+        let answer = self.ask_within(DISK_TIMEOUT, EXTENDED, &parts).await?;
         wanted(STATUS, answer).map(drop)
     }
 
@@ -506,7 +523,10 @@ impl Sftp {
     }
 
     pub async fn remove_file(&mut self, path: &[u8]) -> Result<()> {
-        self.path(STATUS, REMOVE, path).await.map(drop)
+        let mut parts = Vec::new();
+        put(&mut parts, path);
+        let answer = self.ask_within(DISK_TIMEOUT, REMOVE, &parts).await?;
+        wanted(STATUS, answer).map(drop)
     }
 
     pub async fn remove_folder(&mut self, path: &[u8]) -> Result<()> {

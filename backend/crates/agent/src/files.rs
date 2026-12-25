@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -21,19 +22,23 @@ use crate::streams::{Input, StreamEnd, StreamIo};
 /// Entries of a folder that are given; the rest is left out.
 pub const MAX_ENTRIES: usize = 5000;
 const MAX_PATH: usize = 4096;
-/// Deeper folders than this aren't deleted: far more than any path can have.
-const MAX_DEPTH: usize = 2048;
 /// Bytes of the names and link targets that a list gives; the rest is left out.
 const MAX_LIST: usize = 2 << 20;
 /// Bytes kept of what is still to be deleted, so that a server that never comes
 /// to an end can't fill the memory. It is enough for a million files in a folder.
+/// The memory really used can be 2 to 4 times as much: lists have room to grow,
+/// short names take more than their length, and a folder's entries are still
+/// there while its subfolders are queued.
 const MAX_KEPT: usize = 128 << 20;
-/// What an entry needs besides its name.
+/// Counted for an entry besides its name.
 const ENTRY: usize = 64;
 /// How long an op may take, a bit less than the hub waits. Else those of a
 /// server that hangs would take the place of all other requests to this host.
 const OP_TIMEOUT: Duration = Duration::from_secs(40);
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(290);
+/// How long the error of an upload waits for its cleanup, which then goes on by
+/// itself. With the longest answer it is still less than the hub waits.
+const CLEAN_UP_WAIT: Duration = Duration::from_secs(10);
 /// Starting Incus's file server for a stopped instance mounts its disk.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -125,7 +130,7 @@ pub async fn read(ctx: &Ctx, args: Value, io: StreamIo) -> StreamEnd {
 /// Stream kind `files.write {instance?, path, size, overwrite}`: takes `size`
 /// bytes and answers each piece with its length as a big-endian `u32`. The file
 /// is there under its name only once all has come.
-pub async fn write(ctx: &Ctx, args: Value, io: StreamIo) -> StreamEnd {
+pub async fn write(ctx: &Arc<Ctx>, args: Value, io: StreamIo) -> StreamEnd {
     // Not dropped when the stream is closed: it has to clean up.
     ended(receive_file(ctx, args, io).await)
 }
@@ -402,13 +407,12 @@ impl Files {
 
     /// Delete a folder and all in it. A link in it is deleted, not followed.
     async fn remove_tree(&mut self, path: Vec<u8>) -> Result<()> {
+        // What `folders` holds.
+        let mut kept = path.len() + ENTRY;
         // The folder on top is emptied first, then those under it.
         let mut folders = vec![(path, false)];
-        let mut kept = 0usize;
         while let Some((path, emptied)) = folders.pop() {
-            if !emptied {
-                kept = kept.saturating_sub(path.len() + ENTRY);
-            }
+            kept -= path.len() + ENTRY;
             if emptied {
                 self.sftp.remove_folder(&path).await?;
                 continue;
@@ -430,13 +434,17 @@ impl Files {
                 entries.extend(more);
             }
             self.sftp.close(handle).await?;
-            let depth = path.iter().filter(|b| **b == b'/').count();
-            if depth > MAX_DEPTH {
-                return Err(err("files_failed", "the folders are nested too deep"));
-            }
+            kept += path.len() + ENTRY;
             folders.push((path.clone(), true));
             for (name, attrs) in entries {
                 let entry = join(&path, &name);
+                // Linux can't open it either. It also limits the depth.
+                if entry.len() > MAX_PATH {
+                    return Err(err(
+                        "files_failed",
+                        "a path in it is too long: delete it in a shell",
+                    ));
+                }
                 if attrs.is_folder() {
                     kept += entry.len() + ENTRY;
                     if kept > MAX_KEPT {
@@ -485,7 +493,7 @@ async fn send_file(ctx: &Ctx, args: Value, io: &StreamIo) -> Result<()> {
     Ok(())
 }
 
-async fn receive_file(ctx: &Ctx, args: Value, mut io: StreamIo) -> Result<()> {
+async fn receive_file(ctx: &Arc<Ctx>, args: Value, mut io: StreamIo) -> Result<()> {
     let args: WriteArgs = parse(args)?;
     let path = check(&args.path)?;
     let mut files = Files::open(ctx, args.instance.as_deref()).await?;
@@ -554,15 +562,26 @@ async fn receive_file(ctx: &Ctx, args: Value, mut io: StreamIo) -> Result<()> {
     }
     .await;
     if written.is_err() {
-        // Not there if it couldn't be made.
-        if let Err(sftp::Error::Broken(_)) = files.sftp.remove_file(&temporary).await {
-            // Over a new connection. If that fails too, the file stays.
-            if let Ok(mut files) = Files::open(ctx, args.instance.as_deref()).await {
-                let _ = files.sftp.remove_file(&temporary).await;
-            }
-        }
+        clean_up(ctx.clone(), args.instance, files, temporary).await;
     }
     written
+}
+
+/// Delete the temporary file of an upload that failed.
+async fn clean_up(ctx: Arc<Ctx>, instance: Option<String>, mut files: Files, path: Vec<u8>) {
+    let work = async move {
+        if !files.sftp.is_broken() {
+            // Not there if it couldn't be made.
+            let _ = files.sftp.remove_file(&path).await;
+        }
+        if files.sftp.is_broken() {
+            // Over a new connection. If that fails too, the file stays.
+            if let Ok(mut files) = Files::open(&ctx, instance.as_deref()).await {
+                let _ = files.sftp.remove_file(&path).await;
+            }
+        }
+    };
+    let _ = timeout(CLEAN_UP_WAIT, tokio::spawn(work)).await;
 }
 
 /// Hidden, and used by no other upload.
@@ -669,6 +688,8 @@ mod tests {
     const CLOSE: u8 = 4;
     const OPENDIR: u8 = 11;
     const READDIR: u8 = 12;
+    const REMOVE: u8 = 13;
+    const RMDIR: u8 = 15;
     const READLINK: u8 = 19;
     const LINK: u32 = 0o120777;
     const FOLDER: u32 = 0o040755;
@@ -739,6 +760,98 @@ mod tests {
         let error = files.remove("/x", true).await.unwrap_err();
         assert_eq!(error.code, "files_failed");
         assert!(error.message.contains("too many"), "{}", error.message);
+    }
+
+    /// Each folder has one more. The paths of all of them are kept until the last
+    /// one is empty.
+    #[tokio::test]
+    async fn a_chain_of_folders_is_deleted_unless_its_path_is_too_long() {
+        // The last of 50 is empty, or this could fill the memory if it fails.
+        for (name, want, failure) in [(10, 51, None), (1024, 4, Some("too long"))] {
+            let opened = Arc::new(AtomicU64::new(0));
+            let listed = std::sync::atomic::AtomicBool::new(false);
+            let count = opened.clone();
+            let mut files = server(move |kind, _| {
+                Some(match kind {
+                    OPENDIR => {
+                        count.fetch_add(1, Ordering::Relaxed);
+                        (102, text(b"h"))
+                    }
+                    READDIR if count.load(Ordering::Relaxed) > 50 => status(1),
+                    READDIR if !listed.fetch_xor(true, Ordering::Relaxed) => {
+                        names([(vec![b'x'; name], FOLDER)])
+                    }
+                    READDIR => status(1),
+                    CLOSE | RMDIR => status(0),
+                    _ => (105, mode(FOLDER)),
+                })
+            });
+            let removed = files.remove("/x", true).await;
+            assert_eq!(opened.load(Ordering::Relaxed), want, "{name}");
+            match failure {
+                None => removed.unwrap(),
+                Some(part) => {
+                    let error = removed.unwrap_err();
+                    assert_eq!(error.code, "files_failed");
+                    assert!(error.message.contains(part), "{}", error.message);
+                }
+            }
+        }
+    }
+
+    /// The reason is at the end, after paths that can be long.
+    #[tokio::test]
+    async fn a_long_error_is_cut_at_its_start() {
+        let mut said = vec![0xff; 900_000];
+        said.extend("é: device or resource busy".bytes());
+        let mut files = server(move |kind, _| {
+            Some(match kind {
+                REMOVE => (101, [&4u32.to_be_bytes()[..], &text(&said)].concat()),
+                _ => (105, mode(0o100644)),
+            })
+        });
+        let error = files.remove("/x", false).await.unwrap_err();
+        assert_eq!(error.message.chars().count(), 300);
+        assert!(
+            error
+                .message
+                .ends_with("\u{fffd}é: device or resource busy")
+        );
+    }
+
+    /// On a slow disk that takes a while for a very large one.
+    #[tokio::test(start_paused = true)]
+    async fn deleting_a_file_may_take_longer() {
+        let mut files = server(|kind, _| (kind != REMOVE).then(|| (105, mode(0o100644))));
+        let start = tokio::time::Instant::now();
+        files.remove("/x", false).await.unwrap_err();
+        assert_eq!(start.elapsed(), Duration::from_secs(100));
+    }
+
+    /// It would only wait for one more answer that never comes.
+    #[tokio::test(start_paused = true)]
+    async fn the_cleanup_leaves_a_broken_connection_alone() {
+        let mut files = server(|_, _| None);
+        let start = tokio::time::Instant::now();
+        files.sftp.stat(b"/x").await.unwrap_err();
+        assert_eq!(start.elapsed(), Duration::from_secs(35));
+        clean_up(crate::streams::tests::ctx(), None, files, b"/x".to_vec()).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(35));
+    }
+
+    /// The hub would give up before it has the reason.
+    #[tokio::test(start_paused = true)]
+    async fn an_error_does_not_wait_long_for_the_cleanup() {
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        let files = server(move |_, _| {
+            count.fetch_add(1, Ordering::Relaxed);
+            None
+        });
+        let start = tokio::time::Instant::now();
+        clean_up(crate::streams::tests::ctx(), None, files, b"/x".to_vec()).await;
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        assert_eq!(start.elapsed(), CLEAN_UP_WAIT);
     }
 
     /// Else each request of the hub would stay, until there is no room for others.

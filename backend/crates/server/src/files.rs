@@ -77,7 +77,8 @@ pub fn routes() -> Router<AppState> {
 pub struct Folder {
     /// In no particular order.
     pub entries: Vec<FileEntry>,
-    /// There are more than the 5,000 given.
+    /// There are more than those given: a list ends at 5,000 entries or at
+    /// 2 MiB of names and link targets.
     pub truncated: bool,
 }
 

@@ -25,9 +25,6 @@ import 'files_tab.dart';
 /// answer.
 Future<bool>? _question;
 
-/// Whether the changes were given up in that question.
-bool _givenUp = false;
-
 /// The editor that says whether there are unsaved changes. Going from one file
 /// to the other, the new one starts before the old one ends.
 _FilePageState? _current;
@@ -40,12 +37,19 @@ FutureOr<bool> mayExitFilePage(BuildContext context, GoRouterState _) {
       container.read(authProvider).value is! SignedIn) {
     return true;
   }
-  return _question ??= confirm(
-    context,
-    title: 'Leave without saving?',
-    text: 'Your changes to this file are lost.',
-    action: 'Leave',
-  ).then((leave) => _givenUp = leave).whenComplete(() => _question = null);
+  final page = _current;
+  return _question ??=
+      confirm(
+            context,
+            title: 'Leave without saving?',
+            text: 'Your changes to this file are lost.',
+            action: 'Leave',
+          )
+          .then((leave) {
+            page?._givenUp = leave;
+            return leave;
+          })
+          .whenComplete(() => _question = null);
 }
 
 /// A text file: `…/edit?tab=files&path=<folder>&file=<name>`.
@@ -74,6 +78,9 @@ class _FilePageState extends ConsumerState<FilePage> {
 
   /// The text of [_saved], as the field has it.
   String _savedText = '';
+
+  /// Whether the changes were given up when leaving.
+  bool _givenUp = false;
 
   bool _busy = false;
 
@@ -105,7 +112,6 @@ class _FilePageState extends ConsumerState<FilePage> {
   void initState() {
     super.initState();
     _current = this;
-    _givenUp = false;
     _container = ProviderScope.containerOf(context, listen: false);
     _unsaved = ref.read(unsavedFileProvider);
     final auth = ref.read(authProvider).value;

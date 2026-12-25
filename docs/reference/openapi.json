@@ -6845,7 +6845,7 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "There are more than the 5,000 given."
+            "description": "There are more than those given: a list ends at 5,000 entries or at\n2 MiB of names and link targets."
           }
         }
       },

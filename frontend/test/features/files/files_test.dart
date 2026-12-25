@@ -427,6 +427,27 @@ void main() {
       expect(find.text('one\ntwo\n'), findsOne);
     });
 
+    testWidgets('given_up_for_a_file_of_another_instance_too', (tester) async {
+      final other = _editNotes.replaceFirst('web1', 'web2');
+      final hub = _hub()
+        ..reply(
+          'GET',
+          _content.replaceFirst('web1', 'web2'),
+          FakeReply(200, utf8.encode('other')),
+        );
+      await _open(tester, hub, at: _editNotes);
+      await tester.enterText(_key('file-text'), 'mine');
+      await tester.pump();
+      _router(tester).go(other);
+      await tester.pumpAndSettle();
+      await _tap(tester, _key('confirm'));
+      expect(_at(tester).toString(), other);
+      expect(find.text('other'), findsOne);
+      _router(tester).go(_editNotes);
+      await tester.pumpAndSettle();
+      expect(find.text('one\ntwo\n'), findsOne);
+    });
+
     testWidgets('a_failed_save_keeps_the_text', (tester) async {
       final hub = _hub()
         ..reply(

@@ -26,12 +26,13 @@ summary: File explorer for instances and hosts: SFTP on the agent, typed hub end
 - Ops (no new protocol version: an older agent answers `unknown_op`, or `unknown_kind` for a stream):
   - `files.list {instance?, path}` → `{entries, truncated}`; an entry is `{name, kind, size, mode, uid, gid, modified, target?, target_kind?}`, at most 5,000. `kind` is `file`, `folder`, `link` or `other`.
   - `files.mkdir {path}`, `files.move {path, to}` (not over something that exists: on a host the rename itself makes sure, in an instance only a look beforehand does, so something made at that very moment is replaced), `files.remove {path, recursive}` (never follows a link; `/` is refused). SFTP only knows paths, so someone who can write in the folder could still swap a part of it for a link at the right moment.
-- In a VM the guest's root decides what the file server answers, so all of it has a limit: names 1 KiB, link targets 4 KiB, a list 2 MiB of them (then `truncated`), 128 MiB for what is still to be deleted.
-  An answer may take 35 s, putting an upload on the disk 100 s, an op as a whole 40 s and deleting 290 s: just under what the hub waits, so a server that hangs doesn't keep the host `busy`.
+- In a VM the guest's root decides what the file server answers, so all of it has a limit: names 1 KiB, link targets 4 KiB, a list 2 MiB of them (then `truncated`), the text of an error 300 characters (its end, where the reason is).
+  Deleting a folder stops at a path over 4,096 bytes, and at 128 MiB of what is still to be deleted (the memory used can be 2 to 4 times that).
+  An answer may take 35 s, putting an upload on the disk or deleting one file 100 s, an op as a whole 40 s and deleting 290 s: just under what the hub waits, so a server that hangs doesn't keep the host `busy`.
 - Stream `files.read {path}`: the first line is JSON `{"size": n}`, then the file. Only regular files; a link is followed. Those that give no size, as in `/proc`, are refused. Those that give a wrong one, as in `/sys`, end with an error.
 - Stream `files.write {path, size, overwrite}`: the hub sends `size` bytes. Input to an agent has no window, so the agent answers each piece with its length as a big-endian `u32`,
   and the hub keeps at most 512 KiB unanswered.
-  - It writes to a hidden temporary file beside the target, then renames it. A stream that ends early removes it, over a new connection if the first one broke. It stays only if that fails too, for example because the instance stopped (`.incus-ui-….part`).
+  - It writes to a hidden temporary file beside the target, then renames it. A stream that ends early removes it, over a new connection if the first one broke. The error waits at most 10 s for that, so that the hub still gets it. The file stays only if that fails too, for example because the instance stopped (`.incus-ui-….part`).
   - A replaced file keeps its mode and owner. A new one gets `0644` and its folder's owner. Through a link, the file it points to is replaced.
   - A file that is a mount of its own can't be replaced: `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf` in an OCI container. The error says so; a shell can change them.
   - The agent resolves links itself: Incus's server answers `REALPATH` with the link's own path. Mode and owner of a file are set on the open file, so a folder's owner can't direct them to another file.
