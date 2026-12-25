@@ -2,7 +2,8 @@ name: Release
 
 # Builds the files a host downloads instead of compiling them, and tests the
 # NixOS modules with them. On `main`, a version that `stable` doesn't have yet is
-# then released (docs/specs/spec-releases.md).
+# then released (docs/specs/spec-releases.md). If its pull request already
+# tested the same tree, that run's files are used (docs/specs/spec-ci-speed.md).
 on:
   push:
     branches: [main]
@@ -22,16 +23,24 @@ jobs:
   # On a pull request, ci.yml runs by itself.
   ci:
     name: CI
-    if: github.event_name == 'push'
+    needs: version
+    if: github.event_name == 'push' && needs.version.outputs.tested == ''
     uses: ./.github/workflows/ci.yml
 
   version:
     name: Version
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # For find-tested.sh.
+      actions: read
+      pull-requests: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       build: ${{ steps.version.outputs.build }}
+      # The run that already built and tested this tree. Empty if there is none.
+      tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +67,15 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$released" = "$version" ]; then build=false; fi
           echo "version $version, on stable: $released, build: $build"
           printf 'version=%s\nbuild=%s\n' "$version" "$build" >> "$GITHUB_OUTPUT"
+      # Also without a new version, as it spares `ci` too.
+      - name: Look for a run that tested this tree
+        id: tested
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tested=$(.github/scripts/find-tested.sh "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')")
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
       - name: Mark the tree as tested
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -71,7 +89,7 @@ jobs:
   static:
     name: Static binaries (${{ matrix.arch }})
     needs: version
-    if: needs.version.outputs.build == 'true'
+    if: needs.version.outputs.build == 'true' && needs.version.outputs.tested == ''
     strategy:
       fail-fast: false
       matrix:
@@ -95,7 +113,7 @@ jobs:
   static-tests:
     name: Static tests (${{ matrix.arch }})
     needs: version
-    if: needs.version.outputs.build == 'true'
+    if: needs.version.outputs.build == 'true' && needs.version.outputs.tested == ''
     strategy:
       fail-fast: false
       matrix:
@@ -113,7 +131,7 @@ jobs:
   web:
     name: Web app
     needs: version
-    if: needs.version.outputs.build == 'true'
+    if: needs.version.outputs.build == 'true' && needs.version.outputs.tested == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -178,7 +196,7 @@ jobs:
   android:
     name: Android app
     needs: version
-    if: needs.version.outputs.build == 'true'
+    if: needs.version.outputs.build == 'true' && needs.version.outputs.tested == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -214,10 +232,24 @@ jobs:
   sign:
     name: Sign the Android app
     needs: [ci, version, static, static-tests, web, nixos, android]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # With files of another run, the jobs before this one are skipped, and without
+    # `!cancelled()` it would be too. So it checks the results itself, and not with
+    # `failure()`, which misses a job that timed out or was skipped.
+    if: >-
+      !cancelled()
+      && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && needs.version.result == 'success' && needs.version.outputs.build == 'true'
+      && (needs.version.outputs.tested != ''
+        || !(contains(needs.*.result, 'failure')
+          || contains(needs.*.result, 'cancelled')
+          || contains(needs.*.result, 'skipped')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
+    permissions:
+      contents: read
+      # For the files of another run.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -226,6 +258,8 @@ jobs:
         with:
           name: android-not-for-release
           path: unsigned
+          run-id: ${{ needs.version.outputs.tested || github.run_id }}
+          github-token: ${{ github.token }}
       - env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -241,14 +275,20 @@ jobs:
 
   publish:
     name: Publish
-    needs: [ci, version, static, static-tests, web, nixos, sign]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [version, sign]
+    # `sign` has checked the rest. `!cancelled()` for the same reason as there.
+    if: >-
+      !cancelled()
+      && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && needs.sign.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
       group: publish
     permissions:
       contents: write
+      # For the files of another run.
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.version.outputs.version }}
@@ -261,6 +301,21 @@ jobs:
           pattern: release-*
           path: ${{ runner.temp }}/dist
           merge-multiple: true
+          run-id: ${{ needs.version.outputs.tested || github.run_id }}
+          github-token: ${{ github.token }}
+      # A pull request's run has no signed app, so that one is always from here.
+      - if: needs.version.outputs.tested != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-android
+          path: ${{ runner.temp }}/dist
+      # A pattern may match too little without an error. publish.sh would notice
+      # only after the release is out, and never that the Android app is missing.
+      - name: Check that exactly the expected files are there
+        run: |
+          cd "$RUNNER_TEMP/dist"
+          export LC_ALL=C
+          diff <(printf '%s\n' incus-ui{,-agent}-{aarch64,x86_64}-linux incus-ui-{android-arm64.apk,web.tar.gz} | sort) <(ls -A)
       - run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
