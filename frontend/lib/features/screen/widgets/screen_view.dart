@@ -67,9 +67,13 @@ class ScreenViewState extends State<ScreenView> {
 
   ScreenInput get _input => widget.input;
 
+  /// What is let go while another app is in front isn't seen here.
+  late final AppLifecycleListener _app;
+
   @override
   void initState() {
     super.initState();
+    _app = AppLifecycleListener(onInactive: () => _input.releaseAll());
     if (kIsWeb && _shown++ == 0) {
       BrowserContextMenu.disableContextMenu().ignore();
     }
@@ -80,6 +84,7 @@ class ScreenViewState extends State<ScreenView> {
     if (kIsWeb && --_shown == 0) {
       BrowserContextMenu.enableContextMenu().ignore();
     }
+    _app.dispose();
     _hold?.cancel();
     _typed.dispose();
     _keyboard.dispose();

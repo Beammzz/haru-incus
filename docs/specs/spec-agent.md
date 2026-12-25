@@ -190,7 +190,7 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
 ## Security
 - The agent is root, so the hub is effectively root on every host. Hub-side safeguards:
   a fresh TOTP (within 10 min) before opening a host shell, and login rate limits ([spec-backend](spec-backend.md)).
-- The files of the host itself are as strong as its shell and have the same safeguards ([spec-files](spec-files.md)).
+- The files of the host itself are as strong as its shell and need the same access ([spec-files](spec-files.md)). But the agent's journal doesn't name them, only its shells.
 - The agent accepts no inbound connections and only talks to the pinned hub.
 - The agent logs each `host.shell` open and close to the journal (`host shell <stream_id> opened for <user>`, `host shell <stream_id> closed after <n> s`), never what is typed or shown.
   An agent that is stopped logs no close. `login` adds its own PAM line.

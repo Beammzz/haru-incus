@@ -33,6 +33,13 @@ void main() {
     expect(shown.last, isNull);
   });
 
+  test('a screen is called one', () {
+    shells().add(console: true, screen: true, name: 'vm');
+    expect(shown, ['Screen open: vm']);
+    shells().remove(console: true, screen: true, name: 'vm');
+    expect(shown.last, isNull);
+  });
+
   test('a host has no instance to name', () {
     shells().add(console: false);
     expect(shown, ['Host shell open']);

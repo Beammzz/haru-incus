@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.0"
+    "version": "1.2.1"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -898,6 +898,26 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1001,6 +1021,26 @@
           },
           "502": {
             "description": "It failed there (`files_failed`); a part may be gone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
             "content": {
               "application/json": {
                 "schema": {
@@ -1123,6 +1163,26 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1229,6 +1289,16 @@
               }
             }
           },
+          "408": {
+            "description": "The upload stopped for a minute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "409": {
             "description": "`file_exists`, `not_a_file`, or as for the list",
             "content": {
@@ -1251,6 +1321,26 @@
           },
           "502": {
             "description": "It failed there (`files_failed`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
             "content": {
               "application/json": {
                 "schema": {
@@ -1362,6 +1452,26 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1458,6 +1568,26 @@
           },
           "502": {
             "description": "It failed there (`files_failed`), such as a move to another disk",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
             "content": {
               "application/json": {
                 "schema": {
@@ -2194,6 +2324,26 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2306,6 +2456,26 @@
           },
           "502": {
             "description": "It failed there (`files_failed`); a part may be gone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
             "content": {
               "application/json": {
                 "schema": {
@@ -2437,6 +2607,26 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2552,6 +2742,16 @@
               }
             }
           },
+          "408": {
+            "description": "The upload stopped for a minute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "409": {
             "description": "`file_exists`, `not_a_file`, or as for the list",
             "content": {
@@ -2574,6 +2774,26 @@
           },
           "502": {
             "description": "It failed there (`files_failed`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
             "content": {
               "application/json": {
                 "schema": {
@@ -2694,6 +2914,26 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2799,6 +3039,26 @@
           },
           "502": {
             "description": "It failed there (`files_failed`), such as a move to another disk",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
             "content": {
               "application/json": {
                 "schema": {
@@ -3239,7 +3499,7 @@
         "tags": [
           "shells"
         ],
-        "summary": "Shell or console of an instance (WebSocket)",
+        "summary": "Shell, console or screen of an instance (WebSocket)",
         "operationId": "instanceShell",
         "parameters": [
           {
@@ -3306,7 +3566,7 @@
         ],
         "responses": {
           "101": {
-            "description": "Switching protocols: a WebSocket whose binary messages are the terminal's bytes, both ways (at most 64 KiB from the app). Text messages are JSON. The hub sends `{\"type\":\"opened\"}` first and at the end `{\"type\":\"exit\",\"code\":0}` (`null` without a code) or `{\"type\":\"error\",\"code\":\"...\",\"message\":\"...\"}`, then Close `1000`. The app sends `{\"type\":\"resize\",\"cols\":80,\"rows\":24}`."
+            "description": "Switching protocols: a WebSocket whose binary messages are the terminal's bytes, both ways (at most 64 KiB from the app). Text messages are JSON. The hub sends `{\"type\":\"opened\"}` first and at the end `{\"type\":\"exit\",\"code\":0}` (`null` without a code) or `{\"type\":\"error\",\"code\":\"...\",\"message\":\"...\"}`, then Close `1000`. The app sends `{\"type\":\"resize\",\"cols\":80,\"rows\":24}`. With `kind=screen` the binary messages are those of `docs/specs/spec-screen.md`, and there is no `resize`."
           },
           "400": {
             "description": "Not a WebSocket upgrade, or a bad query",
@@ -6585,7 +6845,7 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "There are more than the 5,000 given."
+            "description": "There are more than those given: a list ends at 5,000 entries or at\n2 MiB of names and link targets."
           }
         }
       },

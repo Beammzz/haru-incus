@@ -16,10 +16,9 @@ typedef Transfer = Future<void> Function(OnProgress onProgress, CancelToken);
 
 /// The files of one [owner] on the hub.
 class HubFiles {
-  HubFiles(this._dio, this._client, this.owner);
+  HubFiles(this._dio, this.owner);
 
   final Dio _dio;
-  final FilesClient _client;
   final FileOwner owner;
 
   /// Where a file's content is.
@@ -35,29 +34,17 @@ class HubFiles {
     return Folder.fromJson(response.data!);
   }
 
-  Future<void> createFolder(String path) {
-    final body = FolderRequest(path: path);
-    return switch (owner.instance) {
-      null => _client.createHostFolder(host: owner.hostId, body: body),
-      final name => _client.createInstanceFolder(
-        host: owner.hostId,
-        name: name,
-        body: body,
-      ),
-    };
-  }
+  Future<void> createFolder(String path) => _dio.post<dynamic>(
+    '${filesEndpoint(owner)}/folder',
+    data: FolderRequest(path: path).toJson(),
+    options: Options(receiveTimeout: listTimeout),
+  );
 
-  Future<void> move(String path, String to) {
-    final body = MoveRequest(path: path, to: to);
-    return switch (owner.instance) {
-      null => _client.moveHostFile(host: owner.hostId, body: body),
-      final name => _client.moveInstanceFile(
-        host: owner.hostId,
-        name: name,
-        body: body,
-      ),
-    };
-  }
+  Future<void> move(String path, String to) => _dio.post<dynamic>(
+    '${filesEndpoint(owner)}/move',
+    data: MoveRequest(path: path, to: to).toJson(),
+    options: Options(receiveTimeout: listTimeout),
+  );
 
   Future<void> delete(String path, {bool recursive = false}) =>
       _dio.delete<dynamic>(
@@ -74,7 +61,10 @@ class HubFiles {
       final response = await _dio.get<dynamic>(
         contentEndpoint,
         queryParameters: {'path': path},
-        options: Options(responseType: ResponseType.bytes),
+        options: Options(
+          responseType: ResponseType.bytes,
+          receiveTimeout: listTimeout,
+        ),
         cancelToken: cancel,
         onReceiveProgress: (done, total) {
           if (done <= limit && total <= limit) return;

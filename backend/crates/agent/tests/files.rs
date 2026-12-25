@@ -416,6 +416,38 @@ async fn an_upload_that_is_cut_off_leaves_nothing() {
     assert_eq!(s.names(), ["file"]);
 }
 
+/// The temporary file can't be deleted over the connection that broke.
+#[tokio::test]
+async fn an_upload_whose_server_dies_leaves_nothing() {
+    let dir = temp_dir("dies");
+    let (script, pid) = (dir.join("server"), dir.join("pid"));
+    let text = format!(
+        "#!/bin/sh\n[ -e {0} ] || echo $$ > {0}\nexec {1} \"$@\"\n",
+        pid.display(),
+        sftp_server().display()
+    );
+    fs::write(&script, text).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut ctx = ctx(Path::new("/nonexistent"), &fixture_root());
+    Arc::<Ctx>::get_mut(&mut ctx).unwrap().sftp_server = Some(script);
+    let mut s = Setup {
+        hub: start_session(ctx).await,
+        dir: temp_dir("files"),
+    };
+    let args = json!({"path": s.path("file"), "size": 1000, "overwrite": false});
+    s.open(1, "files.write", args).await;
+    s.hub.input(1, &[b'x'; 500]).await;
+    s.hub.next_stream().await;
+    assert_eq!(s.names().len(), 1);
+    let pid: i32 = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
+    // SAFETY: a plain signal to a child of this test.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    s.hub.input(1, &[b'x'; 500]).await;
+    let code = end(s.hub.next_stream().await);
+    assert_eq!(code.as_deref(), Some("files_failed"));
+    assert_eq!(s.names(), Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn a_host_without_a_file_server_says_so() {
     let mut hub = start_session(ctx(Path::new("/nonexistent"), &fixture_root())).await;

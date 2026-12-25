@@ -89,11 +89,11 @@ The path is in the query and must be absolute. The same endpoints without `/inst
 FILES="$INCUS_UI_URL/api/v1/hosts/phone-1/instances/web/files"
 AUTH="Authorization: Bearer $INCUS_UI_KEY"
 curl -sS -H "$AUTH" -G "$FILES" --data-urlencode "path=/etc"                      # list a folder
-curl -sS -H "$AUTH" -G "$FILES/content" --data-urlencode "path=/etc/hosts" -o hosts  # download
-curl -sS -H "$AUTH" -T hosts "$FILES/content?path=/etc/hosts&overwrite=true"        # upload
+curl -sS -H "$AUTH" -G "$FILES/content" --data-urlencode "path=/srv/app.conf" -o app.conf  # download
+curl -sS -H "$AUTH" -T app.conf "$FILES/content?path=/srv/app.conf&overwrite=true"        # upload
 ```
 
-Each read and change is in the key's activity, without the path. Everything there is: [spec-files](../specs/spec-files.md).
+Reads and changes are in the key's activity, without the path; a read that the host couldn't answer isn't. `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf` of an OCI container are mounts, which can be read but not replaced. Everything there is: [spec-files](../specs/spec-files.md).
 
 ## Opening a shell from a script
 Shells use WebSockets (`wss://` for `https://`, `ws://` for `http://`) with `Authorization: Bearer $INCUS_UI_KEY`:

@@ -11,8 +11,9 @@ import '../../files/providers/files_providers.dart';
 
 /// How many shells are connected, consoles included.
 class OpenShells extends Notifier<int> {
-  /// Each one: whether it is a console, and its instance (null for a host).
-  final _open = <({bool console, String? name})>[];
+  /// Each one: whether it is a console (a screen counts as one), whether it is
+  /// a screen, and its instance (null for a host).
+  final _open = <({bool console, bool screen, String? name})>[];
 
   /// The question of [mayLeaveShell], while it is on screen.
   Future<bool>? _question;
@@ -20,23 +21,24 @@ class OpenShells extends Notifier<int> {
   @override
   int build() => 0;
 
-  void add({required bool console, String? name}) {
+  void add({required bool console, bool screen = false, String? name}) {
     if (!ref.mounted) return;
-    _open.add((console: console, name: name));
+    _open.add((console: console, screen: screen, name: name));
     state = _open.length;
   }
 
-  void remove({required bool console, String? name}) {
+  void remove({required bool console, bool screen = false, String? name}) {
     if (!ref.mounted) return;
-    _open.remove((console: console, name: name));
+    _open.remove((console: console, screen: screen, name: name));
     state = _open.length;
   }
 
   /// What is open, in a few words; null when nothing is.
   String? get summary => switch (_open) {
     [] => null,
-    [(console: true, :final name)] => 'Console open: $name',
-    [(console: false, name: final name?)] => 'Shell open: $name',
+    [(screen: true, console: _, :final name)] => 'Screen open: $name',
+    [(console: true, screen: _, :final name)] => 'Console open: $name',
+    [(console: false, screen: _, name: final name?)] => 'Shell open: $name',
     [_] => 'Host shell open',
     _ => '${_open.length} shells open',
   };
@@ -50,7 +52,11 @@ class OpenShells extends Notifier<int> {
     final onlyConsoles = _open.every((shell) => shell.console);
     return _question ??= confirm(
       context,
-      title: onlyConsoles ? 'Close the console?' : 'Close the shell?',
+      title: !onlyConsoles
+          ? 'Close the shell?'
+          : _open.every((shell) => shell.screen)
+          ? 'Close the screen?'
+          : 'Close the console?',
       text: onlyConsoles
           ? 'What runs in the instance goes on.'
           : 'What runs in it is stopped.',

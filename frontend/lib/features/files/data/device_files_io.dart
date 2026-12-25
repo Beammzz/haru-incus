@@ -82,41 +82,70 @@ class AndroidFiles implements DeviceFiles {
     final uri = await _channel.invokeMethod<String>('create', name);
     if (uri == null) return null;
     return (OnProgress onProgress, CancelToken cancel) async {
+      final Response<ResponseBody> response;
       try {
-        await _save(from, path, uri, onProgress, cancel);
+        response = await _get(from, path, cancel);
+      } on Object {
+        // The place may have a file from before, which is still whole.
+        await _delete(uri, onlyEmpty: true);
+        rethrow;
+      }
+      final int id;
+      try {
+        // From here on, what was there is gone.
+        id = (await _channel.invokeMethod<int>('openWrite', uri))!;
+      } on Object {
+        await _delete(uri, onlyEmpty: true);
+        rethrow;
+      }
+      try {
+        await _save(response, id, onProgress);
       } on Object {
         // Half a file under the name that was chosen helps nobody.
-        try {
-          await _channel.invokeMethod<void>('delete', uri);
-        } on PlatformException {
-          // Not every place can. Why the download ended matters more.
-        }
+        await _delete(uri);
         rethrow;
       }
     };
   }
 
-  Future<void> _save(
+  Future<void> _delete(String uri, {bool onlyEmpty = false}) async {
+    try {
+      await _channel.invokeMethod<void>(
+        onlyEmpty ? 'deleteEmpty' : 'delete',
+        uri,
+      );
+    } on PlatformException {
+      // Not every place can. Why the download ended matters more.
+    }
+  }
+
+  Future<Response<ResponseBody>> _get(
     HubFiles from,
     String path,
-    String uri,
-    OnProgress onProgress,
     CancelToken cancel,
   ) async {
-    final Response<ResponseBody> response;
     try {
-      response = await _dio.get<ResponseBody>(
+      return await _dio.get<ResponseBody>(
         from.contentEndpoint,
         queryParameters: {'path': path},
-        options: Options(responseType: ResponseType.stream),
+        options: Options(
+          responseType: ResponseType.stream,
+          receiveTimeout: HubFiles.listTimeout,
+        ),
         cancelToken: cancel,
       );
     } on DioException catch (error) {
       throw await withReadableBody(error);
     }
+  }
+
+  Future<void> _save(
+    Response<ResponseBody> response,
+    int id,
+    OnProgress onProgress,
+  ) async {
     final body = response.data!;
     final total = body.contentLength;
-    final id = await _channel.invokeMethod<int>('openWrite', uri);
     var done = 0;
     try {
       // Each piece is on the disk before the next one is asked for.
