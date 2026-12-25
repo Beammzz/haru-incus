@@ -31,6 +31,7 @@ extension InstanceView on InstanceSummary {
 
   StatusTone get statusTone => switch (status) {
     'Running' => StatusTone.running,
+    'Frozen' => StatusTone.frozen,
     'Error' => StatusTone.error,
     _ => StatusTone.stopped,
   };

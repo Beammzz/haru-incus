@@ -6,12 +6,13 @@ import '../../../api/incus_ui_api.dart' show HostSummary, InstanceSummary;
 import '../../../core/api.dart';
 import '../../../core/confirm_name_dialog.dart';
 import '../../../core/reauth.dart';
+import '../../../core/section.dart';
 import '../../files/data/file_paths.dart';
 import '../../files/widgets/files_tab.dart';
 import '../../instances/data/instance_availability.dart';
 import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instances_provider.dart';
-import '../../instances/widgets/detail/overview_tab.dart' show Fact;
+
 import '../../instances/widgets/instance_status.dart';
 import '../../instances/widgets/version_note.dart';
 import '../../shell_layout/widgets/route_tabs.dart';

@@ -65,10 +65,15 @@ bool isDense(BuildContext context) =>
 double pageEdge(BuildContext context) =>
     MediaQuery.sizeOf(context).width >= Widths.wide ? Space.xl : Space.lg;
 
-final _themes = <(Brightness, bool), ThemeData>{};
+final _themes = <(Brightness, bool, bool), ThemeData>{};
 
-ThemeData buildTheme(Brightness brightness, {bool dense = false}) =>
-    _themes[(brightness, dense)] ??= _build(brightness, dense);
+/// [dense]: see [isDense]. [sheets]: dialogs lie at the bottom, as on a phone.
+ThemeData buildTheme(
+  Brightness brightness, {
+  bool dense = false,
+  bool sheets = false,
+}) =>
+    _themes[(brightness, dense, sheets)] ??= _build(brightness, dense, sheets);
 
 /// Every role the app or a widget's default uses is set: one left out would
 /// silently be another one's colour.
@@ -138,13 +143,15 @@ TextTheme _text(bool dense) {
   );
 }
 
-ThemeData _build(Brightness brightness, bool dense) {
+ThemeData _build(Brightness brightness, bool dense, bool sheets) {
   final c = _scheme(brightness);
   final box = RoundedRectangleBorder(
     borderRadius: BorderRadius.circular(Corner.md),
   );
   final dialog = RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(Corner.lg),
+    borderRadius: sheets
+        ? const BorderRadius.vertical(top: Radius.circular(Corner.lg))
+        : BorderRadius.circular(Corner.lg),
     side: BorderSide(color: c.outline),
   );
   final height = dense ? Sizes.controlDense : Sizes.control;
@@ -170,7 +177,16 @@ ThemeData _build(Brightness brightness, bool dense) {
       thickness: 1,
       space: 1,
     ),
-    dialogTheme: DialogThemeData(elevation: 0, shape: dialog),
+    dialogTheme: DialogThemeData(
+      elevation: 0,
+      shape: dialog,
+      alignment: sheets ? Alignment.bottomCenter : null,
+      insetPadding: sheets ? const EdgeInsets.only(top: Space.xl) : null,
+      // At most the screen's width.
+      constraints: sheets
+          ? const BoxConstraints.tightFor(width: Widths.dialogWide)
+          : null,
+    ),
     dataTableTheme: DataTableThemeData(
       headingTextStyle: TextStyle(
         fontWeight: Weights.strong,
