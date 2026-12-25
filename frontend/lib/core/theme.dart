@@ -194,8 +194,8 @@ ThemeData _build(Brightness brightness, bool dense, bool sheets) {
       ),
       headingRowHeight: row,
       dataRowMinHeight: row,
-      // Two lines still fit: a name with a note, or a status with one.
-      dataRowMaxHeight: row + Space.lg,
+      // As high as what is in it: a finite one would be the height of all.
+      dataRowMaxHeight: double.infinity,
       horizontalMargin: Space.lg,
       columnSpacing: Space.xl,
       dividerThickness: 1,
@@ -242,6 +242,10 @@ ThemeData _build(Brightness brightness, bool dense, bool sheets) {
       isDense: true,
       filled: true,
       fillColor: c.surfaceContainerLow,
+      prefixIconConstraints: BoxConstraints.tightFor(
+        width: height,
+        height: height,
+      ),
       contentPadding: EdgeInsets.symmetric(
         horizontal: Space.md,
         vertical: dense ? Space.sm : Space.md,

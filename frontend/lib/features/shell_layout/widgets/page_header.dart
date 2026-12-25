@@ -43,46 +43,52 @@ class PageHeader extends StatelessWidget {
         edge,
         Space.md,
       ),
-      child: Row(
-        spacing: Space.sm,
-        children: [
-          ?back,
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  spacing: Space.md,
-                  children: [
-                    Flexible(
-                      child: Semantics(
-                        header: true,
-                        child: Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.headlineSmall?.copyWith(
-                            fontFamily: mono ? monoFont : null,
+      child: ConstrainedBox(
+        // As high without buttons as with them.
+        constraints: BoxConstraints(
+          minHeight: isDense(context) ? Sizes.controlDense : Sizes.control,
+        ),
+        child: Row(
+          spacing: Space.sm,
+          children: [
+            ?back,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    spacing: Space.md,
+                    children: [
+                      Flexible(
+                        child: Semantics(
+                          header: true,
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontFamily: mono ? monoFont : null,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    if (note case final note?)
-                      Text(
-                        note,
-                        style: TextStyle(
-                          color: theme.colorScheme.onSurfaceVariant,
+                      if (note case final note?)
+                        Text(
+                          note,
+                          style: TextStyle(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
-                      ),
-                    for (final widget in beside) Flexible(child: widget),
-                  ],
-                ),
-                ...below,
-              ],
+                      for (final widget in beside) Flexible(child: widget),
+                    ],
+                  ),
+                  ...below,
+                ],
+              ),
             ),
-          ),
-          ...actions,
-        ],
+            ...actions,
+          ],
+        ),
       ),
     );
   }

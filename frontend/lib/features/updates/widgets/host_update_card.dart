@@ -138,7 +138,7 @@ class _HostUpdateCardState extends ConsumerState<HostUpdateCard> {
                 spacing: Space.md,
                 children: [
                   Expanded(child: _Title(host)),
-                  Flexible(flex: 2, child: _buttons(enabled)),
+                  Expanded(flex: 2, child: _buttons(enabled)),
                 ],
               )
             else

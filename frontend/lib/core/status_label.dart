@@ -162,3 +162,19 @@ class NoticeLabel extends StatelessWidget {
     ],
   );
 }
+
+/// A status at the end of a row: as wide as it is, so that the name before it
+/// gets the rest, up to a limit, as an error's reason can be long.
+class EndOfRow extends StatelessWidget {
+  const EndOfRow(this.child, {super.key});
+
+  final Widget child;
+
+  static const _max = 160.0;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: _max),
+    child: child,
+  );
+}

@@ -24,11 +24,10 @@ class InstanceTable extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final hosts = ref.watch(hostsByIdProvider);
     final order = ref.watch(instanceOrderProvider);
+    final all = MediaQuery.sizeOf(context).width >= Widths.allColumns;
     final columns = [
       for (final column in InstanceSort.values)
-        if (column != InstanceSort.image ||
-            MediaQuery.sizeOf(context).width >= Widths.allColumns)
-          column,
+        if (column != InstanceSort.image || all) column,
     ];
     final sorted = columns.indexOf(order.by);
     return Card(
@@ -39,6 +38,9 @@ class InstanceTable extends ConsumerWidget {
           child: ConstrainedBox(
             constraints: BoxConstraints(minWidth: box.maxWidth),
             child: DataTable(
+              // Closer together, so that the buttons are in sight.
+              columnSpacing: all ? null : Space.sm,
+              horizontalMargin: all ? null : Space.sm,
               sortColumnIndex: sorted < 0 ? null : sorted,
               sortAscending: !order.descending,
               columns: [
@@ -82,9 +84,14 @@ class InstanceTable extends ConsumerWidget {
     List<InstanceSort> columns,
     VoidCallback open,
   ) {
-    Widget dim(Widget child) => availability.online
-        ? child
-        : Opacity(opacity: offlineOpacity, child: child);
+    Widget dim(Widget child) => Opacity(
+      opacity: availability.online ? 1 : offlineOpacity,
+      // For cells of two lines.
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: Space.xs),
+        child: child,
+      ),
+    );
     return DataRow(
       key: ValueKey(instance.key),
       cells: [
@@ -139,12 +146,16 @@ class _Short extends StatelessWidget {
   final TextStyle? style;
 
   static const _width = 220.0;
-  static const _fits = 24;
+  static const _narrow = 112.0;
+
+  /// So many letters fit in [_narrow].
+  static const _fits = 14;
 
   @override
   Widget build(BuildContext context) {
+    final all = MediaQuery.sizeOf(context).width >= Widths.allColumns;
     final short = ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: _width),
+      constraints: BoxConstraints(maxWidth: all ? _width : _narrow),
       child: Text(
         text,
         maxLines: 1,

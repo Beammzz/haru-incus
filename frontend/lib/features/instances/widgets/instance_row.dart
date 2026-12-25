@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/status_label.dart';
 import '../../../core/tokens.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../data/instance_availability.dart';
@@ -84,8 +85,8 @@ class InstanceRow extends ConsumerWidget {
                     if (busy)
                       BusyMark(instance.key)
                     else
-                      Flexible(
-                        child: InstanceStatus(
+                      EndOfRow(
+                        InstanceStatus(
                           instance: instance,
                           availability: availability,
                         ),

@@ -230,4 +230,19 @@ void main() {
       isEmpty,
     );
   });
+
+  testWidgets('rows_are_low_with_a_mouse', (tester) async {
+    await pumpApp(tester, hub: signedInHub());
+    double height(String name) => tester
+        .getSize(
+          find
+              .ancestor(
+                of: find.byKey(ValueKey(_open[name]!)),
+                matching: find.byType(Container),
+              )
+              .first,
+        )
+        .height;
+    expect(height('web1'), 36);
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
 }

@@ -76,8 +76,8 @@ pub async fn interrupt_running(db) -> sqlx::Result<u64>;      // once, before th
 - `GET /api/v1/tasks?before=&limit=` (`listTasks`, tag `jobs`) → `{tasks: [Task], next?}`. `Task {id, kind, action?, host_id, host_name, target?, state, message?, started_at, finished_at?}`, `state` one of `running|success|failure|interrupted`. A run has the kind `host.update` or `host.rollback`, and its scope as `action`. Order `started_at DESC, id DESC`; the cursor is `<started_at>-<id>`.
 - `UpdateRunSummary`, `UpdateRunDetail` and `RolloutSummary` gain `by_key: bool`, in JSON only when true. A rollout's runs take it from the rollout, also after a hub restart.
 
-- [ ] **Step 0:** Baseline: backend gate passes before any change.
-- [ ] **Step 1: Failing tests in `tests/tasks.rs`**
+- [x] **Step 0:** Baseline: backend gate passes before any change.
+- [x] **Step 1: Failing tests in `tests/tasks.rs`**
   - `a_job_is_kept_with_its_end`: running at once, then `success` with `finished_at`; one that fails has its `message`.
   - `jobs_and_runs_are_one_list_newest_first`: pages of 2 over 3 jobs and 2 runs, with equal times among them, give each once and in order; the last has no `next`.
   - `limits`: no `limit` gives 50, `limit=201`, `0` and a bad `before` are `400 bad_request`.
@@ -88,19 +88,19 @@ pub async fn interrupt_running(db) -> sqlx::Result<u64>;      // once, before th
   - `history_outlives_its_host`: the job of a deleted host is still there with the host's name.
   - `a_broken_database_doesnt_stop_a_job`: with `jobs` dropped, a job runs to `success` and both ends reach the event stream.
   - `a_stale_row_shows_the_live_state`: a row still `running` whose job ended is listed as ended.
-- [ ] **Step 2:** They fail to compile.
-- [ ] **Step 3:** Migration, `NewJob`, `tasks.rs`. A job's own task writes its start next to running it, waits for that write, then writes its end: starting never waits, and the two stay in order. The end's event goes out before the write. `list` overlays the live jobs on the first page.
-- [ ] **Step 4:** `by_key` through `start_update`, `start_rollback`, `start_rollout`.
-- [ ] **Step 5:** Regenerate the spec and client. Update `spec-backend.md`, `spec-api-keys.md`, `spec-updates.md`, `guide-agent-api.md` where they list jobs, events or fields.
-- [ ] **Step 6:** Both gates pass. Commit `feat(hub): keep the history of tasks`.
+- [x] **Step 2:** They fail to compile.
+- [x] **Step 3:** Migration, `NewJob`, `tasks.rs`. A job's own task writes its start next to running it, waits for that write, then writes its end: starting never waits, and the two stay in order. The end's event goes out before the write. `list` overlays the live jobs on the first page.
+- [x] **Step 4:** `by_key` through `start_update`, `start_rollback`, `start_rollout`.
+- [x] **Step 5:** Regenerate the spec and client. Update `spec-backend.md`, `spec-api-keys.md`, `spec-updates.md`, `guide-agent-api.md` where they list jobs, events or fields.
+- [x] **Step 6:** Both gates pass. Commit `feat(hub): keep the history of tasks`.
 
 ### Task 2: Host usage in the list
 
 **Files:** Modify `hosts/api.rs`, `agents/registry.rs`. Test: `tests/registry.rs`.
 **Produces:** `HostSummary.host_info` (optional in the schema, `null` without stats); `HostDetail` keeps it, now from there.
 
-- [ ] **Step 1: Failing tests:** `the_list_has_the_latest_stats`; `stats_of_an_old_link_are_dropped`: after a reconnect `host_info` is null until the first push.
-- [ ] **Step 2:** Implement, regenerate, both gates pass. Commit `feat(hub): host usage in the host list`.
+- [x] **Step 1: Failing tests:** `the_list_has_the_latest_stats`; `stats_of_an_old_link_are_dropped`: after a reconnect `host_info` is null until the first push.
+- [x] **Step 2:** Implement, regenerate, both gates pass. Commit `feat(hub): host usage in the host list`.
 
 ### Task 3: Shared pieces
 
@@ -118,9 +118,9 @@ class Tag extends StatelessWidget { const Tag(String text, {TagTone tone = TagTo
 class Section extends StatelessWidget { const Section({String? title, Widget? action, required List<Widget> children, bool rows = false}); }
 ThemeData buildTheme(Brightness brightness, {bool dense = false, bool sheets = false});
 ```
-- [ ] **Step 1: Failing tests:** each tone paints a shape of its own; `isHigh(.849)` is false, `isHigh(.85)` true and the bar then has the `offline` colour; at 400 px a dialog is at the bottom with the full width, at 840 px centred.
-- [ ] **Step 2:** Implement. Sheets are the dialog theme's `alignment`, `insetPadding`, `constraints` and `shape` below 840 px, so that each dialog, its focus and its closing rules stay as they are.
-- [ ] **Step 3:** App gate. Commit `feat(app): shared pieces of the redesign`.
+- [x] **Step 1: Failing tests:** each tone paints a shape of its own; `isHigh(.849)` is false, `isHigh(.85)` true and the bar then has the `offline` colour; at 400 px a dialog is at the bottom with the full width, at 840 px centred.
+- [x] **Step 2:** Implement. Sheets are the dialog theme's `alignment`, `insetPadding`, `constraints` and `shape` below 840 px, so that each dialog, its focus and its closing rules stay as they are.
+- [x] **Step 3:** App gate. Commit `feat(app): shared pieces of the redesign`.
 
 ### Task 4: Sidebar and pins
 
@@ -134,45 +134,45 @@ abstract interface class DeviceStore { Future<String?> read(String key); Future<
 final deviceStoreProvider; final deviceFlagProvider;              // family by key: folded or open
 final pinsProvider = NotifierProvider<PinsController, List<InstanceRef>>; // has(ref), toggle(ref)
 ```
-- [ ] **Step 1: Failing tests:** counts `1/2`; 1, 4 and 5 hosts (5: one line each, with the highest value); offline host with its last contact and no bar; 88% in the `offline` colour; `host.stats` moves the bar; pin, reload, unpin; a pin stays while its host is offline or its update runs, and goes when a fresh list of an online host lacks it; pins of another server; terminal button off when stopped; "Reconnecting…"; no overflow at 840×360 with 63 character names.
-- [ ] **Step 2:** Implement. Replaces the rail at every wide width. App gate. Commit `feat(app): sidebar with hosts and pinned instances`.
+- [x] **Step 1: Failing tests:** counts `1/2`; 1, 4 and 5 hosts (5: one line each, with the highest value); offline host with its last contact and no bar; 88% in the `offline` colour; `host.stats` moves the bar; pin, reload, unpin; a pin stays while its host is offline or its update runs, and goes when a fresh list of an online host lacks it; pins of another server; terminal button off when stopped; "Reconnecting…"; no overflow at 840×360 with 63 character names.
+- [x] **Step 2:** Implement. Replaces the rail at every wide width. App gate. Commit `feat(app): sidebar with hosts and pinned instances`.
 
 ### Task 5: Tasks bar
 
 **Files:** Create `tasks/data/task_view.dart`, `tasks/providers/tasks_provider.dart`, `tasks/widgets/tasks_bar.dart`. Modify `shell_layout.dart`. Test: `test/features/tasks/tasks_test.dart`.
 
 **Interfaces (produces):** `tasksProvider` with `{List<Task> tasks, bool more, bool loadingMore}` and `older()`; `TasksBar(wide: bool)`; `taskTitle(Task)`, `taskPath(Task, instances)`.
-- [ ] **Step 1: Failing tests:** list from the hub; a job's start and end live, without a second row; a run live; `by_key` left out; after `resync` the first page is read again and the older ones stay; an ended task isn't set back to running by a late read; "Show older" appends without doubles; a hub without `/tasks` (404) hides the bar; tap on an update opens `?tab=updates`, on a start the instance, on a deleted one nothing; folded is remembered; phone shows one line; full-screen terminal shows none.
-- [ ] **Step 2:** Implement. App gate. Commit `feat(app): Tasks bar with history`.
+- [x] **Step 1: Failing tests:** list from the hub; a job's start and end live, without a second row; a run live; `by_key` left out; after `resync` the first page is read again and the older ones stay; an ended task isn't set back to running by a late read; "Show older" appends without doubles; a hub without `/tasks` (404) hides the bar; tap on an update opens `?tab=updates`, on a start the instance, on a deleted one nothing; folded is remembered; phone shows one line; full-screen terminal shows none.
+- [x] **Step 2:** Implement. App gate. Commit `feat(app): Tasks bar with history`.
 
 ### Task 6: Instances and Instance
 
 **Files:** Modify `features/instances/widgets/**`, `page_header.dart`, `route_tabs.dart`. Tests: those of `features/instances`.
 **Consumes:** Tasks 3 and 4.
-- [ ] **Step 1: Failing tests:** a header sorts, twice turns it round; three IPv4 give two and `+1` with the rest as a tooltip; no Image column at 949 px, there at 950; phone rows have no start or stop; snapshot name typed on the page, a bad one refused there, the field empty after success and kept after a failure; Network lists each address with its interface and copies it; `docker0`, `br-*`, `veth*` folded; Pin in the menu when wide only.
-- [ ] **Step 2:** Implement: header with name, status and main actions, the rest in a menu; Overview in two columns. App gate. Commit `feat(app): instance screens in the new look`.
+- [x] **Step 1: Failing tests:** a header sorts, twice turns it round; three IPv4 give two and `+1` with the rest as a tooltip; no Image column at 949 px, there at 950; phone rows have no start or stop; snapshot name typed on the page, a bad one refused there, the field empty after success and kept after a failure; Network lists each address with its interface and copies it; `docker0`, `br-*`, `veth*` folded; Pin in the menu when wide only.
+- [x] **Step 2:** Implement: header with name, status and main actions, the rest in a menu; Overview in two columns. App gate. Commit `feat(app): instance screens in the new look`.
 
 ### Task 7: Hosts and Host
 
 **Files:** Modify `features/hosts/widgets/**`. Tests: `features/hosts`.
-- [ ] **Step 1: Failing tests:** Memory and Disk bars, "—" when offline; number of instances; "last seen" under Offline; no Agent or Arch at 949 px; phone card with bars; Overview with Usage only when online.
-- [ ] **Step 2:** Implement. App gate. Commit `feat(app): host screens in the new look`.
+- [x] **Step 1: Failing tests:** Memory and Disk bars, "—" when offline; number of instances; "last seen" under Offline; no Agent or Arch at 949 px; phone card with bars; Overview with Usage only when online.
+- [x] **Step 2:** Implement. App gate. Commit `feat(app): host screens in the new look`.
 
 ### Task 8: Create, Updates, Settings, Snippets, sign-in
 
 **Files:** Modify `features/{create,cloud_init,updates,auth}/widgets/**`, `_Splash` in `router.dart`.
-- [ ] **Step 1: Failing tests:** Create's bar stays at the bottom while the page scrolls; 720 px, 1080 px with cloud-init; an update's inputs fold out; Settings 720 px wide.
-- [ ] **Step 2:** Implement. App gate. Commit per feature.
+- [x] **Step 1: Failing tests:** Create's bar stays at the bottom while the page scrolls; 720 px, 1080 px with cloud-init; an update's inputs fold out; Settings 720 px wide.
+- [x] **Step 2:** Implement. App gate. Commit per feature.
 
 ### Task 9: Files, VM screen, API keys
 
 **Files:** Modify `features/{files,screen,keys,terminal}/widgets/**`.
-- [ ] **Step 1: Failing tests:** "Expired" is a red `Tag`; the token is in `monoFont`.
-- [ ] **Step 2:** Tokens only, no layout change. App gate. Commit per feature.
+- [x] **Step 1: Failing tests:** "Expired" is a red `Tag`; the token is in `monoFont`.
+- [x] **Step 2:** Tokens only, no layout change. App gate. Commit per feature.
 
 ### Task 10: Close
 
-- [ ] **Step 1:** `raw_values_test.dart` at 0, but for lines that say why.
-- [ ] **Step 2:** `test/screens_test.dart`: each page at 400, 840, 950 and 1600 px, light and dark, with a mouse and with a finger, without overflow.
-- [ ] **Step 3:** Web build in the pre-installed browser against a hub with sample data; screenshots of each screen, wide and phone, for Harumi.
-- [ ] **Step 4:** `spec-frontend.md`, `spec-redesign.md` (`active`), `README.md`. Both gates. Commit and push.
+- [x] **Step 1:** `raw_values_test.dart` at 0, but for lines that say why.
+- [x] **Step 2:** `test/screens_test.dart`: each page at 400, 840, 950 and 1600 px, light and dark, with a mouse and with a finger, without overflow.
+- [x] **Step 3:** Web build in the pre-installed browser against a hub with sample data; screenshots of each screen, wide and phone, for Harumi.
+- [x] **Step 4:** `spec-frontend.md`, `spec-redesign.md` (`active`), `README.md`. Both gates. Commit and push.

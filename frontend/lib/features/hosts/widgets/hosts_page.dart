@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/status_label.dart';
 import '../../../core/theme.dart';
 import '../../../core/tokens.dart';
 import '../../../core/usage_bar.dart';
@@ -131,7 +132,14 @@ class _HostTable extends ConsumerWidget {
                         ),
                         onTap: () => context.go(hostPath(host.id)),
                       ),
-                      DataCell(HostStatusLabel(host)),
+                      DataCell(
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: Space.xs,
+                          ),
+                          child: HostStatusLabel(host),
+                        ),
+                      ),
                       DataCell(_Cell(host.memory)),
                       DataCell(_Cell(host.disk)),
                       DataCell(Text('${_instances(ref, host) ?? '—'}')),
@@ -212,7 +220,7 @@ class _HostCard extends ConsumerWidget {
                       ),
                     ),
                   ),
-                  Flexible(child: HostStatusLabel(host)),
+                  EndOfRow(HostStatusLabel(host)),
                 ],
               ),
               for (final amount in [?host.memory, ?host.disk])

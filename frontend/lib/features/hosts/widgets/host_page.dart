@@ -8,6 +8,7 @@ import '../../../core/confirm_name_dialog.dart';
 import '../../../core/reauth.dart';
 import '../../../core/format.dart';
 import '../../../core/section.dart';
+import '../../../core/status_label.dart';
 import '../../../core/theme.dart';
 import '../../../core/tokens.dart';
 import '../../../core/usage_bar.dart';
@@ -354,8 +355,8 @@ class _InstanceLink extends ConsumerWidget {
               ],
             ),
           ),
-          Flexible(
-            child: InstanceStatus(
+          EndOfRow(
+            InstanceStatus(
               instance: instance,
               availability: availabilityOf(
                 instance,

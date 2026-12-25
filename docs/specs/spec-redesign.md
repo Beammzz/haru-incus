@@ -1,7 +1,7 @@
 ---
 id: spec-redesign
 type: spec
-status: draft
+status: active
 tags: [frontend, flutter, backend, web, android, overview]
 updated: 2026-12-25
 summary: Redesign of the app in three parts; part 1 is every existing screen, a real sidebar and a Tasks bar with history.
