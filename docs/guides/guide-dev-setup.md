@@ -16,7 +16,7 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
 ## Content
 - Dev shell (cargo, clippy, rustfmt, rust-analyzer, flutter, sqlite): `nix develop` (sets `FLUTTER_ROOT`, so plain `dart run` works in `frontend/`)
 - Tests: `cd backend && cargo test`
-- The agent's file tests need OpenSSH's `sftp-server`: the dev shell sets `SFTP_SERVER`, elsewhere `/usr/lib/openssh/sftp-server` is taken.
+- The agent's file tests need OpenSSH's `sftp-server`: the dev shell and `build-static.sh` set `SFTP_SERVER`, elsewhere `/usr/lib/openssh/sftp-server` is taken.
 - A VM's screen against a real QEMU (ignored by default, no KVM needed): `QEMU=<path of qemu-system-x86_64> cargo test -p agent --test screen -- --ignored`
 - Lint: `cd backend && cargo clippy --all-targets -- -D warnings`
 - Native build: `nix build .#hub .#agent` (runs the tests; `.#hub-nocheck .#agent-nocheck` don't); the web app: `nix build .#web` (`flutter build web --no-web-resources-cdn` from the committed `pubspec.lock`)
