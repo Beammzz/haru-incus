@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/app_messenger.dart';
 import '../../../core/confirm.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/reauth.dart';
@@ -48,6 +49,10 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
   final _name = TextEditingController();
   var _role = BucketRole.readOnly;
   bool _busy = false;
+
+  /// A create or delete is under way: closed now, nobody would hear whether it
+  /// was done.
+  bool _writing = false;
   bool _tried = false;
   String? _failure;
 
@@ -86,24 +91,60 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
     }
   }
 
+  Future<List<BucketKey>> _read(StorageClient api) => api.listBucketKeys(
+    host: widget.hostId,
+    pool: widget.pool,
+    name: widget.bucket,
+  );
+
   Future<void> _load() => _run(() async {
-    final keys = await _api.listBucketKeys(
-      host: widget.hostId,
-      pool: widget.pool,
-      name: widget.bucket,
-    );
+    final keys = await _read(_api);
     if (mounted) setState(() => _keys = keys);
   });
 
+  /// Runs a create or delete. [what] says what didn't work, should this be
+  /// gone by then.
+  Future<void> _write(
+    String what,
+    Future<void> Function(StorageClient api) body,
+  ) async {
+    final api = _api;
+    // The count of keys in the list behind is out of date afterwards.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final say = failureSayer(context);
+    setState(() => _writing = true);
+    await _run(() async {
+      try {
+        await body(api);
+      } on Object catch (error) {
+        final status = error is DioException
+            ? error.response?.statusCode
+            : null;
+        // Without a clear refusal it may have been done: look.
+        if (mounted && (status == null || status >= 500)) {
+          try {
+            final keys = await _read(api);
+            if (mounted) setState(() => _keys = keys);
+          } on Object {
+            // The first failure is the one to say.
+          }
+        }
+        if (!mounted) say('$what: ${_why(error)}');
+        rethrow;
+      } finally {
+        container.invalidate(storageProvider(widget.hostId));
+      }
+    });
+    if (mounted) setState(() => _writing = false);
+  }
+
   Future<void> _create() async {
+    if (_busy) return;
     setState(() => _tried = true);
     if (volumeNameError(_name.text) != null) return;
     final body = CreateBucketKey(name: _name.text.trim(), role: _role);
-    // The count of keys in the list behind is out of date then.
-    final container = ProviderScope.containerOf(context, listen: false);
-    await _run(() async {
+    await _write("Couldn't create the key ${body.name}", (api) async {
       CreatedBucketKey? made;
-      final api = _api;
       final done = await withFreshCode(
         context,
         ref,
@@ -115,10 +156,8 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
         ),
         reason: 'A new key has a secret: enter a new code.',
       );
-      if (!done) return;
-      container.invalidate(storageProvider(widget.hostId));
-      final key = made!;
-      if (!mounted) return;
+      final key = made;
+      if (!done || key == null || !mounted) return;
       setState(() {
         _keys = [
           ...?_keys,
@@ -131,37 +170,38 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
     });
   }
 
-  Future<void> _show(String key) => _run(() async {
-    final api = _api;
-    await withFreshCode(context, ref, () async {
-      final answer = await api.getBucketSecret(
-        host: widget.hostId,
-        pool: widget.pool,
-        name: widget.bucket,
-        key: key,
-      );
-      if (mounted) setState(() => _secrets[key] = answer.secretKey);
-    }, reason: 'Showing a secret key needs a new code.');
-  });
+  Future<void> _show(String key) async {
+    if (_busy) return;
+    await _run(() async {
+      final api = _api;
+      await withFreshCode(context, ref, () async {
+        final answer = await api.getBucketSecret(
+          host: widget.hostId,
+          pool: widget.pool,
+          name: widget.bucket,
+          key: key,
+        );
+        if (mounted) setState(() => _secrets[key] = answer.secretKey);
+      }, reason: 'Showing a secret key needs a new code.');
+    });
+  }
 
   Future<void> _delete(String key) async {
-    final api = _api;
-    final container = ProviderScope.containerOf(context, listen: false);
+    if (_busy) return;
     final sure = await confirm(
       context,
       title: 'Delete the key $key?',
       text: 'Clients with it are refused from now on.',
       action: 'Delete',
     );
-    if (!sure || !mounted) return;
-    await _run(() async {
+    if (!sure || !mounted || _busy) return;
+    await _write("Couldn't delete the key $key", (api) async {
       await api.deleteBucketKey(
         host: widget.hostId,
         pool: widget.pool,
         name: widget.bucket,
         key: key,
       );
-      container.invalidate(storageProvider(widget.hostId));
       if (!mounted) return;
       setState(() {
         _keys = [
@@ -237,7 +277,7 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
       }
     });
     final keys = _keys;
-    return AlertDialog(
+    final dialog = AlertDialog(
       title: Text('Keys of ${widget.bucket}'),
       // Long names, and the keyboard over the form.
       scrollable: true,
@@ -255,7 +295,8 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
                 failure,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
-            if (_busy) const LinearProgressIndicator(),
+            // Of a create or delete, the sign is beside Close: always in view.
+            if (_busy && !_writing) const LinearProgressIndicator(),
             if (keys == null && !_busy)
               TextButton(onPressed: _load, child: const Text('Try again')),
             if (keys != null) ...[
@@ -298,11 +339,17 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
         ),
       ),
       actions: [
+        if (_writing)
+          const SizedBox.square(
+            dimension: Sizes.iconSmall,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
         TextButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed: _writing ? null : () => Navigator.pop(context),
           child: const Text('Close'),
         ),
       ],
     );
+    return PopScope(canPop: !_writing, child: dialog);
   }
 }

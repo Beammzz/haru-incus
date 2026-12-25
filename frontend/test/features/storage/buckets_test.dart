@@ -1,8 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
-import 'package:incusui/core/session.dart';
+import 'package:incusui/features/auth/providers/auth_controller.dart';
 import 'package:incusui/features/storage/data/storage_view.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -44,7 +46,7 @@ FakeReply _storageReply(
         [
           storedBucket(
             'photos',
-            size: 5 << 30,
+            size: 5 * 1073741824,
             keys: 1,
             url: 'https://192.0.2.1:8555/photos',
           ),
@@ -180,6 +182,14 @@ Future<void> _end(
 
 Object? _sent(FakeHub hub, String method, String path) =>
     hub.sent(method, path).single.json;
+
+Future<void> _signOut(WidgetTester tester) async {
+  final container = ProviderScope.containerOf(
+    tester.element(find.byType(Scaffold).first),
+  );
+  unawaited(container.read(authProvider.notifier).logout());
+  await tester.pumpAndSettle();
+}
 
 Future<void> _menu(WidgetTester tester, String action) async {
   await _tap(tester, _key('more-bucket:h-a/default/photos'));
@@ -563,16 +573,172 @@ void main() {
     final hub = _hub()
       ..reply('GET', _secret, const FakeReply(200, {'secret_key': 'sk-app'}));
     await _open(tester, hub);
+    hub.reply('POST', '/api/v1/auth/logout', const FakeReply(204));
+    _needsCode(
+      hub,
+      'GET',
+      '$_keys/admin/secret',
+      const FakeReply(200, {'secret_key': 'sk-admin'}),
+    );
+    await _open(tester, hub);
     await _menu(tester, 'keys');
     await _press(tester, 'show-secret:app');
     await tester.pumpAndSettle();
     expect(find.text('sk-app'), findsOne);
-    ProviderScope.containerOf(tester.element(find.text('sk-app')))
-        .read(sessionEpochProvider.notifier)
-        .next();
-    await tester.pumpAndSettle();
+    await _press(tester, 'show-secret:admin');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(_key('code'), findsOne);
+    await _signOut(tester);
     expect(find.text('sk-app'), findsNothing);
     expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  const why = 'the bucket is busy, and S3 may be off: look under Storage';
+
+  /// Turn S3 off, up to where its job runs.
+  Future<FakeEvents> turningOff(WidgetTester tester, FakeHub hub) async {
+    final events = await _open(tester, hub);
+    await _tap(tester, _key('s3-off:h-a'));
+    await _press(tester);
+    await tester.pump(const Duration(milliseconds: 500));
+    return events;
+  }
+
+  FakeHub on() => _hub(
+    s3: _status('bridge', address: '192.0.2.1:8555', network: 'incusbr0'),
+  )..reply('POST', '/api/v1/auth/logout', const FakeReply(204));
+
+  testWidgets('a_failure_goes_with_the_session', (tester) async {
+    final events = await turningOff(tester, on());
+    await _end(tester, events, 's3.set', failure: why);
+    expect(find.textContaining(why), findsOne);
+    await _signOut(tester);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('signing_out_while_a_job_runs_says_nothing', (tester) async {
+    await turningOff(tester, on());
+    await _signOut(tester);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.textContaining("Couldn't"), findsNothing);
+  });
+
+  testWidgets('a_later_message_shows_over_a_failure', (tester) async {
+    final copied = _clipboard(tester);
+    final events = await turningOff(tester, on());
+    await _end(tester, events, 's3.set', failure: why);
+    await _tap(tester, _key('copy-hosts:h-a'));
+    expect(copied, hasLength(1));
+    expect(find.text('Copied'), findsOne);
+    expect(find.textContaining(why), findsNothing);
+    // And it goes by itself: nothing waits behind the failure.
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('no_second_job_while_s3_is_turned_off', (tester) async {
+    final events = await turningOff(tester, on());
+    for (final key in ['s3-off:h-a', 's3-change:h-a']) {
+      expect(tester.widget<OutlinedButton>(_key(key)).onPressed, isNull);
+    }
+    await _end(tester, events, 's3.set');
+    expect(
+      tester.widget<OutlinedButton>(_key('s3-off:h-a')).onPressed,
+      isNotNull,
+    );
+  });
+
+  for (final (address, url) in [
+    ('192.0.2.1', 'https://192.0.2.1:9000'),
+    ('2001:db8::1', 'https://[2001:db8::1]:9000'),
+    ('[2001:db8::1]:8555', 'https://[2001:db8::1]:8555'),
+  ]) {
+    testWidgets('the_url_of_$address', (tester) async {
+      await _open(
+        tester,
+        _hub(
+          s3: _status('bridge', address: address, network: 'incusbr0'),
+        ),
+      );
+      expect(find.textContaining('at $url on the bridge'), findsOne);
+    });
+  }
+
+  testWidgets('says_that_the_bridge_lines_are_missing', (tester) async {
+    final hub = _hub(s3: _status('everywhere', address: ':8555'))
+      ..reply('GET', _networks, FakeReply.error(500, 'internal', 'no'));
+    await _open(tester, hub);
+    expect(
+      find.textContaining("lines for the host's bridges are missing"),
+      findsOne,
+    );
+    hub.reply(
+      'GET',
+      _networks,
+      FakeReply(200, [hostNetwork('incusbr0', ipv4: '192.0.2.1/24')]),
+    );
+    await _tap(tester, find.text('Try again'));
+    expect(find.textContaining('are missing'), findsNothing);
+    expect(find.textContaining('interfaces.incusbr0.'), findsOne);
+  });
+
+  testWidgets('says_that_the_bridge_lines_are_being_read', (tester) async {
+    final hub = _hub(s3: _status('everywhere', address: ':8555'))
+      ..hold('GET', _networks, Completer<void>().future);
+    await _open(tester, hub);
+    expect(find.textContaining('Reading the networks'), findsOne);
+  });
+
+  testWidgets('a_delete_holds_the_dialog_until_it_answers', (tester) async {
+    final answer = Completer<void>();
+    final hub = _hub()
+      ..reply(
+        'DELETE',
+        '$_keys/app',
+        FakeReply.error(502, 'incus_error', 'Incus refused'),
+      )
+      ..hold('DELETE', '$_keys/app', answer.future);
+    await _open(tester, hub);
+    await _menu(tester, 'keys');
+    await _press(tester, 'delete-key:app');
+    await tester.pump(const Duration(milliseconds: 500));
+    await _press(tester);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(CircularProgressIndicator), findsOne);
+    final close = find.widgetWithText(TextButton, 'Close');
+    expect(tester.widget<TextButton>(close).onPressed, isNull);
+    // Neither Back nor a tap beside it.
+    await tester.binding.handlePopRoute();
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Keys of photos'), findsOne);
+    answer.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Incus refused'), findsOne);
+    expect(find.text('AKAPP'), findsOne);
+    expect(tester.widget<TextButton>(close).onPressed, isNotNull);
+  });
+
+  testWidgets('a_create_is_sent_once_and_a_lost_one_shows', (tester) async {
+    final hub = _hub()..reply('POST', _keys, const FakeReply(502));
+    await _open(tester, hub);
+    await _menu(tester, 'keys');
+    await _type(tester, 'key-name', 'backup');
+    hub.reply(
+      'GET',
+      _keys,
+      const FakeReply(200, [
+        {'name': 'backup', 'role': 'read-only', 'access_key': 'AKNEW'},
+      ]),
+    );
+    final create = tester.widget<FilledButton>(_key('create-key')).onPressed!;
+    create();
+    create();
+    await tester.pumpAndSettle();
+    expect(hub.sent('POST', _keys), hasLength(1));
+    expect(find.text('AKNEW'), findsOne);
+    expect(find.widgetWithText(TextField, 'backup'), findsOne);
   });
 
   testWidgets('delete_a_key', (tester) async {

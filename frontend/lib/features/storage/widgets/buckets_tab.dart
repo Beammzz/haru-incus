@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/app_messenger.dart';
 import '../../../core/confirm_name_dialog.dart';
 import '../../../core/form_fields.dart';
 import '../../create/data/create_form.dart' show defaultPool;
@@ -103,7 +104,7 @@ class BucketMenu extends ConsumerWidget {
   Future<void> _delete(BuildContext context, WidgetRef ref) async {
     // The row may be gone before the job ends.
     final actions = ref.read(volumeActionsProvider);
-    final messenger = ScaffoldMessenger.of(context);
+    final say = failureSayer(context);
     final (hostId, pool, name) = (host.id, bucket.pool, bucket.name);
     final sure = await showDialog<bool>(
       context: context,
@@ -124,7 +125,7 @@ class BucketMenu extends ConsumerWidget {
         (storage) => storage.deleteBucket(host: hostId, pool: pool, name: name),
       );
     } on Object catch (error) {
-      sayFailure(messenger, "Couldn't delete $name: ${errorMessage(error)}");
+      say("Couldn't delete $name: ${errorMessage(error)}");
     }
   }
 }

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/app_messenger.dart';
 import '../../../core/confirm.dart';
 import '../../../core/format.dart';
 import '../../../core/section.dart';
@@ -64,6 +65,7 @@ Future<void> ejectIso(
     iso: iso.name,
   );
   final messenger = ScaffoldMessenger.of(context);
+  final sayFailed = failureSayer(context);
   void say(String text) =>
       messenger.showSnackBar(SnackBar(content: Text(text)));
   final sure = await confirm(
@@ -113,7 +115,7 @@ Future<void> ejectIso(
     }
   } on Object catch (error) {
     final why = ejectError(error, instance: instance, running: running);
-    say("Couldn't eject ${iso.name}: $why");
+    sayFailed("Couldn't eject ${iso.name}: $why");
   } finally {
     ejecting.ended(it);
   }

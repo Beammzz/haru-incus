@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -26,7 +28,11 @@ Map<String, Object?> _bridge({
   'other': {'bridge.mtu': '1400'},
 };
 
-FakeHub _hub({Map<String, Object?>? bridge, String? s3Network}) => signedInHub()
+FakeHub _hub({
+  Map<String, Object?>? bridge,
+  String? s3Network,
+  String s3Address = '192.0.2.1:8555',
+}) => signedInHub()
   ..reply(
     'GET',
     _list,
@@ -40,7 +46,7 @@ FakeHub _hub({Map<String, Object?>? bridge, String? s3Network}) => signedInHub()
       if (s3Network != null)
         's3': {
           'mode': 'bridge',
-          'address': '192.0.2.1:8555',
+          'address': s3Address,
           'network': s3Network,
           'certificate': null,
           'server_name': 'alpha',
@@ -231,6 +237,87 @@ void main() {
     await _mode(tester, 'ipv4', 'Off');
     expect(find.textContaining('S3 moves'), findsNothing);
     expect(find.textContaining('S3 is turned off'), findsOne);
+  });
+
+  testWidgets('another_prefix_is_no_new_address_for_s3', (tester) async {
+    await _open(tester, _hub(s3Network: 'incusbr0'));
+    await _menu(tester, 'edit');
+    await _type(tester, 'ipv4-address', '192.0.2.1/16');
+    expect(find.textContaining('S3 '), findsNothing);
+  });
+
+  testWidgets('s3_on_ipv6_is_off_without_a_host_part', (tester) async {
+    await _open(
+      tester,
+      _hub(
+        bridge: hostNetwork(
+          'incusbr0',
+          ipv4: '192.0.2.1/24',
+          ipv6: '2001:db8::1/64',
+        ),
+        s3Network: 'incusbr0',
+        s3Address: '[2001:db8::1]:8555',
+      ),
+    );
+    await _menu(tester, 'edit');
+    await _type(tester, 'ipv6-address', '2001:db8:1::/64');
+    expect(find.textContaining('S3 moves'), findsNothing);
+    expect(find.textContaining('S3 is turned off'), findsOne);
+    await _type(tester, 'ipv6-address', '2001:db8:1::5/64');
+    expect(find.textContaining('S3 moves to the new address'), findsOne);
+    await _type(tester, 'ipv6-address', '2001:DB8:0::1/48');
+    expect(find.textContaining('S3 '), findsNothing);
+  });
+
+  testWidgets('says_that_s3_could_not_be_read', (tester) async {
+    final hub = _hub()
+      ..reply('GET', _storage, FakeReply.error(500, 'internal', 'no'));
+    await _open(tester, hub);
+    await _menu(tester, 'edit');
+    expect(find.textContaining("S3's state"), findsNothing);
+    await _type(tester, 'ipv4-address', '198.51.100.1/24');
+    expect(find.textContaining("S3's state couldn't be read"), findsOne);
+    await _tap(tester, find.text('Cancel'));
+    await _menu(tester, 'delete');
+    expect(find.textContaining("S3's state couldn't be read"), findsOne);
+  });
+
+  testWidgets('says_that_s3_is_still_being_read', (tester) async {
+    final hub = _hub()..hold('GET', _storage, Completer<void>().future);
+    await _open(tester, hub);
+    await _menu(tester, 'delete');
+    expect(find.textContaining("S3's state is still being read"), findsOne);
+  });
+
+  testWidgets('turning_a_family_off_sends_none', (tester) async {
+    final hub = _hub();
+    await _open(tester, hub);
+    await _menu(tester, 'edit');
+    await _mode(tester, 'ipv4', 'Off');
+    await _press(tester);
+    expect(_patched(hub), {
+      'ipv4': {'address': 'none', 'nat': true, 'dhcp': true},
+    });
+  });
+
+  testWidgets('clearing_a_range_leaves_it_out', (tester) async {
+    final bridge = _bridge();
+    final hub = _hub(
+      bridge: {
+        ...bridge,
+        'ipv4': {
+          ...bridge['ipv4']! as Map<String, Object?>,
+          'ranges': '192.0.2.10-192.0.2.20',
+        },
+      },
+    );
+    await _open(tester, hub);
+    await _menu(tester, 'edit');
+    await _type(tester, 'ipv4-ranges', '');
+    await _press(tester);
+    expect(_patched(hub), {
+      'ipv4': {'address': '192.0.2.1/24', 'nat': true, 'dhcp': true},
+    });
   });
 
   testWidgets('not_saved_over_a_change_made_meanwhile', (tester) async {

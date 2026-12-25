@@ -6,10 +6,17 @@ import '../../../core/api.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/format.dart';
 import '../../../core/tokens.dart';
+import '../../storage/data/storage_view.dart' show s3Host;
 import '../../storage/providers/storage_provider.dart';
 import '../../storage/providers/volume_actions.dart';
 import '../../storage/widgets/job_dialog.dart';
 import '../providers/networks_provider.dart';
+
+/// Why nothing is said about S3 on a bridge, while [storage] isn't there.
+String s3Unknown(AsyncValue<Object?> storage) => storage.hasError
+    ? "S3's state couldn't be read. If S3 is on this bridge, this affects it."
+    : "S3's state is still being read. If S3 is on this bridge, this affects "
+          'it.';
 
 /// Creates a bridge on one of some hosts, or edits one. An edit sends only what
 /// was changed.
@@ -119,7 +126,8 @@ class _NetworkDialogState extends ConsumerState<NetworkDialog> {
     // Kept read while open, to see a change made meanwhile.
     final list = ref.watch(networksProvider(_host)).value;
     final now = was == null ? null : (list == null ? null : _now(list)) ?? was;
-    final s3 = was == null ? null : ref.watch(storageProvider(_host)).value?.s3;
+    final storage = was == null ? null : ref.watch(storageProvider(_host));
+    final s3 = storage?.value?.s3;
     return JobDialog(
       title: was == null ? 'Create network' : 'Edit ${was.name}',
       action: was == null ? 'Create' : 'Save',
@@ -168,7 +176,11 @@ class _NetworkDialogState extends ConsumerState<NetworkDialog> {
         ..._fields(_v4, enabled),
         ..._fields(_v6, enabled),
         if (s3 != null && s3.mode == S3Mode.bridge && s3.network == was!.name)
-          ?_s3Note(s3.address ?? ''),
+          ?_s3Note(s3.address ?? '')
+        else if (storage != null &&
+            !storage.hasValue &&
+            (_v4.addressChanged || _v6.addressChanged))
+          Text(s3Unknown(storage)),
         if (was != null && was.other.isNotEmpty) ...[
           const Text('Other settings, not changed here'),
           for (final MapEntry(:key, :value) in was.other.entries)
@@ -191,13 +203,20 @@ class _NetworkDialogState extends ConsumerState<NetworkDialog> {
 
   /// What the edit does to S3 at [address], on this bridge.
   Widget? _s3Note(String address) {
-    final v6 = address.startsWith('[') || ':'.allMatches(address).length > 1;
-    final family = v6 ? _v6 : _v4;
+    final ip = s3Host(address);
+    final family = ip.contains(':') ? _v6 : _v4;
     if (!family.addressChanged) return null;
+    final own = family.mode == _Mode.own;
+    final noHost = own && family.hasNoHostPart;
+    // Another prefix only: S3 is back where it was.
+    if (own && !noHost && family.sameHost(ip)) return null;
     return Text(
       family.mode == _Mode.off
           ? 'S3 is on this bridge. Without this address S3 is turned off, and '
                 'stays off.'
+          : noHost
+          ? 'S3 is on this bridge. This address has no host part for it, so S3 '
+                'is turned off, and stays off.'
           : 'S3 moves to the new address of this bridge: its clients need the '
                 'new one.',
       style: const TextStyle(fontWeight: Weights.strong),
@@ -329,6 +348,31 @@ class _Family {
       mode == _Mode.own &&
           (nat != was!.nat || dhcp != was!.dhcp || _rangesChanged);
 
+  String get _typedHost => address.text.trim().split('/').first;
+
+  /// Whether the typed address has the IP [ip], however an IPv6 is written.
+  bool sameHost(String ip) {
+    if (key == 'ipv4') return _typedHost == ip;
+    final typed = _ipv6Bytes(_typedHost);
+    return typed != null && '$typed' == '${_ipv6Bytes(ip)}';
+  }
+
+  /// An IPv6 subnet's own address: Incus picks the bridge's, and S3 can't be
+  /// put on it.
+  bool get hasNoHostPart {
+    if (key == 'ipv4') return false;
+    final bytes = _ipv6Bytes(_typedHost);
+    final parts = address.text.trim().split('/');
+    final prefix = parts.length == 2 ? int.tryParse(parts[1]) : null;
+    if (bytes == null || prefix == null) return false;
+    for (var i = 0; i < bytes.length; i++) {
+      // Of this byte, the low bits that are the host's.
+      final host = ((i + 1) * 8 - prefix).clamp(0, 8);
+      if (bytes[i] % (1 << host) != 0) return false;
+    }
+    return true;
+  }
+
   /// Only plain mistakes; the hub decides. What the bridge has isn't looked at.
   String? get addressError {
     if (mode != _Mode.own || !addressChanged) return null;
@@ -375,6 +419,15 @@ class _Family {
 }
 
 final _ipv6 = RegExp(r'^(?=.*:)[0-9A-Fa-f:.]+$');
+
+/// The 16 bytes of an IPv6 [address]; null if it isn't one.
+List<int>? _ipv6Bytes(String address) {
+  try {
+    return Uri.parseIPv6Address(address);
+  } on FormatException {
+    return null;
+  }
+}
 
 bool _isIpv4(String text) {
   final parts = text.split('.');

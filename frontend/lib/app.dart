@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'core/app_messenger.dart';
 import 'core/theme.dart';
 import 'features/terminal/providers/open_shells.dart';
 import 'features/terminal/providers/shell_notification.dart';
@@ -29,7 +30,7 @@ class IncusUiApp extends ConsumerWidget {
           dense: isDense(context),
           sheets: !isWide(context),
         ),
-        child: child!,
+        child: AppMessenger(child: child!),
       ),
     );
   }

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../api/incus_ui_api.dart';
 import '../../../../core/api.dart';
+import '../../../../core/app_messenger.dart';
 import '../../../../core/confirm.dart';
 import '../../../../core/section.dart';
 import '../../../../core/tokens.dart';
@@ -163,6 +164,7 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
   Future<void> _detach(VolumeDevice device, {required bool iso}) async {
     final instance = widget.instance;
     final messenger = ScaffoldMessenger.of(context);
+    final say = failureSayer(context);
     final verb = iso ? 'Eject' : 'Detach';
     final sure = await confirm(
       context,
@@ -204,14 +206,10 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
         ),
       );
     } on Object catch (error) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            "Couldn't ${verb.toLowerCase()} ${device.source}: "
-            '${iso ? ejectError(error, instance: instance.name, running: running) : errorMessage(error)}',
-          ),
-        ),
-      );
+      final why = iso
+          ? ejectError(error, instance: instance.name, running: running)
+          : errorMessage(error);
+      say("Couldn't ${verb.toLowerCase()} ${device.source}: $why");
     }
     if (!mounted) return;
     setState(() => _detaching.remove(device.device));

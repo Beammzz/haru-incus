@@ -3,12 +3,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/app_messenger.dart';
 import '../../../core/confirm_name_dialog.dart';
 import '../../../core/format.dart';
 import '../../shell_layout/widgets/host_list_page.dart';
 import '../../storage/providers/storage_provider.dart';
 import '../../storage/providers/volume_actions.dart';
-import '../../storage/widgets/job_dialog.dart' show sayFailure;
 import 'network_dialog.dart';
 
 const networkColumns = [
@@ -91,19 +91,22 @@ class NetworkMenu extends ConsumerWidget {
     // The row may be gone before the job ends.
     final actions = ref.read(volumeActionsProvider);
     final api = ref.read(apiProvider).networks;
-    final messenger = ScaffoldMessenger.of(context);
+    final say = failureSayer(context);
     final (hostId, on, name) = (host.id, host.name, network.name);
     final sure = await showDialog<bool>(
       context: context,
       builder: (_) => Consumer(
         builder: (context, ref, _) {
-          final s3 = ref.watch(storageProvider(hostId)).value?.s3;
+          final storage = ref.watch(storageProvider(hostId));
+          final s3 = storage.value?.s3;
           return ConfirmNameDialog(
             name: name,
             action: 'Delete',
             text: [
               "This deletes the network $name on $on. It can't be undone.",
-              if (s3?.mode == S3Mode.bridge && s3?.network == name)
+              if (s3 == null)
+                s3Unknown(storage)
+              else if (s3.mode == S3Mode.bridge && s3.network == name)
                 'S3 is on this bridge: it is turned off, and stays off.',
             ],
           );
@@ -118,7 +121,7 @@ class NetworkMenu extends ConsumerWidget {
         (_) => api.deleteNetwork(host: hostId, name: name),
       );
     } on Object catch (error) {
-      sayFailure(messenger, "Couldn't delete $name: ${errorMessage(error)}");
+      say("Couldn't delete $name: ${errorMessage(error)}");
     }
   }
 }

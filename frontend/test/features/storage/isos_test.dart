@@ -565,6 +565,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text("Couldn't eject debian: $busy$hint"), findsOneWidget);
+      // Until closed, as other failures are.
+      await tester.pump(const Duration(minutes: 2));
+      await tester.pumpAndSettle();
+      expect(find.text("Couldn't eject debian: $busy$hint"), findsOneWidget);
     });
 
     testWidgets('a_refused_eject_on_the_page_of_a_${status}_vm', (
@@ -581,6 +585,10 @@ void main() {
         kind: 'volume.detach',
         message: busy,
       );
+      await tester.pumpAndSettle();
+      expect(find.text("Couldn't eject debian: $busy$hint"), findsOneWidget);
+      // Until closed, as other failures are.
+      await tester.pump(const Duration(minutes: 2));
       await tester.pumpAndSettle();
       expect(find.text("Couldn't eject debian: $busy$hint"), findsOneWidget);
     });

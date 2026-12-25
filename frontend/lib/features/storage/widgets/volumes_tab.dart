@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/app_messenger.dart';
 import '../../../core/confirm_name_dialog.dart';
 import '../../../core/format.dart';
 import '../../../core/section.dart';
@@ -16,7 +17,6 @@ import '../providers/volume_actions.dart';
 import 'attach_dialog.dart';
 import 'edit_volume_dialogs.dart';
 import 'isos_tab.dart' show ejectIso;
-import 'job_dialog.dart' show sayFailure;
 
 const volumeColumns = [
   (title: 'Name', mono: true),
@@ -211,7 +211,7 @@ class VolumeMenu extends ConsumerWidget {
   Future<void> _delete(BuildContext context, WidgetRef ref) async {
     // The row may be gone before the job ends.
     final actions = ref.read(volumeActionsProvider);
-    final messenger = ScaffoldMessenger.of(context);
+    final say = failureSayer(context);
     final (hostId, pool, name) = (host.id, volume.pool, volume.name);
     final sure = await showDialog<bool>(
       context: context,
@@ -235,7 +235,7 @@ class VolumeMenu extends ConsumerWidget {
         (storage) => storage.deleteVolume(host: hostId, pool: pool, name: name),
       );
     } on Object catch (error) {
-      sayFailure(messenger, "Couldn't delete $name: ${errorMessage(error)}");
+      say("Couldn't delete $name: ${errorMessage(error)}");
     }
   }
 }

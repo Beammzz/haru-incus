@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/app_messenger.dart';
 import '../../../core/confirm.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/section.dart';
@@ -43,21 +44,33 @@ class S3Cards extends StatelessWidget {
   );
 }
 
-class _S3Card extends ConsumerWidget {
+class _S3Card extends ConsumerStatefulWidget {
   const _S3Card(this.host, this.s3, {super.key});
 
   final HostSummary host;
   final S3Status s3;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_S3Card> createState() => _S3CardState();
+}
+
+class _S3CardState extends ConsumerState<_S3Card> {
+  /// Its job runs: no other one meanwhile.
+  bool _turningOff = false;
+
+  HostSummary get host => widget.host;
+  S3Status get s3 => widget.s3;
+
+  @override
+  Widget build(BuildContext context) {
     final address = s3.address ?? '';
     final port = s3Port(address);
     final mode = s3.mode;
     // Which bridges there are only matters when every address is open.
-    final bridges = mode == S3Mode.everywhere
-        ? s3Bridges(ref.watch(networksProvider(host.id)).value ?? const [])
-        : const <Network>[];
+    final networks = mode == S3Mode.everywhere
+        ? ref.watch(networksProvider(host.id))
+        : null;
+    final bridges = s3Bridges(networks?.value ?? const []);
     final firewall = switch (mode) {
       S3Mode.bridge when s3.network != null => firewallLine(s3.network!, port),
       S3Mode.everywhere => [
@@ -69,9 +82,12 @@ class _S3Card extends ConsumerWidget {
       _ => null,
     };
     final everywhere = mode == S3Mode.everywhere;
+    // Put together here: an address may have no port, or be a bare IPv6.
+    final ip = s3Host(address);
+    final url = 'https://${ip.contains(':') ? '[$ip]' : ip}:$port';
     final hostsLine =
         (mode == S3Mode.bridge || everywhere) && s3.serverName.isNotEmpty
-        ? '${everywhere ? "<the host's address>" : s3Host(address)} '
+        ? '${everywhere ? "<the host's address>" : ip} '
               '${s3.serverName}'
         : null;
     final certificate = mode == S3Mode.bridge || everywhere
@@ -89,7 +105,7 @@ class _S3Card extends ConsumerWidget {
             'Off: nobody can reach the buckets. They can still be made.',
           ),
           S3Mode.bridge => Text(
-            '$_toBridge, at https://$address on the bridge ${s3.network}.',
+            '$_toBridge, at $url on the bridge ${s3.network}.',
           ),
           S3Mode.everywhere => Text(
             "$_toAll: whatever the host's firewall lets in, at port $port.",
@@ -104,6 +120,22 @@ class _S3Card extends ConsumerWidget {
           const Text("Firewall, in the host's flake:"),
           _CopyBox(firewall, id: 'copy-firewall:${host.id}'),
         ],
+        if (networks != null && !networks.hasValue)
+          if (networks.hasError) ...[
+            Text(
+              "The networks couldn't be read, so the lines for the host's "
+              'bridges are missing.',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => ref.invalidate(networksProvider(host.id)),
+                child: const Text('Try again'),
+              ),
+            ),
+          ] else
+            const Text("Reading the networks for the bridges' lines…"),
         if (hostsLine != null) ...[
           Text(
             "S3 is HTTPS with Incus's own certificate, which names the host: a "
@@ -127,14 +159,14 @@ class _S3Card extends ConsumerWidget {
             if (mode == S3Mode.bridge || everywhere)
               OutlinedButton(
                 key: ValueKey('s3-change:${host.id}'),
-                onPressed: set,
+                onPressed: _turningOff ? null : set,
                 child: const Text('Change'),
               ),
             if (mode != S3Mode.off)
               OutlinedButton(
                 key: ValueKey('s3-off:${host.id}'),
-                onPressed: () => _turnOff(context, ref),
-                child: const Text('Turn off'),
+                onPressed: _turningOff ? null : _turnOff,
+                child: Text(_turningOff ? 'Turning off…' : 'Turn off'),
               ),
             if (certificate != null)
               TextButton(
@@ -148,11 +180,12 @@ class _S3Card extends ConsumerWidget {
     );
   }
 
-  Future<void> _turnOff(BuildContext context, WidgetRef ref) async {
+  Future<void> _turnOff() async {
     // The card may be gone before the job ends.
     final container = ProviderScope.containerOf(context, listen: false);
     final actions = ref.read(volumeActionsProvider);
     final messenger = ScaffoldMessenger.of(context);
+    final say = failureSayer(context);
     final (id, name, asked) = (host.id, host.name, s3);
     final sure = await confirm(
       context,
@@ -171,6 +204,7 @@ class _S3Card extends ConsumerWidget {
       );
       return;
     }
+    if (mounted) setState(() => _turningOff = true);
     try {
       await actions.run(
         id,
@@ -180,10 +214,9 @@ class _S3Card extends ConsumerWidget {
         ),
       );
     } on Object catch (error) {
-      sayFailure(
-        messenger,
-        "Couldn't turn off S3 on $name: ${errorMessage(error)}",
-      );
+      say("Couldn't turn off S3 on $name: ${errorMessage(error)}");
+    } finally {
+      if (mounted) setState(() => _turningOff = false);
     }
   }
 }
