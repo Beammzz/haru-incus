@@ -21,6 +21,11 @@ class IncusUiApp extends ConsumerWidget {
       darkTheme: buildTheme(Brightness.dark),
       themeMode: ThemeMode.system,
       routerConfig: ref.watch(routerProvider),
+      // Smaller controls on a wide screen with a mouse.
+      builder: (context, child) => Theme(
+        data: buildTheme(Theme.of(context).brightness, dense: isDense(context)),
+        child: child!,
+      ),
     );
   }
 }

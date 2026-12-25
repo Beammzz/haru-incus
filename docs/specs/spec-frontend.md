@@ -266,6 +266,10 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Theme
 - Light and dark, following the system. Status colours: running green, stopped grey, error red, offline/stale amber.
+- The design and its tokens are in [DESIGN.md](../../DESIGN.md). `lib/core/tokens.dart` has the same values, and `test/core/design_md_test.dart` compares the two. `lib/core/theme.dart` makes the themes from them.
+- From 840 px wide and not on Android or iOS (`isDense`), controls, rows and text are smaller. `app.dart` puts that theme over all pages and dialogs.
+- Screens still have raw colours, gaps, corners and text styles. `test/core/raw_values_test.dart` holds how many: a new one fails it, and a screen that moves to the tokens lowers the number.
+  A line that needs one says why: `// raw: <reason>`.
 
 ## See also
 - [spec-v1-overview](spec-v1-overview.md), [spec-backend](spec-backend.md), [spec-agent](spec-agent.md), [spec-api-keys](spec-api-keys.md)

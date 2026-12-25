@@ -20,6 +20,8 @@ class TerminalBar extends StatelessWidget {
 
   /// For its buttons, which are lower than usual, not narrower.
   static final buttonStyle = IconButton.styleFrom(
+    // The theme's own minimum is higher, and would win over the fixed size.
+    minimumSize: const Size(48, _height),
     fixedSize: const Size(48, _height),
     padding: EdgeInsets.zero,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,

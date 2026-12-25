@@ -47,6 +47,7 @@ own key, see "Build the Android app" in the same guide.
 - `nix/`: NixOS modules and their VM test
 - `tools/apk/`: scripts that build and sign the Android app
 - `docs/`: specs, decisions and plans; start at [docs/INDEX.md](docs/INDEX.md)
+- `DESIGN.md`: how the app looks, and its design tokens
 
 ## Licence
 
