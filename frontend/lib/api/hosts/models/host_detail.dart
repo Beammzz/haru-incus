@@ -10,6 +10,10 @@ class HostDetail {
 
     /// The agent fields are null until the agent says hello after a hub start.
     required this.arch,
+
+    /// The latest `host.stats` push (uptime, load, memory and disk), or null
+    /// if there was none since the agent connected. No live call is made.
+    this.hostInfo,
     required this.id,
     required this.incusVersion,
     required this.isHubHost,
@@ -27,10 +31,6 @@ class HostDetail {
     required this.allowReboot,
     required this.bootedKernel,
     required this.currentKernel,
-
-    /// The latest `host.stats` push (Incus's server info plus resources), or
-    /// null if there was none since the hub started. No live call is made.
-    required this.hostInfo,
     required this.hostname,
     required this.kernel,
     required this.rebootNote,
@@ -68,9 +68,6 @@ class HostDetail {
     if (!json.containsKey("current_kernel")) {
       throw ArgumentError("Missing required property: current_kernel");
     }
-    if (!json.containsKey("host_info")) {
-      throw ArgumentError("Missing required property: host_info");
-    }
     if (!json.containsKey("hostname")) {
       throw ArgumentError("Missing required property: hostname");
     }
@@ -86,6 +83,13 @@ class HostDetail {
     return HostDetail(
       agentVersion: json["agent_version"] as String?,
       arch: json["arch"] as String?,
+      hostInfo: json.containsKey("host_info")
+          ? json["host_info"] == null
+                ? null
+                : HostDetailHostInfo.fromJson(
+                    json["host_info"] as Map<String, Object?>,
+                  )
+          : null,
       id: json["id"] as String,
       incusVersion: json["incus_version"] as String?,
       isHubHost: json["is_hub_host"] as bool,
@@ -102,11 +106,6 @@ class HostDetail {
       allowReboot: json["allow_reboot"] as bool,
       bootedKernel: json["booted_kernel"] as String?,
       currentKernel: json["current_kernel"] as String?,
-      hostInfo: json["host_info"] == null
-          ? null
-          : HostDetailHostInfo.fromJson(
-              json["host_info"] as Map<String, Object?>,
-            ),
       hostname: json["hostname"] as String?,
       kernel: json["kernel"] as String?,
       rebootNote: json["reboot_note"] as String?,
@@ -122,6 +121,10 @@ class HostDetail {
 
   /// The agent fields are null until the agent says hello after a hub start.
   final String? arch;
+
+  /// The latest `host.stats` push (uptime, load, memory and disk), or null
+  /// if there was none since the agent connected. No live call is made.
+  final HostDetailHostInfo? hostInfo;
 
   final String id;
 
@@ -150,10 +153,6 @@ class HostDetail {
 
   final String? currentKernel;
 
-  /// The latest `host.stats` push (Incus's server info plus resources), or
-  /// null if there was none since the hub started. No live call is made.
-  final HostDetailHostInfo? hostInfo;
-
   final String? hostname;
 
   final String? kernel;
@@ -166,6 +165,7 @@ class HostDetail {
   static const _knownKeys = <String>{
     "agent_version",
     "arch",
+    "host_info",
     "id",
     "incus_version",
     "is_hub_host",
@@ -178,7 +178,6 @@ class HostDetail {
     "allow_reboot",
     "booted_kernel",
     "current_kernel",
-    "host_info",
     "hostname",
     "kernel",
     "reboot_note",
@@ -192,6 +191,7 @@ class HostDetail {
       if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
     "agent_version": this.agentVersion,
     "arch": this.arch,
+    if (this.hostInfo != null) "host_info": this.hostInfo?.toJson(),
     "id": this.id,
     "incus_version": this.incusVersion,
     "is_hub_host": this.isHubHost,
@@ -204,7 +204,6 @@ class HostDetail {
     "allow_reboot": this.allowReboot,
     "booted_kernel": this.bootedKernel,
     "current_kernel": this.currentKernel,
-    "host_info": this.hostInfo?.toJson(),
     "hostname": this.hostname,
     "kernel": this.kernel,
     "reboot_note": this.rebootNote,

@@ -213,7 +213,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 |---|---|---|
 | POST | `/auth/login`, `/auth/logout` | sign in / out |
 | GET | `/auth/me` | current user |
-| GET, POST | `/hosts` | list hosts with status / add a host `{name}` → enrollment token + install command |
+| GET, POST | `/hosts` | list hosts with status and the latest stats (`host_info`, null until the agent has pushed since it connected) / add a host `{name}` → enrollment token + install command |
 | GET, DELETE | `/hosts/{host}` | host detail with cached `host.info` / forget host (fresh TOTP; drops its pinned agent cert) |
 | POST | `/auth/reauth` | fresh TOTP for 10 min |
 | GET | `/hosts/{host}/options` | what the create form can pick from: pools, custom volumes, VM support, profiles, networks |

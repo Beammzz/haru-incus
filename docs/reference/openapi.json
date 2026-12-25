@@ -6970,8 +6970,7 @@
               "booted_kernel",
               "current_kernel",
               "allow_reboot",
-              "reboot_note",
-              "host_info"
+              "reboot_note"
             ],
             "properties": {
               "allow_reboot": {
@@ -6988,13 +6987,6 @@
                   "string",
                   "null"
                 ]
-              },
-              "host_info": {
-                "type": [
-                  "object",
-                  "null"
-                ],
-                "description": "The latest `host.stats` push (Incus's server info plus resources), or\nnull if there was none since the hub started. No live call is made."
               },
               "hostname": {
                 "type": [
@@ -7260,6 +7252,13 @@
               "null"
             ],
             "description": "The agent fields are null until the agent says hello after a hub start."
+          },
+          "host_info": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The latest `host.stats` push (uptime, load, memory and disk), or null\nif there was none since the agent connected. No live call is made."
           },
           "id": {
             "type": "string"
