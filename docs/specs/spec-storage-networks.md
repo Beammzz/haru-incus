@@ -62,6 +62,7 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - Incus first writes the file to `/var/lib/incus/isos`, then into the pool, so it needs the space twice for a moment. Too little space is refused before the start if the size is known.
 - **Create → Virtual machine → "From an ISO"** beside the image list: ISO, CPU, memory, disk (required), profile, network, Secure Boot (on by default). No cloud-init, as the installer ignores it.
   - "Windows" sets `image.os` and adds a TPM, which Windows 11 asks for. Windows has no drivers for Incus's disk: attach the virtio driver ISO as a second one, or use a repacked ISO. The form says so.
+  - Windows Setup can't read Incus's default bus either, so a Windows VM gets every ISO with `io.bus: usb`: its own and one attached later.
   - The VM is made empty (`source.type: none`), with the ISO as a disk with `boot.priority: 10`, and started. Its screen opens for the installer.
 - **Eject** on the instance's page and in the ISO's list takes the ISO out of the VM. If Incus refuses while it runs, the message says to stop it first.
 

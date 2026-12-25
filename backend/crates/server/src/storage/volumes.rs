@@ -438,6 +438,10 @@ pub async fn attach(
         if let Some(path) = req.path {
             device["path"] = path.into();
         }
+        // Windows without the virtio driver reads an ISO on USB only.
+        if volume["content_type"] == "iso" && is_windows(&instance) {
+            device["io.bus"] = "usb".into();
+        }
         let devices = json!({"devices": {free_device(&instance): device}});
         incus::call(&registry, &host_id, "PATCH", &instance_path, Some(devices))
             .await
@@ -446,6 +450,12 @@ pub async fn attach(
     };
     let new = NewJob::new("volume.attach", &host);
     target::spawn_write(&state, &Caller::Person(user), new, &host, &name, job)
+}
+
+/// What the VM's `image.os` says, its own or a profile's.
+fn is_windows(instance: &Value) -> bool {
+    let os = instance["expanded_config"]["image.os"].as_str();
+    os.is_some_and(|os| os.to_ascii_lowercase().starts_with("windows"))
 }
 
 /// Whether the device is a custom volume of a pool, not a root disk, a host

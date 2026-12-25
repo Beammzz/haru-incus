@@ -75,9 +75,13 @@ impl CreateIso {
             config.insert("security.secureboot".into(), "false".into());
         }
         // Booted before the root disk, which Incus gives the priority 1.
-        let iso = json!({
+        let mut iso = json!({
             "type": "disk", "pool": self.pool, "source": self.iso, "boot.priority": "10",
         });
+        // Windows Setup has no driver for virtio-scsi, the bus Incus gives it.
+        if self.windows {
+            iso["io.bus"] = "usb".into();
+        }
         let mut devices = json!({"iso": iso});
         devices[root.0] = create::sized(root.1, self.disk_gib);
         if let Some(network) = &self.network {

@@ -264,7 +264,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     Incus refuses to rename a volume that a running instance uses: the job fails with its text. The description is sent along, as Incus would clear it.
   - `DELETE` of the same path: `409 conflict` naming the instances and profiles that use it, checked before the `202` and again right before the delete.
   - `POST /hosts/{host}/instances/{name}/volumes {pool, volume, path?}` adds the disk device `vol-<n>`, the lowest free one.
-    `path` is needed for a filesystem and refused for the others, with the rules of the create form. A block volume and an ISO need a VM; a block volume nothing else may use (`400`).
+    `path` is needed for a filesystem and refused for the others, with the rules of the create form. An ISO goes to a VM whose expanded `image.os` starts with `windows` (any case) with `io.bus: usb`. A block volume and an ISO need a VM; a block volume nothing else may use (`400`).
     The attaches of a host run one after the other, so two can't take the same name.
   - `DELETE /hosts/{host}/instances/{name}/volumes/{device}` reads the instance and `PUT`s it without the device, with `If-Match`; a change in between fails the job ("it was changed meanwhile; try again").
     `400` for a device that is no custom volume, or comes from a profile (named). An agent without `etag` is `409 agent_too_old`.

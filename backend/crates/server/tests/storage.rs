@@ -661,6 +661,42 @@ async fn attach_a_filesystem() {
 }
 
 #[tokio::test]
+async fn an_iso_reaches_a_windows_vm_on_usb() {
+    // Windows Setup has no driver for virtio-scsi, Incus's default bus.
+    let system = std::sync::Arc::new(std::sync::Mutex::new(""));
+    let os = system.clone();
+    let env = env(incus(move |call: &Call| {
+        let (status, mut body) = volumes_answer(true, 200, call);
+        if call.method == "GET" && call.path == "/1.0/instances/vm" {
+            // The expanded config: a profile can have set it.
+            body["metadata"]["expanded_config"] = json!({"image.os": *os.lock().unwrap()});
+        }
+        (status, body)
+    }))
+    .await;
+    for (os, volume, bus) in [
+        ("Windows", "debian", Some("usb")),
+        ("windows server", "debian", Some("usb")),
+        ("Debian", "debian", None),
+        ("", "debian", None),
+        ("Windows", "disk", None),
+    ] {
+        *system.lock().unwrap() = os;
+        let reply = attach(&env, "vm", volume, None).await;
+        let call = sends_one(&env, reply, "volume.attach", "vm").await;
+        let mut device = json!({"type": "disk", "pool": "local pool", "source": volume});
+        if let Some(bus) = bus {
+            device["io.bus"] = bus.into();
+        }
+        assert_eq!(
+            call.body,
+            json!({"devices": {"vol-1": device}}),
+            "{os} {volume}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn two_attaches_take_two_names() {
     let mut devices = serde_json::Map::new();
     let mut coming = None;

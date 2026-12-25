@@ -732,7 +732,7 @@ mod vm {
                     "disk0": {"type": "disk", "path": "/", "pool": "default", "size": "40GiB"},
                     "eth0": {"type": "nic", "name": "eth0", "network": "incusbr1"},
                     "iso": {"type": "disk", "pool": "local pool", "source": "debian",
-                        "boot.priority": "10"},
+                        "boot.priority": "10", "io.bus": "usb"},
                     "tpm": {"type": "tpm"},
                 },
             })
