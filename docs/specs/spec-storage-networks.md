@@ -1,7 +1,7 @@
 ---
 id: spec-storage-networks
 type: spec
-status: draft
+status: active
 tags: [backend, frontend, agent, incus-api, network, storage]
 updated: 2026-12-25
 summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app, and install a VM from an ISO.
@@ -32,10 +32,10 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 
 ## Decisions
 - 2026-12-25, Harumi: S3 is for containers on the same host by default; other devices on the LAN or NetBird can be allowed as an option.
-- The rest of this doc is proposed by Claude and waits for Harumi's approval.
+- 2026-12-25, Harumi: this design is approved. How it is built: [plan-storage-networks](../plans/plan-storage-networks.md).
 
 ## Approaches
-- **A. Typed hub endpoints and two new pages, on top of the redesign (proposed).** Fits [decision-typed-backend-api](../decisions/decision-typed-backend-api.md). Waits for the redesign's merge.
+- **A. Typed hub endpoints and two new pages, on top of the redesign (chosen).** Fits [decision-typed-backend-api](../decisions/decision-typed-backend-api.md). Waits for the redesign's merge.
 - B. Passing raw Incus calls through: less code, but ruled out by that decision.
 - C. The same from `main` now: starts sooner, but the screens would be made twice.
 
@@ -95,7 +95,7 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - If the host's flake sets the same network in `virtualisation.incus.preseed`, NixOS writes its values back. The page can't see that; the guide says it.
 
 ## Hub and agent
-- Endpoints under `/hosts/{host}`: `/volumes`, `/isos`, `/buckets`, `/buckets/…/keys`, `/s3`, `/networks`, and `/storage`, `/networks` over all hosts. Names are checked before they go into a path.
+- All endpoints are per host, under `/hosts/{host}`; the exact ones are in the plan. The app asks each online host by itself, so a slow one holds up only its own rows. Names are checked before they go into a path.
 - Kept live: `storage-volume-*`, `storage-bucket-*` and `network-*` events of Incus make the app read the list again.
 - Editing sends only what changed (`PATCH`). Detach and Eject need a full `PUT`, sent with the version that was read (`If-Match`), so a change in between is refused, not lost.
 - The agent gets two streams, for an upload and for a download, that pass the ISO to Incus without keeping it, and `If-Match` for its requests. An older agent: `409`, "update incus-ui on this host first".
@@ -112,7 +112,7 @@ Starts when the redesign has merged; one pull request and one release for all.
 - Detach during another change is refused. A size of a block volume can't go down.
 - No secret in lists, logs, jobs or events. Keys get `403` on every new endpoint.
 - Edit of a network keeps the settings that the form doesn't show.
-- In the NixOS VM test: a container puts and gets an object over the bridge; Incus restarts with S3 on.
+- In the NixOS VM test: an object is put and read at the bridge's address, from the node, as the test's tiny container has no S3 client; Incus restarts with S3 on.
 - By hand on `homelab`, with Harumi's go-ahead: a Linux install from an ISO.
 
 ## Left to the builder
