@@ -59,6 +59,8 @@ const RULES: &[(&str, Rule)] = &[
     ("deleteVolume", Rule::Never),
     ("attachVolume", Rule::Never),
     ("detachVolume", Rule::Never),
+    ("downloadIso", Rule::Never),
+    ("uploadIso", Rule::Never),
     ("listNetworks", Rule::Never),
     // AnyKey
     ("currentKey", Rule::AnyKey),

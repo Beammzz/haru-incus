@@ -64,6 +64,8 @@ impl Modify for Security {
         crate::storage::volumes::remove,
         crate::storage::volumes::attach,
         crate::storage::volumes::detach_volume,
+        crate::storage::isos::download,
+        crate::storage::isos::upload,
         crate::networks::list,
         crate::tasks::list,
         crate::oci::list,

@@ -13,7 +13,7 @@ use crate::app::AppState;
 use crate::error::ApiError;
 use crate::hosts::status::HostStatus;
 use crate::incus;
-use crate::jobs::NewJob;
+use crate::jobs::{NewJob, ProgressTx};
 use crate::keys::extract::Caller;
 
 #[derive(Serialize, ToSchema)]
@@ -93,7 +93,20 @@ pub fn spawn_host_job(
     job: NewJob,
     write: impl Future<Output = Result<(), String>> + Send + 'static,
 ) -> (StatusCode, Json<ActionResponse>) {
-    let job_id = state.jobs.spawn(job.by(caller), write);
+    spawn_host_job_with_progress(state, caller, job, |_| write)
+}
+
+/// [`spawn_host_job`] of a `write` that tells how far it is.
+pub fn spawn_host_job_with_progress<F>(
+    state: &AppState,
+    caller: &Caller,
+    job: NewJob,
+    write: impl FnOnce(ProgressTx) -> F,
+) -> (StatusCode, Json<ActionResponse>)
+where
+    F: Future<Output = Result<(), String>> + Send + 'static,
+{
+    let job_id = state.jobs.spawn_with_progress(job.by(caller), write);
     (StatusCode::ACCEPTED, Json(ActionResponse { job_id }))
 }
 

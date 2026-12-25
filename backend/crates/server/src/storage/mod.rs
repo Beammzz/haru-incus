@@ -1,6 +1,7 @@
 //! `/api/v1/hosts/{host}/storage`: the custom volumes, ISOs, S3 buckets and
 //! pools of a host, read live.
 
+pub(crate) mod isos;
 mod s3;
 pub(crate) mod volumes;
 
@@ -25,6 +26,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/hosts/{host}/storage", get(show))
         .merge(volumes::routes())
+        .merge(isos::routes())
 }
 
 /// The error of a storage read: Incus's 404 is about `what`, not the instance

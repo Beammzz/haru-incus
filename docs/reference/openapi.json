@@ -4281,6 +4281,137 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/isos": {
+      "post": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Have a host download an ISO",
+        "description": "The job tells its progress. What isn't an ISO, or has another SHA-256, leaves nothing behind.",
+        "operationId": "downloadIso",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadIso"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body, or a host that can't run VMs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name is taken (`conflict`), the host is not online (`host_offline`) or its agent is too old (`agent_too_old`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/logs": {
       "get": {
         "tags": [
@@ -4545,6 +4676,180 @@
           },
           "502": {
             "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/pools/{pool}/isos/{name}": {
+      "put": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Upload an ISO",
+        "description": "The answer comes once Incus has all of it; the job is its move into the pool. A part leaves nothing behind.",
+        "operationId": "uploadIso",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Name of the new ISO, as for a volume",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Incus has it and moves it into the pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, no ISO, no room for it, or a host that can't run VMs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The upload stopped for a minute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name is taken (`conflict`), the host is not online (`host_offline`) or its agent is too old (`agent_too_old`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "411": {
+            "description": "No Content-Length",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused it (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
             "content": {
               "application/json": {
                 "schema": {
@@ -7385,7 +7690,7 @@
           {
             "type": "object",
             "title": "JobUpdated",
-            "description": "A job started or ended (same shape as `GET /jobs/{id}`).",
+            "description": "A job started, got on or ended (same shape as `GET /jobs/{id}`).",
             "required": [
               "job",
               "type"
@@ -7917,6 +8222,31 @@
             "format": "int64",
             "description": "Bytes.",
             "minimum": 0
+          }
+        }
+      },
+      "DownloadIso": {
+        "type": "object",
+        "required": [
+          "pool",
+          "name",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 63 of letters, digits, `.`, `_` and `-`, with a letter or digit at\nboth ends."
+          },
+          "pool": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The SHA-256 it must have, in hex."
+          },
+          "url": {
+            "type": "string",
+            "description": "`http` or `https`. The host fetches it, so it can also be an address\nthat only the host reaches."
           }
         }
       },
@@ -9079,6 +9409,10 @@
             "type": "string",
             "description": "Why it failed; only with `state: failure`."
           },
+          "progress": {
+            "$ref": "#/components/schemas/Progress",
+            "description": "How far it is; only with `state: running`, and not for every kind."
+          },
           "started_at": {
             "type": "integer",
             "format": "int64",
@@ -9691,6 +10025,26 @@
           "tcp",
           "udp"
         ]
+      },
+      "Progress": {
+        "type": "object",
+        "description": "How far a running job is, in bytes.",
+        "required": [
+          "done"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Absent if it isn't known.",
+            "minimum": 0
+          }
+        }
       },
       "ReadLevel": {
         "type": "string",

@@ -16,7 +16,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Exposes a typed API to the app (see [decision-typed-backend-api](../decisions/decision-typed-backend-api.md)).
 
 ## Stack
-- `axum` + `tokio`, `rustls` (mTLS listener for agents), `reqwest` (registry digests, the image list, package lists).
+- `axum` + `tokio`, `rustls` (mTLS listener for agents), `reqwest` (registry digests, the image list, package lists; in the agent the download of ISOs).
 - `yaml-rust2` (checks cloud-init text), `flate2` (Alpine's package index).
 - `sqlx` (SQLite) with migrations. `argon2`, `totp-rs`, `rcgen` (hub cert), `utoipa` (OpenAPI), `tracing`.
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
@@ -174,7 +174,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   | `instance.removed` | `host_id`, `name` | an instance vanished, or its host was deleted |
   | `storage.changed` | `host_id` | Incus raised a `storage-*` lifecycle event (volume, bucket, key or pool; project `default`, not `*-retrieved`): read the host's storage again |
   | `networks.changed` | `host_id` | the same for a `network-*` event: read the host's networks again |
-  | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`) or ended (`success`, `failure`) |
+  | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`), got on (`progress`, at most once a second) or ended (`success`, `failure`) |
   | `resync` | none | this client was too slow and missed events, or its API key's permissions changed: read the lists again |
 - `host.removed` and the `instance.removed` of that host's instances may arrive in either order (they come from two channels).
 - Nothing is replayed. The app connects first, then fetches `/hosts` and `/instances`, then applies events on top.
@@ -201,8 +201,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - The backend follows the Incus operation (`incus.request GET /1.0/operations/{id}/wait?timeout=30`, repeated; a `timeout` from the agent
   just means poll again; about an hour of polls at most) and sends `job.updated`
   (`running`, `success`, `failure` + message). `GET /api/v1/jobs/{id}` is there for polling:
-  `{id, kind, host_id, action?, target?, state: running|success|failure, message?, started_at, finished_at?, by_key?}`; unknown or expired is `404 not_found`.
+  `{id, kind, host_id, action?, target?, state: running|success|failure, message?, started_at, finished_at?, by_key?, progress?}`; unknown or expired is `404 not_found`.
 - A failed or cancelled operation, an Incus error reply, a lost link or a panic is a `failure` whose `message` is Incus's text (or the error's).
+- `progress` is `{done, total?}` in bytes, only while the job runs and only for `iso.download`. It isn't in the history.
 - Jobs live in memory; a finished job is kept for 1 h on the hub clock (running ones until they end).
 - **History** (`tasks.rs`, migration 6): the jobs people start are also in the table `jobs`, the newest 10,000. It keeps the host's name and has no foreign key, so a removed host's jobs stay.
   - `GET /tasks` is that table and the update and rollback runs ([spec-updates](spec-updates.md)) as one list, newest first, in pages. The runs of a removed host are gone with it.
@@ -242,6 +243,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `DELETE /hosts/{host}/instances/{name}/volumes/{device}` reads the instance and `PUT`s it without the device, with `If-Match`; a change in between fails the job ("it was changed meanwhile; try again").
     `400` for a device that is no custom volume, or comes from a profile (named). An agent without `etag` is `409 agent_too_old`.
   - Attach and detach take the instance's write lock like other writes on it; the others take none, even if a volume has an instance's name.
+- ISOs, for hosts that can run VMs. Both check first that the name is free (`409 conflict`) and that the pool has room (`400`); the names are as for a volume, and the job's `target` is the name.
+  - `POST /hosts/{host}/isos {pool, name, url, sha256?}` → `202`, job `iso.download`: the agent fetches the link ([spec-agent](spec-agent.md#isos)). It goes on after signing out, and fails when the host's link is lost.
+    The size is known only then, so too little room in the pool fails the job right after the download has begun. The URL is in no job, log or error.
+  - `PUT /hosts/{host}/pools/{pool}/isos/{name}` with the file as the body and a `Content-Length` (else `411`) → `202` once Incus has all of it, job `iso.import` for the move into the pool. It ends with the session, like an upload of [spec-files](spec-files.md), and shares its code.
+  - An agent that doesn't know the streams is `409 agent_too_old`, "update incus-ui on this host first".
 
 ## REST API (`/api/v1`, JSON)
 | Method | Path | Does |
@@ -257,6 +263,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/networks` | the host's networks. Not for API keys |
 | POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |
 | PATCH, DELETE | `/hosts/{host}/pools/{pool}/volumes/{name}` | rename or resize / delete |
+| POST | `/hosts/{host}/isos` | have the host download an ISO, not for API keys |
+| PUT | `/hosts/{host}/pools/{pool}/isos/{name}` | upload an ISO (the body is the file), not for API keys |
 | POST | `/hosts/{host}/instances/{name}/volumes` | attach a volume |
 | DELETE | `/hosts/{host}/instances/{name}/volumes/{device}` | detach it |
 | GET | `/packages?os=&release=&arch=&name=` | whether a distro has these packages: `found`, `missing` or `unknown` ([spec-create-linux](spec-create-linux.md)) |

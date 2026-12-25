@@ -121,6 +121,19 @@ fn console_instance(path: &str) -> Option<String> {
     plain_name(name).then(|| name.to_owned())
 }
 
+/// `name` as one segment of a path.
+pub(crate) fn segment(name: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
+    name.bytes().fold(String::new(), |mut path, b| {
+        if plain(b) {
+            path.push(b.into());
+        } else {
+            path.push_str(&format!("%{b:02X}"));
+        }
+        path
+    })
+}
+
 /// Whether `name` has only what instance names and operation ids are made of,
 /// so that it can go into a path as it is.
 pub(crate) fn plain_name(name: &str) -> bool {
@@ -473,6 +486,12 @@ mod tests {
         ] {
             assert_eq!(console_instance(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_name_is_one_segment() {
+        assert_eq!(segment("my pool/é?%"), "my%20pool%2F%C3%A9%3F%25");
+        assert_eq!(segment("a-b_c.d~1"), "a-b_c.d~1");
     }
 
     #[test]

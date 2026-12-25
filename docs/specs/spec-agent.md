@@ -132,6 +132,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   - `incus.screen {instance, force}`: a VM's graphical console, as pictures (see [spec-screen](spec-screen.md)).
   - `files.read {instance?, path}` and `files.write {instance?, path, size, overwrite}`: contents of a file. Folders are the ops
     `files.list`, `files.mkdir`, `files.move` and `files.remove`. Without `instance` it is the host (see [spec-files](spec-files.md)).
+  - `iso.upload {pool, name, size}` and `iso.download {pool, name, url, sha256?}`: an ISO for Incus (see [ISOs](#isos)).
   - `host.shell {cols, rows}`: `login -f <shell_user>` (default `root`) on a PTY (see [Host shell](#host-shell)).
 - Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation` and forwards each message as `event`.
   Connecting (socket + WebSocket handshake) times out after 10 s. It resubscribes with the same backoff if Incus restarts or the connect fails. Events only flow while the hub link is up: they are dropped, never buffered.
@@ -162,6 +163,21 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
 
 - The console (`POST .../console`, `type: "console"`) has the same two sockets and no exit code. A second one is a `500` "This console is already connected. Force is required to take it over."; `force: true` drops the first.
   Incus drops what is typed on a console right after `opened`, until its own side is ready: about 1 s in the VM test, on Incus 7.0.2.
+
+## ISOs
+What Incus does was read in its 7.0.2 source. Code: `iso.rs`.
+- Both streams pass the file on as `POST /1.0/storage-pools/{pool}/volumes/custom` (`Content-Type: application/octet-stream`, `X-Incus-type: iso`, `X-Incus-name`, chunked), on a connection of its own. Nothing is kept on the way:
+  a slow Incus slows down the server or the hub.
+- The body is ended only when all is there and right: the exact size where it is known, the SHA-256 if one was given, and `CD001` or `BEA01` at byte 32,769. Else the connection is cut.
+  Incus takes that for an error, deletes its temporary file in `/var/lib/incus/isos`, and makes no volume.
+- `iso.upload` takes and answers pieces as `files.write` does. `iso.download` sends lines `{"done": n, "total": n?}`, at most one a second.
+- The last line of both is `{"operation": "/1.0/operations/…"}`: Incus has the file, and moves it into the pool in that operation. The hub waits for it.
+- A download follows at most 10 redirects, and only to `http` and `https`. Addresses of the LAN are allowed: whoever may add an ISO may do more on the host.
+  30 s to connect; it ends after 60 s without data, but has no limit as a whole.
+  Without a size, and without the end mark of a chunked reply, it needs a SHA-256: a cut would look like the end.
+- The URL can hold a token. It is in no log and no error, and goes to no other server as `Referer`.
+- TLS roots are the host's (`/etc/ssl/certs`), read at run time, also by the static binary.
+- Codes: `bad_args`, `no_space` (the file system of `/var/lib/incus` has less room than the size), `not_iso`, `wrong_sum`, `download_failed`, `incus_unavailable`, and those of [Incus exec](#incus-exec-and-console).
 
 ## Host shell
 - `login -f` and not a shell started by the agent itself. Compared in a NixOS VM (2026-12-22):

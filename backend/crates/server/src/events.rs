@@ -89,7 +89,7 @@ pub enum AppEvent {
     #[schema(title = "NetworksChanged")]
     #[serde(rename = "networks.changed")]
     NetworksChanged { host_id: String },
-    /// A job started or ended (same shape as `GET /jobs/{id}`).
+    /// A job started, got on or ended (same shape as `GET /jobs/{id}`).
     #[schema(title = "JobUpdated")]
     #[serde(rename = "job.updated")]
     JobUpdated { job: Job },

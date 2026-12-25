@@ -13,6 +13,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 use sqlx::SqlitePool;
 use tokio::sync::broadcast::Sender;
+use tokio::sync::watch;
 use utoipa::ToSchema;
 
 use crate::agents::enroll::random_b64;
@@ -28,7 +29,31 @@ use crate::tasks;
 /// How long a finished job stays readable.
 pub const KEEP: Duration = Duration::from_secs(3600);
 
+/// The least time between two updates of a job's progress.
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
 pub type JobId = String;
+
+/// How far a running job is, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Progress {
+    pub done: u64,
+    /// Absent if it isn't known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub total: Option<u64>,
+}
+
+/// The job's end of [`Jobs::spawn_with_progress`].
+pub struct ProgressTx(watch::Sender<Option<Progress>>);
+
+impl ProgressTx {
+    /// Say how far it is, as often as it likes: the app gets the newest once a
+    /// second.
+    pub fn send(&self, done: u64, total: Option<u64>) {
+        self.0.send_replace(Some(Progress { done, total }));
+    }
+}
 
 /// Serialised flat, tagged by `state`: `{"state":"running"}`,
 /// `{"state":"success"}`, `{"state":"failure","message":"…"}`.
@@ -63,6 +88,9 @@ pub struct Job {
     /// Whether an API key started it, and so no person.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub by_key: bool,
+    /// Only while it runs, for a job that knows. Not in the history.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
     #[serde(skip)]
     finished: Option<SystemTime>,
     #[serde(skip)]
@@ -128,6 +156,7 @@ impl Job {
             started_at: 0,
             finished_at: None,
             by_key: false,
+            progress: None,
             finished: None,
             started_by: None,
         }
@@ -172,6 +201,9 @@ struct JobSchema {
     /// `true` when an API key started it, and so no person.
     #[schema(required = false, nullable = false)]
     by_key: Option<bool>,
+    /// How far it is; only with `state: running`, and not for every kind.
+    #[schema(required = false, nullable = false)]
+    progress: Option<Progress>,
 }
 
 impl utoipa::PartialSchema for Job {
@@ -220,6 +252,20 @@ impl Jobs {
     where
         F: Future<Output = Result<(), String>> + Send + 'static,
     {
+        self.spawn_with_progress(new, |_| fut)
+    }
+
+    /// [`Jobs::spawn`] of a job that tells how far it is.
+    pub fn spawn_with_progress<F>(
+        self: &Arc<Self>,
+        new: NewJob,
+        f: impl FnOnce(ProgressTx) -> F,
+    ) -> JobId
+    where
+        F: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        let (progress, said) = watch::channel(None);
+        let fut = f(ProgressTx(progress));
         let id = random_b64(16).expect("the system has random bytes");
         let job = Job {
             id: id.clone(),
@@ -231,6 +277,7 @@ impl Jobs {
             started_at: unix(self.clock.now()),
             finished_at: None,
             by_key: new.key.is_some(),
+            progress: None,
             finished: None,
             started_by: new.key,
         };
@@ -247,7 +294,12 @@ impl Jobs {
                 let (db, job) = (this.db.clone(), job.clone());
                 tokio::spawn(async move { tasks::started(&db, &job).await })
             });
-            let status = match tokio::spawn(fut).await {
+            let ended = tokio::select! {
+                biased;
+                ended = tokio::spawn(fut) => ended,
+                ended = this.report(&job.id, said) => ended,
+            };
+            let status = match ended {
                 Ok(Ok(())) => JobStatus::Success,
                 Ok(Err(message)) => JobStatus::Failure { message },
                 Err(_) => JobStatus::Failure {
@@ -283,6 +335,19 @@ impl Jobs {
             }
         });
         id
+    }
+
+    /// Pass on the progress of a running job. Never ends by itself.
+    async fn report<T>(&self, id: &str, mut said: watch::Receiver<Option<Progress>>) -> T {
+        while said.changed().await.is_ok() {
+            let progress = *said.borrow_and_update();
+            if let Some(job) = self.jobs.lock().unwrap().get_mut(id) {
+                job.progress = progress;
+                let _ = self.changes.send(AppEvent::JobUpdated { job: job.clone() });
+            }
+            tokio::time::sleep(PROGRESS_EVERY).await;
+        }
+        std::future::pending().await
     }
 
     /// Every job that still runs or ended within the last hour.
@@ -412,5 +477,41 @@ mod tests {
         for part in ["WARN", "instance.update", "h1", r"no\r\nluck"] {
             assert!(log.contains(part), "{log}");
         }
+    }
+
+    /// Told often, passed on once a second, and gone at the end.
+    #[tokio::test]
+    async fn progress_is_the_newest_of_each_second() {
+        let changes = events::channel();
+        let mut updates = changes.subscribe();
+        let db = crate::db::open_in_memory().await.unwrap();
+        let jobs = Arc::new(Jobs::new(Arc::new(SystemClock), changes, db));
+        let job = NewJob::new("iso.download", "h1");
+        let id = jobs.spawn_with_progress(job, |progress| async move {
+            for done in 0..=130 {
+                progress.send(done, Some(200));
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(())
+        });
+        let mut told = Vec::new();
+        loop {
+            let AppEvent::JobUpdated { job } = updates.recv().await.unwrap() else {
+                continue;
+            };
+            if job.status != JobStatus::Running {
+                assert_eq!(job.progress, None);
+                break;
+            }
+            if let Some(progress) = job.progress {
+                told.push((std::time::Instant::now(), progress.done));
+            }
+        }
+        assert!(told.len() >= 2, "{told:?}");
+        for pair in told.windows(2) {
+            assert!(pair[1].0 - pair[0].0 > Duration::from_millis(900));
+            assert!(pair[1].1 > pair[0].1, "{told:?}");
+        }
+        assert_eq!(jobs.get(&id).unwrap().progress, None);
     }
 }
