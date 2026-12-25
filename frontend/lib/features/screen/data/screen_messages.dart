@@ -90,7 +90,9 @@ class ScreenDecoder {
         view.getUint16(2),
         view.getUint16(4),
         view.getUint16(6),
-        Uint8List.sublistView(data, 8),
+        // A copy, not a view: where the browser has no ImageDecoder (Firefox),
+        // Flutter decodes the whole buffer behind a view, from its start.
+        data.sublist(8),
       ),
       3 => const ScreenFrameEnd(),
       _ => null, // one this app version does not know

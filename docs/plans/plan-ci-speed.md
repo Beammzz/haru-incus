@@ -1,7 +1,7 @@
 ---
 id: plan-ci-speed
 type: plan
-status: active
+status: done
 tags: [build, updates, nix]
 updated: 2026-12-25
 summary: Build plan for faster CI: tested-tree markers, reuse in the release, a split static job, faster sign-in tests.
@@ -85,4 +85,4 @@ summary: Build plan for faster CI: tested-tree markers, reuse in the release, a 
 **Files:** modify `docs/specs/spec-releases.md` (how one is made, security), `docs/specs/spec-ci-speed.md` (`status: active`), this plan (`status: active`, `done` after step 2); run `docs/index.sh`.
 
 - [x] **Step 1:** Update and commit.
-- [ ] **Step 2:** With a pull request, once Harumi asks for one: compare the real times with the estimates and write them into the spec. The reuse itself is first seen when that pull request is merged.
+- [x] **Step 2:** With a pull request, once Harumi asks for one: compare the real times with the estimates and write them into the spec. The reuse itself is first seen when that pull request is merged.
