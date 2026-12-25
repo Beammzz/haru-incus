@@ -270,7 +270,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | DELETE | `/hosts/{host}/instances/{name}/volumes/{device}` | detach it |
 | GET | `/packages?os=&release=&arch=&name=` | whether a distro has these packages: `found`, `missing` or `unknown` ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/instances?host=` | instances across all hosts (or one host) |
-| POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (see OCI) or `{kind: image, ...}`, a container or VM ([spec-create-linux](spec-create-linux.md)) |
+| POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (see OCI), `{kind: image, ...}`, a container or VM, or `{kind: iso, ...}`, a VM from an ISO, people only ([spec-create-linux](spec-create-linux.md)) |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
 | POST | `/hosts/{host}/instances/{name}/actions` | `{action: start|stop|restart, force}` |
 | GET, POST | `.../{name}/snapshots` | list / create `{name?}` |

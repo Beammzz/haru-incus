@@ -550,3 +550,403 @@ async fn sign_out_ends_the_upload() {
     assert!(s.hub.state.jobs.all().is_empty());
     drop(answer);
 }
+
+/// A VM that installs from an ISO: `POST …/instances` with `kind: iso`.
+mod vm {
+    use super::*;
+    use crate::common::hub::{T, at};
+    use crate::common::incus::{Call, Env, env, incus};
+    use server::keys::access::{KeyHosts, Level, Permissions};
+    use server::keys::store::{self, NewKey};
+
+    const ISO: &str = "/1.0/storage-pools/local%20pool/volumes/custom/debian";
+    const PROFILES: &str = "/1.0/profiles?recursion=1";
+    const INSTANCES: &str = "/1.0/instances";
+    const STATE: &str = "/1.0/instances/web/state";
+    /// Longer than a session stays fresh.
+    const STALE: Duration = Duration::from_secs(11 * 60);
+
+    /// What the fake Incus holds. `devices` are a profile's, beside its root
+    /// disk and NIC.
+    #[derive(Clone)]
+    struct Script {
+        drivers: &'static str,
+        /// The content type of the volume `debian`; `None` if there is none.
+        volume: Option<&'static str>,
+        root: bool,
+        config: Value,
+        devices: Value,
+    }
+
+    impl Default for Script {
+        fn default() -> Script {
+            Script {
+                drivers: "lxc | qemu",
+                volume: Some("iso"),
+                root: true,
+                config: json!({}),
+                devices: json!({}),
+            }
+        }
+    }
+
+    fn profile(script: &Script) -> Value {
+        let mut devices = json!({
+            "eth0": {"type": "nic", "name": "eth0", "network": "incusbr0"},
+        });
+        if script.root {
+            devices["disk0"] = json!({"type": "disk", "path": "/", "pool": "default"});
+        }
+        for (name, device) in script.devices.as_object().unwrap() {
+            devices[name] = device.clone();
+        }
+        json!({"name": "default", "config": script.config, "devices": devices})
+    }
+
+    fn accepted_op(op: &str) -> (u16, Value) {
+        let operation = format!("/1.0/operations/{op}");
+        let body = json!({"type": "async", "operation": operation, "metadata": {}});
+        (202, body)
+    }
+
+    fn answer(script: &Script, call: &Call) -> (u16, Value) {
+        match (call.method.as_str(), call.path.as_str()) {
+            ("GET", "/1.0") => sync(json!({"environment": {"driver": script.drivers}})),
+            ("GET", "/1.0/warnings?recursion=1") => sync(json!([])),
+            ("GET", ISO) => match script.volume {
+                Some(kind) => sync(json!({"name": "debian", "content_type": kind})),
+                None => missing(),
+            },
+            ("GET", PROFILES) => sync(json!([profile(script)])),
+            ("GET", "/1.0/operations/create/wait?timeout=30") => operation(200, ""),
+            ("GET", "/1.0/operations/start/wait?timeout=30") => operation(200, ""),
+            ("POST", INSTANCES) => accepted_op("create"),
+            ("PUT", STATE) => accepted_op("start"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    async fn host(script: Script) -> Env {
+        env(incus(move |call| answer(&script, call))).await
+    }
+
+    fn request() -> Value {
+        json!({
+            "kind": "iso", "name": "web", "pool": "local pool", "iso": "debian",
+            "disk_gib": 40, "profile": "default", "secure_boot": true, "windows": false,
+        })
+    }
+
+    fn with(changes: Value) -> Value {
+        let mut body = request();
+        for (key, value) in changes.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    }
+
+    fn url(env: &Env) -> String {
+        format!("/api/v1/hosts/{}/instances", env.host)
+    }
+
+    fn writes(env: &Env) -> Vec<Call> {
+        let calls = env.fake.calls().into_iter();
+        calls.filter(|c| c.method != "GET").collect()
+    }
+
+    /// Create, and give what was sent to Incus.
+    async fn created(env: &Env, body: Value) -> Value {
+        let (status, reply) = env.hub.post(&url(env), body).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+        let job = env.finished(reply["job_id"].as_str().unwrap()).await;
+        assert_eq!(job["kind"], "instance.create");
+        assert_eq!(job["target"], "web");
+        assert_eq!(job["state"], "success", "{job}");
+        let calls = writes(env);
+        let lines: Vec<_> = calls
+            .iter()
+            .map(|c| format!("{} {}", c.method, c.path))
+            .collect();
+        assert_eq!(
+            lines,
+            ["POST /1.0/instances", "PUT /1.0/instances/web/state"]
+        );
+        assert_eq!(calls[1].body, json!({"action": "start", "timeout": 30}));
+        calls[0].body.clone()
+    }
+
+    /// Refused with `400` and a message that starts with `message`, and
+    /// nothing is written.
+    async fn bad(env: &Env, body: Value, message: &str) {
+        let (status, reply) = env.hub.post(&url(env), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+        assert_eq!(reply["error"]["code"], "bad_request", "{reply}");
+        let text = reply["error"]["message"].as_str().unwrap();
+        assert!(text.starts_with(message), "{text}");
+        assert!(writes(env).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_body_for_linux() {
+        let env = host(Script::default()).await;
+        let body = created(&env, request()).await;
+        assert_eq!(
+            body,
+            json!({
+                "name": "web",
+                "type": "virtual-machine",
+                "profiles": ["default"],
+                "source": {"type": "none"},
+                "config": {},
+                "devices": {
+                    "disk0": {"type": "disk", "path": "/", "pool": "default", "size": "40GiB"},
+                    "iso": {"type": "disk", "pool": "local pool", "source": "debian",
+                        "boot.priority": "10"},
+                },
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn the_body_for_windows_without_secure_boot() {
+        let env = host(Script::default()).await;
+        let changes = json!({
+            "windows": true, "secure_boot": false, "cpus": 4, "memory_mib": 8192,
+            "network": "incusbr1",
+        });
+        let body = created(&env, with(changes)).await;
+        assert_eq!(
+            body,
+            json!({
+                "name": "web",
+                "type": "virtual-machine",
+                "profiles": ["default"],
+                "source": {"type": "none"},
+                "config": {
+                    "limits.cpu": "4",
+                    "limits.memory": "8192MiB",
+                    "security.secureboot": "false",
+                    "image.os": "Windows",
+                },
+                "devices": {
+                    "disk0": {"type": "disk", "path": "/", "pool": "default", "size": "40GiB"},
+                    "eth0": {"type": "nic", "name": "eth0", "network": "incusbr1"},
+                    "iso": {"type": "disk", "pool": "local pool", "source": "debian",
+                        "boot.priority": "10"},
+                    "tpm": {"type": "tpm"},
+                },
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn what_needs_no_host() {
+        let env = host(Script::default()).await;
+        for (changes, message) in [
+            (json!({"name": "1web"}), "name: 1 to 59 "),
+            (json!({"cpus": 0}), "cpus: 1 to 256"),
+            (json!({"memory_mib": 63}), "memory_mib: 64 to 1048576"),
+            (json!({"disk_gib": 0}), "disk_gib: 1 to 65536"),
+            (json!({"pool": ""}), "pool and iso: a name each"),
+            (json!({"iso": ""}), "pool and iso: a name each"),
+        ] {
+            bad(&env, with(changes), message).await;
+        }
+        for field in ["disk_gib", "secure_boot", "windows"] {
+            let mut body = request();
+            body.as_object_mut().unwrap().remove(field);
+            let (status, reply) = env.hub.post(&url(&env), body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {reply}");
+            let text = reply["error"]["message"].as_str().unwrap();
+            assert!(text.contains(field), "{text}");
+        }
+        assert!(
+            env.fake
+                .calls()
+                .iter()
+                .all(|c| c.path.contains("instances"))
+        );
+    }
+
+    #[tokio::test]
+    async fn no_such_iso() {
+        let env = host(Script {
+            volume: None,
+            ..Script::default()
+        })
+        .await;
+        bad(&env, request(), "iso: no such ISO on this host").await;
+    }
+
+    #[tokio::test]
+    async fn a_block_volume_is_no_iso() {
+        let env = host(Script {
+            volume: Some("block"),
+            ..Script::default()
+        })
+        .await;
+        bad(&env, request(), "iso: this volume isn't an ISO").await;
+    }
+
+    #[tokio::test]
+    async fn a_host_without_vms() {
+        let env = host(Script {
+            drivers: "lxc",
+            ..Script::default()
+        })
+        .await;
+        bad(&env, request(), "kind: This host can't run VMs").await;
+    }
+
+    #[tokio::test]
+    async fn a_profile_that_is_not_there() {
+        let env = host(Script::default()).await;
+        bad(
+            &env,
+            with(json!({"profile": "lan"})),
+            "profile: not on this host",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_profile_without_a_root_disk() {
+        let env = host(Script {
+            root: false,
+            ..Script::default()
+        })
+        .await;
+        bad(&env, request(), "disk_gib: the profile has no root disk").await;
+    }
+
+    /// The instance's own device would take its place.
+    #[tokio::test]
+    async fn a_profile_with_a_device_of_the_same_name() {
+        let nic = json!({"type": "nic", "network": "incusbr1"});
+        for (name, windows) in [("iso", false), ("tpm", true)] {
+            let env = host(Script {
+                devices: json!({name: nic}),
+                ..Script::default()
+            })
+            .await;
+            let message = format!("profile: its device `{name}` would be replaced");
+            bad(&env, with(json!({"windows": windows})), &message).await;
+        }
+        // A TPM as the VM's own, and a `tpm` that nothing replaces.
+        for (device, windows) in [(json!({"type": "tpm"}), true), (nic, false)] {
+            let env = host(Script {
+                devices: json!({"tpm": device}),
+                ..Script::default()
+            })
+            .await;
+            env.hub.clock.advance(STALE);
+            let body = with(json!({"windows": windows}));
+            let (status, reply) = env.hub.post(&url(&env), body).await;
+            // A TPM in a profile isn't known to be harmless.
+            let want = if windows {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::ACCEPTED
+            };
+            assert_eq!(status, want, "{reply}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_privileged_profile_needs_a_code() {
+        let env = host(Script {
+            config: json!({"security.privileged": "true"}),
+            ..Script::default()
+        })
+        .await;
+        env.hub.clock.advance(STALE);
+        let (status, reply) = env.hub.post(&url(&env), request()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+        assert_eq!(reply["error"]["code"], "reauth_required");
+        assert!(writes(&env).is_empty());
+        let now = at(T).duration_since(std::time::UNIX_EPOCH).unwrap() + STALE;
+        let secret = totp_rs::Secret::try_from_base32("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
+        let totp = totp_rs::Builder::new().with_secret(secret).build().unwrap();
+        let code = totp.generate(now.as_secs()).to_string();
+        let (status, reply) = env
+            .hub
+            .post("/api/v1/auth/reauth", json!({"totp": code}))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
+        created(&env, request()).await;
+    }
+
+    /// Whatever it may do, and before anything about the ISOs is told.
+    #[tokio::test]
+    async fn a_key_is_refused() {
+        let env = host(Script::default()).await;
+        let key = NewKey {
+            name: "agent".into(),
+            hosts: KeyHosts::All,
+            permissions: Permissions {
+                instances: Level::Write,
+                ..Permissions::default()
+            },
+            host_shell_until: Some(T as i64 + 3600),
+            expires_at: T as i64 + 3600,
+        };
+        let (_, token) = store::create(&env.hub.state.db, &key, T as i64)
+            .await
+            .unwrap();
+        for body in [request(), with(json!({"iso": "nope", "name": "1web"}))] {
+            let (status, reply) = env
+                .hub
+                .request(Method::POST, &url(&env), Some(&token), &[], Some(body))
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+            assert_eq!(reply["error"]["code"], "key_forbidden", "{reply}");
+        }
+        assert!(
+            env.fake
+                .calls()
+                .iter()
+                .all(|c| c.path.contains("instances"))
+        );
+    }
+
+    #[tokio::test]
+    async fn eject() {
+        let instance = json!({
+            "name": "web", "type": "virtual-machine", "architecture": "aarch64",
+            "config": {"image.os": "Windows"}, "description": "", "ephemeral": false,
+            "profiles": ["default"], "stateful": false,
+            "devices": {
+                "disk0": {"type": "disk", "path": "/", "pool": "default", "size": "40GiB"},
+                "iso": {"type": "disk", "pool": "local pool", "source": "debian",
+                    "boot.priority": "10"},
+                "tpm": {"type": "tpm"},
+            },
+        });
+        let mut read = instance.clone();
+        read["expanded_devices"] = instance["devices"].clone();
+        let env = env(incus(move |call| {
+            match (call.method.as_str(), call.path.as_str()) {
+                ("GET", "/1.0/instances/web") => {
+                    let mut reply = sync(read.clone());
+                    reply.1["etag"] = json!("\"v1\"");
+                    reply
+                }
+                ("PUT", "/1.0/instances/web") => sync(json!({})),
+                other => panic!("unexpected {other:?}"),
+            }
+        }))
+        .await;
+        let device = format!("{}/web/volumes/iso", url(&env));
+        let (status, reply) = env.hub.delete(&device).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+        let job = env.finished(reply["job_id"].as_str().unwrap()).await;
+        assert_eq!(job["state"], "success", "{job}");
+        let mut want = instance;
+        let want = want.as_object_mut().unwrap();
+        want.remove("name");
+        want.remove("type");
+        want["devices"].as_object_mut().unwrap().remove("iso");
+        assert_eq!(writes(&env)[0].body, json!(want));
+        assert_eq!(writes(&env)[0].if_match, "\"v1\"");
+    }
+}

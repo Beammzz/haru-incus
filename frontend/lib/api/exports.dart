@@ -43,6 +43,7 @@ export 'instances/models/address.dart';
 export 'instances/models/config_entry.dart';
 export 'instances/models/create_instance.dart';
 export 'instances/models/create_instance_image_kind.dart';
+export 'instances/models/create_instance_iso_kind.dart';
 export 'instances/models/create_instance_oci_kind.dart';
 export 'instances/models/create_snapshot_request.dart';
 export 'instances/models/device.dart';

@@ -2,6 +2,7 @@
 
 import 'config_entry.dart';
 import 'create_instance_image_kind.dart';
+import 'create_instance_iso_kind.dart';
 import 'create_instance_oci_kind.dart';
 import 'image_type.dart';
 import 'port_map.dart';
@@ -221,12 +222,134 @@ class CreateInstanceImage implements CreateInstance {
   };
 }
 
+/// A virtual machine that installs from an ISO of the host.
+class CreateInstanceIso implements CreateInstance {
+  const CreateInstanceIso({
+    /// 1 to 256. Without it the profile decides, as for the memory.
+    this.cpus,
+
+    /// 1 to 65536, of the profile's root disk, which starts empty.
+    required this.diskGib,
+
+    /// The ISO's volume name.
+    required this.iso,
+
+    /// 64 to 1048576.
+    this.memoryMib,
+
+    /// 1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end.
+    required this.name,
+
+    /// The network of `eth0`, instead of the profile's.
+    this.network,
+
+    /// The pool of the ISO.
+    required this.pool,
+
+    /// A profile of the host. One that gives access to the host needs a fresh
+    /// TOTP.
+    required this.profile,
+    required this.secureBoot,
+
+    /// Tells Incus that the system is Windows, and adds a TPM.
+    required this.windows,
+    required this.kind,
+    this.additionalProperties = const {},
+  });
+
+  factory CreateInstanceIso.fromJson(Map<String, Object?> json) =>
+      CreateInstanceIso(
+        cpus: json.containsKey("cpus") ? _readJsonInteger(json["cpus"]) : null,
+        diskGib: _readJsonInteger(json["disk_gib"]),
+        iso: json["iso"] as String,
+        memoryMib: json.containsKey("memory_mib")
+            ? _readJsonInteger(json["memory_mib"])
+            : null,
+        name: json["name"] as String,
+        network: json.containsKey("network") ? json["network"] as String : null,
+        pool: json["pool"] as String,
+        profile: json["profile"] as String,
+        secureBoot: json["secure_boot"] as bool,
+        windows: json["windows"] as bool,
+        kind: CreateInstanceIsoKind.fromJson(json["kind"]),
+        additionalProperties: {
+          for (final entry in json.entries)
+            if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+        },
+      );
+
+  /// 1 to 256. Without it the profile decides, as for the memory.
+  final int? cpus;
+
+  /// 1 to 65536, of the profile's root disk, which starts empty.
+  final int diskGib;
+
+  /// The ISO's volume name.
+  final String iso;
+
+  /// 64 to 1048576.
+  final int? memoryMib;
+
+  /// 1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end.
+  final String name;
+
+  /// The network of `eth0`, instead of the profile's.
+  final String? network;
+
+  /// The pool of the ISO.
+  final String pool;
+
+  /// A profile of the host. One that gives access to the host needs a fresh
+  /// TOTP.
+  final String profile;
+
+  final bool secureBoot;
+
+  /// Tells Incus that the system is Windows, and adds a TPM.
+  final bool windows;
+
+  final CreateInstanceIsoKind kind;
+
+  static const _knownKeys = <String>{
+    "cpus",
+    "disk_gib",
+    "iso",
+    "memory_mib",
+    "name",
+    "network",
+    "pool",
+    "profile",
+    "secure_boot",
+    "windows",
+    "kind",
+  };
+
+  final Map<String, Object?> additionalProperties;
+
+  Map<String, Object?> toJson() => {
+    for (final entry in additionalProperties.entries)
+      if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+    if (this.cpus != null) "cpus": this.cpus,
+    "disk_gib": this.diskGib,
+    "iso": this.iso,
+    if (this.memoryMib != null) "memory_mib": this.memoryMib,
+    "name": this.name,
+    if (this.network != null) "network": this.network,
+    "pool": this.pool,
+    "profile": this.profile,
+    "secure_boot": this.secureBoot,
+    "windows": this.windows,
+    "kind": this.kind.toJson(),
+  };
+}
+
 /// A new instance: what it is made from.
 sealed class CreateInstance {
   factory CreateInstance.fromJson(Object? json) {
     final matches = <String>[
       if (_matches125(json)) "Oci",
       if (_matches155(json)) "Image",
+      if (_matches170(json)) "Iso",
     ];
     if (matches.length != 1) {
       throw FormatException(
@@ -237,7 +360,10 @@ sealed class CreateInstance {
     if (matches.single == "Oci") {
       return CreateInstanceOci.fromJson(json as Map<String, Object?>);
     }
-    return CreateInstanceImage.fromJson(json as Map<String, Object?>);
+    if (matches.single == "Image") {
+      return CreateInstanceImage.fromJson(json as Map<String, Object?>);
+    }
+    return CreateInstanceIso.fromJson(json as Map<String, Object?>);
   }
 
   Object? toJson();
@@ -432,6 +558,77 @@ bool _matches157(Object? value) =>
     ((value is Map<String, Object?>));
 bool _matches159(Object? value) =>
     (const <Object?>["image"].contains(value)) && ((value is String));
+bool _matches170(Object? value) => (_matches171(value)) && (_matches172(value));
+bool _matches171(Object? value) => (_matches173(value));
+bool _matches173(Object? value) =>
+    (value is! Map<String, Object?> || value.containsKey("name")) &&
+    (value is! Map<String, Object?> || value.containsKey("pool")) &&
+    (value is! Map<String, Object?> || value.containsKey("iso")) &&
+    (value is! Map<String, Object?> || value.containsKey("disk_gib")) &&
+    (value is! Map<String, Object?> || value.containsKey("profile")) &&
+    (value is! Map<String, Object?> || value.containsKey("secure_boot")) &&
+    (value is! Map<String, Object?> || value.containsKey("windows")) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("cpus") ||
+        _matches175(value["cpus"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("disk_gib") ||
+        _matches176(value["disk_gib"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("iso") ||
+        _matches177(value["iso"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("memory_mib") ||
+        _matches178(value["memory_mib"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("name") ||
+        _matches179(value["name"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("network") ||
+        _matches180(value["network"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("pool") ||
+        _matches181(value["pool"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("profile") ||
+        _matches182(value["profile"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("secure_boot") ||
+        _matches183(value["secure_boot"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("windows") ||
+        _matches184(value["windows"])) &&
+    ((value is Map<String, Object?>));
+bool _matches175(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches176(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches177(Object? value) => ((value is String));
+bool _matches178(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches179(Object? value) => ((value is String));
+bool _matches180(Object? value) => ((value is String));
+bool _matches181(Object? value) => ((value is String));
+bool _matches182(Object? value) => ((value is String));
+bool _matches183(Object? value) => ((value is bool));
+bool _matches184(Object? value) => ((value is bool));
+bool _matches172(Object? value) =>
+    (value is! Map<String, Object?> || value.containsKey("kind")) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("kind") ||
+        _matches174(value["kind"])) &&
+    ((value is Map<String, Object?>));
+bool _matches174(Object? value) =>
+    (const <Object?>["iso"].contains(value)) && ((value is String));
 int _readJsonInteger(Object? value) {
   if (value is int) {
     return value;

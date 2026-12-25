@@ -1843,7 +1843,7 @@
             }
           },
           "403": {
-            "description": "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "description": "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), an API key with `kind: iso` (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -7998,9 +7998,91 @@
               }
             ],
             "title": "Image"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateIso"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "iso"
+                    ]
+                  }
+                }
+              }
+            ],
+            "title": "Iso"
           }
         ],
         "description": "A new instance: what it is made from."
+      },
+      "CreateIso": {
+        "type": "object",
+        "description": "A virtual machine that installs from an ISO of the host.",
+        "required": [
+          "name",
+          "pool",
+          "iso",
+          "disk_gib",
+          "profile",
+          "secure_boot",
+          "windows"
+        ],
+        "properties": {
+          "cpus": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 256. Without it the profile decides, as for the memory.",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 65536, of the profile's root disk, which starts empty.",
+            "minimum": 0
+          },
+          "iso": {
+            "type": "string",
+            "description": "The ISO's volume name."
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "64 to 1048576.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end."
+          },
+          "network": {
+            "type": "string",
+            "description": "The network of `eth0`, instead of the profile's."
+          },
+          "pool": {
+            "type": "string",
+            "description": "The pool of the ISO."
+          },
+          "profile": {
+            "type": "string",
+            "description": "A profile of the host. One that gives access to the host needs a fresh\nTOTP."
+          },
+          "secure_boot": {
+            "type": "boolean"
+          },
+          "windows": {
+            "type": "boolean",
+            "description": "Tells Incus that the system is Windows, and adds a TPM."
+          }
+        }
       },
       "CreateKey": {
         "type": "object",
