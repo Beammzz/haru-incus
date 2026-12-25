@@ -63,7 +63,7 @@ class _NewVolumeDialogState extends State<NewVolumeDialog> {
       );
       return (storage) => storage.createVolume(host: host, body: body);
     },
-    children: [
+    children: (enabled) => [
       DropdownButtonFormField<String>(
         key: const ValueKey('volume-host'),
         initialValue: _host,
@@ -76,10 +76,12 @@ class _NewVolumeDialogState extends State<NewVolumeDialog> {
               child: Text(host.name, overflow: TextOverflow.ellipsis),
             ),
         ],
-        onChanged: (id) => setState(() {
-          _host = id!;
-          _pool = _defaultPool();
-        }),
+        onChanged: enabled
+            ? (id) => setState(() {
+                _host = id!;
+                _pool = _defaultPool();
+              })
+            : null,
       ),
       DropdownButtonFormField<String>(
         // Another host has other pools.
@@ -94,11 +96,12 @@ class _NewVolumeDialogState extends State<NewVolumeDialog> {
               child: Text(pool.name, overflow: TextOverflow.ellipsis),
             ),
         ],
-        onChanged: (pool) => _pool = pool!,
+        onChanged: enabled ? (pool) => _pool = pool! : null,
       ),
       TextField(
         key: const ValueKey('volume-name'),
         controller: _name,
+        enabled: enabled,
         autocorrect: false,
         enableSuggestions: false,
         decoration: fieldDecoration(
@@ -117,9 +120,12 @@ class _NewVolumeDialogState extends State<NewVolumeDialog> {
           ButtonSegment(value: NewVolumeKind.block, label: Text('Block')),
         ],
         selected: {_kind},
-        onSelectionChanged: (kind) => setState(() => _kind = kind.single),
+        onSelectionChanged: enabled
+            ? (kind) => setState(() => _kind = kind.single)
+            : null,
       ),
       SizeField(
+        enabled: enabled,
         controller: _size,
         unit: _unit,
         label: 'Size',
@@ -154,6 +160,7 @@ String? sizeError(String text, MemoryUnit unit, {required bool needed}) {
 class SizeField extends StatelessWidget {
   const SizeField({
     super.key,
+    required this.enabled,
     required this.controller,
     required this.unit,
     required this.label,
@@ -163,6 +170,7 @@ class SizeField extends StatelessWidget {
     required this.onChanged,
   });
 
+  final bool enabled;
   final TextEditingController controller;
   final MemoryUnit unit;
   final String label;
@@ -183,6 +191,7 @@ class SizeField extends StatelessWidget {
         child: TextField(
           key: const ValueKey('volume-size'),
           controller: controller,
+          enabled: enabled,
           keyboardType: TextInputType.number,
           autocorrect: false,
           decoration: fieldDecoration(
@@ -202,7 +211,7 @@ class SizeField extends StatelessWidget {
             DropdownMenuItem(value: MemoryUnit.mib, child: Text('MiB')),
             DropdownMenuItem(value: MemoryUnit.gib, child: Text('GiB')),
           ],
-          onChanged: (unit) => onUnit(unit!),
+          onChanged: enabled ? (unit) => onUnit(unit!) : null,
         ),
       ),
     ],

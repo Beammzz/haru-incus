@@ -27,6 +27,7 @@ FakeHub hubWithLog(String text, {bool truncated = false}) => signedInHub()
         devices: [
           {
             'name': 'root',
+            'profile': null,
             'props': [
               {'key': 'pool', 'value': 'nvme'},
             ],

@@ -135,6 +135,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   the config can hold passwords; `too_large` with its snapshots: without them and with `/state`, as in the list). `summary` is the same `InstanceSummary` as in the list; the rest is `description`, `architecture`, `ephemeral`, `profiles`,
   `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`, each with its `role`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null), `running`,
   `config` (`expanded_config` without `volatile.*`) and `devices` (`expanded_devices`). Lists are sorted by key or name.
+- Each device has `profile`: the one it comes from (the last of the instance's that has it), null for the instance's own, one that takes a profile's place too.
+  The profiles are read only for devices that aren't its own, until all are found; if one can't be read, they stay null and the detail still answers.
 - `running` is null unless the status is `Running`: `started_at`, `processes`, `cpu_ns`, `cpu_allocated` (ns per second), `memory_used`, `memory_total`, `sampled_at_ms`
   (hub clock). The app works out the CPU load from two samples. Where Incus says `0` for a total, or `-1` processes, the field is null.
 - Every per-instance endpoint checks in this order: body, names (`400 bad_request`), known host (`404 not_found`), host online (`409 host_offline`, at once).

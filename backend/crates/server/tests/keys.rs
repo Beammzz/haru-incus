@@ -1072,6 +1072,10 @@ async fn settings_are_hidden() {
 
     const SECRET: &str = "s3cr3t-test-password-xyz";
     let env = env(incus(move |call: &Call| {
+        // Who the inherited devices come from.
+        if call.path.starts_with("/1.0/profiles/") {
+            return sync(json!({"devices": {}}));
+        }
         assert_eq!(call.path, "/1.0/instances/App-CT?recursion=1");
         let mut rec = fixture()
             .as_array()

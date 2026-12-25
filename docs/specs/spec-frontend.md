@@ -108,12 +108,13 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
   Offered only once an online host has answered with a pool.
 - Each volume has a menu. What can't work is off and says why:
   - Attach: a filesystem to any instance of the host at a path, a block volume only to a VM and only while nothing uses it.
-  - Change size: a filesystem's limit up, down or away, a block volume only up.
+  - Change size: a filesystem's limit up, down or away, a block volume only up. Saved unchanged, nothing is sent.
+    Sizes go over 2^31 bytes: no bit shifts on them, the web cuts those to 32 bits.
   - Rename: off while a running instance uses it.
   - Delete: off while an instance or profile uses it; asks to type the name.
 - An instance's Overview has a card Volumes (only if it has any): name, pool and path (or the kind), and Detach, which asks. One that a profile has says "from profile <name>" instead.
-  The hub's detail doesn't say which devices are the instance's own: it goes by the profiles that Incus lists as using the volume. Detach is off until the storage is read, and on an offline host.
-- Create, change and attach dialogs stay open, with what was typed, until their job succeeds. Once the hub has taken it they can be closed; a failure then shows in a snack bar, as one of Delete and Detach does.
+  Which it is comes from the device's `profile` in the hub's detail. Detach is off on an offline host; if the device changed while the question was open, nothing is sent.
+- Create, change and attach dialogs stay open, with what was typed and the fields off, until their job succeeds. Once the hub has taken it they can be closed; a failure then shows in a snack bar, as one of Delete and Detach does.
 - On a phone both mark Hosts in the bottom bar. Back, and the arrow, lead to the picked host's page, or to the Hosts page.
 
 ## Create page

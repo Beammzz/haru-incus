@@ -1,6 +1,8 @@
 //! Custom volumes: create, rename, resize, delete, attach and detach. Every
 //! write is a job; what it may not do is checked before the `202`.
 
+use std::collections::HashMap;
+
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -453,24 +455,34 @@ fn is_volume(device: &Value) -> bool {
     device["type"] == "disk" && has("pool") && has("source") && device["path"] != "/"
 }
 
-/// The profile the instance has `device` from: the last one that has it wins.
-async fn profile_of(
+/// The profile the instance has each of `devices` from: the last one that has
+/// it wins. None of them may be the instance's own. Profiles are read one by
+/// one, only until all are found.
+pub(crate) async fn profiles_of(
     registry: &Registry,
     host: &str,
     instance: &Value,
-    device: &str,
-) -> Result<Option<String>, ApiError> {
+    mut devices: Vec<String>,
+) -> Result<HashMap<String, String>, ApiError> {
+    let mut from = HashMap::new();
     let profiles = instance["profiles"].as_array().into_iter().flatten();
     for profile in profiles.rev().filter_map(Value::as_str) {
+        if devices.is_empty() {
+            break;
+        }
         let path = format!("/1.0/profiles/{}", segment(profile));
         let record = incus::get(registry, host, &path)
             .await
             .map_err(missing("no such profile"))?;
-        if record["devices"].get(device).is_some() {
-            return Ok(Some(profile.to_owned()));
-        }
+        devices.retain(|device| {
+            let has = record["devices"].get(device).is_some();
+            if has {
+                from.insert(device.clone(), profile.to_owned());
+            }
+            !has
+        });
     }
-    Ok(None)
+    Ok(from)
 }
 
 /// Take the volume device `device` out of the instance `name`, as a job. The
@@ -494,8 +506,9 @@ pub(crate) async fn detach(
         return Err(ApiError::bad_request("this device isn't a volume"));
     }
     if instance["devices"].get(device).is_none() {
-        let profile = profile_of(&state.registry, host, &instance, device).await?;
-        return Err(ApiError::bad_request(match profile {
+        let asked = vec![device.to_owned()];
+        let mut from = profiles_of(&state.registry, host, &instance, asked).await?;
+        return Err(ApiError::bad_request(match from.remove(device) {
             Some(profile) => format!("it comes from the profile `{profile}`"),
             None => "it comes from a profile".into(),
         }));

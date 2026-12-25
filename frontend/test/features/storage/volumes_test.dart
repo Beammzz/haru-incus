@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -20,8 +22,10 @@ Map<String, Object?> _disk(
   String? source,
   String? path,
   String pool = 'default',
+  String? profile,
 }) => {
   'name': name,
+  'profile': profile,
   'props': [
     for (final MapEntry(:key, :value) in {
       'type': 'disk',
@@ -264,15 +268,120 @@ void main() {
     final hub = _hub()..reply('GET', _storage, FakeReply(200, hostStorage()));
     await _open(tester, hub);
     expect(_key('create-volume'), findsNothing);
-    hub.reply(
-      'GET',
-      _storage,
-      FakeReply(200, hostStorage(pools: [storagePool('default')])),
-    );
-    GoRouter.of(tester.element(find.byType(Scaffold).first))
-        .go('/storage?tab=buckets');
-    await tester.pumpAndSettle();
+  });
+
+  testWidgets('create_is_only_on_the_volumes_tab', (tester) async {
+    await _open(tester, _hub(), path: '/storage?tab=buckets');
     expect(_key('create-volume'), findsNothing);
+    GoRouter.of(tester.element(find.byType(Scaffold).first)).go('/storage');
+    await tester.pumpAndSettle();
+    expect(_key('create-volume'), findsOne);
+  });
+
+  testWidgets('a_first_load_that_fails_with_an_event_pending', (tester) async {
+    final reply = Completer<void>();
+    var call = 0;
+    final hub = _hub();
+    hub
+      ..on(
+        'GET',
+        _storage,
+        (_) => ++call == 1
+            ? FakeReply.error(502, 'incus_error', 'boom')
+            : FakeReply(200, hostStorage(volumes: [storedVolume('later')])),
+      )
+      ..hold('GET', _storage, reply.future);
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    GoRouter.of(tester.element(find.byType(Scaffold).first)).go('/storage');
+    await tester.pump();
+    events.emit({'type': 'storage.changed', 'host_id': 'h-a'});
+    await deliver(tester);
+    reply.complete();
+    await tester.pumpAndSettle();
+    expect(hub.sent('GET', _storage), hasLength(2));
+    expect(_key('volume:h-a/default/later'), findsOne);
+    expect(find.textContaining("Couldn't load"), findsNothing);
+  });
+
+  testWidgets('the_fields_are_off_while_the_job_runs', (tester) async {
+    await _open(tester, _hub());
+    await _tap(tester, _key('create-volume'));
+    await _type(tester, 'volume-name', 'photos');
+    await _confirm(tester);
+    for (final key in ['volume-name', 'volume-size']) {
+      expect(tester.widget<TextField>(_key(key)).enabled, isFalse, reason: key);
+    }
+    for (final key in ['volume-host', 'volume-pool:h-a', 'volume-unit']) {
+      final dropdown = tester.widget(
+        find.descendant(
+          of: _key(key),
+          matching: find.byWidgetPredicate((w) => w is DropdownButton),
+        ),
+      );
+      expect((dropdown as dynamic).onChanged, isNull, reason: key);
+    }
+    final kind = tester.widget(
+      find.byWidgetPredicate((w) => w is SegmentedButton),
+    );
+    expect((kind as dynamic).onSelectionChanged, isNull);
+  });
+
+  for (final failure in [null, 'no space left']) {
+    testWidgets('a_job_that_ends_under_another_route ($failure)', (
+      tester,
+    ) async {
+      final events = await _open(tester, _hub());
+      await _tap(tester, _key('create-volume'));
+      await _type(tester, 'volume-name', 'photos');
+      await _confirm(tester);
+      unawaited(
+        showDialog<void>(
+          context: tester.element(find.byType(AlertDialog)),
+          builder: (_) => const Text('on top'),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await _end(tester, events, 'volume.create', failure: failure);
+      expect(find.text('on top'), findsOne);
+      await tester.tapAt(const Offset(1, 1));
+      await tester.pumpAndSettle();
+      if (failure == null) {
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(_key('create-volume'), findsOne);
+      } else {
+        expect(find.text(failure), findsOne);
+        expect(
+          tester.widget<FilledButton>(_key('confirm')).onPressed,
+          isNotNull,
+        );
+      }
+    });
+  }
+
+  testWidgets('the_delete_question_names_pool_and_host', (tester) async {
+    await _open(tester, _hub());
+    await _pick(tester, 'data', 'delete');
+    expect(
+      find.textContaining('the volume data of the pool default on alpha'),
+      findsOne,
+    );
+  });
+
+  testWidgets('the_delete_question_fits_over_the_keyboard', (tester) async {
+    final name = 'n' * 63;
+    final hub = _hub(volumes: [storedVolume(name)]);
+    await _open(tester, hub, size: narrow);
+    await _pick(tester, name, 'delete');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 500);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.enterText(find.byType(TextField), name);
+    await tester.pump();
+    await tester.ensureVisible(_key('confirm'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(_key('confirm')).bottom, lessThanOrEqualTo(300));
   });
 
   testWidgets('a_block_volume_only_grows', (tester) async {
@@ -523,7 +632,12 @@ void main() {
             devices: [
               _disk('root', path: '/'),
               _disk('vol-0', source: 'data', path: '/mnt/data'),
-              _disk('shared', source: 'shared', path: '/mnt/shared'),
+              _disk(
+                'shared',
+                source: 'shared',
+                path: '/mnt/shared',
+                profile: 'lan',
+              ),
               _disk('iso', source: 'os.iso'),
               // A folder of the host, not a volume.
               _disk('host', path: '/srv'),
@@ -549,6 +663,92 @@ void main() {
         expect(_key('detach:vol-0'), findsOne);
         expect(find.text('from profile lan'), findsOne);
         expect(_key('detach:shared'), findsNothing);
+      });
+    }
+
+    testWidgets('its_own_device_over_a_profile_s_can_be_detached', (
+      tester,
+    ) async {
+      final web1 = instance('h-a', 'alpha', 'web1');
+      final h =
+          _hub(
+            volumes: [
+              storedVolume('data', profiles: ['lan']),
+            ],
+          )..reply(
+            'GET',
+            _web1,
+            FakeReply(200, {
+              ...instanceDetail(
+                web1,
+                devices: [
+                  // Its own takes the place of the profile's.
+                  _disk('vol-0', source: 'data', path: '/mnt/data'),
+                ],
+              ),
+              'profiles': ['lan'],
+            }),
+          );
+      await _open(tester, h, path: path);
+      expect(_key('detach:vol-0'), findsOne);
+      expect(find.textContaining('from profile'), findsNothing);
+    });
+
+    testWidgets('one_volume_on_two_devices', (tester) async {
+      final web1 = instance('h-a', 'alpha', 'web1');
+      final h = _hub()
+        ..reply(
+          'GET',
+          _web1,
+          FakeReply(
+            200,
+            instanceDetail(
+              web1,
+              devices: [
+                _disk('vol-0', source: 'data', path: '/mnt/data'),
+                _disk('far', source: 'data', path: '/far', profile: 'lan'),
+              ],
+            ),
+          ),
+        );
+      await _open(tester, h, path: path);
+      expect(_key('detach:vol-0'), findsOne);
+      expect(_key('detach:far'), findsNothing);
+      expect(inRow(tester, 'volume-device:far', 'from profile lan'), findsOne);
+    });
+
+    for (final now in ['other', null]) {
+      testWidgets('nothing_is_sent_if_the_device_changed ($now)', (
+        tester,
+      ) async {
+        final h = hub();
+        final events = await _open(tester, h, path: path);
+        await _tap(tester, _key('detach:vol-0'));
+        h.reply(
+          'GET',
+          _web1,
+          FakeReply(
+            200,
+            instanceDetail(
+              instance('h-a', 'alpha', 'web1'),
+              devices: [
+                if (now != null) _disk('vol-0', source: now, path: '/mnt/data'),
+              ],
+            ),
+          ),
+        );
+        events.emit({
+          'type': 'instance.changed',
+          'host_id': 'h-a',
+          'name': 'web1',
+        });
+        await tester.pumpAndSettle();
+        await _tap(tester, _key('confirm'));
+        expect(h.sent('DELETE', '$_web1/volumes/vol-0'), isEmpty);
+        expect(
+          find.text('data changed meanwhile, so it was not detached.'),
+          findsOne,
+        );
       });
     }
 
@@ -586,13 +786,17 @@ void main() {
       expect(tester.widget<TextButton>(_key('detach:vol-0')).onPressed, isNull);
     });
 
-    testWidgets('without_the_storage_it_says_why_and_waits', (tester) async {
+    testWidgets('without_the_storage_it_says_why', (tester) async {
       final h = hub()
         ..reply('GET', _storage, FakeReply.error(502, 'incus_error', 'boom'));
       await _open(tester, h, path: path);
       expect(find.text("Couldn't load the volumes: boom"), findsOne);
-      // Which of them a profile has isn't known.
-      expect(tester.widget<TextButton>(_key('detach:vol-0')).onPressed, isNull);
+      // The detail alone says which may be detached.
+      expect(
+        tester.widget<TextButton>(_key('detach:vol-0')).onPressed,
+        isNotNull,
+      );
+      expect(_key('detach:shared'), findsNothing);
     });
 
     testWidgets('without_volumes_there_is_no_card', (tester) async {

@@ -58,7 +58,7 @@ class _AttachDialogState extends State<AttachDialog> {
       return (storage) =>
           storage.attachVolume(host: host, name: instance, body: body);
     },
-    children: [
+    children: (enabled) => [
       DropdownButtonFormField<String>(
         key: const ValueKey('attach-instance'),
         initialValue: _instance,
@@ -74,12 +74,13 @@ class _AttachDialogState extends State<AttachDialog> {
               child: Text(i.name, overflow: TextOverflow.ellipsis),
             ),
         ],
-        onChanged: (name) => setState(() => _instance = name),
+        onChanged: enabled ? (name) => setState(() => _instance = name) : null,
       ),
       if (_mounted)
         TextField(
           key: const ValueKey('mount-path'),
           controller: _path,
+          enabled: enabled,
           autocorrect: false,
           enableSuggestions: false,
           decoration: fieldDecoration(

@@ -9609,11 +9609,19 @@
         "type": "object",
         "required": [
           "name",
+          "profile",
           "props"
         ],
         "properties": {
           "name": {
             "type": "string"
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The profile it comes from; null for the instance's own."
           },
           "props": {
             "type": "array",

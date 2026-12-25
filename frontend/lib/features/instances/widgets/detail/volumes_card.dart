@@ -18,6 +18,7 @@ typedef VolumeDevice = ({
   String pool,
   String source,
   String? path,
+  String? profile,
 });
 
 /// The volumes among the devices, profiles' included: not the root disk, a
@@ -28,7 +29,13 @@ List<VolumeDevice> volumeDevices(InstanceDetail detail) => [
         case {'type': 'disk', 'pool': final pool, 'source': final source} &&
             final props
         when pool.isNotEmpty && source.isNotEmpty && props['path'] != '/')
-      (device: d.name, pool: pool, source: source, path: props['path']),
+      (
+        device: d.name,
+        pool: pool,
+        source: source,
+        path: props['path'],
+        profile: d.profile,
+      ),
 ];
 
 /// The volumes an instance has, each with Detach, or the profile it is from.
@@ -93,36 +100,16 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
               ],
             ),
           ),
-        for (final device in devices) _row(device, devices, storage?.value),
+        for (final device in devices) _row(device, storage?.value),
       ],
     );
   }
 
-  /// The profile [device] is from. The detail doesn't say which devices are
-  /// the instance's own, so this goes by who Incus says has the volume.
-  String? _profile(
-    VolumeDevice device,
-    List<VolumeDevice> all,
-    Volume? volume,
-  ) {
-    // Twice on it: one of them may be its own, and the hub refuses the other.
-    final same = all.where(
-      (d) => d.pool == device.pool && d.source == device.source,
-    );
-    if (volume == null || same.length > 1) return null;
-    // The last one that has it wins.
-    return widget.detail.profiles.where(volume.profiles.contains).lastOrNull;
-  }
-
-  Widget _row(
-    VolumeDevice device,
-    List<VolumeDevice> all,
-    HostStorage? storage,
-  ) {
+  Widget _row(VolumeDevice device, HostStorage? storage) {
     final volume = storage?.volumes
         .where((v) => v.pool == device.pool && v.name == device.source)
         .firstOrNull;
-    final profile = _profile(device, all, volume);
+    final profile = device.profile;
     final muted = TextStyle(
       color: Theme.of(context).colorScheme.onSurfaceVariant,
     );
@@ -153,11 +140,7 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
           if (profile == null)
             TextButton(
               key: ValueKey('detach:${device.device}'),
-              // Until the storage is there, a profile's may look like its own.
-              onPressed:
-                  widget.online &&
-                      storage != null &&
-                      !_detaching.contains(device.device)
+              onPressed: widget.online && !_detaching.contains(device.device)
                   ? () => _detach(device)
                   : null,
               child: _detaching.contains(device.device)
@@ -177,6 +160,7 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
 
   Future<void> _detach(VolumeDevice device) async {
     final instance = widget.instance;
+    final messenger = ScaffoldMessenger.of(context);
     final sure = await confirm(
       context,
       title: 'Detach ${device.source}?',
@@ -185,9 +169,24 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
           'The volume and what is in it stay on the host.',
       action: 'Detach',
     );
-    if (!sure || !mounted) return;
+    if (!sure) return;
+    // The name may stand for something else by now, or for nothing.
+    final now = mounted
+        ? volumeDevices(widget.detail)
+              .where((d) => d.device == device.device)
+              .firstOrNull
+        : null;
+    if (now?.pool != device.pool || now?.source != device.source) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            '${device.source} changed meanwhile, so it was not detached.',
+          ),
+        ),
+      );
+      return;
+    }
     final actions = ref.read(volumeActionsProvider);
-    final messenger = ScaffoldMessenger.of(context);
     setState(() => _detaching.add(device.device));
     try {
       await actions.run(

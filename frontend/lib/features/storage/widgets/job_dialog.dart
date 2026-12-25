@@ -28,8 +28,8 @@ class JobDialog extends ConsumerStatefulWidget {
   /// The request for what is typed; null while the form has errors.
   final VolumeCall? Function() start;
 
-  /// The fields.
-  final List<Widget> children;
+  /// The fields; off while the job runs.
+  final List<Widget> Function(bool enabled) children;
 
   @override
   ConsumerState<JobDialog> createState() => _JobDialogState();
@@ -64,10 +64,15 @@ class _JobDialogState extends ConsumerState<JobDialog> {
           if (mounted) setState(() => _accepted = true);
         },
       );
-      // Not while it closes: a pop then would take the page with it.
-      if (route.isCurrent) navigator.pop();
+      // Not one that is closing: a pop then would take the page with it.
+      // With something else on top, only this one goes.
+      if (route.isCurrent) {
+        navigator.pop();
+      } else if (route.isActive) {
+        navigator.removeRoute(route);
+      }
     } on Object catch (error) {
-      if (mounted && route.isCurrent) {
+      if (mounted && route.isActive) {
         setState(() {
           _busy = false;
           _failure = error;
@@ -97,7 +102,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: Space.md,
             children: [
-              ...widget.children,
+              ...widget.children(!_busy),
               if (_failure case final failure?) Problem(failure),
               if (_busy) const LinearProgressIndicator(),
             ],

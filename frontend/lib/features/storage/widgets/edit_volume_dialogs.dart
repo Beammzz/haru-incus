@@ -8,6 +8,8 @@ import '../data/storage_view.dart';
 import 'job_dialog.dart';
 import 'new_volume_dialog.dart';
 
+const _mib = 1048576;
+
 /// Changes the size limit: a filesystem's up, down or away, a block volume's
 /// only up.
 class ResizeVolumeDialog extends StatefulWidget {
@@ -27,6 +29,9 @@ class ResizeVolumeDialog extends StatefulWidget {
 class _ResizeVolumeDialogState extends State<ResizeVolumeDialog> {
   late final TextEditingController _size;
   late MemoryUnit _unit;
+
+  /// The size as prefilled; saved like that, nothing is sent.
+  int? _before;
   bool _tried = false;
 
   bool get _block => widget.volume.kind == StoredKind.block;
@@ -34,9 +39,11 @@ class _ResizeVolumeDialogState extends State<ResizeVolumeDialog> {
   @override
   void initState() {
     super.initState();
-    // In whole MiB, rounded up: a block volume can't get less.
+    // In whole MiB, rounded up: a block volume can't get less. No shifts:
+    // the web cuts them to 32 bits.
     final bytes = widget.volume.size;
-    final mib = bytes == null ? null : (bytes + (1 << 20) - 1) >> 20;
+    final mib = bytes == null ? null : (bytes + _mib - 1) ~/ _mib;
+    _before = mib;
     final gib = mib == null || mib % 1024 == 0;
     _unit = gib ? MemoryUnit.gib : MemoryUnit.mib;
     _size = TextEditingController(
@@ -55,7 +62,7 @@ class _ResizeVolumeDialogState extends State<ResizeVolumeDialog> {
     final now = widget.volume.size;
     final next = sizeMib(_size.text, _unit);
     if (error != null || !_block || now == null || next == null) return error;
-    return next << 20 < now
+    return next * _mib < now
         ? 'A block volume can only grow. It has ${formatBytes(now)}.'
         : null;
   }
@@ -68,18 +75,24 @@ class _ResizeVolumeDialogState extends State<ResizeVolumeDialog> {
     start: () {
       setState(() => _tried = true);
       if (_error != null) return null;
+      final next = sizeMib(_size.text, _unit);
+      if (next == _before) {
+        Navigator.pop(context);
+        return null;
+      }
       final (host, pool, name) = (
         widget.hostId,
         widget.volume.pool,
         widget.volume.name,
       );
       // 0 takes the limit away.
-      final body = UpdateVolume(sizeMib: sizeMib(_size.text, _unit) ?? 0);
+      final body = UpdateVolume(sizeMib: next ?? 0);
       return (storage) =>
           storage.updateVolume(host: host, pool: pool, name: name, body: body);
     },
-    children: [
+    children: (enabled) => [
       SizeField(
+        enabled: enabled,
         controller: _size,
         unit: _unit,
         label: _block ? 'Size' : 'Size limit',
@@ -138,10 +151,11 @@ class _RenameVolumeDialogState extends State<RenameVolumeDialog> {
       return (storage) =>
           storage.updateVolume(host: host, pool: pool, name: name, body: body);
     },
-    children: [
+    children: (enabled) => [
       TextField(
         key: const ValueKey('volume-name'),
         controller: _name,
+        enabled: enabled,
         autofocus: true,
         autocorrect: false,
         enableSuggestions: false,
