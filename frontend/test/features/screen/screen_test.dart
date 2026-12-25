@@ -120,6 +120,8 @@ void main() {
       expect((size.width, size.height), (1920, 1080));
       expect((piece.x, piece.y, piece.width, piece.height), (64, 128, 3, 4));
       expect(piece.file, [7, 8, 9]);
+      // Firefox is given all of the buffer to decode.
+      expect(piece.file.buffer.lengthInBytes, 3);
     }
     expect(() => ScreenDecoder().add([0, 0, 0, 0, 1]), throwsFormatException);
   });

@@ -62,7 +62,8 @@ Both ways the stream is bytes in pieces of any size. Each message is `[u32 lengt
 - Touch: tap is a click, a long press a right click, a drag moves with the button down, two fingers scroll. A row has Ctrl, Alt, Win, Esc, Tab, arrows and Ctrl+Alt+Del.
 
 ## Open
-- Not seen with a real Incus VM yet: cloud sessions have no KVM. Tested in a browser against a real hub, agent and QEMU with the options Incus gives it, with a fake Incus between them. Only keys were seen to arrive in the guest there, as it had no mouse driver.
+- Seen with a real Incus VM (Debian 13) in Chrome. Firefox showed only black until each piece got its own buffer: Flutter 3.50 decodes the whole buffer behind a view there. That fix was seen in Firefox 162 with a replayed picture.
+- The pointer isn't seen with a real Incus VM yet. In the test with a real QEMU and a fake Incus only keys were seen to arrive in the guest there, as it had no mouse driver.
 - No zoom: a large desktop is tiny on an upright phone. On its side it gets the whole screen.
 - A guest without a driver for `virtio-tablet` (Windows before its virtio drivers) gets movements, not positions, so its pointer drifts from the real one; the keyboard works.
 - A picture that is over 32 KiB as a PNG is encoded twice, and drawing goes pixel by pixel. Not measured on the hosts.
