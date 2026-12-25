@@ -291,6 +291,25 @@ void main() {
     ]);
   });
 
+  // Its key-up goes to another app.
+  testWidgets('no_key_stays_down_when_the_app_is_left', (tester) async {
+    final shells = await _open(tester);
+    final shell = shells.last;
+    await _sized(tester, shell);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
+    expect(shell.frames, [
+      keyMessage(0x38, down: true),
+      keyMessage(0x38, down: false),
+    ]);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+  });
+
   testWidgets('touch_clicks_drags_and_scrolls', (tester) async {
     final shells = await _open(tester, size: narrow);
     final shell = shells.last;

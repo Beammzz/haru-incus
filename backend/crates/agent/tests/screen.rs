@@ -27,16 +27,30 @@ struct Incus {
     spice: PathBuf,
     asked: Arc<Mutex<Option<Value>>>,
     control_open: Arc<Mutex<bool>>,
+    /// How often the control socket was opened.
+    controls: Arc<Mutex<usize>>,
+    /// How long it takes to start the console.
+    slow: Duration,
     refuse: Option<(u16, &'static str)>,
 }
 
 impl Incus {
     /// Serve on a new socket, with a screen behind the socket `spice`.
     fn start(spice: &Path, refuse: Option<(u16, &'static str)>) -> (Incus, PathBuf) {
+        Self::start_slow(spice, refuse, Duration::ZERO)
+    }
+
+    fn start_slow(
+        spice: &Path,
+        refuse: Option<(u16, &'static str)>,
+        slow: Duration,
+    ) -> (Incus, PathBuf) {
         let incus = Incus {
             spice: spice.to_owned(),
             asked: Arc::default(),
             control_open: Arc::default(),
+            controls: Arc::default(),
+            slow,
             refuse,
         };
         let socket = temp_dir("incus").join("unix.socket");
@@ -56,6 +70,7 @@ async fn console(State(incus): State<Incus>, Json(body): Json<Value>) -> Respons
         return (status, Json(json!({"type": "error", "error": error}))).into_response();
     }
     *incus.asked.lock().unwrap() = Some(body);
+    tokio::time::sleep(incus.slow).await;
     let fds = json!({"0": "data", "control": "control"});
     let operation = json!({"id": "op", "metadata": {"fds": fds}});
     Json(json!({"type": "async", "metadata": operation})).into_response()
@@ -70,15 +85,26 @@ async fn websocket(
     ws.on_upgrade(async move |mut socket| {
         if control {
             *incus.control_open.lock().unwrap() = true;
+            *incus.controls.lock().unwrap() += 1;
             while let Some(Ok(_)) = socket.recv().await {}
             *incus.control_open.lock().unwrap() = false;
         } else {
-            mirror(socket, UnixStream::connect(&incus.spice).await.unwrap()).await;
+            mirror(
+                &mut socket,
+                UnixStream::connect(&incus.spice).await.unwrap(),
+            )
+            .await;
+            // As the real one: it answers a Close, but hangs up only once the
+            // control socket is closed.
+            let _ = timeout(Duration::from_millis(20), socket.recv()).await;
+            while *incus.control_open.lock().unwrap() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         }
     })
 }
 
-async fn mirror(mut socket: WebSocket, mut spice: UnixStream) {
+async fn mirror(socket: &mut WebSocket, mut spice: UnixStream) {
     let mut bytes = vec![0; 32 << 10];
     loop {
         tokio::select! {
@@ -198,22 +224,41 @@ async fn spice_receive(socket: &mut UnixStream) -> Option<(u16, Vec<u8>)> {
     Some((kind, body))
 }
 
+/// How the guest behind the SPICE server behaves.
+#[derive(Clone, Copy, PartialEq)]
+enum Guest {
+    /// It draws ten times after the first picture.
+    Calm,
+    /// It has a larger screen, and never stops drawing on it.
+    Busy,
+    /// Its driver for the tablet starts only after the screen was opened.
+    Booting,
+}
+
 /// A SPICE server with a screen of 100x80 that is filled red. Gives what comes
 /// on its inputs channel, and type 0 at its end. It asks for acks, and draws again after one.
 fn spice_server() -> (PathBuf, mpsc::UnboundedReceiver<(u16, Vec<u8>)>) {
+    spice_server_of(Guest::Calm)
+}
+
+fn spice_server_of(guest: Guest) -> (PathBuf, mpsc::UnboundedReceiver<(u16, Vec<u8>)>) {
     let path = temp_dir("spice").join("qemu.spice");
     let listener = UnixListener::bind(&path).unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await.unwrap();
-            tokio::spawn(spice_channel(socket, tx.clone()));
+            tokio::spawn(spice_channel(guest, socket, tx.clone()));
         }
     });
     (path, rx)
 }
 
-async fn spice_channel(mut socket: UnixStream, inputs: mpsc::UnboundedSender<(u16, Vec<u8>)>) {
+async fn spice_channel(
+    guest: Guest,
+    mut socket: UnixStream,
+    inputs: mpsc::UnboundedSender<(u16, Vec<u8>)>,
+) {
     let mut head = [0; 16];
     socket.read_exact(&mut head).await.unwrap();
     assert_eq!(&head[..4], b"REDQ");
@@ -248,6 +293,17 @@ async fn spice_channel(mut socket: UnixStream, inputs: mpsc::UnboundedSender<(u1
                 Some((105, vec![2, 0])),
                 "it asks for the client mouse mode"
             );
+            if guest == Guest::Booting {
+                // It said nothing to that. Now there is a tablet, but the mode
+                // stays until it is asked for.
+                let mode = spice_message(105, &[3 | 1 << 16]);
+                socket.write_all(&mode).await.unwrap();
+                assert_eq!(
+                    spice_receive(&mut socket).await,
+                    Some((105, vec![2, 0])),
+                    "it asks again"
+                );
+            }
             // Now it has it.
             let mode = spice_message(105, &[3 | 2 << 16]);
             socket.write_all(&mode).await.unwrap();
@@ -259,10 +315,14 @@ async fn spice_channel(mut socket: UnixStream, inputs: mpsc::UnboundedSender<(u1
                 (101, vec![0; 14])
             );
             assert_eq!(spice_receive(&mut socket).await.unwrap(), (103, vec![1]));
+            let (width, height) = match guest {
+                Guest::Busy => (800, 600),
+                _ => (100, 80),
+            };
             let fill = |color| {
                 let mut fill = 302u16.to_le_bytes().to_vec();
                 fill.extend(26u32.to_le_bytes());
-                for number in [0u32, 0, 0, 80, 100] {
+                for number in [0u32, 0, 0, height, width] {
                     fill.extend(number.to_le_bytes());
                 }
                 fill.extend([0, 1]);
@@ -270,7 +330,7 @@ async fn spice_channel(mut socket: UnixStream, inputs: mpsc::UnboundedSender<(u1
                 fill
             };
             let mut all = spice_message(3, &[5, 2]);
-            all.extend(spice_message(314, &[0, 100, 80, 32, 1]));
+            all.extend(spice_message(314, &[0, width, height, 32, 1]));
             all.extend(fill(0x00ff_0000));
             socket.write_all(&all).await.unwrap();
             assert_eq!(
@@ -279,6 +339,14 @@ async fn spice_channel(mut socket: UnixStream, inputs: mpsc::UnboundedSender<(u1
             );
             assert_eq!(spice_receive(&mut socket).await.unwrap(), (2, vec![]));
             tokio::time::sleep(Duration::from_millis(100)).await;
+            if guest == Guest::Busy {
+                for color in 0.. {
+                    if socket.write_all(&fill(color)).await.is_err() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }
             for shade in 0..10 {
                 let color = 0x0000_00ff | shade << 16;
                 socket.write_all(&fill(color)).await.unwrap();
@@ -346,7 +414,71 @@ async fn the_screen_is_shown_and_typed_on() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    timeout(Duration::from_secs(5), closed).await.unwrap();
+    // At once: until then Incus calls the console busy, also for whoever goes
+    // from the screen to the text console.
+    timeout(Duration::from_millis(500), closed).await.unwrap();
+}
+
+/// What changes while a frame is sent is for the next one: else a guest that
+/// always draws would never come to the end of a frame, and the app shows
+/// nothing before that.
+#[tokio::test]
+async fn frames_end_while_the_guest_goes_on_drawing() {
+    let (spice, _inputs) = spice_server_of(Guest::Busy);
+    let (_, socket) = Incus::start(&spice, None);
+    let mut app = App::open(&socket).await;
+    let frames = async {
+        while app.frames < 5 {
+            app.next().await;
+        }
+    };
+    timeout(Duration::from_secs(10), frames)
+        .await
+        .expect("five frames");
+}
+
+#[tokio::test]
+async fn a_tablet_that_comes_later_is_used() {
+    let (spice, mut inputs) = spice_server_of(Guest::Booting);
+    let (_, socket) = Incus::start(&spice, None);
+    let mut app = App::open(&socket).await;
+    let absolute = async {
+        for x in 0.. {
+            app.send(2, &[0, x, 0, 40, 0]).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            while let Ok((kind, _)) = inputs.try_recv() {
+                if kind == 112 {
+                    return;
+                }
+            }
+        }
+    };
+    timeout(Duration::from_secs(4), absolute)
+        .await
+        .expect("a position, not a movement");
+}
+
+/// Incus waits for the control socket without a limit, and calls the console
+/// busy all the while.
+#[tokio::test]
+async fn a_screen_closed_while_it_opens_leaves_nothing_behind() {
+    let (incus, socket) =
+        Incus::start_slow(Path::new("/nonexistent"), None, Duration::from_millis(300));
+    let mut hub = start_session(ctx(&socket, &fixture_root())).await;
+    hub.send(open_screen()).await;
+    while incus.asked.lock().unwrap().is_none() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    hub.send(json!({"type": "stream_close", "stream_id": 1}))
+        .await;
+    let ended = async {
+        while *incus.controls.lock().unwrap() == 0 || *incus.control_open.lock().unwrap() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(3), ended)
+        .await
+        .expect("the console was started and never taken up");
 }
 
 /// An app that is behind gets no more frames, and then the newest one.

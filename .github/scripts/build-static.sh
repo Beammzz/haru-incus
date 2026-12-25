@@ -1,16 +1,13 @@
 #!/bin/sh
 # Run by release.yml in the Rust Alpine image, with the repo at the working
-# directory: test the backend against musl, then build the static binaries of
-# this machine's arch into dist/ (`incus-ui-aarch64-linux` and so on).
+# directory: build the static binaries of this machine's arch into dist/
+# (`incus-ui-aarch64-linux` and so on). test-static.sh runs the tests.
 set -eu
 
-apk add --no-cache bash binutils cmake coreutils git linux-headers make musl-dev openssh-sftp-server perl procps util-linux
+apk add --no-cache bash binutils cmake coreutils git linux-headers make musl-dev perl
 
 system="$(uname -m)-linux"
-# For the agent's file tests.
-export SFTP_SERVER=/usr/lib/ssh/sftp-server
 cd backend
-cargo test --locked --workspace --no-fail-fast
 CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --locked --release -p server -p agent
 cd ..
 

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/protocol", "crates/server", "crates/agent"]
 
 [workspace.package]
-version = "1.2.0"
+version = "1.2.1"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -16,3 +16,12 @@ base64 = "0.22"
 sha2 = "0.10"
 toml = "0.8"
 url = { version = "2", features = ["serde"] }
+
+# Hashing a password is slow on purpose, and unoptimised it is far slower
+# still, which makes the sign-in tests crawl. Optimise only these two crates
+# in dev builds. The test profile inherits this; release is not affected.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

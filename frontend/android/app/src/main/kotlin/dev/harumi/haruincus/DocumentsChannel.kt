@@ -72,6 +72,13 @@ class DocumentsChannel(private val activity: Activity, messenger: BinaryMessenge
                 DocumentsContract.deleteDocument(activity.contentResolver, uri(call))
                 null
             }
+            // What the dialog made for a file that then didn't come.
+            "deleteEmpty" -> onDisk(result) {
+                if (describe(uri(call))["size"] == 0L) {
+                    DocumentsContract.deleteDocument(activity.contentResolver, uri(call))
+                }
+                null
+            }
             else -> result.notImplemented()
         }
     }

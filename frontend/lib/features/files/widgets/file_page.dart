@@ -25,6 +25,10 @@ import 'files_tab.dart';
 /// answer.
 Future<bool>? _question;
 
+/// The editor that says whether there are unsaved changes. Going from one file
+/// to the other, the new one starts before the old one ends.
+_FilePageState? _current;
+
 /// The `onExit` of the editor: covers Back and the menu. Nothing is asked
 /// without changes, or once signed out.
 FutureOr<bool> mayExitFilePage(BuildContext context, GoRouterState _) {
@@ -33,12 +37,19 @@ FutureOr<bool> mayExitFilePage(BuildContext context, GoRouterState _) {
       container.read(authProvider).value is! SignedIn) {
     return true;
   }
-  return _question ??= confirm(
-    context,
-    title: 'Leave without saving?',
-    text: 'Your changes to this file are lost.',
-    action: 'Leave',
-  ).whenComplete(() => _question = null);
+  final page = _current;
+  return _question ??=
+      confirm(
+            context,
+            title: 'Leave without saving?',
+            text: 'Your changes to this file are lost.',
+            action: 'Leave',
+          )
+          .then((leave) {
+            page?._givenUp = leave;
+            return leave;
+          })
+          .whenComplete(() => _question = null);
 }
 
 /// A text file: `…/edit?tab=files&path=<folder>&file=<name>`.
@@ -67,6 +78,9 @@ class _FilePageState extends ConsumerState<FilePage> {
 
   /// The text of [_saved], as the field has it.
   String _savedText = '';
+
+  /// Whether the changes were given up when leaving.
+  bool _givenUp = false;
 
   bool _busy = false;
 
@@ -97,6 +111,7 @@ class _FilePageState extends ConsumerState<FilePage> {
   @override
   void initState() {
     super.initState();
+    _current = this;
     _container = ProviderScope.containerOf(context, listen: false);
     _unsaved = ref.read(unsavedFileProvider);
     final auth = ref.read(authProvider).value;
@@ -110,7 +125,11 @@ class _FilePageState extends ConsumerState<FilePage> {
     }
     final draft = _container.read(fileDraftsProvider)[_draftKey];
     if (draft == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _changed();
+        _load();
+      });
     } else {
       _saved = draft.saved;
       _file = draft.file;
@@ -127,18 +146,22 @@ class _FilePageState extends ConsumerState<FilePage> {
     if (_draftKey case final key?) {
       final drafts = _container.read(fileDraftsProvider);
       final saved = _saved;
-      // Gone with the session: kept for after sign-in.
+      // Gone with the session, or by a way out that doesn't ask, such as the
+      // browser's Back to another file: kept for when the file is open again.
       if (saved != null &&
           _text.text != _savedText &&
-          _container.read(authProvider).value is! SignedIn) {
+          (!_givenUp || _container.read(authProvider).value is! SignedIn)) {
         drafts[key] = (saved: saved, file: _file, text: _text.text);
       } else {
         drafts.remove(key);
       }
     }
-    _unsaved.value = false;
-    // A question that went with the page may never be answered.
-    _question = null;
+    if (_current == this) {
+      _current = null;
+      _unsaved.value = false;
+      // A question that went with the page may never be answered.
+      _question = null;
+    }
     _text.dispose();
     super.dispose();
   }

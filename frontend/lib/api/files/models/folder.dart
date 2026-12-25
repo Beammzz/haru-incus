@@ -7,7 +7,8 @@ class Folder {
     /// In no particular order.
     required this.entries,
 
-    /// There are more than the 5,000 given.
+    /// There are more than those given: a list ends at 5,000 entries or at
+    /// 2 MiB of names and link targets.
     required this.truncated,
     this.additionalProperties = const {},
   });
@@ -26,7 +27,8 @@ class Folder {
   /// In no particular order.
   final List<FileEntry> entries;
 
-  /// There are more than the 5,000 given.
+  /// There are more than those given: a list ends at 5,000 entries or at
+  /// 2 MiB of names and link targets.
   final bool truncated;
 
   static const _knownKeys = <String>{"entries", "truncated"};

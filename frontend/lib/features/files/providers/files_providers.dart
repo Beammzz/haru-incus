@@ -9,8 +9,7 @@ import '../data/hub_files.dart';
 import '../data/text_file.dart';
 
 final hubFilesProvider = Provider.family<HubFiles, FileOwner>(
-  (ref, owner) =>
-      HubFiles(ref.watch(dioProvider), ref.watch(apiProvider).files, owner),
+  (ref, owner) => HubFiles(ref.watch(dioProvider), owner),
 );
 
 typedef FolderKey = ({FileOwner owner, String path});
@@ -38,7 +37,8 @@ typedef FileDraftKey = ({
   String path,
 });
 
-/// What was typed when the session ended, for after the next sign-in.
+/// What was typed when the session ended or another file was opened, for when
+/// the file is open again.
 typedef FileDraft = ({Uint8List saved, TextFile file, String text});
 
 final fileDraftsProvider = Provider((_) => <FileDraftKey, FileDraft>{});

@@ -302,7 +302,8 @@ impl Streams {
             }
             if open.len() >= MAX_STREAMS {
                 drop(open);
-                let message = format!("{MAX_STREAMS} shells and consoles are already open");
+                let message =
+                    format!("{MAX_STREAMS} shells, screens and file transfers are already open");
                 return self.refuse(id, "busy", message);
             }
             let entry = Entry {
@@ -446,13 +447,13 @@ fn close_msg(stream_id: u32, end: StreamEnd) -> Message {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::incus::Incus;
 
-    #[tokio::test]
-    async fn a_panic_ends_the_stream_and_frees_its_slot() {
-        let ctx = Arc::new(Ctx {
+    /// A context without anything on the host.
+    pub(crate) fn ctx() -> Arc<Ctx> {
+        Arc::new(Ctx {
             incus: Incus::new("/nonexistent"),
             root: "/nonexistent".into(),
             host_shell: host_shell::HostShell::login("/nonexistent".into(), "root").unwrap(),
@@ -461,9 +462,13 @@ mod tests {
             update: None,
             is_hub_host: false,
             updates: crate::updates::Updates::new(),
-        });
+        })
+    }
+
+    #[tokio::test]
+    async fn a_panic_ends_the_stream_and_frees_its_slot() {
         let (tx, mut rx) = mpsc::channel(STREAM_OUTBOX);
-        let streams = Streams::new(ctx, tx);
+        let streams = Streams::new(ctx(), tx);
         streams.start(1, |_io| async { panic!("something private") });
         let msg = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
             .await
