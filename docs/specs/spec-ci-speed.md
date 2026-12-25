@@ -11,7 +11,7 @@ summary: Faster GitHub Actions: a release reuses what its pull request built and
 
 ## Context
 - Harumi waits about an hour per version: 31 min for the pull request's checks, then 26 min for the merge and release.
-- Good: about 19 min for a pull request and about 3 min from the merge to the release (estimates from the timings below).
+- Good: about 19 min for a pull request and about 3 min from the merge to the release (estimated from the timings below). Measured once, with 1.2.1: 13.5 min and 74 s.
 - It has failed if a file is released that wasn't built and tested from exactly `main`'s content, or if a test is dropped.
 - Not goals: fewer tests, paid runners, caching the release build.
 
@@ -23,6 +23,17 @@ summary: Faster GitHub Actions: a release reuses what its pull request built and
 | Hub and agent, beside it | 9.5 |
 
 The release built all of it again, although `main` was identical to the pull request in all 5 merges looked at.
+
+## Measured with 1.2.1
+| Step | Minutes |
+|---|---|
+| Pull request: both workflows, side by side | 13.5 |
+| of it, static build x86_64 / ARM | 7.4 / 5.4 |
+| of it, static tests x86_64 / ARM | 6.7 / 7.3 |
+| of it, then NixOS modules on ARM | 5.7 |
+| Merge: signing and publishing the pull request's files | 1.2 |
+
+One run each; the runners' speed varies. The published binaries and web app had the hashes that the pull request's VM tests installed.
 
 ## Approaches
 - **Reuse, and split the static job (picked).** Changes the order of the work, not what is tested.
@@ -47,7 +58,6 @@ The release built all of it again, although `main` was identical to the pull req
 
 ## Open
 - `Static tests (aarch64)` and `Static tests (x86_64)` have to be added to the required checks of `main` by hand. Until then a pull request can be merged while they fail, but nothing is released then.
-- Not yet seen on GitHub: the reuse itself and the real times. The first pull request and its merge show them.
 - Known, accepted limit: running the tested run again by hand, between the merge and the release, could swap in files of an attempt that isn't finished (same tree).
 
 ## See also
