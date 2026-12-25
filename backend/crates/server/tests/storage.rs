@@ -2,7 +2,6 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use server::error::ApiError;
 
 mod common;
 
@@ -709,6 +708,54 @@ async fn two_attaches_take_two_names() {
 }
 
 #[tokio::test]
+async fn two_vms_dont_both_get_a_block_volume() {
+    let mut used_by: Vec<String> = Vec::new();
+    let mut coming = None;
+    let mut polls = 0;
+    let env = env(move |call: &Call| {
+        if call.method == "PATCH" {
+            coming = Some(call.path.clone());
+            polls = 0;
+            return (
+                202,
+                json!({"type": "async", "operation": "/1.0/operations/op1"}),
+            );
+        }
+        if call.path.starts_with("/1.0/operations/") {
+            // Long enough for both requests to get their `202` first.
+            polls += 1;
+            if polls < 10 {
+                return operation(103, "");
+            }
+            used_by.extend(coming.take());
+            return operation(200, "");
+        }
+        if call.path == format!("{VOLUMES}/disk") {
+            let used_by: Vec<&str> = used_by.iter().map(String::as_str).collect();
+            return sync(custom("disk", "block", "2GiB", &used_by));
+        }
+        match call.path.as_str() {
+            "/1.0/instances/vm" | "/1.0/instances/vm2" => sync(instance("virtual-machine")),
+            _ => error(404, "not found"),
+        }
+    })
+    .await;
+    let (first, second) = tokio::join!(
+        attach(&env, "vm", "disk", None),
+        attach(&env, "vm2", "disk", None),
+    );
+    let jobs = [job(&env, first).await, job(&env, second).await];
+    let (done, failed): (Vec<_>, Vec<_>) = jobs.iter().partition(|j| j["state"] == "success");
+    assert_eq!((done.len(), failed.len()), (1, 1), "{jobs:?}");
+    let winner = done[0]["target"].as_str().unwrap();
+    assert_eq!(
+        failed[0]["message"],
+        format!("it is used by the instance `{winner}`")
+    );
+    assert_eq!(writes(&env).len(), 1);
+}
+
+#[tokio::test]
 async fn detach_keeps_everything_else() {
     let env = volumes_env().await;
     let reply = detach(&env, "web", "vol-0").await;
@@ -774,7 +821,7 @@ async fn detach_with_an_old_agent() {
     refused(
         reply,
         StatusCode::CONFLICT,
-        &ApiError::AGENT_TOO_OLD.message,
+        "update incus-ui on this host first",
     );
     assert!(writes(&env).is_empty());
 }

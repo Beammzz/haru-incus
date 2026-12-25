@@ -126,7 +126,7 @@ pub async fn get_tagged(reg: &Registry, host: &str, path: &str) -> Result<Tagged
     let (value, etag) = request(reg, host, "GET", path, None, None).await?;
     let etag = etag.ok_or_else(|| IncusError {
         code: AGENT_TOO_OLD.to_owned(),
-        message: ApiError::AGENT_TOO_OLD.message.into_owned(),
+        message: ApiError::AGENT_OUTDATED.message.into_owned(),
         http: None,
     })?;
     Ok(Tagged { value, etag })

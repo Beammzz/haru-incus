@@ -567,9 +567,7 @@ fn refused(err: RpcError) -> ApiError {
         "not_running" => conflict("not_running"),
         "agent_unavailable" => conflict("agent_unavailable"),
         "unsupported" => conflict("not_configured"),
-        "unknown_op" | "unknown_kind" => {
-            ApiError::AGENT_TOO_OLD.with_message("update incus-ui on this host first")
-        }
+        "unknown_op" | "unknown_kind" => ApiError::AGENT_OUTDATED,
         "host_offline" => ApiError::HOST_OFFLINE,
         "timeout" => ApiError::HOST_TIMEOUT,
         "busy" | "too_many_streams" => ApiError::HOST_BUSY,
