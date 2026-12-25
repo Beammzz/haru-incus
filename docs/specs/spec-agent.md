@@ -109,11 +109,13 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
     A bug in the agent that ends a stream is `internal`.
 - Push from the agent: `{type: "event", data}` (Incus events), `{type: "stats", data}`.
 - Ops in v1:
-  - `incus.request {method, path, body, text?}` → `{status, body}`. A plain forward to the unix socket (30 s timeout);
+  - `incus.request {method, path, body, text?, if_match?}` → `{status, body, etag?}`. A plain forward to the unix socket (30 s timeout);
     `body` is the parsed JSON reply, or a string if it isn't JSON. The typed logic stays in the backend, so the agent rarely needs updating.
     `method` is one of GET, POST, PUT, PATCH, DELETE. In `path`, the part before `?` must be `/1.0` or start with `/1.0/`,
     with no empty, `.` or `..` segment (also after percent-decoding) and no `%2f`; the query is passed as is.
     The reply body is capped at 4 MiB (`MAX_BODY`); bigger or binary transfers will go through streams.
+    `if_match` is sent as `If-Match`, and `etag` is Incus's `ETag` header when it sent one: Incus refuses a write (412) if the thing changed since that read.
+    An agent without them gives no `etag`, which is how the hub knows it is too old for such a write.
     With `text: true` (optional), a reply with a status under 400 is always a string, never parsed, with invalid UTF-8 replaced (console logs).
     `GET /1.0/instances/{name}/console` with `text: true` is answered from the end (512 KiB) of `/var/log/incus/{name}/console.log` when the instance is a container:
     for a running container Incus hands its console buffer out once and empties it (seen on 7.0.2). VMs, and containers without that file, are still asked from Incus.

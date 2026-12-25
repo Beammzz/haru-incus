@@ -74,11 +74,27 @@ pub fn spawn_write(
     write: impl Future<Output = Result<(), String>> + Send + 'static,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     let guard = state.locks.write(host, name)?;
-    let job_id = state.jobs.spawn(job.target(name).by(caller), async move {
-        let _guard = guard;
-        write.await
-    });
-    Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
+    Ok(spawn_host_job(
+        state,
+        caller,
+        job.target(name),
+        async move {
+            let _guard = guard;
+            write.await
+        },
+    ))
+}
+
+/// Run `write`, which changes something of a host that is no instance, as
+/// `job`: it takes no instance's lock.
+pub fn spawn_host_job(
+    state: &AppState,
+    caller: &Caller,
+    job: NewJob,
+    write: impl Future<Output = Result<(), String>> + Send + 'static,
+) -> (StatusCode, Json<ActionResponse>) {
+    let job_id = state.jobs.spawn(job.by(caller), write);
+    (StatusCode::ACCEPTED, Json(ActionResponse { job_id }))
 }
 
 /// [`spawn_write`] of one request to the host's Incus, waiting for the

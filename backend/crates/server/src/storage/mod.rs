@@ -2,6 +2,7 @@
 //! pools of a host, read live.
 
 mod s3;
+pub(crate) mod volumes;
 
 use axum::extract::{Path, State};
 use axum::routing::get;
@@ -21,7 +22,18 @@ use crate::incus::{self, IncusError, segment};
 use crate::instances::target;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/v1/hosts/{host}/storage", get(show))
+    Router::new()
+        .route("/api/v1/hosts/{host}/storage", get(show))
+        .merge(volumes::routes())
+}
+
+/// The error of a storage read: Incus's 404 is about `what`, not the instance
+/// that the general text names.
+fn missing(what: &'static str) -> impl FnOnce(IncusError) -> ApiError {
+    move |e| match e.http {
+        Some(404) => ApiError::not_found(what),
+        _ => e.into(),
+    }
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -255,7 +267,7 @@ pub async fn show(
         let bucket_list = match bucket_list {
             Ok(list) => Some(list),
             Err(e) if has_no_buckets(&e) => None,
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(missing("no such pool")(e)),
         };
         pools.push(Pool {
             name: pool.to_owned(),
@@ -264,14 +276,16 @@ pub async fn show(
             total: space["total"].as_u64(),
             buckets: bucket_list.is_some(),
         });
-        let custom = custom?;
+        let custom = custom.map_err(missing("no such pool"))?;
         volumes.extend(records(&custom).filter_map(|(name, r)| volume(pool, name, r)));
         for (name, record) in records(&bucket_list.unwrap_or_default()) {
             buckets.push(Bucket {
                 pool: pool.to_owned(),
                 name: name.to_owned(),
                 size: bytes(&record["config"]["size"]),
-                keys: keys(reg, &host, pool, name).await?,
+                keys: keys(reg, &host, pool, name)
+                    .await
+                    .map_err(missing("no such bucket"))?,
                 url: base
                     .as_ref()
                     .map(|base| format!("{base}/{}", segment(name))),

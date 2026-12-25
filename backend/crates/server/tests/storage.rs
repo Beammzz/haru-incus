@@ -2,11 +2,12 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use server::error::ApiError;
 
 mod common;
 
 use common::hub::Hub;
-use common::incus::{Call, Env, env, incus, sync};
+use common::incus::{Call, Env, env, incus, operation, sync};
 
 const POOLS: &str = "/1.0/storage-pools?recursion=1";
 const NETWORKS: &str = "/1.0/networks?recursion=1";
@@ -232,4 +233,596 @@ async fn offline_host() {
         assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
         assert_eq!(body["error"]["code"], "host_offline");
     }
+}
+
+const VOLUMES: &str = "/1.0/storage-pools/local%20pool/volumes/custom";
+const CHANGED_MEANWHILE: &str = "it was changed meanwhile; try again";
+
+/// A custom volume of the pool `local pool`.
+fn custom(name: &str, kind: &str, size: &str, used_by: &[&str]) -> Value {
+    json!({"name": name, "content_type": kind, "description": "kept",
+           "config": {"size": size}, "used_by": used_by})
+}
+
+fn instance(kind: &str) -> Value {
+    let data = json!({"type": "disk", "pool": "local pool", "source": "data", "path": "/data"});
+    let root = json!({"type": "disk", "pool": "local pool", "path": "/"});
+    let nic = json!({"type": "nic", "network": "br0"});
+    json!({
+        "type": kind, "name": "web", "status": "Running",
+        "architecture": "aarch64", "description": "my site", "ephemeral": false,
+        "stateful": false, "profiles": ["default", "lan"],
+        "config": {"limits.cpu": "2", "volatile.uuid": "u1"},
+        "devices": {
+            "vol-0": data,
+            "eth1": nic,
+            "shared": {"type": "disk", "source": "/srv", "path": "/srv"},
+        },
+        "expanded_devices": {
+            "vol-0": data,
+            "eth1": nic,
+            "shared": {"type": "disk", "source": "/srv", "path": "/srv"},
+            "root": root,
+            "media": {"type": "disk", "pool": "local pool", "source": "media", "path": "/media"},
+        },
+    })
+}
+
+/// An Incus with the container `web`, the VM `vm` and a few volumes. `etag`
+/// is what a read of an instance has for one, `put` how a `PUT` goes.
+fn volumes_answer(etag: bool, put: u16, call: &Call) -> (u16, Value) {
+    let path = call.path.as_str();
+    if call.method != "GET" {
+        return match call.method.as_str() {
+            "PUT" if put != 200 => error(put, "ETag doesn't match"),
+            _ => sync(json!({})),
+        };
+    }
+    if let Some(name) = path.strip_prefix(VOLUMES).and_then(|p| p.strip_prefix('/')) {
+        return match name {
+            "data" => sync(custom(
+                "data",
+                "filesystem",
+                "2GiB",
+                &["/1.0/instances/web"],
+            )),
+            "free" => sync(custom(
+                "free",
+                "filesystem",
+                "",
+                &["/1.0/instances/web/snapshots/s"],
+            )),
+            "disk" => sync(custom("disk", "block", "2GiB", &[])),
+            "taken" => sync(custom("taken", "block", "2GiB", &["/1.0/instances/vm"])),
+            "shared" => sync(custom("shared", "filesystem", "", &["/1.0/profiles/lan"])),
+            "debian" => sync(custom("debian", "iso", "", &["/1.0/instances/vm"])),
+            "web" => sync(custom("web", "filesystem", "1GiB", &[])),
+            _ => error(404, "Storage volume not found"),
+        };
+    }
+    let kind = match path {
+        "/1.0/instances/web" => "container",
+        "/1.0/instances/vm" => "virtual-machine",
+        "/1.0/profiles/lan" => {
+            return sync(json!({"devices": {"media": {"type": "disk"}}}));
+        }
+        "/1.0/profiles/default" => return sync(json!({"devices": {"root": {"type": "disk"}}})),
+        _ => return error(404, "Instance not found"),
+    };
+    let (status, mut body) = sync(instance(kind));
+    if etag {
+        body["etag"] = json!("\"v1\"");
+    }
+    (status, body)
+}
+
+async fn volumes_env() -> Env {
+    env(incus(|call| volumes_answer(true, 200, call))).await
+}
+
+fn url(env: &Env, rest: &str) -> String {
+    format!("/api/v1/hosts/{}/{rest}", env.host)
+}
+
+/// The requests that change something.
+fn writes(env: &Env) -> Vec<Call> {
+    env.fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.method != "GET")
+        .collect()
+}
+
+/// The job of a `202`, once it has ended.
+async fn job(env: &Env, (status, body): (StatusCode, Value)) -> Value {
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    env.finished(body["job_id"].as_str().unwrap()).await
+}
+
+/// A `202` whose job succeeds and sends one request.
+async fn sends_one(env: &Env, reply: (StatusCode, Value), kind: &str, target: &str) -> Call {
+    let before = writes(env).len();
+    let job = job(env, reply).await;
+    assert_eq!(job["state"], "success", "{job}");
+    assert_eq!(job["kind"], kind);
+    assert_eq!(job["target"], target);
+    let mut sent = writes(env).split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    sent.remove(0)
+}
+
+#[track_caller]
+fn refused(reply: (StatusCode, Value), status: StatusCode, message: &str) {
+    assert_eq!(reply.0, status, "{}", reply.1);
+    assert_eq!(reply.1["error"]["message"], message);
+}
+
+async fn patch(env: &Env, name: &str, body: Value) -> (StatusCode, Value) {
+    let path = url(env, &format!("pools/local%20pool/volumes/{name}"));
+    env.hub.patch(&path, body).await
+}
+
+async fn delete(env: &Env, name: &str) -> (StatusCode, Value) {
+    let path = url(env, &format!("pools/local%20pool/volumes/{name}"));
+    env.hub.delete(&path).await
+}
+
+async fn attach(
+    env: &Env,
+    instance: &str,
+    volume: &str,
+    path: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut body = json!({"pool": "local pool", "volume": volume});
+    if let Some(path) = path {
+        body["path"] = path.into();
+    }
+    let url = url(env, &format!("instances/{instance}/volumes"));
+    env.hub.post(&url, body).await
+}
+
+async fn detach(env: &Env, instance: &str, device: &str) -> (StatusCode, Value) {
+    let path = url(env, &format!("instances/{instance}/volumes/{device}"));
+    env.hub.delete(&path).await
+}
+
+#[tokio::test]
+async fn create_sends() {
+    let env = volumes_env().await;
+    let cases = [
+        ("filesystem", Some(1024), json!({"size": "1024MiB"})),
+        ("filesystem", None, json!({})),
+        ("block", Some(8), json!({"size": "8MiB"})),
+    ];
+    for (kind, size, config) in cases {
+        let mut body = json!({"pool": "local pool", "name": "new-1", "kind": kind});
+        if let Some(size) = size {
+            body["size_mib"] = json!(size);
+        }
+        let reply = env.hub.post(&url(&env, "volumes"), body).await;
+        let call = sends_one(&env, reply, "volume.create", "new-1").await;
+        assert_eq!(
+            (call.method.as_str(), call.path.as_str()),
+            ("POST", VOLUMES)
+        );
+        assert_eq!(
+            call.body,
+            json!({"name": "new-1", "type": "custom", "content_type": kind, "config": config})
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_block_volume_needs_a_size() {
+    let env = volumes_env().await;
+    for size in [None, Some(0)] {
+        let mut body = json!({"pool": "local pool", "name": "new", "kind": "block"});
+        if let Some(size) = size {
+            body["size_mib"] = json!(size);
+        }
+        let reply = env.hub.post(&url(&env, "volumes"), body).await;
+        refused(
+            reply,
+            StatusCode::BAD_REQUEST,
+            "size_mib: a block volume needs a size",
+        );
+    }
+    let reply = patch(&env, "disk", json!({"size_mib": 0})).await;
+    refused(
+        reply,
+        StatusCode::BAD_REQUEST,
+        "size_mib: a block volume needs a size",
+    );
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn resize_keeps_the_description() {
+    let env = volumes_env().await;
+    // A filesystem's limit goes both ways, a block volume's size only up.
+    for (name, size_mib, size) in [
+        ("data", 1, "1MiB"),
+        ("data", 0, ""),
+        ("disk", 2048, "2048MiB"),
+        ("disk", 4096, "4096MiB"),
+    ] {
+        let reply = patch(&env, name, json!({"size_mib": size_mib})).await;
+        let call = sends_one(&env, reply, "volume.resize", name).await;
+        assert_eq!(call.method, "PATCH");
+        assert_eq!(call.path, format!("{VOLUMES}/{name}"));
+        assert_eq!(
+            call.body,
+            json!({"description": "kept", "config": {"size": size}})
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_block_volume_doesnt_shrink() {
+    let env = volumes_env().await;
+    let reply = patch(&env, "disk", json!({"size_mib": 2047})).await;
+    refused(
+        reply,
+        StatusCode::BAD_REQUEST,
+        "size_mib: a block volume can only grow",
+    );
+    let reply = patch(&env, "debian", json!({"size_mib": 4096})).await;
+    refused(
+        reply,
+        StatusCode::BAD_REQUEST,
+        "size_mib: an ISO has the size of its file",
+    );
+    let reply = patch(&env, "gone", json!({"size_mib": 4096})).await;
+    refused(reply, StatusCode::NOT_FOUND, "no such volume");
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn rename_while_running() {
+    let env = env(incus(|call| match call.method.as_str() {
+        "POST" => error(500, "Volume is still in use by running instances"),
+        _ => volumes_answer(true, 200, call),
+    }))
+    .await;
+    let reply = patch(&env, "data", json!({"name": "other"})).await;
+    let job = job(&env, reply).await;
+    assert_eq!(job["kind"], "volume.rename");
+    assert_eq!(job["target"], "data");
+    assert_eq!(
+        job["message"],
+        "Volume is still in use by running instances"
+    );
+    let call = &writes(&env)[0];
+    assert_eq!(call.path, format!("{VOLUMES}/data"));
+    assert_eq!(call.body, json!({"name": "other"}));
+}
+
+#[tokio::test]
+async fn delete_sends() {
+    let env = volumes_env().await;
+    // A snapshot of an instance is for Incus to judge.
+    for name in ["disk", "free"] {
+        let reply = delete(&env, name).await;
+        let call = sends_one(&env, reply, "volume.delete", name).await;
+        assert_eq!(call.method, "DELETE");
+        assert_eq!(call.path, format!("{VOLUMES}/{name}"));
+    }
+    refused(
+        delete(&env, "gone").await,
+        StatusCode::NOT_FOUND,
+        "no such volume",
+    );
+}
+
+#[tokio::test]
+async fn delete_in_use() {
+    let env = volumes_env().await;
+    let reply = delete(&env, "data").await;
+    refused(
+        reply,
+        StatusCode::CONFLICT,
+        "it is used by the instance `web`",
+    );
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn delete_used_by_a_profile() {
+    let env = volumes_env().await;
+    let reply = delete(&env, "shared").await;
+    refused(
+        reply,
+        StatusCode::CONFLICT,
+        "it is used by the profile `lan`",
+    );
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn delete_of_a_volume_taken_after_the_answer() {
+    let mut reads = 0;
+    let env = env(move |call: &Call| {
+        if call.path != format!("{VOLUMES}/free") {
+            return error(404, "not found");
+        }
+        reads += 1;
+        match reads {
+            1 => sync(custom("free", "filesystem", "", &[])),
+            _ => sync(custom("free", "filesystem", "", &["/1.0/instances/web"])),
+        }
+    })
+    .await;
+    let reply = delete(&env, "free").await;
+    let job = job(&env, reply).await;
+    assert_eq!(job["message"], "it is used by the instance `web`");
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn bad_names() {
+    let env = volumes_env().await;
+    for name in ["", "-a", "a b", "a/b", ".."] {
+        let body = json!({"pool": "local pool", "name": name, "kind": "filesystem"});
+        let (status, body) = env.hub.post(&url(&env, "volumes"), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");
+        let (status, body) = patch(&env, "data", json!({"name": name})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");
+    }
+    let body = json!({"pool": "", "name": "new", "kind": "filesystem"});
+    let (status, _) = env.hub.post(&url(&env, "volumes"), body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for body in [json!({}), json!({"name": "a", "size_mib": 1})] {
+        let reply = patch(&env, "data", body).await;
+        refused(reply, StatusCode::BAD_REQUEST, "one of name and size_mib");
+    }
+    for (status, _) in [
+        attach(&env, "a_b", "free", Some("/x")).await,
+        detach(&env, "a_b", "vol-0").await,
+    ] {
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    for path in ["x", "/", "/.", "/a/../b", "/a\nb"] {
+        let (status, body) = attach(&env, "web", "free", Some(path)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path:?}: {body}");
+    }
+    assert!(env.fake.calls().iter().all(|c| c.method == "GET"));
+}
+
+#[tokio::test]
+async fn attach_block_to_a_container() {
+    let env = volumes_env().await;
+    let reply = attach(&env, "web", "disk", None).await;
+    refused(
+        reply,
+        StatusCode::BAD_REQUEST,
+        "only a VM can have this volume",
+    );
+    let reply = attach(&env, "web", "debian", None).await;
+    refused(
+        reply,
+        StatusCode::BAD_REQUEST,
+        "only a VM can have this volume",
+    );
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn attach_a_used_block_volume() {
+    let env = volumes_env().await;
+    let reply = attach(&env, "vm", "taken", None).await;
+    refused(
+        reply,
+        StatusCode::BAD_REQUEST,
+        "it is used by the instance `vm`",
+    );
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn attach_checks_the_path_and_the_names() {
+    let env = volumes_env().await;
+    let reply = attach(&env, "web", "free", None).await;
+    refused(
+        reply,
+        StatusCode::BAD_REQUEST,
+        "path: a filesystem volume needs one",
+    );
+    let reply = attach(&env, "vm", "disk", Some("/x")).await;
+    refused(
+        reply,
+        StatusCode::BAD_REQUEST,
+        "path: only a filesystem volume has one",
+    );
+    let reply = attach(&env, "vm", "gone", None).await;
+    refused(reply, StatusCode::NOT_FOUND, "no such volume");
+    let reply = attach(&env, "gone", "disk", None).await;
+    refused(reply, StatusCode::NOT_FOUND, "no such instance or snapshot");
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn attach_a_filesystem() {
+    let env = volumes_env().await;
+    let reply = attach(&env, "web", "free", Some("/srv/data")).await;
+    let call = sends_one(&env, reply, "volume.attach", "web").await;
+    assert_eq!(call.method, "PATCH");
+    assert_eq!(call.path, "/1.0/instances/web");
+    assert_eq!(
+        call.body,
+        json!({"devices": {"vol-1":
+            {"type": "disk", "pool": "local pool", "source": "free", "path": "/srv/data"}}})
+    );
+    // An ISO may be in several VMs at once, and has no path.
+    let reply = attach(&env, "vm", "debian", None).await;
+    let call = sends_one(&env, reply, "volume.attach", "vm").await;
+    assert_eq!(
+        call.body,
+        json!({"devices": {"vol-1": {"type": "disk", "pool": "local pool", "source": "debian"}}})
+    );
+}
+
+#[tokio::test]
+async fn two_attaches_take_two_names() {
+    let mut devices = serde_json::Map::new();
+    let mut coming = None;
+    let mut polls = 0;
+    let env = env(move |call: &Call| {
+        if call.method == "PATCH" {
+            coming = Some(call.body["devices"].clone());
+            polls = 0;
+            return (
+                202,
+                json!({"type": "async", "operation": "/1.0/operations/op1"}),
+            );
+        }
+        if call.path.starts_with("/1.0/operations/") {
+            polls += 1;
+            if polls < 5 {
+                return operation(103, "");
+            }
+            if let Some(Value::Object(new)) = coming.take() {
+                devices.extend(new);
+            }
+            return operation(200, "");
+        }
+        if call.path == "/1.0/instances/web" {
+            return sync(
+                json!({"type": "container", "devices": devices, "expanded_devices": devices}),
+            );
+        }
+        volumes_answer(true, 200, call)
+    })
+    .await;
+    let (first, second) = tokio::join!(
+        attach(&env, "web", "free", Some("/a")),
+        attach(&env, "web", "web", Some("/b")),
+    );
+    for reply in [first, second] {
+        assert_eq!(job(&env, reply).await["state"], "success");
+    }
+    let mut names: Vec<String> = writes(&env)
+        .iter()
+        .flat_map(|c| c.body["devices"].as_object().unwrap().keys().cloned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["vol-0", "vol-1"]);
+}
+
+#[tokio::test]
+async fn detach_keeps_everything_else() {
+    let env = volumes_env().await;
+    let reply = detach(&env, "web", "vol-0").await;
+    let call = sends_one(&env, reply, "volume.detach", "web").await;
+    assert_eq!(call.method, "PUT");
+    assert_eq!(call.path, "/1.0/instances/web");
+    assert_eq!(call.if_match, "\"v1\"");
+    let read = instance("container");
+    let mut want = json!({});
+    for key in [
+        "architecture",
+        "config",
+        "description",
+        "devices",
+        "ephemeral",
+        "profiles",
+        "stateful",
+    ] {
+        want[key] = read[key].clone();
+    }
+    want["devices"].as_object_mut().unwrap().remove("vol-0");
+    assert_eq!(call.body, want);
+}
+
+#[tokio::test]
+async fn detach_after_a_change() {
+    let env = env(incus(|call| volumes_answer(true, 412, call))).await;
+    let reply = detach(&env, "web", "vol-0").await;
+    let job = job(&env, reply).await;
+    assert_eq!(job["state"], "failure");
+    assert_eq!(job["message"], CHANGED_MEANWHILE);
+}
+
+#[tokio::test]
+async fn detach_from_a_profile() {
+    let env = volumes_env().await;
+    let reply = detach(&env, "web", "media").await;
+    refused(
+        reply,
+        StatusCode::BAD_REQUEST,
+        "it comes from the profile `lan`",
+    );
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn detach_of_the_root_disk() {
+    let env = volumes_env().await;
+    for device in ["root", "eth1", "shared"] {
+        let reply = detach(&env, "web", device).await;
+        refused(reply, StatusCode::BAD_REQUEST, "this device isn't a volume");
+    }
+    let reply = detach(&env, "web", "vol-9").await;
+    refused(reply, StatusCode::NOT_FOUND, "no such device");
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn detach_with_an_old_agent() {
+    let env = env(incus(|call| volumes_answer(false, 200, call))).await;
+    let reply = detach(&env, "web", "vol-0").await;
+    assert_eq!(reply.1["error"]["code"], "agent_too_old");
+    refused(
+        reply,
+        StatusCode::CONFLICT,
+        &ApiError::AGENT_TOO_OLD.message,
+    );
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn detach_during_an_image_update() {
+    let env = volumes_env().await;
+    let _claim = env
+        .hub
+        .state
+        .locks
+        .claim_rollback(&env.host, "web")
+        .unwrap();
+    for reply in [
+        detach(&env, "web", "vol-0").await,
+        attach(&env, "web", "free", Some("/x")).await,
+    ] {
+        assert_eq!(reply.0, StatusCode::CONFLICT, "{}", reply.1);
+        assert_eq!(reply.1["error"]["code"], "conflict");
+    }
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn a_volume_named_like_an_instance_takes_no_lock() {
+    let env = volumes_env().await;
+    let _claim = env
+        .hub
+        .state
+        .locks
+        .claim_rollback(&env.host, "web")
+        .unwrap();
+    let reply = patch(&env, "web", json!({"size_mib": 1})).await;
+    sends_one(&env, reply, "volume.resize", "web").await;
+    let reply = delete(&env, "web").await;
+    sends_one(&env, reply, "volume.delete", "web").await;
+}
+
+#[tokio::test]
+async fn a_vanished_bucket_is_not_an_instance() {
+    let env = env(incus(|call| {
+        if call.path.ends_with("/keys") {
+            error(404, "Storage bucket not found")
+        } else {
+            answer("", false, call)
+        }
+    }))
+    .await;
+    let reply = storage(&env).await;
+    refused(reply, StatusCode::NOT_FOUND, "no such bucket");
 }

@@ -9,6 +9,7 @@ use protocol::RpcError;
 use serde_json::{Value, json};
 
 use crate::agents::registry::Registry;
+use crate::error::ApiError;
 
 /// Hub-side wait for one `incus.request`; a little over the agent's own 30 s,
 /// so the agent's `timeout` error wins the race.
@@ -20,6 +21,8 @@ const MAX_POLLS: u32 = 120;
 
 /// The `code` of an error that is Incus's own reply, not the link's or agent's.
 pub const INCUS_ERROR: &str = "incus_error";
+/// The `code` when the host's agent can't do what a request needs.
+pub const AGENT_TOO_OLD: &str = "agent_too_old";
 
 /// What [`segment`] leaves as it is.
 const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
@@ -88,9 +91,61 @@ pub async fn send(
     path: &str,
     body: Option<Value>,
 ) -> Result<Value, IncusError> {
-    let args = json!({"method": method, "path": path, "body": body});
+    let (metadata, _) = request(reg, host, method, path, body, None).await?;
+    Ok(metadata)
+}
+
+/// [`send`], for a version if `if_match` is given, with the reply's `etag`.
+async fn request(
+    reg: &Registry,
+    host: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    if_match: Option<&str>,
+) -> Result<(Value, Option<String>), IncusError> {
+    let mut args = json!({"method": method, "path": path, "body": body});
+    if let Some(version) = if_match {
+        args["if_match"] = version.into();
+    }
     let reply = reg.call(host, "incus.request", args, CALL_TIMEOUT).await?;
-    unwrap_reply(&reply)
+    let etag = reply["etag"].as_str().map(str::to_owned);
+    Ok((unwrap_reply(&reply)?, etag))
+}
+
+/// What was read, and which version of it.
+#[derive(Debug)]
+pub struct Tagged {
+    pub value: Value,
+    pub etag: String,
+}
+
+/// [`get`] with the version, to write back with [`put_tagged`]. An agent that
+/// doesn't give it is `agent_too_old`: it wouldn't send it back either.
+pub async fn get_tagged(reg: &Registry, host: &str, path: &str) -> Result<Tagged, IncusError> {
+    let (value, etag) = request(reg, host, "GET", path, None, None).await?;
+    let etag = etag.ok_or_else(|| IncusError {
+        code: AGENT_TOO_OLD.to_owned(),
+        message: ApiError::AGENT_TOO_OLD.message.into_owned(),
+        http: None,
+    })?;
+    Ok(Tagged { value, etag })
+}
+
+/// `PUT path`, only if it is still the version `etag` (else `http` is 412), and
+/// wait for the operation.
+pub async fn put_tagged(
+    reg: &Registry,
+    host: &str,
+    path: &str,
+    body: Value,
+    etag: &str,
+) -> Result<(), IncusError> {
+    let (reply, _) = request(reg, host, "PUT", path, Some(body), Some(etag)).await?;
+    match reply {
+        Value::String(operation) => wait(reg, host, &operation).await,
+        _ => Ok(()),
+    }
 }
 
 /// [`send`], then [`wait`] if Incus started an operation (and give null).

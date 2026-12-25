@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::incus::{INCUS_ERROR, IncusError};
+use crate::incus::{self, INCUS_ERROR, IncusError};
 
 /// The body of every error response.
 #[derive(Debug, Serialize, ToSchema)]
@@ -331,6 +331,7 @@ impl From<IncusError> for ApiError {
             (_, "host_offline") => Self::HOST_OFFLINE,
             (_, "timeout") => Self::HOST_TIMEOUT,
             (_, "busy") => Self::HOST_BUSY,
+            (_, incus::AGENT_TOO_OLD) => Self::AGENT_TOO_OLD,
             _ => Self {
                 status: StatusCode::BAD_GATEWAY,
                 code: INCUS_ERROR,

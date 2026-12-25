@@ -55,6 +55,10 @@ struct RequestArgs {
     /// Give a successful reply as a string, whatever it holds.
     #[serde(default)]
     text: bool,
+    /// Sent as `If-Match`: the `etag` of a read, to refuse the write if the
+    /// thing has changed since.
+    #[serde(default)]
+    if_match: Option<String>,
 }
 
 pub(crate) fn err(code: &str, message: impl Into<String>) -> RpcError {
@@ -183,8 +187,9 @@ impl Incus {
         &self.socket
     }
 
-    /// `incus.request {method, path, body, text}` → `{status, body}`, where
-    /// `body` is the parsed JSON reply, or a string if it isn't JSON. With
+    /// `incus.request {method, path, body, text, if_match}` →
+    /// `{status, body, etag?}`, where `etag` is Incus's `ETag`, if it sent one,
+    /// and `body` is the parsed JSON reply, or a string if it isn't JSON. With
     /// `text` a reply under status 400 is always a string, invalid UTF-8
     /// replaced: a console log can start in the middle of a character, or be
     /// one line of JSON. A container's console log is read from its file, see
@@ -208,13 +213,15 @@ impl Incus {
             .flatten();
         let reply = async {
             if let Some(name) = console
-                && let Some(reply) = self.container_log(&name).await?
+                && let Some((status, body)) = self.container_log(&name).await?
             {
-                return Ok(reply);
+                return Ok((status, body, None));
             }
-            self.send(method, &args.path, args.body, args.text).await
+            let if_match = args.if_match.as_deref();
+            self.exchange(method, &args.path, args.body, args.text, if_match)
+                .await
         };
-        let (status, body) = tokio::time::timeout(REQUEST_TIMEOUT, reply)
+        let (status, body, etag) = tokio::time::timeout(REQUEST_TIMEOUT, reply)
             .await
             .map_err(|_| err("timeout", "Incus did not answer within 30 s"))?
             .map_err(|e| match e {
@@ -225,7 +232,11 @@ impl Incus {
                 SendError::BadBody => err("bad_body", "the Incus reply is not UTF-8 text"),
                 SendError::Unavailable(e) => err("incus_unavailable", format!("{e:#}")),
             })?;
-        Ok(json!({ "status": status, "body": body }))
+        let mut reply = json!({ "status": status, "body": body });
+        if let Some(etag) = etag {
+            reply["etag"] = etag.into();
+        }
+        Ok(reply)
     }
 
     /// The console log of the container `name`, read from Incus's log file:
@@ -335,6 +346,7 @@ impl Incus {
         Err(crate::exec::refusal(status, &body))
     }
 
+    /// [`Incus::exchange`] for a request without versions.
     async fn send(
         &self,
         method: Method,
@@ -342,8 +354,24 @@ impl Incus {
         body: Option<Value>,
         text: bool,
     ) -> Result<(u16, Value), SendError> {
+        let (status, body, _) = self.exchange(method, path, body, text, None).await?;
+        Ok((status, body))
+    }
+
+    /// One request: its status, body and `ETag`.
+    async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        text: bool,
+        if_match: Option<&str>,
+    ) -> Result<(u16, Value, Option<String>), SendError> {
         let uri: hyper::Uri = hyperlocal::Uri::new(&self.socket, path).into();
         let mut req = Request::builder().method(method).uri(uri);
+        if let Some(version) = if_match {
+            req = req.header(header::IF_MATCH, version);
+        }
         let bytes = match body {
             Some(v) => {
                 req = req.header(header::CONTENT_TYPE, "application/json");
@@ -353,6 +381,8 @@ impl Incus {
         };
         let res = self.client.request(req.body(Full::new(bytes))?).await?;
         let status = res.status().as_u16();
+        let etag = res.headers().get(header::ETAG);
+        let etag = etag.and_then(|v| v.to_str().ok()).map(str::to_owned);
         let bytes = match Limited::new(res.into_body(), MAX_BODY).collect().await {
             Ok(b) => b.to_bytes(),
             Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => {
@@ -362,7 +392,7 @@ impl Incus {
         };
         if text && status < 400 {
             let text = String::from_utf8_lossy(&bytes).into_owned();
-            return Ok((status, Value::String(text)));
+            return Ok((status, Value::String(text), etag));
         }
         let body = match serde_json::from_slice(&bytes) {
             Ok(v) => v,
@@ -370,7 +400,7 @@ impl Incus {
                 Value::String(String::from_utf8(bytes.to_vec()).map_err(|_| SendError::BadBody)?)
             }
         };
-        Ok((status, body))
+        Ok((status, body, etag))
     }
 
     /// Forward Incus lifecycle and operation events to `tx` as

@@ -230,6 +230,18 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `GET /api/v1/hosts/{host}/networks` → `[{name, kind, managed, description, ipv4, ipv6, other, instances, profiles}]`, without `loopback`.
   - `ipv4` and `ipv6`: `{address, nat, dhcp, ranges}`; `address` is null for `none` or unset. Unset `nat` is false and unset `dhcp` true. `other` is every other config key.
 - A name that Incus gave is percent-encoded into a path (`incus::segment`).
+- A `404` of Incus to a storage read says what is missing ("no such volume", "no such pool", "no such bucket").
+- Volume writes are jobs (`volume.create|rename|resize|delete|attach|detach`) of the default project. The job's `target` is the volume; for attach and detach the instance.
+  - `POST /hosts/{host}/volumes {pool, name, kind: filesystem|block, size_mib?}`. A block volume needs a size. A new name is 1 to 63 of letters, digits, `.`, `_`, `-`, with a letter or digit at both ends.
+  - `PATCH /hosts/{host}/pools/{pool}/volumes/{name} {name?, size_mib?}`, one of them. `size_mib: 0` is no limit. A block volume only grows, an ISO keeps its size (both `400`).
+    Incus refuses to rename a volume that a running instance uses: the job fails with its text. The description is sent along, as Incus would clear it.
+  - `DELETE` of the same path: `409 conflict` naming the instances and profiles that use it, checked before the `202` and again right before the delete.
+  - `POST /hosts/{host}/instances/{name}/volumes {pool, volume, path?}` adds the disk device `vol-<n>`, the lowest free one.
+    `path` is needed for a filesystem and refused for the others, with the rules of the create form. A block volume and an ISO need a VM; a block volume nothing else may use (`400`).
+    The attaches of a host run one after the other, so two can't take the same name.
+  - `DELETE /hosts/{host}/instances/{name}/volumes/{device}` reads the instance and `PUT`s it without the device, with `If-Match`; a change in between fails the job ("it was changed meanwhile; try again").
+    `400` for a device that is no custom volume, or comes from a profile (named). An agent without `etag` is `409 agent_too_old`.
+  - Attach and detach take the instance's write lock like other writes on it; the others take none, even if a volume has an instance's name.
 
 ## REST API (`/api/v1`, JSON)
 | Method | Path | Does |
@@ -243,6 +255,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/images` | Linux images for the host's architecture, from images.linuxcontainers.org ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/hosts/{host}/storage` | pools, volumes, ISOs, buckets and S3 ([Storage and networks](#storage-and-networks)). Not for API keys |
 | GET | `/hosts/{host}/networks` | the host's networks. Not for API keys |
+| POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |
+| PATCH, DELETE | `/hosts/{host}/pools/{pool}/volumes/{name}` | rename or resize / delete |
+| POST | `/hosts/{host}/instances/{name}/volumes` | attach a volume |
+| DELETE | `/hosts/{host}/instances/{name}/volumes/{device}` | detach it |
 | GET | `/packages?os=&release=&arch=&name=` | whether a distro has these packages: `found`, `missing` or `unknown` ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/instances?host=` | instances across all hosts (or one host) |
 | POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (see OCI) or `{kind: image, ...}`, a container or VM ([spec-create-linux](spec-create-linux.md)) |

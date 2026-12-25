@@ -29,6 +29,8 @@ pub struct Locks {
     entries: Mutex<HashMap<Key, Entry>>,
     /// A write has ended.
     ended: Notify,
+    /// See [`Locks::attaching`]. One for each host that had an attach.
+    attaching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Locks {
@@ -46,6 +48,14 @@ impl Locks {
             locks: self.clone(),
             key,
         })
+    }
+
+    /// Held by a job that attaches a volume on `host`, from reading which
+    /// device names are taken until one more is. A [`WriteGuard`] is shared, so
+    /// it doesn't do that.
+    pub fn attaching(&self, host: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut hosts = self.attaching.lock().unwrap();
+        hosts.entry(host.to_owned()).or_default().clone()
     }
 
     /// For an update of `name`: `<name>-old` and `<name>-new` are locked, but

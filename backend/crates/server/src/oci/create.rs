@@ -140,6 +140,13 @@ fn absolute(path: &str) -> bool {
     path.starts_with('/') && !path.split('/').any(|part| part == "..")
 }
 
+/// Whether a volume can be mounted at `path` in a container: absolute, below
+/// `/`, without `..` or control characters.
+pub(crate) fn mount_path(path: &str) -> bool {
+    let root = path.split('/').all(|part| matches!(part, "" | "."));
+    !has_control(path, false) && absolute(path) && !root
+}
+
 impl CreateOci {
     /// Everything but the registry, which needs the database. The messages
     /// never quote an env value.
@@ -199,8 +206,7 @@ impl CreateOci {
             } else if !volume.pool.as_deref().is_some_and(valid_volume_name) {
                 return Err(format!("volumes[{i}].pool: not a pool name"));
             }
-            let root = volume.path.split('/').all(|part| matches!(part, "" | "."));
-            if !absolute(&volume.path) || root {
+            if !mount_path(&volume.path) {
                 return Err(format!(
                     "volumes[{i}].path: not an absolute path below '/' without '..'"
                 ));
