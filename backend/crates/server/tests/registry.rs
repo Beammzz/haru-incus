@@ -315,6 +315,34 @@ async fn events_and_stats_are_broadcast_and_cached() {
 }
 
 #[tokio::test]
+async fn stats_of_an_old_link_are_dropped() {
+    let hub = Hub::new().await;
+    let cert = AgentCert::new();
+    let id = hub.host("web-1", Some(&cert)).await;
+    let mut agent = hub.agent(&id, &cert).await;
+    let mut events = hub.state.registry.subscribe();
+    let stats = AgentMsg::Stats {
+        data: json!({"mem_used": 1, "mem_total": 2}),
+    };
+    agent.send(&stats).await;
+    next_event(&mut events, |e| matches!(e, HubEvent::HostStats { .. })).await;
+    let (_, list) = hub.get("/api/v1/hosts").await;
+    assert_eq!(list[0]["host_info"], json!({"mem_used": 1, "mem_total": 2}));
+
+    drop(agent);
+    hub.wait_status(&id, HostStatus::Offline { last_seen: at(T) })
+        .await;
+    let mut agent = hub.agent(&id, &cert).await;
+    let (_, list) = hub.get("/api/v1/hosts").await;
+    assert_eq!(list[0]["status"], json!({"state": "online"}));
+    assert_eq!(list[0]["host_info"], Value::Null);
+    agent.send(&stats).await;
+    next_event(&mut events, |e| matches!(e, HubEvent::HostStats { .. })).await;
+    let (_, list) = hub.get("/api/v1/hosts").await;
+    assert_eq!(list[0]["host_info"]["mem_used"], 1);
+}
+
+#[tokio::test]
 async fn hosts_list_and_detail() {
     let hub = Hub::new().await;
     let cert = AgentCert::new();
@@ -329,10 +357,12 @@ async fn hosts_list_and_detail() {
         json!([
             {"id": pending, "name": "a-pending", "status": {"state": "pending"}, "last_seen": null,
              "arch": null, "os": null, "incus_version": null, "agent_version": null,
-             "protocol_version": null, "is_hub_host": false, "update_enabled": false},
+             "protocol_version": null, "is_hub_host": false, "update_enabled": false,
+             "host_info": null},
             {"id": online, "name": "b-online", "status": {"state": "online"}, "last_seen": T,
              "arch": "aarch64", "os": "NixOS 26.05", "incus_version": "7.0", "agent_version": "0.1.0",
-             "protocol_version": PROTOCOL_VERSION, "is_hub_host": false, "update_enabled": false},
+             "protocol_version": PROTOCOL_VERSION, "is_hub_host": false, "update_enabled": false,
+             "host_info": null},
         ])
     );
 

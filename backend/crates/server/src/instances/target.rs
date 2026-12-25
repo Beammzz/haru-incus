@@ -13,6 +13,7 @@ use crate::app::AppState;
 use crate::error::ApiError;
 use crate::hosts::status::HostStatus;
 use crate::incus;
+use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
 
 #[derive(Serialize, ToSchema)]
@@ -62,24 +63,21 @@ pub async fn check_host(state: &AppState, host: &str) -> Result<String, ApiError
     Ok(host_name)
 }
 
-/// Run `write`, which changes the instance `name`, as a job of `kind`. `409
-/// conflict` while an update or rollback needs that name for itself.
+/// Run `write`, which changes the instance `name`, as `job`. `409 conflict`
+/// while an update or rollback needs that name for itself.
 pub fn spawn_write(
     state: &AppState,
     caller: &Caller,
-    kind: &str,
+    job: NewJob,
     host: &str,
     name: &str,
     write: impl Future<Output = Result<(), String>> + Send + 'static,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     let guard = state.locks.write(host, name)?;
-    let job_id = state.jobs.spawn(kind, host, async move {
+    let job_id = state.jobs.spawn(job.target(name).by(caller), async move {
         let _guard = guard;
         write.await
     });
-    if let Some(key) = caller.key() {
-        state.jobs.started_by(&job_id, key.id);
-    }
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
 }
 
@@ -98,7 +96,8 @@ pub fn spawn_request(
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     let registry = state.registry.clone();
     let host_id = host.to_owned();
-    spawn_write(state, caller, kind, host, name, async move {
+    let job = NewJob::new(kind, host);
+    spawn_write(state, caller, job, host, name, async move {
         incus::call(&registry, &host_id, method, &path, body)
             .await
             .map(drop)

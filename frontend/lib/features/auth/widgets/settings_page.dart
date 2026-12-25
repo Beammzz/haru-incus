@@ -4,12 +4,16 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/section.dart';
 import '../../../core/session.dart';
+import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
 import '../../../core/version.dart';
+import '../../dashboard/widgets/metrics_settings.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../providers/auth_controller.dart';
 
-/// Sign out and app info. Registries and sessions come later.
+/// The account, and what goes for the whole hub.
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
 
@@ -47,7 +51,7 @@ class SettingsPage extends ConsumerWidget {
                 subtitle: const Text('Server'),
               ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              padding: const EdgeInsets.all(Space.lg),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: OutlinedButton.icon(
@@ -85,6 +89,7 @@ class SettingsPage extends ConsumerWidget {
             ),
           ],
         ),
+        const _Section(title: 'Metrics', children: [MetricsSettingsRows()]),
         const _Section(
           title: 'About',
           children: [
@@ -108,22 +113,14 @@ class _Section extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final edge = pageEdge(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640),
-        child: Card(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-                child: Text(title, style: theme.textTheme.titleSmall),
-              ),
-              ...children,
-            ],
-          ),
+      padding: EdgeInsets.fromLTRB(edge, 0, edge, Space.lg),
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: Widths.page),
+          child: Section(title: title, rows: true, children: children),
         ),
       ),
     );

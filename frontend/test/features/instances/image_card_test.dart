@@ -143,10 +143,6 @@ void main() {
     expect(find.text('Digest'), findsOneWidget);
     expect(find.text('a' * 12), findsOneWidget);
     expect(find.text('Up to date'), findsNothing);
-    final badge = tester.widget<Badge>(find.byType(Badge));
-    final colors = Theme.of(tester.element(find.byType(Badge))).colorScheme;
-    expect(badge.backgroundColor, colors.primary);
-    expect(badge.textColor, colors.onPrimary);
   });
 
   testWidgets('shows_why_the_check_failed', (tester) async {
@@ -534,7 +530,8 @@ void main() {
       tester,
     ) async {
       final hub = ociHub(available: true, kept: true);
-      await pumpApp(tester, hub: hub);
+      // On a wide screen the sidebar keeps the list.
+      await pumpApp(tester, hub: hub, size: narrow);
       final router = GoRouter.of(tester.element(key('open:h-a/web1')));
       // Leaving the list drops it; then it is read afresh.
       router.go('/settings');

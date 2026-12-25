@@ -2,6 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../api/incus_ui_api.dart' show InstanceSummary, Kind;
+import '../../../../core/theme.dart';
+import '../../../../core/tokens.dart';
 import '../../../screen/widgets/screen_pane.dart';
 import '../../../terminal/data/shell_target.dart';
 import '../../../terminal/providers/open_shells.dart';
@@ -156,11 +158,14 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
 
   /// The choice between them.
   Widget _choice(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+    padding: EdgeInsets.symmetric(
+      horizontal: pageEdge(context),
+      vertical: Space.sm,
+    ),
     child: Wrap(
       crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 16,
-      runSpacing: 8,
+      spacing: Space.lg,
+      runSpacing: Space.sm,
       children: [
         SegmentedButton<_View>(
           segments: [

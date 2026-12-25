@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/api.dart';
+import '../../../../core/tokens.dart';
 
 /// What a tab shows while it has no data: why, or a spinner.
 class DetailPlaceholder extends StatelessWidget {
@@ -30,10 +31,13 @@ class DetailPlaceholder extends StatelessWidget {
           ? const CircularProgressIndicator()
           : Column(
               mainAxisSize: MainAxisSize.min,
+              spacing: Space.sm,
               children: [
                 Text(errorMessage(error), textAlign: TextAlign.center),
-                const SizedBox(height: 8),
-                TextButton(onPressed: onRetry, child: const Text('Try again')),
+                OutlinedButton(
+                  onPressed: onRetry,
+                  child: const Text('Try again'),
+                ),
               ],
             ),
     );

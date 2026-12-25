@@ -1,18 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/form_fields.dart';
+import '../../../core/tokens.dart';
 import '../data/settings.dart';
 import 'rewrite_text.dart';
 
 const otherForm = 'Set in another way in the YAML.';
-
-/// Of YAML and files.
-const codeStyle = TextStyle(
-  fontFamily: 'JetBrainsMono',
-  fontSize: 13,
-  // No ligatures: `::` stays two letters.
-  fontFeatures: [FontFeature.disable('calt')],
-);
 
 /// Gives the focus up if it is inside [within]. Left to itself, it goes back to
 /// where it was before when [within] is removed, maybe far up in the page.
@@ -214,7 +207,7 @@ class FileFields extends StatelessWidget {
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 8,
+      spacing: Space.sm,
       children: [
         field(
           'path',

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/form_fields.dart';
+import '../../../core/tokens.dart';
 import '../data/create_form.dart';
 import 'rows.dart';
 
@@ -41,7 +42,7 @@ class EnvFields extends StatelessWidget {
             },
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: Space.sm),
         Expanded(
           child: TextFormField(
             key: ValueKey('env.$i.value'),

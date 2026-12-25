@@ -141,7 +141,7 @@ async fn watcher_streams_logs_survives_agent_disconnect_and_verifies_system() {
         let host_id = host_id.clone();
         tokio::spawn(async move {
             updates
-                .start_update(&host_id, UpdateScope::IncusUi, None)
+                .start_update(&host_id, UpdateScope::IncusUi, None, false)
                 .await
         })
     };
@@ -299,7 +299,11 @@ async fn watcher_verifies_when_agent_does_not_restart_and_updates_host_system() 
     let start_task = {
         let updates = hub.state.updates.clone();
         let host_id = host_id.clone();
-        tokio::spawn(async move { updates.start_update(&host_id, UpdateScope::All, None).await })
+        tokio::spawn(async move {
+            updates
+                .start_update(&host_id, UpdateScope::All, None, false)
+                .await
+        })
     };
     let (id, op, args) = agent.req().await;
     assert_eq!(op, "host.update.start");
@@ -422,7 +426,7 @@ async fn watcher_fails_if_host_never_reports_target_system_within_timeout() {
         let host_id = host_id.clone();
         tokio::spawn(async move {
             updates
-                .start_update(&host_id, UpdateScope::IncusUi, None)
+                .start_update(&host_id, UpdateScope::IncusUi, None, false)
                 .await
         })
     };
@@ -765,7 +769,7 @@ async fn rollout_order_puts_hub_first_for_incus_ui_and_last_for_non_incus_ui_all
     let r1 = hub
         .state
         .updates
-        .start_rollout(UpdateScope::IncusUi)
+        .start_rollout(UpdateScope::IncusUi, false)
         .await
         .unwrap();
     let r1_started = wait_for_event(&mut rx, |ev| match ev {
@@ -857,7 +861,7 @@ async fn rollout_order_puts_hub_first_for_incus_ui_and_last_for_non_incus_ui_all
     let r2 = hub
         .state
         .updates
-        .start_rollout(UpdateScope::All)
+        .start_rollout(UpdateScope::All, false)
         .await
         .unwrap();
     let r2_started = wait_for_event(&mut rx, |ev| match ev {
@@ -928,7 +932,7 @@ async fn rollout_order_puts_hub_first_for_incus_ui_and_last_for_non_incus_ui_all
     let r3 = hub
         .state
         .updates
-        .start_rollout(UpdateScope::All)
+        .start_rollout(UpdateScope::All, false)
         .await
         .unwrap();
     let r3_started = wait_for_event(&mut rx, |ev| match ev {
@@ -993,7 +997,7 @@ async fn rollout_stops_on_first_failure_and_rejects_concurrent_rollout() {
     let rollout_id = hub
         .state
         .updates
-        .start_rollout(UpdateScope::IncusUi)
+        .start_rollout(UpdateScope::IncusUi, false)
         .await
         .unwrap();
 
@@ -1001,7 +1005,7 @@ async fn rollout_stops_on_first_failure_and_rejects_concurrent_rollout() {
     let err = hub
         .state
         .updates
-        .start_rollout(UpdateScope::IncusUi)
+        .start_rollout(UpdateScope::IncusUi, false)
         .await
         .unwrap_err();
     assert_eq!(err.code, "conflict");
@@ -1085,7 +1089,7 @@ async fn stored_log_is_capped_at_512_kib_on_utf8_boundary() {
         let host_id = host_id.clone();
         tokio::spawn(async move {
             updates
-                .start_update(&host_id, UpdateScope::IncusUi, None)
+                .start_update(&host_id, UpdateScope::IncusUi, None, false)
                 .await
         })
     };
@@ -1231,14 +1235,14 @@ fn spawn_update(hub: &Hub, host_id: &str) -> Started {
     let (updates, host_id) = (hub.state.updates.clone(), host_id.to_owned());
     tokio::spawn(async move {
         updates
-            .start_update(&host_id, UpdateScope::IncusUi, None)
+            .start_update(&host_id, UpdateScope::IncusUi, None, false)
             .await
     })
 }
 
 fn spawn_rollback(hub: &Hub, host_id: &str) -> Started {
     let (updates, host_id) = (hub.state.updates.clone(), host_id.to_owned());
-    tokio::spawn(async move { updates.start_rollback(&host_id, None).await })
+    tokio::spawn(async move { updates.start_rollback(&host_id, None, false).await })
 }
 
 /// Wait until the run ends, and return it.
@@ -1389,13 +1393,33 @@ async fn a_client_that_leaves_during_a_start_does_not_lose_the_run() {
 }
 
 #[tokio::test]
+async fn the_runs_of_a_keys_rollout_are_the_keys() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
+    run_check_for_host(&hub, &host_id, &mut agent, OLD, KERNEL, true, false).await;
+    let updates = &hub.state.updates;
+    updates
+        .start_rollout(UpdateScope::IncusUi, true)
+        .await
+        .unwrap();
+    let (_, args) = expect_op(&mut agent, "host.update.start").await;
+    let run = updates.get_run(args["run_id"].as_str().unwrap()).await;
+    assert!(run.unwrap().unwrap().by_key);
+    let rollout = store::active_rollout(&hub.state.db).await.unwrap().unwrap();
+    assert!(rollout.by_key);
+}
+
+#[tokio::test]
 async fn a_rollout_adopts_the_run_whose_start_was_not_answered() {
     let hub = setup_hub(Duration::from_secs(5)).await;
     let (host_id, cert, mut agent) = online_host(&hub, "homelab").await;
     run_check_for_host(&hub, &host_id, &mut agent, OLD, KERNEL, true, false).await;
     let mut rx = hub.state.changes.subscribe();
     let updates = &hub.state.updates;
-    let rollout_id = updates.start_rollout(UpdateScope::IncusUi).await.unwrap();
+    let rollout_id = updates
+        .start_rollout(UpdateScope::IncusUi, false)
+        .await
+        .unwrap();
 
     let (_, args) = expect_op(&mut agent, "host.update.start").await;
     let run_id = args["run_id"].as_str().unwrap().to_owned();
@@ -1527,7 +1551,10 @@ async fn a_version_3_agent_can_be_updated() {
     assert!(overview.hosts[0].configured);
     run_check_for_host(&hub, &host_id, &mut agent, OLD, KERNEL, true, false).await;
     let updates = &hub.state.updates;
-    updates.start_rollout(UpdateScope::IncusUi).await.unwrap();
+    updates
+        .start_rollout(UpdateScope::IncusUi, false)
+        .await
+        .unwrap();
     expect_op(&mut agent, "host.update.start").await;
 }
 
@@ -1660,12 +1687,15 @@ async fn nothing_else_is_started_while_a_rollout_is_active() {
     run_check_for_host(&hub, &homelab, &mut agent, OLD, KERNEL, true, false).await;
     let mut rx = hub.state.changes.subscribe();
     let updates = &hub.state.updates;
-    updates.start_rollout(UpdateScope::IncusUi).await.unwrap();
+    updates
+        .start_rollout(UpdateScope::IncusUi, false)
+        .await
+        .unwrap();
     let (id, _) = expect_op(&mut agent, "host.update.start").await;
 
-    expect_conflict(updates.start_update(&phone, UpdateScope::All, None)).await;
-    expect_conflict(updates.start_rollback(&phone, None)).await;
-    expect_conflict(updates.reboot(&phone)).await;
+    expect_conflict(updates.start_update(&phone, UpdateScope::All, None, false)).await;
+    expect_conflict(updates.start_rollback(&phone, None, false)).await;
+    expect_conflict(updates.reboot(&phone, None)).await;
     let quiet = tokio::time::timeout(Duration::from_millis(100), agent_phone.next()).await;
     assert!(quiet.is_err(), "the other host was asked something");
 
@@ -1693,8 +1723,8 @@ async fn a_rollout_and_a_reboot_are_refused_while_a_run_is_starting() {
     let _start = spawn_update(&hub, &phone);
     expect_op(&mut agent_phone, "host.update.start").await;
     // The agent has not answered yet.
-    expect_conflict(updates.start_rollout(UpdateScope::IncusUi)).await;
-    expect_conflict(updates.reboot(&phone)).await;
+    expect_conflict(updates.start_rollout(UpdateScope::IncusUi, false)).await;
+    expect_conflict(updates.reboot(&phone, None)).await;
     assert!(updates.summary().await.unwrap().last_rollout.is_none());
 }
 
@@ -1722,7 +1752,10 @@ async fn started_run(hub: &Hub, host_id: &str, agent: &mut TestAgent) -> String 
 async fn started_rollout(hub: &Hub, host_id: &str, agent: &mut TestAgent) -> String {
     run_check_for_host(hub, host_id, agent, OLD, KERNEL, true, false).await;
     let updates = &hub.state.updates;
-    updates.start_rollout(UpdateScope::IncusUi).await.unwrap()
+    updates
+        .start_rollout(UpdateScope::IncusUi, false)
+        .await
+        .unwrap()
 }
 
 /// Wait until the newest rollout ends, and return it.
@@ -1832,6 +1865,7 @@ async fn a_hub_that_cannot_read_its_runs_at_startup_resumes_them_later() {
         message: None,
         started_at: 1,
         finished_at: None,
+        by_key: false,
     };
     store::insert_rollout(&hub.state.db, &rollout)
         .await
@@ -1848,6 +1882,7 @@ async fn a_hub_that_cannot_read_its_runs_at_startup_resumes_them_later() {
         message: None,
         started_at: 1,
         finished_at: None,
+        by_key: false,
     };
     store::insert_run(&hub.state.db, &run).await.unwrap();
     sql(

@@ -29,17 +29,98 @@ extension InstanceView on InstanceSummary {
   /// Incus deletes neither a running nor a paused instance.
   bool get mustStopToDelete => isRunning || status == 'Frozen';
 
+  /// Its IPv4 addresses, the main one first, without those that nothing outside
+  /// of it can reach. An older hub doesn't say which is which.
+  List<InstanceNetwork> get reachable {
+    final all = _networks.where((n) => n.role != NetworkRole.internal);
+    return [
+      ...all.where((n) => n.role == NetworkRole.main),
+      ...all.where((n) => n.role != NetworkRole.main),
+    ];
+  }
+
+  List<InstanceNetwork> get _networks =>
+      networks ??
+      [
+        for (final address in ipv4)
+          InstanceNetwork(nic: '', address: address, role: NetworkRole.other),
+      ];
+
+  /// The address to show for it in a list, and the other [reachable] ones: the
+  /// first of them, or ([found]) another one that a search for [query] found
+  /// it by.
+  ({InstanceNetwork network, bool found, List<InstanceNetwork> more})?
+  addressFor(String query) {
+    final all = reachable;
+    final q = query.trim();
+    final first = all.firstOrNull;
+    if (_ipPart.hasMatch(q) && !(first?.address.contains(q) ?? false)) {
+      final hit = [
+        ...all,
+        ..._networks,
+      ].where((n) => n.address.contains(q)).firstOrNull;
+      if (hit != null) {
+        return (
+          network: hit,
+          found: true,
+          more: [...all.where((n) => n.address != hit.address)],
+        );
+      }
+    }
+    return first == null
+        ? null
+        : (network: first, found: false, more: all.sublist(1));
+  }
+
   StatusTone get statusTone => switch (status) {
     'Running' => StatusTone.running,
+    'Frozen' => StatusTone.frozen,
     'Error' => StatusTone.error,
     _ => StatusTone.stopped,
   };
 }
 
+final _ipPart = RegExp(r'^[\d.]+$');
+
 String kindLabel(Kind kind) => switch (kind) {
   Kind.container => 'Container',
   Kind.vm => 'VM',
   Kind.oci => 'OCI',
+};
+
+/// The columns the list can be sorted by.
+enum InstanceSort { name, host, type, status, ipv4, image }
+
+/// [list] in the order of [by]; equal ones by name, then host.
+List<InstanceSummary> sortInstances(
+  Iterable<InstanceSummary> list,
+  InstanceSort by, {
+  bool descending = false,
+}) {
+  int text(String a, String b) => a.toLowerCase().compareTo(b.toLowerCase());
+  int compare(InstanceSummary a, InstanceSummary b) => switch (by) {
+    InstanceSort.name => text(a.name, b.name),
+    InstanceSort.host => text(a.hostName, b.hostName),
+    InstanceSort.type => text(kindLabel(a.kind), kindLabel(b.kind)),
+    InstanceSort.status => text(a.status, b.status),
+    InstanceSort.ipv4 => _ipNumber(a).compareTo(_ipNumber(b)),
+    InstanceSort.image => text(a.image ?? '', b.image ?? ''),
+  };
+  return list.toList()..sort((a, b) {
+    final order = compare(a, b);
+    if (order != 0) return descending ? -order : order;
+    final byName = text(a.name, b.name);
+    return byName != 0 ? byName : text(a.hostName, b.hostName);
+  });
+}
+
+/// The address it shows, so that .9 comes before .10; those without one last.
+int _ipNumber(InstanceSummary i) => switch (i.reachable.firstOrNull) {
+  null => 0x100000000, // more than any
+  final first =>
+    first.address
+        .split('.')
+        .fold(0, (sum, part) => sum * 256 + (int.tryParse(part) ?? 0)),
 };
 
 /// Host, status and type filters plus free-text search.
@@ -50,6 +131,9 @@ class InstanceFilter {
   final String? status;
   final Kind? kind;
   final String query;
+
+  bool get isEmpty =>
+      hostId == null && status == null && kind == null && query.isEmpty;
 
   bool matches(InstanceSummary i) {
     if (hostId != null && i.hostId != hostId) return false;

@@ -8,6 +8,8 @@ import '../../../core/form_fields.dart';
 import '../../../core/jobs.dart';
 import '../../../core/reauth.dart';
 import '../../../core/session.dart';
+import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
 import '../../auth/providers/auth_controller.dart';
 import '../../cloud_init/data/cloud_config.dart';
 import '../../hosts/data/host_view.dart';
@@ -26,10 +28,10 @@ import 'rows.dart';
 /// (backend/crates/server/src/oci/steps.rs, `first_start`).
 const _notStarted = "created, but it didn't start";
 
-const _maxWidth = 720.0;
+const _maxWidth = Widths.page;
 
 /// With the fields and the YAML of cloud-init side by side.
-const _maxWidthCloudInit = 1080.0;
+const _maxWidthCloudInit = Widths.pageWide;
 
 /// `/create`: a new OCI container, Linux container or VM. The page has the
 /// host, the name and the mode; the rest is in [OciFields] and [LinuxFields].
@@ -283,8 +285,9 @@ class _CreatePageState extends ConsumerState<CreatePage> {
         hostId == null ||
         images?.value != null && options?.value != null;
     final errors = _tried ? _errors() : const <String, String>{};
-    final side = isWide(context) ? 24.0 : 16.0;
-    const gap = SizedBox(height: 16);
+    final side = pageEdge(context);
+    const gap = SizedBox(height: Space.lg);
+    final maxWidth = !oci && _linux.cloudInit ? _maxWidthCloudInit : _maxWidth;
 
     return PopScope(
       // Android's Back: to the list, not out of the app.
@@ -292,130 +295,219 @@ class _CreatePageState extends ConsumerState<CreatePage> {
       onPopInvokedWithResult: (popped, _) {
         if (!popped) context.go('/instances');
       },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const PageHeader(title: 'Create'),
-          Expanded(
-            child: SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(side, 8, side, 24),
-              child: Align(
-                alignment: Alignment.topLeft,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: !oci && _linux.cloudInit
-                        ? _maxWidthCloudInit
-                        : _maxWidth,
-                  ),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final bar = _bar(
+            theme,
+            errors,
+            maxWidth: maxWidth,
+            onCreate: _busy || _snippetBusy || !ready ? null : _create,
+          );
+          final low = box.maxHeight < _roomForBar;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const PageHeader(title: 'Create'),
+              Expanded(
+                child: SingleChildScrollView(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _modeField(theme, options?.value),
-                      gap,
-                      if (hosts.error case final error?)
-                        LoadFailed(
-                          "Couldn't load hosts",
-                          error,
-                          retryKey: 'retry-hosts',
-                          onRetry: () => ref.invalidate(hostsProvider),
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          side,
+                          Space.sm,
+                          side,
+                          Space.xl,
                         ),
-                      _hostField(all, errors['host']),
-                      gap,
-                      TextFormField(
-                        key: const ValueKey('name'),
-                        initialValue: _form.name,
-                        decoration: fieldDecoration('Name', errors['name']),
-                        autocorrect: false,
-                        onChanged: (text) {
-                          _form.name = text;
-                          _changed();
-                        },
-                      ),
-                      gap,
-                      if (oci)
-                        OciFields(
-                          form: _form,
-                          registries: registries,
-                          options: options,
-                          errors: errors,
-                          onChanged: _changed,
-                        )
-                      else
-                        LinuxFields(
-                          form: _linux,
-                          mode: _mode,
-                          hostId: hostId,
-                          images: images,
-                          options: options,
-                          errors: errors,
-                          onChanged: _changed,
-                          onSnippetBusy: (busy) {
-                            if (mounted) setState(() => _snippetBusy = busy);
-                          },
-                        ),
-                      const SizedBox(height: 24),
-                      if (errors.isNotEmpty) ...[
-                        Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            key: const ValueKey('form-errors'),
-                            'Check the highlighted fields above: '
-                            '${{for (final k in errors.keys) _errorLabel(k)}.join(', ')}.',
-                            style: TextStyle(color: theme.colorScheme.error),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (_failure case final failure?) ...[
-                        Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            failure,
-                            style: TextStyle(color: theme.colorScheme.error),
-                          ),
-                        ),
-                        if (_made case final made?)
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: TextButton(
-                              key: const ValueKey('open-instance'),
-                              onPressed: () => context.go(instancePath(made)),
-                              child: Text('Open ${made.name}'),
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: maxWidth),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _modeField(theme, options?.value),
+                                gap,
+                                if (hosts.error case final error?)
+                                  LoadFailed(
+                                    "Couldn't load hosts",
+                                    error,
+                                    retryKey: 'retry-hosts',
+                                    onRetry: () =>
+                                        ref.invalidate(hostsProvider),
+                                  ),
+                                if (isWide(context))
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    spacing: Space.md,
+                                    children: [
+                                      Expanded(
+                                        child: _hostField(all, errors['host']),
+                                      ),
+                                      Expanded(
+                                        child: _nameField(errors['name']),
+                                      ),
+                                    ],
+                                  )
+                                else ...[
+                                  _hostField(all, errors['host']),
+                                  gap,
+                                  _nameField(errors['name']),
+                                ],
+                                gap,
+                                if (oci)
+                                  OciFields(
+                                    form: _form,
+                                    registries: registries,
+                                    options: options,
+                                    errors: errors,
+                                    onChanged: _changed,
+                                  )
+                                else
+                                  LinuxFields(
+                                    form: _linux,
+                                    mode: _mode,
+                                    hostId: hostId,
+                                    images: images,
+                                    options: options,
+                                    errors: errors,
+                                    onChanged: _changed,
+                                    onSnippetBusy: (busy) {
+                                      if (mounted) {
+                                        setState(() => _snippetBusy = busy);
+                                      }
+                                    },
+                                  ),
+                              ],
                             ),
                           ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (_busy) ...[
-                        const LinearProgressIndicator(),
-                        if (_accepted) ...[
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Downloading and creating. This can take a few '
-                            'minutes.',
-                          ),
-                        ],
-                        const SizedBox(height: 12),
-                      ],
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: FilledButton(
-                          key: const ValueKey('submit'),
-                          onPressed: _busy || _snippetBusy || !ready
-                              ? null
-                              : _create,
-                          child: const Text('Create'),
                         ),
                       ),
+                      if (low) bar,
                     ],
                   ),
                 ),
               ),
-            ),
-          ),
-        ],
+              if (!low) bar,
+            ],
+          );
+        },
       ),
     );
   }
+
+  /// Below this height, such as over a phone's keyboard, the buttons scroll with
+  /// the form.
+  static const _roomForBar = 320.0;
+
+  /// In sight unless the page is low: how it is going, and the buttons.
+  Widget _bar(
+    ThemeData theme,
+    Map<String, String> errors, {
+    required double maxWidth,
+    required VoidCallback? onCreate,
+  }) {
+    Widget wrong(String text, {Key? key}) => Semantics(
+      liveRegion: true,
+      child: Text(
+        key: key,
+        text,
+        style: TextStyle(color: theme.colorScheme.error),
+      ),
+    );
+    final said = [
+      if (errors.isNotEmpty)
+        wrong(
+          'Check the highlighted fields above: '
+          '${{for (final k in errors.keys) _errorLabel(k)}.join(', ')}.',
+          key: const ValueKey('form-errors'),
+        ),
+      if (_failure case final failure?) wrong(failure),
+      if (_failure != null)
+        if (_made case final made?)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              key: const ValueKey('open-instance'),
+              onPressed: () => context.go(instancePath(made)),
+              child: Text('Open ${made.name}'),
+            ),
+          ),
+      if (_busy) const LinearProgressIndicator(),
+      if (_busy && _accepted)
+        const Text('Downloading and creating. This can take a few minutes.'),
+    ];
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: theme.colorScheme.outlineVariant),
+        ),
+      ),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: pageEdge(context),
+          vertical: Space.md,
+        ),
+        child: Align(
+          alignment: Alignment.topLeft,
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxWidth),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              spacing: Space.md,
+              children: [
+                if (said.isNotEmpty)
+                  ConstrainedBox(
+                    // A long error leaves some of the form.
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height / 4,
+                    ),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: Space.sm,
+                        children: said,
+                      ),
+                    ),
+                  ),
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: Space.sm,
+                  children: [
+                    TextButton(
+                      key: const ValueKey('cancel'),
+                      onPressed: () => context.go('/instances'),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      key: const ValueKey('submit'),
+                      onPressed: onCreate,
+                      child: const Text('Create'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _nameField(String? error) => TextFormField(
+    key: const ValueKey('name'),
+    initialValue: _form.name,
+    decoration: fieldDecoration('Name', error),
+    autocorrect: false,
+    onChanged: (text) {
+      _form.name = text;
+      _changed();
+    },
+  );
 
   Widget _modeField(ThemeData theme, HostOptions? options) {
     final noVms = options?.vms == false;
@@ -447,11 +539,11 @@ class _CreatePageState extends ConsumerState<CreatePage> {
           onSelectionChanged: (picked) => _pickMode(picked.single),
         ),
         if (_modeChanged case final why?) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: Space.sm),
           Semantics(liveRegion: true, child: Text(why)),
         ],
         if (noVms) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: Space.sm),
           Text(
             'Virtual machine is off: '
             "${options?.noVmsReason ?? "This host can't run VMs"}",

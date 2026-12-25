@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/tokens.dart';
 import '../data/cloud_config.dart';
 import '../data/cloud_target.dart';
 import '../data/settings.dart';
@@ -12,7 +13,6 @@ import '../providers/package_check_provider.dart';
 import 'config_fields.dart';
 import 'package_marks.dart';
 import 'rewrite_text.dart';
-import 'setting_field.dart';
 
 /// From this width on, the fields and the YAML are side by side.
 const _twoColumnsWidth = 720.0;
@@ -403,13 +403,13 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _message(theme),
-        const SizedBox(height: 16),
+        const SizedBox(height: Space.lg),
         LayoutBuilder(
           builder: (context, constraints) =>
               constraints.maxWidth >= _twoColumnsWidth
               ? Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 24,
+                  spacing: Space.xl,
                   children: [
                     Expanded(child: fields),
                     Expanded(child: yaml),
@@ -425,7 +425,7 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
                         Tab(key: ValueKey('ci-tab-yaml'), text: 'YAML'),
                       ],
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: Space.lg),
                     tab(0, fields),
                     tab(1, yaml),
                   ],
@@ -490,7 +490,7 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
           if (packageMark(marks, name) case final mark?)
             MergeSemantics(
               child: Padding(
-                padding: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsets.only(top: Space.sm),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [Text(name), mark],
@@ -508,7 +508,7 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
     if (unknown.isEmpty) return null;
     final names = unknown.map((key) => '`$key`').join(', ');
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.only(bottom: Space.lg),
       child: Semantics(
         liveRegion: true,
         child: Text(
@@ -533,7 +533,7 @@ class _CloudInitEditorState extends ConsumerState<CloudInitEditor>
     if (lines.isEmpty) return null;
     return Padding(
       key: const ValueKey('ci-skipped'),
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.only(bottom: Space.lg),
       child: Semantics(
         liveRegion: true,
         child: Text(lines.join('\n'), style: theme.textTheme.bodySmall),

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/reauth.dart';
+import '../../../core/tokens.dart';
 import '../../create/widgets/rows.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../data/areas.dart';
@@ -109,7 +110,7 @@ class _NewKeyDialogState extends ConsumerState<NewKeyDialog> {
         title: const Text('New API key'),
         scrollable: true,
         content: SizedBox(
-          width: 600,
+          width: Widths.dialogWide,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -129,7 +130,7 @@ class _NewKeyDialogState extends ConsumerState<NewKeyDialog> {
                       : null,
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: Space.lg),
               Text('Hosts', style: theme.textTheme.titleSmall),
               CheckboxListTile(
                 key: const ValueKey('host-all'),
@@ -153,7 +154,7 @@ class _NewKeyDialogState extends ConsumerState<NewKeyDialog> {
                 else if (hosts.value case final list?)
                   if (list.isEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.only(bottom: Space.sm),
                       child: Text(
                         'No hosts yet.',
                         style: theme.textTheme.bodySmall?.copyWith(
@@ -181,12 +182,12 @@ class _NewKeyDialogState extends ConsumerState<NewKeyDialog> {
                       )
                 else
                   const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
+                    padding: EdgeInsets.symmetric(vertical: Space.sm),
                     child: Center(child: CircularProgressIndicator()),
                   ),
-              const SizedBox(height: 16),
+              const SizedBox(height: Space.lg),
               Text('Expires in', style: theme.textTheme.titleSmall),
-              const SizedBox(height: 8),
+              const SizedBox(height: Space.sm),
               Align(
                 alignment: Alignment.centerLeft,
                 child: SegmentedButton<int>(
@@ -203,9 +204,9 @@ class _NewKeyDialogState extends ConsumerState<NewKeyDialog> {
                       : (v) => setState(() => _expiresInDays = v.single),
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: Space.lg),
               Text('Permissions', style: theme.textTheme.titleSmall),
-              const SizedBox(height: 4),
+              const SizedBox(height: Space.xs),
               PermissionRows(
                 permissions: _permissions,
                 hostShell: _hostShell,
@@ -213,7 +214,7 @@ class _NewKeyDialogState extends ConsumerState<NewKeyDialog> {
                 onChanged: _onPermissionChanged,
               ),
               if (_error case final error?) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: Space.md),
                 Text(error, style: TextStyle(color: theme.colorScheme.error)),
               ],
             ],

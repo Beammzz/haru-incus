@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/form_fields.dart';
+import '../../../core/tokens.dart';
 import '../../cloud_init/data/cloud_target.dart';
 import '../../cloud_init/widgets/cloud_init_editor.dart';
 import '../../cloud_init/widgets/snippet_menu.dart';
@@ -42,7 +43,7 @@ class LinuxFields extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    const gap = SizedBox(height: 16);
+    const gap = SizedBox(height: Space.lg);
     final reading = images?.isLoading ?? false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -84,10 +85,10 @@ class LinuxFields extends ConsumerWidget {
         _profile(),
         gap,
         _network(),
-        const SizedBox(height: 8),
+        const SizedBox(height: Space.sm),
         _cloudInit(),
         if (form.cloudInit) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: Space.sm),
           SnippetMenu(
             text: form.userData,
             onBusyChanged: onSnippetBusy,
@@ -96,7 +97,7 @@ class LinuxFields extends ConsumerWidget {
               onChanged();
             },
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: Space.sm),
           CloudInitEditor(
             text: form.userData,
             error: errors['user_data'],
@@ -173,7 +174,7 @@ class LinuxFields extends ConsumerWidget {
             (text) => form.memory = text,
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: Space.sm),
         SizedBox(width: 112, child: _unit()),
       ],
     );
@@ -188,12 +189,12 @@ class LinuxFields extends ConsumerWidget {
       builder: (context, constraints) => constraints.maxWidth < _oneLineWidth
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 16,
+              spacing: Space.lg,
               children: [cpus, memory, disk],
             )
           : Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 8,
+              spacing: Space.sm,
               children: [
                 Expanded(flex: 3, child: cpus),
                 Expanded(flex: 5, child: memory),

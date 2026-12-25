@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/tokens.dart';
 import '../data/update_view.dart';
 import '../providers/updates_provider.dart';
 import 'start_from_dialog.dart';
@@ -51,10 +52,10 @@ class _RolloutDialogState extends ConsumerState<RolloutDialog>
         title: const Text('Update all hosts?'),
         scrollable: true,
         content: SizedBox(
-          width: 400,
+          width: Widths.dialog,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 12,
+            spacing: Space.md,
             children: [
               RadioGroup<UpdateScope>(
                 groupValue: _scope,

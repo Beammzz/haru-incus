@@ -3,9 +3,10 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/format.dart';
+import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
 import '../../create/widgets/rows.dart';
 import '../../shell_layout/widgets/page_header.dart';
-import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../providers/snippets_provider.dart';
 import 'save_snippet.dart';
 
@@ -16,7 +17,7 @@ class SnippetsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final snippets = ref.watch(snippetsProvider);
-    final side = isWide(context) ? 24.0 : 16.0;
+    final side = pageEdge(context);
     return PopScope(
       // Android's Back: one level up, not out of the app.
       canPop: false,
@@ -45,17 +46,17 @@ class SnippetsPage extends ConsumerWidget {
           ),
           Expanded(
             child: ListView(
-              padding: EdgeInsets.fromLTRB(side, 0, side, 24),
+              padding: EdgeInsets.fromLTRB(side, 0, side, Space.xl),
               children: [
                 Align(
                   alignment: Alignment.topLeft,
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 640),
+                    constraints: const BoxConstraints(maxWidth: Widths.page),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         const Text(snippetsReadable),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: Space.lg),
                         if (snippets.error case final error?
                             when !snippets.isLoading)
                           LoadFailed(

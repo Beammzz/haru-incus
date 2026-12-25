@@ -642,4 +642,49 @@ void main() {
       findsOneWidget,
     );
   });
+
+  for (final size in [wide, narrow]) {
+    testWidgets('the_buttons_stay_at_the_bottom ($size)', (tester) async {
+      await openCreate(tester, createHub(), size: size);
+      final before = tester.getRect(field('submit'));
+      expect(before.bottom, lessThanOrEqualTo(size.height));
+      await tester.drag(
+        find.byType(SingleChildScrollView).first,
+        const Offset(0, -400),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getRect(field('submit')), before);
+      final (host, name) = (
+        tester.getTopLeft(field('host')).dy,
+        tester.getTopLeft(field('name')).dy,
+      );
+      expect(host == name, size == wide);
+      await tester.tap(field('cancel'));
+      await tester.pumpAndSettle();
+      expect(field('create'), findsOneWidget);
+    });
+  }
+
+  testWidgets('the form has room above a keyboard on a low screen', (
+    tester,
+  ) async {
+    await pumpApp(tester, hub: signedInHub(), size: const Size(740, 360));
+    GoRouter.of(tester.element(find.byType(Scaffold).first)).go('/create');
+    await tester.pumpAndSettle();
+    final name = find.byKey(const ValueKey('name'));
+    await tester.ensureVisible(name);
+    await tester.pumpAndSettle();
+    await tester.tap(name);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // The field keeps the focus, and what is typed shows.
+    tester.testTextInput.enterText('web2');
+    await tester.pumpAndSettle();
+    expect(find.text('web2').hitTestable(), findsOne);
+    await tester.ensureVisible(find.byKey(const ValueKey('submit')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('submit')).hitTestable(), findsOne);
+  });
 }

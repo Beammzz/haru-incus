@@ -22,7 +22,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
   `hosts`, `instances` (cache, model, API), `oci`, `images` (list of the image server, create of containers and VMs),
-  `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `openapi`.
+  `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
 - On NixOS: `services.incus-ui-hub` (`nixosModules.hub` in the flake). Its `settings` (TOML) become `/etc/incus-ui/config.toml`;
@@ -47,7 +47,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Auth (user → backend)
 - No public sign-up. Make the user on the host: `incus-ui admin init` asks for a username and a password (twice, not echoed), prints a TOTP URI/QR in the terminal, and saves only after one valid code is typed.
 - Single user: `admin init` and the user-creation code refuse when a user already exists. Username: 1–64 characters of letters, digits, `.`, `_`, `-`, `@`. Password: at least 12 characters.
-- `incus-ui admin sign-out-all` ends every session, such as a lost phone's, and turns off every API key. `incus-ui admin reset-login` also gives the user a new password and TOTP secret, asked for and confirmed as in `admin init`;
+- `incus-ui admin sign-out-all` ends every session, such as a lost phone's, and turns off every API key and the export for Prometheus. `incus-ui admin reset-login` also gives the user a new password and TOTP secret, asked for and confirmed as in `admin init`;
   nothing changes before that code. Both take `--config` and run like `admin init`, also while the hub runs. Open sockets end at their next check.
 - `POST /api/v1/auth/login` `{username, password, totp, bearer?}` → `200 {user: {id, username}}` + `Set-Cookie`. The body also has `token` only when the request
   has `"bearer": true` (default `false`): the web app never gets the token in JSON, only the HttpOnly cookie.
@@ -105,9 +105,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   requests that arrive meanwhile collapse into a single further run, so an event burst is a few requests, not one per event.
 - That reply has every snapshot and cloud-init text, and an agent passes on at most 4 MiB. When it says `too_large`, the hub reads the names (`GET /1.0/instances`), then each instance and its `/state`.
 - `GET /api/v1/instances?host=` → `[InstanceSummary]` by host name, then instance name; `host` is optional (a host id); an unknown host gives `[]`.
-  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], image, previous_of, new_for, stale}`.
+  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], networks: [{nic, address, role}], image, previous_of, new_for, stale}`.
   - `status`: Incus's `status` string as is (`Running`, `Stopped`, ...).
   - `ipv4`: global-scope `inet` addresses in `state.network` of every NIC but `lo`; empty when the instance has no state (stopped).
+  - `networks`: the same addresses with their interface and `role` (`instances::network`), the first that fits: on an Incus NIC (its MAC is that of a `nic` device in the expanded config, or its name if Incus knows no MAC) `main` for the first one of the first NIC by device name, else `nic`; `internal` for `docker0`, `br-*`, `veth*`; `vpn` for a point-to-point interface; else `other`.
   - `image`: `config["image.description"]` or null.
   - `previous_of`: on the version an update kept, the name of its container (`user.incusui.previous_of`), else null.
   - `new_for`: on an update's new version until the update is done, the name of its container (`user.incusui.new_for`), else null.
@@ -122,10 +123,17 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   registry's errors (`host_offline`, `timeout`, `incus_unavailable`, ...) keep their codes. `incus::send` gives the `metadata` of a sync reply
   and the operation path of an async one.
 
+## Metrics
+- `server/src/metrics/`: what hosts and instances use, over time ([spec-redesign-metrics](spec-redesign-metrics.md)). It works from the agents' `stats` and the instance cache, and asks Incus for nothing.
+- Samples wait in memory and are written every minute, and on `SIGTERM` or `SIGINT`: `serve` then writes them and exits with 0. A crash loses up to a minute.
+- `host_samples` has 15-second rows for 24 hours, `host_samples_5m` averages with their number of samples, and highest values, for 7, 30 or 90 days. The 5-minute rows are made again from the others at each write.
+- A rate needs two readings 5 to 60 s apart. A counter that went back, a restart or a longer gap gives null, never a guess.
+- `GET /metrics` for Prometheus is outside `/api/v1` and `openapi.json`, has a token of its own (stored as a SHA-256) and is `404` while off: [guide-prometheus](../guides/guide-prometheus.md).
+
 ## Instance detail
 - `GET /api/v1/hosts/{host}/instances/{name}` → `InstanceDetail`, read live from `GET /1.0/instances/{name}?recursion=1` (no cache, `Cache-Control: no-store`:
   the config can hold passwords; `too_large` with its snapshots: without them and with `/state`, as in the list). `summary` is the same `InstanceSummary` as in the list; the rest is `description`, `architecture`, `ephemeral`, `profiles`,
-  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null), `running`,
+  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`, each with its `role`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null), `running`,
   `config` (`expanded_config` without `volatile.*`) and `devices` (`expanded_devices`). Lists are sorted by key or name.
 - `running` is null unless the status is `Running`: `started_at`, `processes`, `cpu_ns`, `cpu_allocated` (ns per second), `memory_used`, `memory_total`, `sampled_at_ms`
   (hub clock). The app works out the CPU load from two samples. Where Incus says `0` for a total, or `-1` processes, the field is null.
@@ -160,7 +168,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   |---|---|---|
   | `host.status` | `host_id`, `status` (as in `GET /hosts`: `{state: pending|online|offline|error, ...}`) | a host's status changed |
   | `host.removed` | `host_id` | the host was deleted |
-  | `host.stats` | `host_id`, `data` (the agent's `host.info` data) | the agent pushed stats |
+  | `host.stats` | `host_id`, `data` (the agent's `stats`: `host.info` data and `cpu_used`) | the agent pushed stats |
   | `instance.updated` | `instance` (an `InstanceSummary`) | an instance is new or changed, including `stale` flipping |
   | `instance.changed` | `host_id`, `name` | Incus raised a lifecycle event for the instance or one of its snapshots (project `default`, not the `*-retrieved` reads): read its open page again |
   | `instance.removed` | `host_id`, `name` | an instance vanished, or its host was deleted |
@@ -191,9 +199,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - The backend follows the Incus operation (`incus.request GET /1.0/operations/{id}/wait?timeout=30`, repeated; a `timeout` from the agent
   just means poll again; about an hour of polls at most) and sends `job.updated`
   (`running`, `success`, `failure` + message). `GET /api/v1/jobs/{id}` is there for polling:
-  `{id, kind, host_id, state: running|success|failure, message?}`; unknown or expired is `404 not_found`.
+  `{id, kind, host_id, action?, target?, state: running|success|failure, message?, started_at, finished_at?, by_key?}`; unknown or expired is `404 not_found`.
 - A failed or cancelled operation, an Incus error reply, a lost link or a panic is a `failure` whose `message` is Incus's text (or the error's).
 - Jobs live in memory; a finished job is kept for 1 h on the hub clock (running ones until they end).
+- **History** (`tasks.rs`, migration 6): the jobs people start are also in the table `jobs`, the newest 10,000. It keeps the host's name and has no foreign key, so a removed host's jobs stay.
+  - `GET /tasks` is that table and the update and rollback runs ([spec-updates](spec-updates.md)) as one list, newest first, in pages. The runs of a removed host are gone with it.
+  - A job neither waits for the database nor fails because of it: a write that fails is one `WARN` line. What the hub still knows of a job counts more than a row without an end.
+  - A row without an end that the hub knows nothing of is `interrupted`: it was cut off by a restart, and how it ended is unknown. This is found when read; nothing is written for it.
+  - What an API key starts is left out: it is in the key's activity ([spec-api-keys](spec-api-keys.md)). Its jobs, runs and rollouts say `by_key: true` in `job.updated`, `update.run` and `update.rollout`, so the app can leave them out too.
 - A job that fails is logged as one `WARN` line: kind, host id and its message, with line breaks escaped.
 - `POST /api/v1/hosts/{host}/instances/{name}/actions {action: start|stop|restart, force}` (signed in, normal CSRF rules) → `202 {job_id}`.
   It sends `PUT /1.0/instances/{name}/state {action, force, timeout: 60}`; `force` only applies to stop and restart.
@@ -208,7 +221,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 |---|---|---|
 | POST | `/auth/login`, `/auth/logout` | sign in / out |
 | GET | `/auth/me` | current user |
-| GET, POST | `/hosts` | list hosts with status / add a host `{name}` → enrollment token + install command |
+| GET, POST | `/hosts` | list hosts with status and the latest stats (`host_info`, null until the agent has pushed since it connected) / add a host `{name}` → enrollment token + install command |
 | GET, DELETE | `/hosts/{host}` | host detail with cached `host.info` / forget host (fresh TOTP; drops its pinned agent cert) |
 | POST | `/auth/reauth` | fresh TOTP for 10 min |
 | GET | `/hosts/{host}/options` | what the create form can pick from: pools, custom volumes, VM support, profiles, networks |
@@ -231,7 +244,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/generations` | the host's NixOS generations |
 | GET, POST | `/cloud-init/snippets` | list snippets `{id, name, updated_at}` / save `{name, text}` ([spec-create-linux](spec-create-linux.md)) |
 | GET, PUT, DELETE | `/cloud-init/snippets/{id}` | one snippet with its text / change `{name, text}` / delete |
+| GET | `/metrics/hosts?range=`, `/metrics/instances` | use of the hosts over `live`, `1h`, `24h`, `7d`, `30d` or `90d` / of running instances now ([Metrics](#metrics)) |
+| GET, PATCH | `/settings/metrics` | `{keep_days, prometheus, has_token, last_read_at}` / change the first two (turning the export on: fresh TOTP). Not for API keys |
+| POST | `/settings/metrics/token` | a new token for `/metrics`, shown once (fresh TOTP). Not for API keys |
 | GET | `/jobs/{id}` | job status |
+| GET | `/tasks?before=&limit=` | what people started, newest first: `{tasks, next?}`, 50 per page and at most 200; `next` is the `before` of the next page. Not for API keys |
 | WS | `/events` | event stream |
 | WS | `.../{name}/shell?kind=exec|console|screen&force=&cols=&rows=` | instance terminal, see [Shells](#shells); `screen` is a VM's graphical console, see [spec-screen](spec-screen.md) |
 | * | `.../{name}/files...`, `/hosts/{host}/files...` | list, change, up- and download files, see [spec-files](spec-files.md) |

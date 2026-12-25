@@ -150,7 +150,7 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Sign out everywhere and turn off every API key, returning how many sessions
+/// Sign out everywhere and turn off every API key and the metrics export, returning how many sessions
 /// there were. Open sockets end at their next check.
 pub async fn delete_all(pool: &SqlitePool) -> anyhow::Result<u64> {
     let mut tx = pool.begin().await?;
@@ -158,6 +158,7 @@ pub async fn delete_all(pool: &SqlitePool) -> anyhow::Result<u64> {
         .execute(&mut *tx)
         .await?;
     crate::keys::store::turn_off_all(&mut *tx).await?;
+    crate::metrics::settings::turn_off(&mut *tx).await?;
     tx.commit().await?;
     Ok(done.rows_affected())
 }

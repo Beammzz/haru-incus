@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/api.dart';
+import '../../../core/tokens.dart';
 import '../../shell_layout/widgets/shell_layout.dart';
 import '../../terminal/data/shell_connection.dart';
 import '../../terminal/data/shell_target.dart';
@@ -253,10 +254,10 @@ class _ScreenPaneState extends ConsumerState<ScreenPane> {
           children: [
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: const EdgeInsets.symmetric(horizontal: Space.lg),
                 child: Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
+                  spacing: Space.md,
                   children: [
                     if (_connecting)
                       const Text('Connecting…')

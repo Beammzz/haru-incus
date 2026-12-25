@@ -9,6 +9,8 @@ so the hosts need no open port for it. The app (Flutter) runs in the browser, on
 ## What it does
 
 - Shows all hosts and their instances in one list, live; start, stop and restart them.
+- A dashboard with what needs attention, and graphs of CPU, memory and network for up to 90 days. Prometheus can read the numbers too
+  ([docs/guides/guide-prometheus.md](docs/guides/guide-prometheus.md)).
 - Instance pages with usage, snapshots, log and config.
 - Opens a shell or the console of an instance, and a shell on a host. A host shell asks for a new TOTP code first, unless you just gave one.
 - Shows the screen of a VM, with mouse, touch and keyboard.
@@ -47,6 +49,7 @@ own key, see "Build the Android app" in the same guide.
 - `nix/`: NixOS modules and their VM test
 - `tools/apk/`: scripts that build and sign the Android app
 - `docs/`: specs, decisions and plans; start at [docs/INDEX.md](docs/INDEX.md)
+- `DESIGN.md`: how the app looks, and its design tokens
 
 ## Licence
 

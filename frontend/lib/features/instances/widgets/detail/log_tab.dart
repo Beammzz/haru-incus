@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/ansi.dart';
 import '../../../../core/api.dart';
+import '../../../../core/theme.dart';
+import '../../../../core/tokens.dart';
 import '../../data/instance_view.dart';
 import 'detail_placeholder.dart';
 
@@ -80,7 +82,12 @@ class _LogTabState extends ConsumerState<LogTab> {
       color: Theme.of(context).colorScheme.onSurfaceVariant,
     );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      padding: EdgeInsets.fromLTRB(
+        pageEdge(context),
+        Space.sm,
+        pageEdge(context),
+        pageEdge(context),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -112,8 +119,14 @@ class _LogTabState extends ConsumerState<LogTab> {
           ),
           Expanded(
             child: Card(
+              color: Console.background,
               child: text.isEmpty
-                  ? Center(child: Text('The log is empty.', style: muted))
+                  ? const Center(
+                      child: Text(
+                        'The log is empty.',
+                        style: TextStyle(color: Console.text),
+                      ),
+                    )
                   : _Lines(text.split('\n')),
             ),
           ),
@@ -137,11 +150,11 @@ class _Lines extends StatelessWidget {
         // Built from the end, so it starts there.
         reverse: true,
         shrinkWrap: true,
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(Space.md),
         itemCount: lines.length,
         itemBuilder: (_, i) => Text(
           lines[lines.length - 1 - i],
-          style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+          style: codeStyle.copyWith(color: Console.text),
         ),
       ),
     ),

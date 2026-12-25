@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'core/api.dart';
 import 'core/session.dart';
+import 'core/tokens.dart';
 import 'features/auth/providers/auth_controller.dart';
 import 'features/auth/widgets/login_page.dart';
 import 'features/auth/widgets/settings_page.dart';
@@ -16,6 +17,7 @@ import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
 import 'features/keys/widgets/key_page.dart';
 import 'features/keys/widgets/keys_page.dart';
+import 'features/dashboard/widgets/dashboard_page.dart';
 import 'features/files/data/file_paths.dart';
 import 'features/files/widgets/file_page.dart';
 import 'features/shell_layout/widgets/route_tabs.dart';
@@ -26,7 +28,7 @@ import 'features/updates/widgets/updates_page.dart';
 const _home = '/instances';
 
 /// `/login`, `/instances`, `/create`, `/hosts`, `/hosts/:h`,
-/// `/hosts/:h/instances/:n`, both with `/edit` for a file, `/updates`, `/settings`, `/settings/snippets` with
+/// `/hosts/:h/instances/:n`, both with `/edit` for a file, `/dashboard`, `/updates`, `/settings`, `/settings/snippets` with
 /// `/new` and `/:id`. Signed out, everything goes to `/login` (remembering where it was
 /// going); `/splash` while auth loads, and while the hub can't be asked.
 final routerProvider = Provider<GoRouter>((ref) {
@@ -98,6 +100,11 @@ final routerProvider = Provider<GoRouter>((ref) {
               );
             },
             routes: [_editor],
+          ),
+          GoRoute(
+            path: '/dashboard',
+            pageBuilder: (_, _) =>
+                const NoTransitionPage(child: DashboardPage()),
           ),
           GoRoute(
             path: '/updates',
@@ -223,10 +230,10 @@ class _Splash extends ConsumerWidget {
       body: Center(
         child: switch (auth.value) {
           Unreachable(:final error) when !auth.isLoading => Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(Space.xl),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              spacing: 16,
+              spacing: Space.lg,
               children: [
                 Text(errorMessage(error), textAlign: TextAlign.center),
                 FilledButton(

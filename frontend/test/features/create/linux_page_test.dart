@@ -828,7 +828,7 @@ void main() {
 
   testWidgets('the_page_is_wider_with_cloud_init', (tester) async {
     await openCreate(tester, createHub());
-    double width() => tester.getSize(field('name')).width;
+    double width() => tester.getSize(field('mode')).width;
     await mode(tester, 'Linux container');
     await pickImage(tester, 'Debian 13 (trixie)');
     expect(width(), 720);

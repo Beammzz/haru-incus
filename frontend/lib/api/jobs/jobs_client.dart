@@ -3,6 +3,7 @@
 import 'package:dio/dio.dart' show Dio, Options, ResponseType, CancelToken;
 
 import 'models/job.dart' as models show Job;
+import 'models/task_page.dart' as models show TaskPage;
 
 class JobsClient {
   JobsClient(this._transport);
@@ -43,5 +44,45 @@ class JobsClient {
       cancelToken: cancelToken,
     );
     return models.Job.fromJson(response.data as Map<String, Object?>);
+  }
+
+  /// List what people started: jobs, host updates and rollbacks
+  Future<models.TaskPage> listTasks({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// The `next` of the page before.
+    String? before,
+
+    /// 1 to 200; 50 if not given.
+    int? limit,
+  }) async {
+    final _options = (options ?? Options()).copyWith(
+      method: "GET",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/json"},
+      validateStatus: (status) => status != null && (status == 200),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/tasks",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (before != null) "before": before,
+        if (limit != null) "limit": limit,
+      },
+      cancelToken: cancelToken,
+    );
+    return models.TaskPage.fromJson(response.data as Map<String, Object?>);
   }
 }

@@ -33,12 +33,15 @@ use crate::events::{self, AppEvent};
 use crate::images::{self, Images};
 use crate::instances::cache::Cache;
 use crate::jobs::Jobs;
+use crate::metrics::Metrics;
 use crate::oci::lock::Locks;
 use crate::oci::registry::Registries;
 use crate::oci::{steps, swap};
 use crate::packages::{self, Packages};
 use crate::updates::{self, Updates};
-use crate::{access_log, diag, files, host_logs, hosts, instances, jobs, keys, oci, shells};
+use crate::{
+    access_log, diag, files, host_logs, hosts, instances, jobs, keys, metrics, oci, shells, tasks,
+};
 
 /// State shared by all handlers.
 #[derive(Clone)]
@@ -56,6 +59,8 @@ pub struct AppState {
     pub registry: Arc<Registry>,
     /// The instance list per host (kept fresh by `instances::cache::spawn`).
     pub instances: Arc<Cache>,
+    /// Usage of hosts and instances (kept by `metrics::spawn`).
+    pub metrics: Arc<Metrics>,
     /// Background jobs following Incus operations.
     pub jobs: Arc<Jobs>,
     /// Host NixOS update checks, run watcher, and rollout manager.
@@ -106,7 +111,7 @@ impl AppState {
     pub fn new(config: Config, clock: Arc<dyn Clock>, db: SqlitePool, identity: Identity) -> Self {
         let changes = events::channel();
         let registry = Arc::new(Registry::new(clock.clone(), LinkTiming::default()));
-        let jobs = Arc::new(Jobs::new(clock.clone(), changes.clone()));
+        let jobs = Arc::new(Jobs::new(clock.clone(), changes.clone(), db.clone()));
         let updates = Arc::new(Updates::new(
             db.clone(),
             registry.clone(),
@@ -120,6 +125,7 @@ impl AppState {
             jobs,
             updates,
             instances: Arc::new(Cache::new(changes.clone())),
+            metrics: Arc::default(),
             oci: Arc::default(),
             images: Arc::new(Images::new(images::SERVER.parse().expect("a valid URL"))),
             packages: Arc::new(Packages::new(Default::default())),
@@ -188,10 +194,12 @@ pub fn router(state: AppState) -> Router {
         .merge(instances::api::routes())
         .merge(jobs::routes())
         .merge(keys::api::routes())
+        .merge(metrics::api::routes())
         .merge(oci::routes())
         .merge(packages::routes())
         .merge(shells::routes())
         .merge(snippets::routes())
+        .merge(tasks::routes())
         .merge(updates::api::routes())
         .fallback(move |req: Request| {
             let web = web.clone();

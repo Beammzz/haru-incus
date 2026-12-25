@@ -1,12 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../cloud_init/widgets/setting_field.dart' show codeStyle;
+import '../../../core/tokens.dart';
 
 // Dark in both themes, like the terminal.
-final _style = codeStyle.copyWith(fontSize: 12, color: const Color(0xFFCCCCCC));
+final _style = codeStyle.copyWith(
+  fontSize: FontSizes.small,
+  color: Console.text,
+);
 final _decoration = BoxDecoration(
-  color: const Color(0xFF1E1E1E),
-  borderRadius: BorderRadius.circular(8),
+  color: Console.background,
+  borderRadius: BorderRadius.circular(Corner.md),
 );
 
 /// Short output of a program, in full height.
@@ -18,7 +21,7 @@ class LogText extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     width: double.infinity,
-    padding: const EdgeInsets.all(12),
+    padding: const EdgeInsets.all(Space.md),
     decoration: _decoration,
     child: SelectableText(text, style: _style),
   );
@@ -85,7 +88,7 @@ class _LogBoxState extends State<LogBox> {
             reverse: true,
             shrinkWrap: true,
             primary: false,
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(Space.md),
             itemCount: _lines.length,
             itemBuilder: (_, i) =>
                 Text(_lines[_lines.length - 1 - i], style: _style),

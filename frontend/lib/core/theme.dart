@@ -1,4 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'tokens.dart';
 
 /// Colours for states: running green, stopped grey, error red, offline amber.
 @immutable
@@ -10,24 +13,21 @@ class StatusColors extends ThemeExtension<StatusColors> {
     required this.offline,
   });
 
+  StatusColors._of(Palette p)
+    : running = p.running,
+      stopped = p.onSurfaceVariant,
+      error = p.error,
+      offline = p.offline;
+
   final Color running;
   final Color stopped;
   final Color error;
+
+  /// Also for an update, a needed reboot, and use of 85% or more.
   final Color offline;
 
-  static const light = StatusColors(
-    running: Color(0xFF2E7D32),
-    stopped: Color(0xFF757575),
-    error: Color(0xFFC62828),
-    offline: Color(0xFFB26A00),
-  );
-
-  static const dark = StatusColors(
-    running: Color(0xFF81C784),
-    stopped: Color(0xFF9E9E9E),
-    error: Color(0xFFEF9A9A),
-    offline: Color(0xFFFFCA28),
-  );
+  static final light = StatusColors._of(Palette.light);
+  static final dark = StatusColors._of(Palette.dark);
 
   @override
   StatusColors copyWith({
@@ -54,39 +54,227 @@ class StatusColors extends ThemeExtension<StatusColors> {
   }
 }
 
-/// A calm slate blue; everything else comes from Material 3's scheme.
-const _seed = Color(0xFF4A6382);
+/// Whether controls are small: a wide screen with a mouse. A phone on its side
+/// can be as wide, but is still used with a finger.
+bool isDense(BuildContext context) =>
+    MediaQuery.sizeOf(context).width >= Widths.wide &&
+    defaultTargetPlatform != TargetPlatform.android &&
+    defaultTargetPlatform != TargetPlatform.iOS;
 
-ThemeData buildTheme(Brightness brightness) {
-  final scheme = ColorScheme.fromSeed(seedColor: _seed, brightness: brightness);
+/// The page's edge.
+double pageEdge(BuildContext context) =>
+    MediaQuery.sizeOf(context).width >= Widths.wide ? Space.xl : Space.lg;
+
+final _themes = <(Brightness, bool, bool), ThemeData>{};
+
+/// [dense]: see [isDense]. [sheets]: dialogs lie at the bottom, as on a phone.
+ThemeData buildTheme(
+  Brightness brightness, {
+  bool dense = false,
+  bool sheets = false,
+}) =>
+    _themes[(brightness, dense, sheets)] ??= _build(brightness, dense, sheets);
+
+/// Every role the app or a widget's default uses is set: one left out would
+/// silently be another one's colour.
+ColorScheme _scheme(Brightness brightness) {
+  final dark = brightness == Brightness.dark;
+  final p = dark ? Palette.dark : Palette.light;
+  final primary = dark ? accent.dark : accent.light;
+  final onPrimary = dark ? accent.onDark : accent.onLight;
+  return ColorScheme(
+    brightness: brightness,
+    primary: primary,
+    onPrimary: onPrimary,
+    secondary: primary,
+    onSecondary: onPrimary,
+    secondaryContainer: p.surfaceContainerHighest,
+    onSecondaryContainer: p.onSurface,
+    error: p.error,
+    onError: p.onError,
+    errorContainer: p.surfaceContainer,
+    onErrorContainer: p.error,
+    surface: p.surface,
+    onSurface: p.onSurface,
+    onSurfaceVariant: p.onSurfaceVariant,
+    surfaceContainerLowest: p.surfaceContainer,
+    surfaceContainerLow: p.surfaceContainer,
+    surfaceContainer: p.surfaceContainer,
+    surfaceContainerHigh: p.surfaceContainer,
+    surfaceContainerHighest: p.surfaceContainerHighest,
+    outline: p.outline,
+    outlineVariant: p.outlineVariant,
+    inverseSurface: p.onSurface,
+    onInverseSurface: p.surface,
+    inversePrimary: dark ? accent.light : accent.dark,
+  );
+}
+
+TextTheme _text(bool dense) {
+  final body = dense ? FontSizes.bodyDense : FontSizes.body;
+  TextStyle style(
+    double size, {
+    FontWeight weight = FontWeight.w400,
+    double leading = Leading.body,
+  }) => TextStyle(
+    fontSize: size,
+    fontWeight: weight,
+    height: leading,
+    letterSpacing: 0,
+  );
+  final title = style(
+    dense ? FontSizes.titleDense : FontSizes.title,
+    weight: Weights.heading,
+    leading: Leading.title,
+  );
+  final heading = style(body, weight: Weights.heading);
+  final small = style(FontSizes.small);
+  return TextTheme(
+    headlineSmall: title,
+    titleLarge: title,
+    titleMedium: heading,
+    titleSmall: heading,
+    bodyLarge: style(dense ? FontSizes.bodyDense : FontSizes.input),
+    bodyMedium: style(body),
+    bodySmall: small,
+    labelLarge: style(body, weight: Weights.strong),
+    labelMedium: small,
+    labelSmall: small,
+  );
+}
+
+ThemeData _build(Brightness brightness, bool dense, bool sheets) {
+  final c = _scheme(brightness);
+  final box = RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(Corner.md),
+  );
+  final dialog = RoundedRectangleBorder(
+    borderRadius: sheets
+        ? const BorderRadius.vertical(top: Radius.circular(Corner.lg))
+        : BorderRadius.circular(Corner.lg),
+    side: BorderSide(color: c.outline),
+  );
+  final height = dense ? Sizes.controlDense : Sizes.control;
+  final row = dense ? Sizes.rowDense : Sizes.row;
+  const sides = EdgeInsets.symmetric(horizontal: Space.md);
   return ThemeData(
-    colorScheme: scheme,
+    colorScheme: c,
+    fontFamily: uiFont,
+    textTheme: _text(dense),
     visualDensity: VisualDensity.standard,
-    scaffoldBackgroundColor: scheme.surface,
+    materialTapTargetSize: dense
+        ? MaterialTapTargetSize.shrinkWrap
+        : MaterialTapTargetSize.padded,
+    scaffoldBackgroundColor: c.surface,
     cardTheme: CardThemeData(
       elevation: 0,
       margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: scheme.outlineVariant),
-      ),
+      color: c.surfaceContainerLow,
+      shape: box.copyWith(side: BorderSide(color: c.outlineVariant)),
+    ),
+    dividerTheme: DividerThemeData(
+      color: c.outlineVariant,
+      thickness: 1,
+      space: 1,
+    ),
+    dialogTheme: DialogThemeData(
+      elevation: 0,
+      shape: dialog,
+      alignment: sheets ? Alignment.bottomCenter : null,
+      insetPadding: sheets ? const EdgeInsets.only(top: Space.xl) : null,
+      // At most the screen's width.
+      constraints: sheets
+          ? const BoxConstraints.tightFor(width: Widths.dialogWide)
+          : null,
     ),
     dataTableTheme: DataTableThemeData(
       headingTextStyle: TextStyle(
-        fontWeight: FontWeight.w600,
-        color: scheme.onSurfaceVariant,
+        fontWeight: Weights.strong,
+        color: c.onSurfaceVariant,
       ),
-      dividerThickness: 0.5,
-      headingRowHeight: 44,
-      dataRowMinHeight: 52,
-      dataRowMaxHeight: 64,
+      headingRowHeight: row,
+      dataRowMinHeight: row,
+      // As high as what is in it: a finite one would be the height of all.
+      dataRowMaxHeight: double.infinity,
+      horizontalMargin: Space.lg,
+      columnSpacing: Space.xl,
+      dividerThickness: 1,
     ),
-    navigationRailTheme: NavigationRailThemeData(
-      backgroundColor: scheme.surfaceContainerLow,
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        minimumSize: Size(0, height),
+        padding: sides,
+        shape: box,
+      ),
     ),
-    inputDecorationTheme: const InputDecorationTheme(
-      border: OutlineInputBorder(),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        minimumSize: Size(0, height),
+        padding: sides,
+        shape: box,
+        foregroundColor: c.onSurface,
+        side: BorderSide(color: c.outline),
+      ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        minimumSize: Size(0, height),
+        padding: sides,
+        shape: box,
+        foregroundColor: c.onSurface,
+      ),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(
+        minimumSize: Size.square(height),
+        padding: const EdgeInsets.all(Space.xs),
+        iconSize: Sizes.icon,
+        shape: box,
+      ),
+    ),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: ButtonStyle(
+        // Its height can only be set this way: 40, and 4 more or less a step.
+        visualDensity: VisualDensity(vertical: (height - 40) / 4),
+        shape: WidgetStatePropertyAll(box),
+        side: WidgetStatePropertyAll(BorderSide(color: c.outline)),
+      ),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
       isDense: true,
+      filled: true,
+      fillColor: c.surfaceContainerLow,
+      prefixIconConstraints: BoxConstraints.tightFor(
+        width: height,
+        height: height,
+      ),
+      contentPadding: EdgeInsets.symmetric(
+        horizontal: Space.md,
+        vertical: dense ? Space.sm : Space.md,
+      ),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(Corner.md),
+        borderSide: BorderSide(color: c.outline),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(Corner.md),
+        borderSide: BorderSide(color: c.outline),
+      ),
+    ),
+    badgeTheme: BadgeThemeData(
+      backgroundColor: c.primary,
+      textColor: c.onPrimary,
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: c.surface,
+      elevation: 0,
+      indicatorColor: c.surfaceContainerHighest,
+      indicatorShape: box,
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      linearTrackColor: c.surfaceContainerHighest,
+      linearMinHeight: Sizes.bar,
+      borderRadius: BorderRadius.circular(Corner.sm),
     ),
     extensions: [
       brightness == Brightness.dark ? StatusColors.dark : StatusColors.light,

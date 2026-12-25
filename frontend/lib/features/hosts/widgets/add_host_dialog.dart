@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/tokens.dart';
 import '../providers/hosts_provider.dart';
 
 final _validName = RegExp(r'^[A-Za-z0-9._-]{1,64}$');
@@ -69,7 +70,7 @@ class _AddHostDialogState extends ConsumerState<AddHostDialog> {
     return AlertDialog(
       title: const Text('Add host'),
       content: SizedBox(
-        width: 400,
+        width: Widths.dialog,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -102,27 +103,27 @@ class _AddHostDialogState extends ConsumerState<AddHostDialog> {
     return AlertDialog(
       title: const Text('Install the agent'),
       content: SizedBox(
-        width: 520,
+        width: Widths.dialogWide,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('Run this on the new host:'),
-            const SizedBox(height: 12),
+            const SizedBox(height: Space.md),
             Container(
               decoration: BoxDecoration(
                 color: theme.colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(Corner.md),
               ),
-              padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+              padding: const EdgeInsets.fromLTRB(
+                Space.md,
+                Space.xs,
+                Space.xs,
+                Space.xs,
+              ),
               child: Row(
                 children: [
-                  Expanded(
-                    child: SelectableText(
-                      command,
-                      style: const TextStyle(fontFamily: 'monospace'),
-                    ),
-                  ),
+                  Expanded(child: SelectableText(command, style: codeStyle)),
                   IconButton(
                     tooltip: 'Copy',
                     icon: const Icon(Icons.copy),
@@ -137,7 +138,7 @@ class _AddHostDialogState extends ConsumerState<AddHostDialog> {
                 ],
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: Space.md),
             Text(
               'The token in it works for one hour and is shown only once.',
               style: theme.textTheme.bodySmall?.copyWith(

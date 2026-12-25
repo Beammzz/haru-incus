@@ -12,7 +12,8 @@ Run everything inside the repo's dev shell: `nix develop`, then `cd frontend`.
 ## Layout
 - `lib/api/`: generated client. Don't edit. Regenerate after `docs/reference/openapi.json` changes:
   `dart run swagger_parser` (config in `swagger_parser.yaml`; `--check` tells whether it's current).
-- `lib/core/`: hub connection (`api.dart`), session and auth mode (`session.dart`), event socket (`events.dart`), theme.
+- `lib/core/`: hub connection (`api.dart`), session and auth mode (`session.dart`), event socket (`events.dart`), design tokens and theme
+  (`tokens.dart`, `theme.dart`; the source is `DESIGN.md` at the root).
 - `lib/features/<area>/{data,providers,widgets}`: `auth` (sign-in, settings), `hosts`, `instances`, `shell_layout`.
 - `test/support/`: a fake hub (Dio interceptor) and a fake event socket.
 

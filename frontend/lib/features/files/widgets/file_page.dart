@@ -11,10 +11,11 @@ import '../../../core/confirm.dart';
 import '../../../core/format.dart';
 import '../../../core/reauth.dart';
 import '../../../core/session.dart';
+import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
 import '../../auth/providers/auth_controller.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../../shell_layout/widgets/page_header.dart';
-import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../data/file_paths.dart';
 import '../data/hub_files.dart';
 import '../data/text_file.dart';
@@ -282,7 +283,7 @@ class _FilePageState extends ConsumerState<FilePage> {
 
   @override
   Widget build(BuildContext context) {
-    final side = isWide(context) ? 24.0 : 12.0;
+    final side = pageEdge(context);
     final ready = _saved != null;
     return PopScope(
       canPop: false,
@@ -322,10 +323,10 @@ class _FilePageState extends ConsumerState<FilePage> {
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: Space.sm),
             if (_failure case final failure?)
               Padding(
-                padding: EdgeInsets.fromLTRB(side, 0, side, 8),
+                padding: EdgeInsets.fromLTRB(side, 0, side, Space.sm),
                 child: Semantics(
                   liveRegion: true,
                   child: Text(
@@ -355,13 +356,10 @@ class _FilePageState extends ConsumerState<FilePage> {
                         enableSuggestions: false,
                         smartDashesType: SmartDashesType.disabled,
                         smartQuotesType: SmartQuotesType.disabled,
-                        style: const TextStyle(
-                          fontFamily: 'JetBrainsMono',
-                          fontSize: 14,
-                        ),
+                        style: codeStyle.copyWith(fontSize: FontSizes.body),
                         decoration: const InputDecoration(
                           border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.all(12),
+                          contentPadding: EdgeInsets.all(Space.md),
                         ),
                         onChanged: (_) => _changed(),
                       ),
@@ -383,13 +381,13 @@ class _FilePageState extends ConsumerState<FilePage> {
     }
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(Space.xl),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          spacing: 12,
+          spacing: Space.md,
           children: [
             Text(notText ?? '$error', textAlign: TextAlign.center),
-            FilledButton.tonal(
+            OutlinedButton(
               key: ValueKey(notText != null ? 'download' : 'retry-file'),
               onPressed: notText != null
                   ? () => downloadFile(

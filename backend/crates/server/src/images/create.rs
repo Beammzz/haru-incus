@@ -14,6 +14,7 @@ use crate::images::SERVER;
 use crate::images::catalog::Product;
 use crate::incus;
 use crate::instances::target::{self, ActionResponse};
+use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
 use crate::oci::options::vm_support;
 use crate::oci::steps::{Target, is_lost};
@@ -252,5 +253,6 @@ pub async fn create(
         }
     }
     let job = run(target, req.name.clone(), body);
-    target::spawn_write(state, caller, "instance.create", host, &req.name, job)
+    let new = NewJob::new("instance.create", host);
+    target::spawn_write(state, caller, new, host, &req.name, job)
 }

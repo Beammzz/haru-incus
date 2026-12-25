@@ -125,12 +125,15 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
     systemctl stop incus-ui
     rm -f /var/lib/incus-ui/incus-ui.db* && cp -a /root/incus-ui-before/incus-ui.db* /var/lib/incus-ui/
     ```
-  - Or, to 0.4 only, keep the newer data and lose the snippets and the update history. Then deploy the old version (from 0.5, leave out the second line of SQL):
+  - Or, to 0.4 only, keep the rest of the newer data and lose the snippets, the API keys and the history of updates and tasks. Then deploy the old version (leave out the lines of SQL for migrations the version you leave didn't have: 5 came with 1.1, 6 with the redesign):
     ```sh
     systemctl stop incus-ui
     nix shell nixpkgs#sqlite -c sqlite3 /var/lib/incus-ui/incus-ui.db \
       'DROP TABLE cloud_init_snippets; DELETE FROM _sqlx_migrations WHERE version = 3;
-       DROP TABLE host_update_runs; DROP TABLE update_rollouts; DELETE FROM _sqlx_migrations WHERE version = 4;'
+       DROP TABLE host_update_runs; DROP TABLE update_rollouts; DELETE FROM _sqlx_migrations WHERE version = 4;
+       DROP TABLE api_key_activity; DROP TABLE api_key_hosts; DROP TABLE api_keys; DELETE FROM _sqlx_migrations WHERE version = 5;
+       DROP TABLE host_samples; DROP TABLE host_samples_5m; DROP TABLE metrics_settings;
+       DROP TABLE jobs; DELETE FROM _sqlx_migrations WHERE version IN (6, 7);'
     chown incus-ui: /var/lib/incus-ui/incus-ui.db*
     ```
 - Hub (one host):

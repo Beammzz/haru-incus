@@ -21,6 +21,7 @@ use crate::images::create::CreateImage;
 use crate::incus;
 use crate::instances::detail::ConfigEntry;
 use crate::instances::target::{self, ActionResponse};
+use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, WriteInstances};
 use crate::oci;
 use crate::oci::image::ImageRef;
@@ -392,5 +393,6 @@ pub async fn create(
     let target = Target::new(state.clone(), host.clone());
     let name = req.name.clone();
     let job = run(target, req, image, server, url, profile);
-    target::spawn_write(&state, &caller, "instance.create", &host, &name, job)
+    let new = NewJob::new("instance.create", &host);
+    target::spawn_write(&state, &caller, new, &host, &name, job)
 }

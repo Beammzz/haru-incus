@@ -9,7 +9,8 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use server::hosts::status::HostStatus;
 use server::instances::cache;
-use server::instances::model::{Kind, summaries};
+use server::instances::model::{InstanceSummary, Kind, summaries};
+use server::instances::network::NetworkRole;
 
 mod common;
 
@@ -34,6 +35,18 @@ fn map_fixture_to_summaries() {
     assert_eq!(container.status, "Running");
     // The global IPv4 of each NIC; not lo, link-local or IPv6.
     assert_eq!(container.ipv4, ["192.0.2.10", "192.0.2.11"]);
+    let networks = |i: &InstanceSummary| -> Vec<(String, NetworkRole)> {
+        let rows = i.networks.iter();
+        rows.map(|n| (format!("{} {}", n.nic, n.address), n.role))
+            .collect()
+    };
+    assert_eq!(
+        networks(container),
+        [
+            ("eth0 192.0.2.10".into(), NetworkRole::Main),
+            ("wt0 192.0.2.11".into(), NetworkRole::Vpn),
+        ]
+    );
     assert_eq!(
         container.image.as_deref(),
         Some("Debian trixie amd64 (20261218_05:24)")
@@ -42,6 +55,10 @@ fn map_fixture_to_summaries() {
     let vm = by("Linux-VM");
     assert_eq!(vm.kind, Kind::Vm);
     assert_eq!(vm.ipv4, ["192.0.2.12"]);
+    assert_eq!(
+        networks(vm),
+        [("enp5s0 192.0.2.12".into(), NetworkRole::Main)]
+    );
 
     // Stopped: no state, no addresses, no image description.
     let windows = by("Win-VM");

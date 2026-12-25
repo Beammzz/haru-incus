@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:incusui/features/shell_layout/widgets/sidebar.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -118,7 +119,7 @@ Map<String, Object?> _chunk(String text) => {
 
 void main() {
   for (final (label, size, bar) in [
-    ('wide', wide, NavigationRail),
+    ('wide', wide, Sidebar),
     ('narrow', narrow, NavigationBar),
   ]) {
     testWidgets('sidebar_and_bottom_bar_show_updates_badge_count ($label)', (
@@ -139,7 +140,7 @@ void main() {
       final labels = [
         for (final text in ['Instances', 'Hosts', 'Updates', 'Settings'])
           size == wide
-              ? tester.getCenter(inBar(text)).dy
+              ? tester.getCenter(sidebarPage(text)).dy
               : tester.getCenter(inBar(text)).dx,
       ];
       expect(labels, [...labels]..sort());

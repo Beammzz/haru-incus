@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/tokens.dart';
 import '../data/file_paths.dart';
 
 /// Asks for a file's or folder's name. Pops the name.
@@ -51,7 +52,7 @@ class _NameDialogState extends State<NameDialog> {
     title: Text(widget.title),
     scrollable: true,
     content: SizedBox(
-      width: 400,
+      width: Widths.dialog,
       child: TextField(
         key: const ValueKey('file-name'),
         controller: _name,

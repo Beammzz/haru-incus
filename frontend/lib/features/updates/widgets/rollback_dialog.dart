@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/format.dart';
+import '../../../core/tokens.dart';
 import '../providers/updates_provider.dart';
 import 'start_from_dialog.dart';
 
@@ -40,10 +41,10 @@ class _RollbackDialogState extends ConsumerState<RollbackDialog>
         title: Text('Roll back $name?'),
         scrollable: true,
         content: SizedBox(
-          width: 400,
+          width: Widths.dialog,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 12,
+            spacing: Space.md,
             children: [
               Text(
                 '$name switches to generation ${generation.number} '

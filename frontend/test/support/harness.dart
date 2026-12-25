@@ -1,11 +1,14 @@
 import 'dart:ui' show Size;
 
+import 'package:flutter/foundation.dart' show ValueKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:incusui/app.dart';
 import 'package:incusui/core/api.dart';
+import 'package:incusui/core/device_store.dart';
 import 'package:incusui/core/events.dart';
 import 'package:incusui/core/session.dart';
+import 'package:incusui/features/shell_layout/data/destinations.dart';
 import 'package:incusui/core/unload.dart';
 import 'package:incusui/features/files/data/device_files.dart';
 import 'package:incusui/features/terminal/providers/screen_awake.dart';
@@ -34,6 +37,7 @@ Map<String, Object?> host(
   int? protocolVersion = 3,
   bool isHubHost = false,
   bool updateEnabled = false,
+  Map<String, Object?>? info,
 }) => {
   'id': id,
   'name': name,
@@ -46,7 +50,21 @@ Map<String, Object?> host(
   'protocol_version': protocolVersion,
   'is_hub_host': isHubHost,
   'update_enabled': updateEnabled,
+  'host_info': info,
 };
+
+/// What an agent pushes about its host, with so much of it used.
+Map<String, Object?> hostInfo({double? cpu, int memory = 50, int disk = 40}) =>
+    {
+      'cpu_used': ?cpu,
+      'hostname': 'host',
+      'uptime_s': 3600,
+      'load1': 0.4,
+      'mem_total': 100 << 30,
+      'mem_used': memory << 30,
+      'disk_total': 100 << 30,
+      'disk_used': disk << 30,
+    };
 
 Map<String, Object?> instance(
   String hostId,
@@ -55,6 +73,7 @@ Map<String, Object?> instance(
   String status = 'Running',
   String kind = 'container',
   List<String> ipv4 = const [],
+  List<(String nic, String address, String role)>? networks,
   String? image,
   String? previousOf,
   String? newFor,
@@ -65,7 +84,12 @@ Map<String, Object?> instance(
   'name': name,
   'kind': kind,
   'status': status,
-  'ipv4': ipv4,
+  'ipv4': networks == null ? ipv4 : [for (final n in networks) n.$2],
+  if (networks != null)
+    'networks': [
+      for (final (nic, address, role) in networks)
+        {'nic': nic, 'address': address, 'role': role},
+    ],
   'image': image,
   'previous_of': previousOf,
   'new_for': newFor,
@@ -94,7 +118,7 @@ Map<String, Object?> instanceDetail(
   'created_at': 1797742800,
   'last_used_at': null,
   'addresses': [
-    {'nic': 'eth0', 'family': 'inet', 'address': '192.0.2.10'},
+    {'nic': 'eth0', 'family': 'inet', 'address': '192.0.2.10', 'role': 'main'},
   ],
   'disks': [
     {'name': 'root', 'used': 536870912, 'total': 1073741824},
@@ -276,6 +300,55 @@ FakeReply updatesReply(
   'last_rollout': last ?? active,
 });
 
+/// One host in `GET /metrics/hosts`; what isn't given isn't known. [net] is
+/// received, and nothing is sent.
+Map<String, Object?> hostHistory(
+  String id,
+  int points, {
+  List<double?>? cpu,
+  List<double?>? cpuMax,
+  List<double?>? memory,
+  List<double?>? net,
+}) {
+  final none = List<double?>.filled(points, null);
+  return {
+    'host_id': id,
+    'cpu': cpu ?? none,
+    'cpu_max': cpuMax ?? cpu ?? none,
+    'memory': memory ?? none,
+    'memory_max': memory ?? none,
+    'net_rx': net ?? none,
+    'net_tx': net == null ? none : [for (final v in net) v == null ? null : 0],
+    'net_max': net ?? none,
+  };
+}
+
+/// `GET /metrics/hosts`: its last point is now.
+Map<String, Object?> metricsHistory(
+  List<Map<String, Object?>> hosts, {
+  int step = 900,
+}) {
+  final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  final points = hosts.isEmpty ? 1 : (hosts.first['cpu'] as List).length;
+  return {
+    'from': (now ~/ step - points + 1) * step,
+    'step': step,
+    'hosts': hosts,
+  };
+}
+
+Map<String, Object?> metricsSettings({
+  int keepDays = 30,
+  bool prometheus = false,
+  bool hasToken = false,
+  int? lastReadAt,
+}) => {
+  'keep_days': keepDays,
+  'prometheus': prometheus,
+  'has_token': hasToken,
+  'last_read_at': lastReadAt,
+};
+
 /// Two hosts (`alpha` online, `beta` offline) and three instances. `alpha` has
 /// four images: two for both types, one for containers and one for VMs.
 FakeHub signedInHub() {
@@ -290,6 +363,13 @@ FakeHub signedInHub() {
     )
     ..reply('GET', '/api/v1/hosts', FakeReply(200, defaultHosts()))
     ..reply('GET', '/api/v1/updates', updatesReply(const []))
+    ..reply('GET', '/api/v1/metrics/hosts', FakeReply(200, metricsHistory([])))
+    ..reply('GET', '/api/v1/metrics/instances', const FakeReply(200, []))
+    ..reply(
+      'GET',
+      '/api/v1/settings/metrics',
+      FakeReply(200, metricsSettings()),
+    )
     ..reply(
       'GET',
       '/api/v1/registries',
@@ -371,9 +451,16 @@ FakeHub signedOutHub() => signedInHub()
     FakeReply.error(401, 'unauthorized', 'not signed in'),
   );
 
+/// The lists of the frame are folded.
+DeviceStore foldedFrame() => MemoryDeviceStore({
+  for (final part in ['hosts', 'pins', 'tasks']) 'open:$part': 'no',
+});
+
 /// Start the app against [hub], [events] and [shells] at [size]. What the
 /// device is told about its screen goes to [screen], and whether the browser is
-/// to ask before its page goes to [unload].
+/// to ask before its page goes to [unload]. What this device chose is in
+/// [choices]: without it the lists of the frame are folded, so that a test finds
+/// each name once.
 Future<void> pumpApp(
   WidgetTester tester, {
   required FakeHub hub,
@@ -383,6 +470,7 @@ Future<void> pumpApp(
   Size size = wide,
   AuthMode mode = AuthMode.cookie,
   SessionStore? store,
+  DeviceStore? choices,
   List<bool>? screen,
   List<bool>? unload,
 }) async {
@@ -401,6 +489,7 @@ Future<void> pumpApp(
         dioProvider.overrideWith(
           (ref) => createDio(ref)..interceptors.add(hub),
         ),
+        deviceStoreProvider.overrideWithValue(choices ?? foldedFrame()),
         keepScreenOnProvider.overrideWithValue((on) async => screen?.add(on)),
         deviceFilesProvider.overrideWithValue(device ?? FakeDevice()),
         askBeforeUnloadProvider.overrideWithValue((on) => unload?.add(on)),
@@ -436,3 +525,18 @@ Map<String, Object?> hostGeneration(
   'kernel': null,
   'nixos_version': nixosVersion,
 };
+
+/// A main page in the sidebar, by its label.
+Finder sidebarPage(String label) =>
+    find.byKey(ValueKey('nav-${label.toLowerCase()}'));
+
+/// Which main page the sidebar marks as open, from the top.
+int sidebarSelected(WidgetTester tester) {
+  final marked = [
+    for (final d in Destination.values)
+      if (tester.widget(sidebarPage(d.label)) case final dynamic row
+          when row.selected as bool)
+        d.index,
+  ];
+  return marked.single;
+}

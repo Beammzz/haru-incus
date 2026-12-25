@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:xterm_plus/xterm_plus.dart';
 
 import '../../../core/api.dart';
+import '../../../core/tokens.dart';
 import '../../shell_layout/widgets/shell_layout.dart';
 import '../data/shell_connection.dart';
 import '../data/shell_target.dart';
@@ -482,10 +483,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
         onPaste: _paste,
         // Dark in both themes of the app: that is what programs expect.
         theme: TerminalThemes.defaultTheme,
-        textStyle: TerminalStyle(
-          fontFamily: 'JetBrainsMono',
-          fontSize: fontSize,
-        ),
+        textStyle: TerminalStyle(fontFamily: monoFont, fontSize: fontSize),
         padding: EdgeInsets.all(padding),
         // No autocorrection, suggestions or learning on phone keyboards.
         keyboardType: TextInputType.visiblePassword,
@@ -512,10 +510,10 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
                 child: Container(
                   constraints: const BoxConstraints(minHeight: 48),
                   alignment: Alignment.centerLeft,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: Space.lg),
                   child: Wrap(
                     crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 12,
+                    spacing: Space.md,
                     children: [
                       if (status.text.isNotEmpty)
                         Semantics(liveRegion: true, child: Text(status.text)),

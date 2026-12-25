@@ -50,30 +50,35 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 ## Screens
 | Route | Screen |
 |---|---|
-| `/instances` | All instances. Columns: name, host, type (container / VM / OCI), status, IPv4, image. Filters: host, status, type. Search. |
-| `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy; only Done closes that, as it is shown once. |
-| `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts, the host's instances and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
+| `/instances` | All instances, with "n of m" when filtered. Columns: name, host, type (container / VM / OCI), status, IPv4, image (from 950 px). Filters: host, status, type. Search. |
+| `/hosts` | Hosts with status (offline: "last seen …" below it), CPU, memory and disk as bars, instance count and, from 950 px, Incus version, agent version and arch. "—" for the CPU if the agent is older. Without numbers while offline. "Add host" = name → token + install command to copy; only Done closes that, as it is shown once. |
+| `/hosts/:h?tab=` | Host detail: Overview (the host's instances; CPU, memory, disk and CPU load while it is online; the Hosts page's facts; and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
+| `/dashboard` | What needs attention, each leading to its page; CPU, memory and network of every host as graphs or a table, over 5 minutes to 90 days; the instances that use the most ([spec-redesign-metrics](spec-redesign-metrics.md#dashboard)). |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL. |
 | `/hosts/:h/edit`, `/hosts/:h/instances/:n/edit` | The editor of a text file (`?tab=files&path=<folder>&file=<name>`), see [Files](#files). |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
-| `/settings` | Account and sign out, app info. Leads to the [API keys](#api-keys) and [Snippets page](#snippets-page). |
+| `/settings` | Account and sign out, how long the history of the Dashboard is kept and the export for Prometheus, app info. Leads to the [API keys](#api-keys) and [Snippets page](#snippets-page). |
 | `/settings/keys` | API keys: name, on/off switch, hosts, end date, last use. "New key" creates one and shows its token once. |
 | `/settings/keys/:id` | One API key: on/off, hosts, end date (Extend), permissions per area, New secret, Delete and recent activity. |
 | `/settings/snippets` | Saved cloud-init snippets, by name. |
 | `/settings/snippets/new`, `/settings/snippets/:id` | A new or a saved snippet in the editor. |
-- Host page: opened from the name in the table or the whole card; Hosts stays highlighted, and Android's Back goes to the Hosts page.
+- Host page: opened from the name in the table or the whole card on a phone; Hosts stays highlighted, and Android's Back goes to the Hosts page.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
-- Overview: state, CPU/memory/disk, IPs, image, buttons (start, stop, restart, force stop, delete).
+- Instances table: a press on a column's name sorts by it, a second one turns it round. Names, addresses and images are in the monospace font. The main IPv4 address shows (without one, the first that isn't internal), the rest as "+n" with a tooltip; internal ones aren't counted. A search for another address shows that one, with its interface.
+  Phone rows have no buttons, so none is pressed while scrolling. When nothing matches, "Clear filters" resets the search and all filters.
+- Overview: usage and image on the left, network and details on the right; one column on a phone. Network lists each address with its interface, the tag Main, NIC or VPN, and a button to copy it, the main one first.
+  Internal addresses (`docker0`, `br-*` and `veth*`, see [spec-backend](spec-backend.md)) are folded as "n internal bridges": nothing outside the instance can reach them.
+- Buttons in the header: start, or stop and restart (a phone has restart in the menu). The "…" menu has the rest: pin to the sidebar (wide only), force stop, delete.
   An OCI container made here also has the Image card (see [OCI update and roll back](#oci-update-and-roll-back)).
-- Instance page: opened from the name in the table or the whole card. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
+- Instance page: opened from the name in the table or the whole row. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
   offline host too; the body then shows the last detail under "Out of date", or asks for the host to be online. A deleted instance shows "This instance no longer exists."
   - A swap (update, roll back) leaves the name missing for some seconds. After a read that found nothing, `instance.changed` makes one more, and the page comes back;
     after `instance.removed` it waits for the list's `instance.updated`, or reads again on a `resync`, which means that events were missed.
     A read that fails for another reason shows that error with Try again, not "no longer exists".
   - Overview shows CPU, memory and disks as bars (just the used amount when there is no known limit), then processes, uptime and facts. No history or graphs.
     Usage has no events, so it reads the detail every 5 s, only while the tab is on screen, the app in the foreground, the host online and the instance running.
-  - Snapshots: create (name optional), restore and delete, both after asking. The list is read again on `instance.changed` and after every operation here.
+  - Snapshots: create (name optional, typed on the page; it stays there when the create fails), restore and delete, both after asking. The list is read again on `instance.changed` and after every operation here.
   - Log: escape sequences stripped, opens at its end, Copy and Refresh. It loads when opened and on Refresh, never on events: reading a log can raise an event itself.
   - Config: values of `environment.*`, `cloud-init.*`, `user.user-data` and `user.vendor-data` are hidden until tapped, since they often hold passwords.
   - When a read fails, the old data stays under "Out of date" with the reason and Try again. Android's Back goes to the instance list.
@@ -86,6 +91,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Create page
 - Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide (1080 px with cloud-init).
+  Cancel, Create, the progress and what went wrong are in a bar that stays at the bottom.
 - A switch at the top: App image (OCI), first, then Linux container and Virtual machine. The page keeps host, name and mode; each kind has its own fields, and what was typed in them stays.
 - "Virtual machine" is off on a host that can't run VMs, with the reason. If it was picked and the host changes to such a one, the mode becomes Linux container and a line says why.
 
@@ -160,7 +166,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Activity lists recent writes, shells and refusals (newest first) with time, method, path, "refused" for 401/403/404 and `×N` for consecutive identical entries.
 
 ## OCI update and roll back
-- Image card, on Overview when the detail has `oci_image`: the reference, "Digest" with the first 12 characters of the running one, "Up to date", an "Update available" badge
+- Image card, on Overview when the detail has `oci_image`: the reference, "Digest" with the first 12 characters of the running one, "Up to date", "Update available"
   or why the check failed, "Check again", Update, and Roll back while the list has an instance on this host with `previous_of` equal to this name.
 - Update asks first; with a kept version it also says that one is replaced. Roll back asks first.
 - The registry limits how often it can be asked, so the update check is sent only: when Overview first shows the card while the page is open (opening the page again
@@ -182,7 +188,14 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   A list whose last reload failed, or that is being reloaded after a `resync`, doesn't count as loaded; an event doesn't change that.
 
 ## Responsive layout
-- Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, instance cards instead of table rows.
+- Width ≥ 840 px: sidebar + table. Narrower: bottom navigation with Dashboard in the centre, rows of two lines instead of tables.
+- Sidebar (204 px): the pages with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
+  - A host shows how many instances run and its CPU (the last 15 s), memory and disk, from `host_info` and live from `host.stats`; from 85% the bar is amber. Offline: the last contact and no bars. With five hosts or more each is one line with its highest value.
+  - Pins are kept on the device (web `localStorage`, Android's app storage) for each server, by host id and name. A pin goes when its instance is removed, or when a list read from the hub (not one built from events) no longer has it on an online host; it stays while the host is offline or sends no instances yet, and while an update or roll back has the instance under another name.
+- Tasks: a bar below every page with what people did, from `GET /tasks` and live from `job.updated` and `update.run` ([spec-redesign](spec-redesign.md#tasks)). What an API key started isn't there.
+  - Open, a wide screen lists time, what, on what, host, state and result; folded, the latest one. That choice is kept on the device. On a phone it is a line with the latest, which opens to a list; none while there are no tasks.
+  - A row opens the instance, the host, or the host's Updates tab; none if it is gone. An ended task never goes back to running because of a list read earlier. After a gap longer than the first page, the list starts afresh.
+  - Not shown: beside a full-screen terminal, on a wide screen lower than 480 px, and with a hub that has no `/tasks`.
 - Detail tabs become a scrollable tab bar on phones.
 - An open Terminal or Shell tab has the whole screen on phones, also on their side: see [Terminal](#terminal).
 - Create form, ports: when the form is narrower than 480 px, protocol and Remove are on one line and the two ports under it, so that their labels fit.
@@ -258,14 +271,19 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 ## Live updates
 - An open instance page reads itself again on `instance.changed`, on `instance.updated` and when its host comes back online.
 - One `/api/v1/events` socket per app session. Events refresh the matching Riverpod providers.
-- On disconnect: a small "reconnecting" banner, retry with backoff (1 s doubling to 30 s), then refetch lists.
+- On disconnect: a small "reconnecting" banner (on a wide screen the sidebar's last line), retry with backoff (1 s doubling to 30 s), then refetch lists.
   The app turns a reconnect, and a first connect after failed ones, into a local `resync`; on `resync` it also asks `GET /jobs/{id}` about jobs it still waits for, with the same backoff until the hub has answered
   (a `404` there shows "finished, result unknown"). When a host comes online, the host list is read again: its agent may be another version. After every 3 failed upgrades in a row it asks `GET /auth/me`, so an
   expired cookie (the browser hides the upgrade's `401`) still reaches sign-in.
+- The Dashboard's history has no events: it is read again every 15 s (Live) to 5 min, only while the page is seen.
 - Code: `lib/core/events.dart` (socket, bus), list providers in `lib/features/{hosts,instances}/providers/`.
 
 ## Theme
 - Light and dark, following the system. Status colours: running green, stopped grey, error red, offline/stale amber.
+- The design and its tokens are in [DESIGN.md](../../DESIGN.md). `lib/core/tokens.dart` has the same values, and `test/core/design_md_test.dart` compares the two. `lib/core/theme.dart` makes the themes from them.
+- From 840 px wide and not on Android or iOS (`isDense`), controls, rows and text are smaller. `app.dart` puts that theme over all pages and dialogs.
+- Screens still have raw colours, gaps, corners and text styles. `test/core/raw_values_test.dart` holds how many: a new one fails it, and a screen that moves to the tokens lowers the number.
+  A line that needs one says why: `// raw: <reason>`.
 
 ## See also
 - [spec-v1-overview](spec-v1-overview.md), [spec-backend](spec-backend.md), [spec-agent](spec-agent.md), [spec-api-keys](spec-api-keys.md)

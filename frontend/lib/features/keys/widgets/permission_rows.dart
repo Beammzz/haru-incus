@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/confirm.dart';
+import '../../../core/tokens.dart';
 import '../data/areas.dart';
 
 /// Permission switches for all ten areas, reused by `NewKeyDialog` and `KeyPage`.
@@ -82,7 +83,7 @@ class PermissionRows extends StatelessWidget {
       children: [
         for (final area in areas)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+            padding: const EdgeInsets.symmetric(vertical: Space.sm),
             child: _AreaRow(
               area: area,
               current: area.read(permissions, hostShellOn: hostShellActive),
@@ -146,14 +147,14 @@ class _AreaRow extends StatelessWidget {
         ),
         if (area.risky)
           Padding(
-            padding: const EdgeInsets.only(left: 6),
+            padding: const EdgeInsets.only(left: Space.xs),
             child: Tooltip(
               message: area.warning ?? '',
               child: Text(
                 '!',
                 style: theme.textTheme.titleSmall?.copyWith(
                   color: theme.colorScheme.error,
-                  fontWeight: FontWeight.bold,
+                  fontWeight: Weights.heading,
                 ),
               ),
             ),
@@ -173,14 +174,18 @@ class _AreaRow extends StatelessWidget {
     if (MediaQuery.sizeOf(context).width < 560) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [label, const SizedBox(height: 6), controls],
+        children: [
+          label,
+          const SizedBox(height: Space.xs),
+          controls,
+        ],
       );
     }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(child: label),
-        const SizedBox(width: 12),
+        const SizedBox(width: Space.md),
         controls,
       ],
     );

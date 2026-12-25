@@ -60,7 +60,7 @@ pub struct HostView {
     pub last_seen: Option<SystemTime>,
     /// From the latest accepted link.
     pub hello: Option<Hello>,
-    /// The latest `stats` push.
+    /// The latest `stats` push of this link, or of the last one.
     pub stats: Option<Value>,
 }
 
@@ -331,6 +331,8 @@ impl Registry {
             old.close();
         }
         entry.view.hello = Some(hello);
+        // Those of the link before may be days old.
+        entry.view.stats = None;
         entry.view.last_seen = Some(self.clock.now());
         self.set_status(host_id, entry, HostStatus::Online);
         Some(Attached {

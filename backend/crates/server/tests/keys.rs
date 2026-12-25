@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use server::auth::session::token_hash;
 use server::db;
+use server::jobs::NewJob;
 use server::keys::access::{KeyHosts, Level, Permissions, ReadLevel};
 use server::keys::store::{self, NewKey, StoreError};
 use sqlx::Row;
@@ -758,6 +759,7 @@ async fn lists_show_only_the_keys_hosts() {
             kind: Kind::Container,
             status: "Running".into(),
             ipv4: vec![],
+            networks: vec![],
             image: None,
             previous_of: None,
             new_for: None,
@@ -773,6 +775,7 @@ async fn lists_show_only_the_keys_hosts() {
             kind: Kind::Container,
             status: "Running".into(),
             ipv4: vec![],
+            networks: vec![],
             image: None,
             previous_of: None,
             new_for: None,
@@ -925,19 +928,19 @@ async fn runs_and_jobs_of_another_host_are_not_found() {
     let inst_job_a = hub
         .state
         .jobs
-        .spawn("instance.action", "host-a", async { Ok(()) });
+        .spawn(NewJob::new("instance.action", "host-a"), async { Ok(()) });
     let inst_job_b = hub
         .state
         .jobs
-        .spawn("instance.action", "host-b", async { Ok(()) });
+        .spawn(NewJob::new("instance.action", "host-b"), async { Ok(()) });
     let reboot_job_a = hub
         .state
         .jobs
-        .spawn("host.reboot", "host-a", async { Ok(()) });
+        .spawn(NewJob::new("host.reboot", "host-a"), async { Ok(()) });
     let reboot_job_b = hub
         .state
         .jobs
-        .spawn("host.reboot", "host-b", async { Ok(()) });
+        .spawn(NewJob::new("host.reboot", "host-b"), async { Ok(()) });
 
     let (_, updates_only_a) = hub
         .create_key(json!({

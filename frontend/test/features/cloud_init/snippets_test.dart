@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:incusui/features/shell_layout/widgets/sidebar.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -193,7 +194,7 @@ void main() {
     await type(tester, 'ci-yaml', typedText);
     await load(tester, 'web');
     expect(find.text(replaceTitle), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Cancel').last);
     await tester.pumpAndSettle();
     expect(typed(tester, 'ci-yaml'), typedText);
 
@@ -262,7 +263,7 @@ void main() {
     await saveAs(tester, 'mine');
     expect(find.text(why), findsOneWidget);
     expect(typed(tester, 'snippet-name'), 'mine');
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Cancel').last);
     await tester.pumpAndSettle();
     expect(typed(tester, 'ci-yaml'), '#cloud-config\n[\n');
   });
@@ -345,7 +346,7 @@ void main() {
     await open(tester, 'base');
     await press(tester, 'delete');
     expect(find.text('Delete “base”?'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Cancel').last);
     await tester.pumpAndSettle();
     expect(fake.saved, hasLength(2));
     await press(tester, 'delete');
@@ -361,7 +362,7 @@ void main() {
     await type(tester, 'snippet-name', 'db');
     await press(tester, 'save');
     expect(find.text('Replace “db”?'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Cancel').last);
     await tester.pumpAndSettle();
     expect(fake.saved, {'web': webText, 'db': dbText});
     expect(typed(tester, 'snippet-name'), 'db');
@@ -527,7 +528,7 @@ void main() {
     expect(tester.takeException(), isNull);
     await press(tester, 'snippet-load');
     expect(tester.takeException(), isNull);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Cancel').last);
     await tester.pumpAndSettle();
     await press(tester, 'snippet-save-as');
     expect(tester.takeException(), isNull);
@@ -704,7 +705,7 @@ void main() {
     fake.hub.hold('PUT', '$snippets/1', put.future);
     await tap(tester, 'save');
     // To another place than the save goes to by itself.
-    await tester.tap(find.text('Hosts'));
+    await tester.tap(sidebarPage('Hosts'));
     await tester.pumpAndSettle();
     expect(find.text(leaveTitle), findsOneWidget);
     put.complete();
@@ -739,13 +740,11 @@ void main() {
     tester,
   ) async {
     final fake = Snippets();
-    int highlighted() => tester
-        .widget<NavigationRail>(find.byType(NavigationRail))
-        .selectedIndex!;
+    int highlighted() => sidebarSelected(tester);
     await openSnippets(tester, fake.hub);
-    expect(highlighted(), 3);
+    expect(highlighted(), 4);
     await open(tester, 'web');
-    expect(highlighted(), 3);
+    expect(highlighted(), 4);
     await type(tester, 'ci-yaml', typedText);
     await browse(tester, '/settings/snippets');
     expect(find.text(leaveTitle), findsOneWidget);
@@ -791,9 +790,8 @@ void main() {
     await tap(tester, 'save');
     // Another request finds the session gone.
     expire(fake, 'DELETE', '$snippets/2');
-    final api = ProviderScope.containerOf(
-      tester.element(find.byType(NavigationRail)),
-    ).read(apiProvider);
+    final api = ProviderScope.containerOf(tester.element(find.byType(Sidebar)))
+        .read(apiProvider);
     unawaited(api.cloudInit.deleteSnippet(id: 2).catchError((Object _) {}));
     await tester.pumpAndSettle();
     await signIn(tester);
@@ -817,7 +815,7 @@ void main() {
     await press(tester, 'delete');
     await tap(tester, 'confirm');
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Hosts'));
+    await tester.tap(sidebarPage('Hosts'));
     await tester.pumpAndSettle();
     expect(find.text(leaveTitle), findsOneWidget);
     gone.complete();
@@ -835,7 +833,7 @@ void main() {
     fake.hub.hold('PUT', '$snippets/1', put.future);
     await tap(tester, 'save');
     await type(tester, 'ci-yaml', '$typedText# more\n');
-    await tester.tap(find.text('Hosts'));
+    await tester.tap(sidebarPage('Hosts'));
     await tester.pumpAndSettle();
     put.complete();
     await tester.pumpAndSettle();

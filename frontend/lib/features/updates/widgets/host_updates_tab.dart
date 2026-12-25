@@ -4,6 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/format.dart';
+import '../../../core/section.dart';
+import '../../../core/tag.dart';
+import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
 import '../../hosts/data/host_view.dart';
 import '../../instances/widgets/detail/out_of_date.dart';
 import '../providers/generations_provider.dart';
@@ -28,10 +32,10 @@ class HostUpdatesTab extends ConsumerWidget {
     final retry = ref.read(updatesProvider.notifier).refresh;
     // Not a lazy list: the card out of sight would forget its open log.
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      padding: EdgeInsets.all(pageEdge(context)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
+        spacing: Space.md,
         children: [
           if (overview != null && updates.hasError)
             OutOfDate(errorMessage(updates.error!), onRetry: retry),
@@ -92,19 +96,10 @@ class _GenerationsState extends ConsumerState<_Generations> {
   );
 
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => Section(
     key: const ValueKey('generations'),
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 8,
-        children: [
-          Text('Generations', style: Theme.of(context).textTheme.titleMedium),
-          ..._content(),
-        ],
-      ),
-    ),
+    title: 'Generations',
+    children: _content(),
   );
 
   List<Widget> _content() {
@@ -188,14 +183,14 @@ class _Generation extends StatelessWidget {
     final theme = Theme.of(context);
     final version = generation.nixosVersion;
     return Row(
-      spacing: 12,
+      spacing: Space.md,
       children: [
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Wrap(
-                spacing: 8,
+                spacing: Space.sm,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text('Generation ${generation.number}'),
@@ -204,9 +199,11 @@ class _Generation extends StatelessWidget {
                     ('Booted', generation.booted),
                   ])
                     if (shown)
-                      Chip(
-                        label: Text(label),
-                        visualDensity: VisualDensity.compact,
+                      Tag(
+                        label,
+                        tone: generation.current
+                            ? TagTone.accent
+                            : TagTone.plain,
                       ),
                 ],
               ),
