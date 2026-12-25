@@ -53,6 +53,10 @@ class _InstanceFiltersBarState extends ConsumerState<InstanceFiltersBar> {
   @override
   Widget build(BuildContext context) {
     final filter = ref.watch(instanceFilterProvider);
+    // Cleared from elsewhere.
+    ref.listen(instanceFilterProvider, (_, next) {
+      if (_search.text != next.query) _search.text = next.query;
+    });
     final hosts = ref.watch(hostsProvider).value ?? const [];
     final statuses = {...widget.statuses, ?filter.status}.toList()..sort();
     final search = TextField(

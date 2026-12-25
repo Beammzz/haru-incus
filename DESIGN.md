@@ -122,6 +122,7 @@ spacing:
     row: 36px
   width:
     wide: 840px
+    all-columns: 950px
     dialog: 400px
     dialog-wide: 560px
     page: 720px

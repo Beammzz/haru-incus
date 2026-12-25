@@ -1,6 +1,6 @@
 import 'package:incusui/features/shell_layout/widgets/sidebar.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:incusui/features/instances/widgets/instance_card.dart';
+import 'package:incusui/features/instances/widgets/instance_row.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../support/harness.dart';
@@ -13,7 +13,7 @@ void main() {
     expect(find.byType(Sidebar), findsNothing);
     // Cards instead of table rows.
     expect(find.byType(DataTable), findsNothing);
-    expect(find.byType(InstanceCard), findsNWidgets(3));
+    expect(find.byType(InstanceRow), findsNWidgets(3));
 
     await tester.tap(
       find.descendant(
@@ -30,7 +30,7 @@ void main() {
 
     expect(find.byType(Sidebar), findsOneWidget);
     expect(find.byType(NavigationBar), findsNothing);
-    expect(find.byType(InstanceCard), findsNothing);
+    expect(find.byType(InstanceRow), findsNothing);
   });
 
   testWidgets('the breakpoint is 840 px', (tester) async {

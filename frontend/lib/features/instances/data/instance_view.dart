@@ -43,6 +43,43 @@ String kindLabel(Kind kind) => switch (kind) {
   Kind.oci => 'OCI',
 };
 
+/// The columns the list can be sorted by.
+enum InstanceSort { name, host, type, status, ipv4, image }
+
+/// [list] in the order of [by]; equal ones by name, then host.
+List<InstanceSummary> sortInstances(
+  Iterable<InstanceSummary> list,
+  InstanceSort by, {
+  bool descending = false,
+}) {
+  int text(String a, String b) => a.toLowerCase().compareTo(b.toLowerCase());
+  int compare(InstanceSummary a, InstanceSummary b) => switch (by) {
+    InstanceSort.name => text(a.name, b.name),
+    InstanceSort.host => text(a.hostName, b.hostName),
+    InstanceSort.type => text(kindLabel(a.kind), kindLabel(b.kind)),
+    InstanceSort.status => text(a.status, b.status),
+    InstanceSort.ipv4 => _ipNumber(a).compareTo(_ipNumber(b)),
+    InstanceSort.image => text(a.image ?? '', b.image ?? ''),
+  };
+  return list.toList()..sort((a, b) {
+    final order = compare(a, b);
+    if (order != 0) return descending ? -order : order;
+    final byName = text(a.name, b.name);
+    return byName != 0 ? byName : text(a.hostName, b.hostName);
+  });
+}
+
+/// Its first address, so that .9 comes before .10; those without one last.
+int _ipNumber(InstanceSummary i) => i.ipv4.isEmpty
+    ? 0x100000000 // more than any
+    : i.ipv4.first
+          .split('.')
+          .fold(0, (sum, part) => sum * 256 + (int.tryParse(part) ?? 0));
+
+/// Whether [nic] is a bridge a container runtime made inside the instance.
+bool isInternalNic(String nic) =>
+    nic == 'docker0' || nic.startsWith('br-') || nic.startsWith('veth');
+
 /// Host, status and type filters plus free-text search.
 class InstanceFilter {
   const InstanceFilter({this.hostId, this.status, this.kind, this.query = ''});
@@ -51,6 +88,9 @@ class InstanceFilter {
   final String? status;
   final Kind? kind;
   final String query;
+
+  bool get isEmpty =>
+      hostId == null && status == null && kind == null && query.isEmpty;
 
   bool matches(InstanceSummary i) {
     if (hostId != null && i.hostId != hostId) return false;

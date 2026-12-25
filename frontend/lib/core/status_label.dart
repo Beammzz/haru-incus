@@ -141,3 +141,24 @@ class StatusLabel extends StatelessWidget {
     );
   }
 }
+
+/// Something new to install, or a needed reboot.
+class NoticeLabel extends StatelessWidget {
+  const NoticeLabel(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    spacing: Space.xs,
+    children: [
+      Icon(
+        Icons.arrow_upward,
+        size: Sizes.iconSmall,
+        color: StatusTone.offline.color(context),
+      ),
+      Flexible(child: Text(text)),
+    ],
+  );
+}

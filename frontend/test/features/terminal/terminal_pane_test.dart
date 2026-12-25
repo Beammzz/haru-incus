@@ -617,7 +617,7 @@ void main() {
   testWidgets('opening_behind_a_dialog_leaves_the_focus_there', (tester) async {
     final shells = FakeShells()..autoOpen = false;
     await _openPage(tester, shells: shells);
-    await tester.tap(find.byTooltip('Delete').first);
+    await _tapDelete(tester);
     await tester.pump(const Duration(seconds: 1));
     expect(find.byType(AlertDialog), findsOneWidget);
     shells.last.opened();
@@ -996,7 +996,7 @@ void main() {
   testWidgets('the_end_takes_no_focus_from_a_dialog', (tester) async {
     final shells = FakeShells();
     await _openPage(tester, shells: shells);
-    await tester.tap(find.byTooltip('Delete').first);
+    await _tapDelete(tester);
     await tester.pumpAndSettle();
     final focus = FocusManager.instance.primaryFocus;
     await _end(tester, shells);
@@ -1081,4 +1081,13 @@ void main() {
     );
     await _end(tester, shells);
   }, variant: _linux);
+}
+
+/// Not `pumpAndSettle`: a shell that is still opening shows a spinner.
+Future<void> _tapDelete(WidgetTester tester) async {
+  for (final target in [find.byTooltip('More actions'), find.text('Delete')]) {
+    await tester.tap(target);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+  }
 }

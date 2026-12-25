@@ -50,7 +50,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 ## Screens
 | Route | Screen |
 |---|---|
-| `/instances` | All instances. Columns: name, host, type (container / VM / OCI), status, IPv4, image. Filters: host, status, type. Search. |
+| `/instances` | All instances, with "n of m" when filtered. Columns: name, host, type (container / VM / OCI), status, IPv4, image (from 950 px). Filters: host, status, type. Search. |
 | `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy; only Done closes that, as it is shown once. |
 | `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts, the host's instances and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
@@ -64,16 +64,20 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/settings/snippets/new`, `/settings/snippets/:id` | A new or a saved snippet in the editor. |
 - Host page: opened from the name in the table or the whole card; Hosts stays highlighted, and Android's Back goes to the Hosts page.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
-- Overview: state, CPU/memory/disk, IPs, image, buttons (start, stop, restart, force stop, delete).
+- Instances table: a press on a column's name sorts by it, a second one turns it round. Names, addresses and images are in the monospace font. Two IPv4 addresses show, the rest as "+n" with a tooltip.
+  Phone rows have no buttons, so none is pressed while scrolling. When nothing matches, "Clear filters" resets the search and all filters.
+- Overview: usage and image on the left, network and details on the right; one column on a phone. Network lists each address with its interface and copies it.
+  Addresses of `docker0`, `br-*` and `veth*` are folded as "n internal bridges": nothing outside the instance can reach them.
+- Buttons in the header: start, or stop and restart (a phone has restart in the menu). The "…" menu has the rest: pin to the sidebar (wide only), force stop, delete.
   An OCI container made here also has the Image card (see [OCI update and roll back](#oci-update-and-roll-back)).
-- Instance page: opened from the name in the table or the whole card. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
+- Instance page: opened from the name in the table or the whole row. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
   offline host too; the body then shows the last detail under "Out of date", or asks for the host to be online. A deleted instance shows "This instance no longer exists."
   - A swap (update, roll back) leaves the name missing for some seconds. After a read that found nothing, `instance.changed` makes one more, and the page comes back;
     after `instance.removed` it waits for the list's `instance.updated`, or reads again on a `resync`, which means that events were missed.
     A read that fails for another reason shows that error with Try again, not "no longer exists".
   - Overview shows CPU, memory and disks as bars (just the used amount when there is no known limit), then processes, uptime and facts. No history or graphs.
     Usage has no events, so it reads the detail every 5 s, only while the tab is on screen, the app in the foreground, the host online and the instance running.
-  - Snapshots: create (name optional), restore and delete, both after asking. The list is read again on `instance.changed` and after every operation here.
+  - Snapshots: create (name optional, typed on the page; it stays there when the create fails), restore and delete, both after asking. The list is read again on `instance.changed` and after every operation here.
   - Log: escape sequences stripped, opens at its end, Copy and Refresh. It loads when opened and on Refresh, never on events: reading a log can raise an event itself.
   - Config: values of `environment.*`, `cloud-init.*`, `user.user-data` and `user.vendor-data` are hidden until tapped, since they often hold passwords.
   - When a read fails, the old data stays under "Out of date" with the reason and Try again. Android's Back goes to the instance list.
@@ -160,7 +164,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Activity lists recent writes, shells and refusals (newest first) with time, method, path, "refused" for 401/403/404 and `×N` for consecutive identical entries.
 
 ## OCI update and roll back
-- Image card, on Overview when the detail has `oci_image`: the reference, "Digest" with the first 12 characters of the running one, "Up to date", an "Update available" badge
+- Image card, on Overview when the detail has `oci_image`: the reference, "Digest" with the first 12 characters of the running one, "Up to date", "Update available"
   or why the check failed, "Check again", Update, and Roll back while the list has an instance on this host with `previous_of` equal to this name.
 - Update asks first; with a kept version it also says that one is replaced. Roll back asks first.
 - The registry limits how often it can be asked, so the update check is sent only: when Overview first shows the card while the page is open (opening the page again
@@ -182,7 +186,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   A list whose last reload failed, or that is being reloaded after a `resync`, doesn't count as loaded; an event doesn't change that.
 
 ## Responsive layout
-- Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, instance cards instead of table rows.
+- Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, rows of two lines instead of tables.
 - Sidebar (204 px): the pages with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
   - A host shows how many instances run and its memory and disk, from `host_info` and live from `host.stats`; from 85% the bar is amber. Offline: the last contact and no bars. With five hosts or more each is one line with its highest value.
   - Pins are kept on the device (web `localStorage`, Android's app storage) for each server, by host id and name. A pin goes when a fresh list of its online host no longer has the instance; it stays while the host is offline or sends no instances yet, and while an update or roll back has the instance under another name.

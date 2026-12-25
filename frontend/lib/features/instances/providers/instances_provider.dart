@@ -86,3 +86,19 @@ final instanceFilterProvider =
     NotifierProvider<InstanceFilterController, InstanceFilter>(
       InstanceFilterController.new,
     );
+
+typedef InstanceOrder = ({InstanceSort by, bool descending});
+
+/// How the table is sorted, as long as the app is open.
+class InstanceOrderController extends Notifier<InstanceOrder> {
+  @override
+  InstanceOrder build() => (by: InstanceSort.name, descending: false);
+
+  void set(InstanceSort by, {required bool descending}) =>
+      state = (by: by, descending: descending);
+}
+
+final instanceOrderProvider =
+    NotifierProvider<InstanceOrderController, InstanceOrder>(
+      InstanceOrderController.new,
+    );

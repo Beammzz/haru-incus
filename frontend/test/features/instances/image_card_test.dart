@@ -143,10 +143,6 @@ void main() {
     expect(find.text('Digest'), findsOneWidget);
     expect(find.text('a' * 12), findsOneWidget);
     expect(find.text('Up to date'), findsNothing);
-    final badge = tester.widget<Badge>(find.byType(Badge));
-    final colors = Theme.of(tester.element(find.byType(Badge))).colorScheme;
-    expect(badge.backgroundColor, colors.primary);
-    expect(badge.textColor, colors.onPrimary);
   });
 
   testWidgets('shows_why_the_check_failed', (tester) async {

@@ -180,6 +180,9 @@ abstract final class Widths {
   /// From here on: sidebar and tables instead of bottom bar and cards.
   static const wide = 840.0;
 
+  /// From here on a table shows all its columns.
+  static const allColumns = 950.0;
+
   static const dialog = 400.0;
   static const dialogWide = 560.0;
 

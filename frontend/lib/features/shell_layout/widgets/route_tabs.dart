@@ -1,7 +1,9 @@
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'shell_layout.dart' show isWide, terminalFillsScreen;
+import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
+import 'shell_layout.dart' show terminalFillsScreen;
 
 /// A tab of a page, implemented by an enum; its name is the `tab` in the URL.
 abstract interface class PageTab implements Enum {
@@ -94,7 +96,9 @@ class _RouteTabsState extends State<RouteTabs>
   Widget build(BuildContext context) => TabBar(
     controller: _controller,
     isScrollable: true,
-    tabAlignment: isWide(context) ? TabAlignment.start : TabAlignment.center,
+    tabAlignment: TabAlignment.start,
+    labelPadding: const EdgeInsets.symmetric(horizontal: Space.md),
+    padding: EdgeInsets.symmetric(horizontal: pageEdge(context) - Space.md),
     onTap: widget.onSelect,
     tabs: [for (final label in widget.labels) Tab(text: label)],
   );

@@ -278,7 +278,7 @@ void main() {
 
   for (final size in [
     const Size(840, 360),
-    const Size(840, 300),
+    const Size(840, 200),
     const Size(1600, 900),
   ]) {
     testWidgets('long names fit at ${size.width} x ${size.height}', (

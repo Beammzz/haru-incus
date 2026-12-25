@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../api/incus_ui_api.dart' show InstanceSummary;
 import '../../../../core/api.dart';
 import '../../../../core/confirm_name_dialog.dart';
+import '../../../../core/tokens.dart';
 import '../../../files/data/file_paths.dart';
 import '../../../files/widgets/files_tab.dart';
 import '../../../hosts/providers/hosts_provider.dart';
@@ -18,7 +19,9 @@ import '../../providers/update_check_provider.dart';
 import '../instance_action_buttons.dart';
 import '../instance_status.dart';
 import '../version_note.dart';
+import '../../../shell_layout/widgets/page_header.dart';
 import '../../../shell_layout/widgets/route_tabs.dart';
+import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
 import 'config_tab.dart';
 import 'detail_placeholder.dart';
 import 'log_tab.dart';
@@ -265,65 +268,43 @@ class _Header extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final summary = this.summary;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 12, 16, 8),
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 16,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                key: const ValueKey('back'),
-                tooltip: 'All instances',
-                icon: const Icon(Icons.arrow_back),
-                onPressed: () => context.go('/instances'),
-              ),
-              const SizedBox(width: 4),
-              Flexible(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      instance.name,
-                      style: theme.textTheme.headlineSmall,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (summary != null)
-                      Text(
-                        '${summary.hostName} · ${kindLabel(summary.kind)}',
-                        style: TextStyle(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    if (summary != null) VersionNote(summary),
-                  ],
-                ),
-              ),
-              if (summary != null) ...[
-                const SizedBox(width: 20),
-                Flexible(
-                  child: InstanceStatus(
-                    instance: summary,
-                    availability: availability,
-                  ),
-                ),
-              ],
-            ],
-          ),
-          if (summary != null)
-            InstanceActionButtons(
-              instance: summary,
-              enabled: availability.online,
-              full: true,
-              onDelete: onDelete,
-            ),
-        ],
+    final wide = isWide(context);
+    final status = summary == null
+        ? null
+        : InstanceStatus(instance: summary, availability: availability);
+    return PageHeader(
+      title: instance.name,
+      mono: true,
+      back: IconButton(
+        key: const ValueKey('back'),
+        tooltip: 'All instances',
+        icon: const Icon(Icons.arrow_back),
+        onPressed: () => context.go('/instances'),
       ),
+      beside: [if (wide) ?status],
+      below: [
+        if (summary != null) ...[
+          Text(
+            '${summary.hostName} · ${kindLabel(summary.kind)}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          VersionNote(summary),
+          if (!wide) status!,
+        ],
+      ],
+      actions: [
+        if (summary != null)
+          InstancePageActions(
+            instance: summary,
+            enabled: availability.online,
+            onDelete: onDelete,
+          ),
+      ],
     );
   }
 }
@@ -337,8 +318,8 @@ class _Gone extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         const Text('This instance no longer exists.'),
-        const SizedBox(height: 12),
-        FilledButton.tonal(
+        const SizedBox(height: Space.md),
+        OutlinedButton(
           onPressed: () => context.go('/instances'),
           child: const Text('Back to instances'),
         ),

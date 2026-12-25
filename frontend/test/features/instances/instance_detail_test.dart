@@ -1,6 +1,8 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:incusui/core/device_store.dart';
 import 'package:incusui/features/instances/data/instance_op.dart';
 import 'package:incusui/features/instances/providers/instance_actions.dart';
 import 'package:material_ui/material_ui.dart';
@@ -51,7 +53,23 @@ Map<String, Object?> job(String id, String state) => {
 };
 
 bool enabled(WidgetTester tester, String value) =>
-    tester.widget<IconButton>(key(value)).onPressed != null;
+    switch (tester.widget(key(value))) {
+      final ButtonStyleButton button => button.onPressed != null,
+      final IconButton button => button.onPressed != null,
+      final PopupMenuItem<VoidCallback> item => item.enabled,
+      final other => throw StateError('$other'),
+    };
+
+/// Opens the menu of the instance in [value], `<op>:<host>/<name>`.
+Future<void> openMenu(WidgetTester tester, String value) async {
+  await tester.tap(key('more:${value.substring(value.indexOf(':') + 1)}'));
+  await tester.pumpAndSettle();
+}
+
+Future<void> tapMenu(WidgetTester tester, String value) async {
+  await openMenu(tester, value);
+  await tester.tap(key(value));
+}
 
 void main() {
   for (final (label, size) in [('wide', wide), ('narrow', narrow)]) {
@@ -188,9 +206,12 @@ void main() {
     expect(hub.sent('GET', web), hasLength(1));
     expect(find.text('512.0 MiB of 1.0 GiB'), findsOneWidget);
     expect(find.textContaining('Out of date'), findsOneWidget);
+    await openMenu(tester, 'more:h-a/web1');
     for (final op in ['stop', 'restart', 'forceStop', 'delete']) {
       expect(enabled(tester, '$op:h-a/web1'), isFalse, reason: op);
     }
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
 
     hub.reply('GET', web, FakeReply(200, instanceDetail(web1)));
     events.emit(hostStatus('online'));
@@ -302,7 +323,7 @@ void main() {
     final events = FakeEvents();
     await pumpApp(tester, hub: hub, events: events);
     await open(tester, 'h-a/db1');
-    await tester.tap(key('delete:h-a/db1'));
+    await tapMenu(tester, 'delete:h-a/db1');
     await tester.pumpAndSettle();
     expect(
       find.textContaining('This deletes db1 and its snapshots.'),
@@ -330,7 +351,7 @@ void main() {
       ..reply('DELETE', db, FakeReply.error(409, 'host_offline', 'went away'));
     await pumpApp(tester, hub: hub);
     await open(tester, 'h-a/db1');
-    await tester.tap(key('delete:h-a/db1'));
+    await tapMenu(tester, 'delete:h-a/db1');
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'db1');
     await tester.pump();
@@ -345,7 +366,7 @@ void main() {
   ) async {
     await pumpApp(tester, hub: detailHub());
     await open(tester, 'h-a/web1');
-    await tester.tap(key('delete:h-a/web1'));
+    await tapMenu(tester, 'delete:h-a/web1');
     await tester.pumpAndSettle();
     expect(find.textContaining('force-stopped first'), findsOneWidget);
   });
@@ -356,13 +377,13 @@ void main() {
     final events = FakeEvents();
     await pumpApp(tester, hub: hub, events: events);
     await open(tester, 'h-a/web1');
-    await tester.tap(key('forceStop:h-a/web1'));
+    await tapMenu(tester, 'forceStop:h-a/web1');
     await tester.pumpAndSettle();
     expect(find.textContaining('unsaved data can be lost'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(hub.sent('POST', '$web/actions'), isEmpty);
-    await tester.tap(key('forceStop:h-a/web1'));
+    await tapMenu(tester, 'forceStop:h-a/web1');
     await tester.pumpAndSettle();
     await tester.tap(key('confirm'));
     await tester.pump(const Duration(milliseconds: 500));
@@ -383,7 +404,7 @@ void main() {
     await pumpApp(tester, hub: hub, events: events);
     await open(tester, 'h-a/web1');
     final container = ProviderScope.containerOf(tester.element(key('back')));
-    await tester.tap(key('forceStop:h-a/web1'));
+    await tapMenu(tester, 'forceStop:h-a/web1');
     await tester.pumpAndSettle();
     // Started elsewhere in the app while the question was open.
     final restart = container.read(instanceActionsProvider.notifier).run((
@@ -415,7 +436,7 @@ void main() {
     await tester.tap(find.widgetWithText(Tab, 'Config'));
     await tester.pumpAndSettle();
     // Back closes an open dialog first.
-    await tester.tap(key('delete:h-a/web1'));
+    await tapMenu(tester, 'delete:h-a/web1');
     await tester.pumpAndSettle();
     expect(await tester.binding.handlePopRoute(), isTrue);
     await tester.pumpAndSettle();
@@ -435,6 +456,7 @@ void main() {
         ..reply('GET', web, FakeReply(200, instanceDetail(odd)));
       await pumpApp(tester, hub: hub);
       await open(tester, 'h-a/web1');
+      await openMenu(tester, 'more:h-a/web1');
       expect(enabled(tester, 'forceStop:h-a/web1'), isTrue);
       await tester.tap(key('delete:h-a/web1'));
       await tester.pumpAndSettle();
@@ -453,7 +475,7 @@ void main() {
     final events = FakeEvents();
     await pumpApp(tester, hub: hub, events: events);
     await open(tester, 'h-a/web1');
-    await tester.tap(key('delete:h-a/web1'));
+    await tapMenu(tester, 'delete:h-a/web1');
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'web1');
     final stopped = instance('h-a', 'alpha', 'web1', status: 'Stopped');
@@ -475,7 +497,7 @@ void main() {
     final events = FakeEvents();
     await pumpApp(tester, hub: hub, events: events);
     await open(tester, 'h-a/web1');
-    await tester.tap(key('delete:h-a/web1'));
+    await tapMenu(tester, 'delete:h-a/web1');
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'web1');
     events.emit({'type': 'instance.removed', 'host_id': 'h-a', 'name': 'web1'});
@@ -517,5 +539,85 @@ void main() {
     await tester.tap(find.text('Try again'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Out of date'), findsNothing);
+  });
+
+  for (final (label, size) in [('wide', wide), ('narrow', narrow)]) {
+    testWidgets('buttons_and_menu ($label)', (tester) async {
+      await pumpApp(tester, hub: detailHub(), size: size);
+      await open(tester, 'h-a/web1');
+      final wideOnly = size == wide ? findsOneWidget : findsNothing;
+      expect(key('stop:h-a/web1'), findsOneWidget);
+      expect(key('restart:h-a/web1'), wideOnly);
+      await openMenu(tester, 'more:h-a/web1');
+      expect(key('restart:h-a/web1'), findsOneWidget);
+      expect(key('pin:h-a/web1'), wideOnly);
+      await tester.tapAt(Offset.zero);
+      await tester.pumpAndSettle();
+
+      await tester.tap(key('back'));
+      await tester.pumpAndSettle();
+      await open(tester, 'h-a/db1');
+      expect(key('start:h-a/db1'), findsOneWidget);
+      await openMenu(tester, 'more:h-a/db1');
+      expect(key('forceStop:h-a/db1'), findsNothing);
+    });
+  }
+
+  testWidgets('pin_from_the_menu', (tester) async {
+    final choices = MemoryDeviceStore();
+    await pumpApp(tester, hub: detailHub(), choices: choices);
+    await open(tester, 'h-a/web1');
+    await tapMenu(tester, 'pin:h-a/web1');
+    await tester.pumpAndSettle();
+    expect(key('pin-h-a/web1'), findsOneWidget);
+    expect(choices.values['pins:$webOrigin'], contains('web1'));
+    await openMenu(tester, 'more:h-a/web1');
+    expect(find.text('Unpin from sidebar'), findsOneWidget);
+    await tester.tap(key('pin:h-a/web1'));
+    await tester.pumpAndSettle();
+    expect(key('pin-h-a/web1'), findsNothing);
+  });
+
+  testWidgets('network_lists_each_address_with_its_interface', (tester) async {
+    final copied = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') copied.add(call.arguments);
+        return null;
+      },
+    );
+    Map<String, Object?> address(String nic, String at) => {
+      'nic': nic,
+      'family': 'inet',
+      'address': at,
+    };
+    final hub = detailHub()
+      ..reply(
+        'GET',
+        web,
+        FakeReply(200, {
+          ...instanceDetail(web1),
+          'addresses': [
+            address('eth0', '192.0.2.10'),
+            address('wt0', '198.51.100.7'),
+            address('docker0', '172.17.0.1'),
+            address('br-4f2c81d0a9e3', '172.18.0.1'),
+          ],
+        }),
+      );
+    await pumpApp(tester, hub: hub);
+    await open(tester, 'h-a/web1');
+    expect(find.text('wt0'), findsOneWidget);
+    expect(find.text('172.17.0.1'), findsNothing);
+    expect(find.text('2 internal bridges'), findsOneWidget);
+    await tester.tap(key('internal-bridges'));
+    await tester.pumpAndSettle();
+    expect(find.text('172.17.0.1'), findsOneWidget);
+    await tester.tap(key('copy:198.51.100.7'));
+    await tester.pumpAndSettle();
+    expect(copied, [
+      {'text': '198.51.100.7'},
+    ]);
   });
 }

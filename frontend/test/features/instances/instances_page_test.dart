@@ -1,10 +1,18 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:incusui/api/incus_ui_api.dart' show InstanceSummary;
 import 'package:incusui/core/status_label.dart';
+import 'package:incusui/features/instances/data/instance_view.dart';
 import 'package:incusui/features/instances/widgets/instance_status.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../support/fake_hub.dart';
 import '../../support/harness.dart';
+
+const _open = {
+  'web1': 'open:h-a/web1',
+  'db1': 'open:h-a/db1',
+  'cache1': 'open:h-b/cache1',
+};
 
 IconButton button(WidgetTester tester, String key) =>
     tester.widget<IconButton>(find.byKey(ValueKey(key)));
@@ -133,5 +141,93 @@ void main() {
     expect(find.text('out of date'), findsOneWidget);
     // The host is online, so its actions still work.
     expect(button(tester, 'stop:h-a/old1').onPressed, isNotNull);
+  });
+
+  testWidgets('a_column_sorts_and_turns_round', (tester) async {
+    List<String> names() {
+      final found = [
+        for (final name in ['web1', 'db1', 'cache1'])
+          (name, tester.getTopLeft(find.byKey(ValueKey(_open[name]!))).dy),
+      ]..sort((a, b) => a.$2.compareTo(b.$2));
+      return [for (final (name, _) in found) name];
+    }
+
+    await pumpApp(tester, hub: signedInHub());
+    expect(names(), ['cache1', 'db1', 'web1']);
+    final header = find.descendant(
+      of: find.byType(DataTable),
+      matching: find.text('Type'),
+    );
+    await tester.tap(header);
+    await tester.pumpAndSettle();
+    expect(names(), ['web1', 'cache1', 'db1']); // Container, OCI, VM
+    await tester.tap(header);
+    await tester.pumpAndSettle();
+    expect(names(), ['db1', 'cache1', 'web1']);
+  });
+
+  test('addresses_sort_by_number_and_none_last', () {
+    InstanceSummary at(String name, List<String> ipv4) =>
+        InstanceSummary.fromJson(instance('h', 'alpha', name, ipv4: ipv4));
+    final sorted = sortInstances([
+      at('none', []),
+      at('ten', ['192.0.2.10']),
+      at('nine', ['192.0.2.9']),
+    ], InstanceSort.ipv4);
+    expect([for (final i in sorted) i.name], ['nine', 'ten', 'none']);
+  });
+
+  testWidgets('three_addresses_show_two_and_how_many_more', (tester) async {
+    final hub = signedInHub()
+      ..reply(
+        'GET',
+        '/api/v1/instances',
+        FakeReply(200, [
+          instance(
+            'h-a',
+            'alpha',
+            'web1',
+            ipv4: ['192.0.2.1', '192.0.2.2', '192.0.2.3'],
+          ),
+        ]),
+      );
+    await pumpApp(tester, hub: hub);
+    expect(find.text('192.0.2.1\n192.0.2.2'), findsOneWidget);
+    expect(find.text('+1'), findsOneWidget);
+    expect(find.byTooltip('192.0.2.3'), findsOneWidget);
+  });
+
+  for (final (width, images) in [(949.0, 0), (950.0, 1)]) {
+    testWidgets('at $width px there are $images image columns', (tester) async {
+      await pumpApp(tester, hub: signedInHub(), size: Size(width, 900));
+      expect(find.text('Image'), findsNWidgets(images));
+      expect(find.text('IPv4'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('on_a_phone_the_list_has_no_buttons', (tester) async {
+    await pumpApp(tester, hub: signedInHub(), size: narrow);
+    expect(find.text('web1'), findsOneWidget);
+    expect(find.byKey(const ValueKey('stop:h-a/web1')), findsNothing);
+    expect(find.byKey(const ValueKey('start:h-a/db1')), findsNothing);
+  });
+
+  testWidgets('counts_and_clears_filters', (tester) async {
+    await pumpApp(tester, hub: signedInHub());
+    expect(find.text('3'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'web');
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 3'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'nothing like it');
+    await tester.pumpAndSettle();
+    expect(find.text('Nothing matches.'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('clear-filters')));
+    await tester.pumpAndSettle();
+    expect(find.text('web1'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
   });
 }

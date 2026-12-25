@@ -6,12 +6,15 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../api/incus_ui_api.dart' show InstanceDetail;
 import '../../../../core/format.dart';
 import '../../../../core/section.dart';
+import '../../../../core/theme.dart';
+import '../../../../core/tokens.dart';
 import '../../../../core/usage_bar.dart';
 import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../../data/instance_view.dart';
 import '../../providers/instance_detail_provider.dart';
 import 'detail_placeholder.dart';
 import 'image_card.dart';
+import 'network_card.dart';
 
 /// Usage and facts. While it is on screen and the instance runs, it reads the
 /// usage again every [pollEvery]: Incus has no events for that. So it does
@@ -81,35 +84,33 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
       );
     }
     final usage = Section(title: 'Usage', children: _usage(detail));
+    final image = detail.ociImage == null
+        ? null
+        : ImageCard(
+            instance: widget.instance,
+            detail: detail,
+            online: widget.online,
+            current: widget.state.error == null,
+          );
+    final network = NetworkCard(detail);
     final facts = Section(title: 'Details', children: _facts(detail));
+    Widget column(List<Widget> children) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.lg,
+      children: children,
+    );
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
-        children: [
-          if (detail.ociImage != null)
-            ImageCard(
-              instance: widget.instance,
-              detail: detail,
-              online: widget.online,
-              current: widget.state.error == null,
-            ),
-          if (isWide(context))
-            Row(
+      padding: EdgeInsets.all(pageEdge(context)),
+      child: isWide(context)
+          ? Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 16,
+              spacing: Space.lg,
               children: [
-                Expanded(child: usage),
-                Expanded(child: facts),
+                Expanded(flex: 3, child: column([usage, ?image])),
+                Expanded(flex: 2, child: column([network, facts])),
               ],
             )
-          else ...[
-            usage,
-            facts,
-          ],
-        ],
-      ),
+          : column([usage, ?image, network, facts]),
     );
   }
 
@@ -148,13 +149,7 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
   List<Widget> _facts(InstanceDetail detail) => [
     if (detail.ephemeral) const Fact('Ephemeral', 'deleted when it stops'),
     if (detail.description.isNotEmpty) Fact('Description', detail.description),
-    Fact(
-      'Addresses',
-      detail.addresses.isEmpty
-          ? '—'
-          : detail.addresses.map((a) => a.address).join('\n'),
-    ),
-    Fact('Image', detail.summary.image ?? '—'),
+    Fact('Image', detail.summary.image ?? '—', mono: true),
     Fact('Architecture', detail.architecture),
     Fact(
       'Profiles',

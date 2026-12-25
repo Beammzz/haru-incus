@@ -69,6 +69,9 @@ Future<FakeEvents> openSnapshots(
   return events;
 }
 
+String typed(WidgetTester tester) =>
+    tester.widget<TextField>(find.byType(TextField)).controller!.text;
+
 /// Tap something that starts a job: a spinner turns, so don't settle.
 Future<void> start(WidgetTester tester, Finder target) async {
   await tester.tap(target);
@@ -81,9 +84,17 @@ void main() {
     testWidgets('lists_snapshots ($label)', (tester) async {
       await openSnapshots(tester, snapshotHub(), size: size);
       expect(find.text('snap0'), findsOneWidget);
-      expect(find.text('5 min ago · 92.1 MiB'), findsOneWidget);
+      if (size == wide) {
+        expect(find.text('5 min ago'), findsNWidgets(2));
+        expect(find.text('92.1 MiB'), findsOneWidget);
+      } else {
+        expect(find.text('5 min ago · 92.1 MiB'), findsOneWidget);
+      }
       expect(find.text('before upgrade 12:30'), findsOneWidget);
-      expect(find.textContaining('expires 2026-12-'), findsOneWidget);
+      expect(
+        find.textContaining(size == wide ? '2026-12-' : 'expires 2026-12-'),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     });
   }
@@ -97,13 +108,12 @@ void main() {
     final hub = snapshotHub();
     final events = await openSnapshots(tester, hub);
     for (final name in ['pre-upgrade', '']) {
-      await tester.tap(key('create-snapshot'));
-      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), name);
-      await start(tester, key('confirm'));
+      await start(tester, key('create-snapshot'));
       events.emit(job('success'));
       await deliver(tester);
       await tester.pumpAndSettle();
+      expect(typed(tester), isEmpty);
     }
     expect(hub.sent('POST', snaps).map((r) => r.json), [
       {'name': 'pre-upgrade'},
@@ -113,18 +123,26 @@ void main() {
     expect(hub.sent('GET', snaps), hasLength(3));
   });
 
-  testWidgets('bad_name_is_refused_in_the_dialog', (tester) async {
+  testWidgets('bad_name_is_refused_on_the_page', (tester) async {
     final hub = snapshotHub();
     await openSnapshots(tester, hub);
-    await tester.tap(key('create-snapshot'));
-    await tester.pumpAndSettle();
     for (final name in ['a b', 'a/b', '..', 'a' * 64]) {
       await tester.enterText(find.byType(TextField), name);
-      await tester.tap(key('confirm'));
+      await tester.tap(key('create-snapshot'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Use 1 to 63'), findsOneWidget, reason: name);
     }
     expect(hub.sent('POST', snaps), isEmpty);
+  });
+
+  testWidgets('a_failed_create_keeps_the_name', (tester) async {
+    final events = await openSnapshots(tester, snapshotHub());
+    await tester.enterText(find.byType(TextField), 'nightly');
+    await start(tester, key('create-snapshot'));
+    events.emit(job('failure', 'no space'));
+    await deliver(tester);
+    await tester.pumpAndSettle();
+    expect(typed(tester), 'nightly');
   });
 
   testWidgets('restore_asks_then_sends', (tester) async {
@@ -178,9 +196,7 @@ void main() {
 
   testWidgets('buttons_are_disabled_while_busy', (tester) async {
     final events = await openSnapshots(tester, snapshotHub());
-    await tester.tap(key('create-snapshot'));
-    await tester.pumpAndSettle();
-    await start(tester, key('confirm'));
+    await start(tester, key('create-snapshot'));
     for (final b in [
       'create-snapshot',
       'restore:snap0',

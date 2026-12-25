@@ -4,13 +4,16 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../api/incus_ui_api.dart' show InstanceDetail;
 import '../../../../core/api.dart';
 import '../../../../core/confirm.dart';
+import '../../../../core/section.dart';
+import '../../../../core/status_label.dart';
+import '../../../../core/tokens.dart';
 import '../../data/instance_op.dart';
 import '../../data/instance_view.dart';
 import '../../data/version_question.dart';
 import '../../providers/instance_actions.dart';
 import '../../providers/instances_provider.dart';
 import '../../providers/update_check_provider.dart';
-import '../instance_action_buttons.dart' show runOp;
+import '../instance_action_buttons.dart' show BusyMark, runOp;
 
 /// The image of an OCI container made here, and what can be done about it:
 /// update and roll back, or restore if this is a kept version.
@@ -80,38 +83,31 @@ class ImageCard extends ConsumerWidget {
     final check = updateCheckProvider(instance);
     if (ref.read(check.exists)) ref.listen(check, (_, _) {});
     final theme = Theme.of(context);
-    return Card(
+    return Section(
       key: const ValueKey('image-card'),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: 12,
-          children: [
-            Text('Image', style: theme.textTheme.titleMedium),
-            // The marks change under way, so they say nothing until the end.
-            if (swap != null)
-              Text(swap == InstanceOp.update ? 'Updating…' : 'Rolling back…')
-            else ...[
-              SelectableText(detail.ociImage!),
-              // An unfinished new version of another has nothing to offer.
-              if (newFor == null || newFor == instance.name)
-                ..._actions(
-                  context,
-                  ref,
-                  enabled: blocked == null && !busy,
-                  kept: kept,
-                  busy: busy,
-                ),
-              if (blocked != null)
-                Text(
-                  blocked,
-                  style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
-                ),
-            ],
-          ],
-        ),
-      ),
+      title: 'Image',
+      children: [
+        // The marks change under way, so they say nothing until the end.
+        if (swap != null)
+          Text(swap == InstanceOp.update ? 'Updating…' : 'Rolling back…')
+        else ...[
+          SelectableText(detail.ociImage!, style: codeStyle),
+          // An unfinished new version of another has nothing to offer.
+          if (newFor == null || newFor == instance.name)
+            ..._actions(
+              context,
+              ref,
+              enabled: blocked == null && !busy,
+              kept: kept,
+              busy: busy,
+            ),
+          if (blocked != null)
+            Text(
+              blocked,
+              style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+            ),
+        ],
+      ],
     );
   }
 
@@ -130,12 +126,12 @@ class ImageCard extends ConsumerWidget {
       if (previousOf == null && !unfinished)
         _Check(instance: instance, enabled: enabled, online: online),
       Wrap(
-        spacing: 8,
-        runSpacing: 8,
+        spacing: Space.sm,
+        runSpacing: Space.sm,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           if (previousOf != null)
-            FilledButton.tonal(
+            OutlinedButton(
               key: const ValueKey('restore'),
               onPressed: enabled
                   ? () => _ask(
@@ -180,14 +176,7 @@ class ImageCard extends ConsumerWidget {
                 child: const Text('Roll back'),
               ),
           ],
-          if (busy)
-            const SizedBox.square(
-              dimension: 20,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                semanticsLabel: 'Something is running on it',
-              ),
-            ),
+          if (busy) BusyMark(instance.key),
         ],
       ),
     ];
@@ -265,11 +254,11 @@ class _Check extends ConsumerWidget {
     final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 8,
+      spacing: Space.sm,
       children: [
         if (digest != null && digest.isNotEmpty)
           Wrap(
-            spacing: 8,
+            spacing: Space.sm,
             children: [
               Text(
                 'Digest',
@@ -278,12 +267,12 @@ class _Check extends ConsumerWidget {
               Text(
                 digest.length > 12 ? digest.substring(0, 12) : digest,
                 key: const ValueKey('digest'),
-                style: const TextStyle(fontFamily: 'monospace'),
+                style: codeStyle,
               ),
             ],
           ),
         Wrap(
-          spacing: 8,
+          spacing: Space.sm,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             if (loading)
@@ -295,12 +284,11 @@ class _Check extends ConsumerWidget {
               )
             else if (check?.value case final result?)
               result.updateAvailable
-                  ? Badge(
-                      backgroundColor: theme.colorScheme.primary,
-                      textColor: theme.colorScheme.onPrimary,
-                      label: const Text('Update available'),
-                    )
-                  : const Text('Up to date'),
+                  ? const NoticeLabel('Update available')
+                  : const StatusLabel(
+                      tone: StatusTone.running,
+                      text: 'Up to date',
+                    ),
             TextButton(
               key: const ValueKey('check-again'),
               onPressed: enabled && !loading
