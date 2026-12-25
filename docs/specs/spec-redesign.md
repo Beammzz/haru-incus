@@ -26,6 +26,7 @@ While part 1 is built, the places of the others are left out: no empty Dashboard
 ## Decisions
 - 2026-12-25, Harumi: the hub keeps the full history of tasks. The sidebar has hosts with usage bars and pinned instances. Dashboard will be the fifth destination, in the centre. Minimal style.
 - 2026-12-25, Harumi: one pull request for everything, so that there is only one wait for CI.
+- 2026-12-25, Harumi: what API keys do isn't in the Tasks bar; it stays in Settings.
 - Open, with today's default: accent (lavender), font (Roboto). Each is one line in `tokens.dart`, a new font also its files.
 - All else here is a proposal until this doc is approved.
 
@@ -62,8 +63,9 @@ Wide (from 840 px): a sidebar of 204 px, also below 1100 px, where it is a rail 
 ## Tasks
 A bar at the bottom of the wide layout; open, it is a list with time, what, on what, host, state and result or error. Folded or open is remembered on the device. "Show older" reads the next 50.
 
-- **A task** is a job of the hub (create, start, stop, restart, delete, snapshots, image update and roll back, reboot) or a run of a host update or roll back. Whoever started it: the app, another device, an API key.
-- Not tasks: checks, copying, sign-in, saved snippets, files, keys. They keep their snack bars. So does a failed task: the bar may be folded.
+- **A task** is a job of the hub (create, start, stop, restart, delete, snapshots, image update and roll back, reboot) or a run of a host update or roll back. A person started it, in this app or on another device.
+- What an API key starts is no task: it stays under Settings → API keys → Activity, as today. The instance or host itself still changes live.
+- Not tasks either: checks, copying, sign-in, saved snippets, files, keys. They keep their snack bars. So does a failed task: the bar may be folded.
 - An update opens its log on the host's Updates tab; any other task opens its instance, if it still exists.
 
 Hub:
@@ -73,7 +75,8 @@ Hub:
 - `GET /tasks?before=<cursor>&limit=` → newest first, 50 by default, at most 200, made from `jobs` and the existing `host_update_runs`.
 - Live: `job.updated`, with the new fields as optional ones, and `update.run`. After a `resync` the first page is read again.
 - `GET /jobs/{id}` and its hour stay as they are, so following a job doesn't change.
-- API keys: the list has only the key's hosts, jobs with `instances: read`, reboots and update runs with `updates: read`; with neither, `403`. A task of a removed host is only for people and keys with all hosts.
+- A key's job is known as such from its start, isn't written to `jobs`, and its `job.updated` says `by_key`, so that the app leaves it out. `host_update_runs` gets the same mark; runs from before it have none, so they are shown.
+- API keys can't read `GET /tasks`: it is for people only, like every endpoint that isn't opened for keys. They follow their jobs with `GET /jobs/{id}` as today.
 - Starting a job never waits for the database, and never fails because of it: a failed write is logged. Writes of one job stay in order.
 - History starts with this version, but past host updates are there at once.
 
@@ -115,7 +118,7 @@ Hub:
 7. `raw_values_test.dart` at 0, but for lines that say why; specs updated; this doc `active`.
 
 ## Tests
-- Hub: order and paging over both tables, the limit of 10,000, interrupted jobs, each rule for API keys, a removed host, a database that can't be written.
+- Hub: order and paging over both tables, the limit of 10,000, interrupted jobs, a job and an update started by a key (not listed, and marked in the event), `403` for a key, a removed host, a database that can't be written.
 - App: sidebar with 1, 4 and 5 hosts, offline and from 85%; pins; Tasks live, after `resync` and with older pages; each screen at 400, 840, 950 and 1600 px, light and dark, dense and not, without overflow.
 - Existing tests change only where "Different from today" or a new layout says so. None is dropped.
 - Screenshots of each screen beside the mockup, for Harumi to look at before the merge.
