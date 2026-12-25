@@ -8,11 +8,12 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/confirm.dart';
 import '../../../core/session.dart';
+import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
 import '../../../core/unload.dart';
 import '../../auth/providers/auth_controller.dart';
 import '../../create/widgets/rows.dart';
 import '../../shell_layout/widgets/page_header.dart';
-import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../data/cloud_config.dart';
 import '../providers/snippets_provider.dart';
 import 'cloud_init_editor.dart';
@@ -111,7 +112,7 @@ class _SnippetPageState extends ConsumerState<SnippetPage> {
         children: [
           PageHeader(title: 'Snippet', back: _back(context)),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
+            padding: const EdgeInsets.symmetric(horizontal: Space.xl),
             child: snippet.error != null && !snippet.isLoading
                 ? LoadFailed(
                     "Couldn't load the snippet",
@@ -320,7 +321,7 @@ class _EditorState extends ConsumerState<_Editor> {
 
   @override
   Widget build(BuildContext context) {
-    final side = isWide(context) ? 24.0 : 16.0;
+    final side = pageEdge(context);
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (popped, _) {
@@ -344,11 +345,11 @@ class _EditorState extends ConsumerState<_Editor> {
           ),
           Expanded(
             child: SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(side, 8, side, 24),
+              padding: EdgeInsets.fromLTRB(side, Space.sm, side, Space.xl),
               child: Align(
                 alignment: Alignment.topLeft,
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1080),
+                  constraints: const BoxConstraints(maxWidth: Widths.pageWide),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -360,9 +361,9 @@ class _EditorState extends ConsumerState<_Editor> {
                         decoration: const InputDecoration(labelText: 'Name'),
                         onChanged: (_) => _changed(),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: Space.md),
                       const Text(snippetsReadable),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: Space.md),
                       if (_failure case final failure?) ...[
                         Semantics(
                           liveRegion: true,
@@ -373,7 +374,7 @@ class _EditorState extends ConsumerState<_Editor> {
                             ),
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: Space.md),
                       ],
                       Align(
                         alignment: Alignment.centerLeft,
@@ -383,7 +384,7 @@ class _EditorState extends ConsumerState<_Editor> {
                           child: const Text('Save'),
                         ),
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: Space.lg),
                       CloudInitEditor(
                         text: _text,
                         onChanged: (text) {

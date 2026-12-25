@@ -323,7 +323,7 @@ void main() {
     await deliver(tester);
     await shells.last.error('host_offline', 'the host is offline');
     await tester.pumpAndSettle();
-    expect(find.text('Offline'), findsOneWidget);
+    expect(find.textContaining('Offline'), findsOneWidget);
     expect(find.text('the host is offline'), findsOneWidget);
     expect(_screen(tester), 'still here');
   });
@@ -403,14 +403,14 @@ void main() {
     expect(find.text(_question), findsNothing);
   });
 
-  testWidgets('the_name_gets_what_the_status_leaves', (tester) async {
+  testWidgets('on_a_phone_the_status_is_under_the_name', (tester) async {
     await _openPhone(tester, hosts: [host('h-a', _longName)]);
     _router(tester).go('/hosts/h-a');
     await tester.pumpAndSettle();
+    final name = tester.getRect(find.text(_longName));
+    expect(name.right, narrow.width - 16);
     final status = tester.getRect(find.byType(HostStatusLabel));
-    expect(status.right, narrow.width - 16);
-    expect(tester.getRect(find.text(_longName)).right, status.left - 20);
-    expect(status.width, lessThan(narrow.width / 3));
+    expect(status.top, greaterThanOrEqualTo(name.bottom));
   });
 
   testWidgets('fits_a_phone', (tester) async {

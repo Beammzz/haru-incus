@@ -13,13 +13,13 @@ final _rules = <(String, RegExp, String, int)>[
     'raw colour',
     RegExp(r'\bColor(?:\.from\w+)?\(|\bColors\.(?!transparent\b)'),
     'Theme.of(context).colorScheme, StatusColors or Console',
-    4,
+    0,
   ),
   (
     'raw padding',
     RegExp(r'EdgeInsets\.\w+\([^()]*?(?<![\w.])[1-9][\d.]*'),
     'Space, or pageEdge(context)',
-    67,
+    0,
   ),
   (
     'raw gap',
@@ -28,14 +28,14 @@ final _rules = <(String, RegExp, String, int)>[
       r'|\b(?:run|column)?[sS]pacing:\s*[1-9]',
     ),
     'Space',
-    132,
+    0,
   ),
-  ('raw corner', RegExp(r'\bcircular\(\s*[1-9]'), 'Corner', 7),
+  ('raw corner', RegExp(r'\bcircular\(\s*[1-9]'), 'Corner', 0),
   (
     'raw text style',
     RegExp(r'''\bfontSize:\s*[1-9]|\bfontFamily:\s*['"]|\bFontWeight\.'''),
     'textTheme, codeStyle, monoFont or Weights',
-    16,
+    0,
   ),
 ];
 

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'core/api.dart';
 import 'core/session.dart';
+import 'core/tokens.dart';
 import 'features/auth/providers/auth_controller.dart';
 import 'features/auth/widgets/login_page.dart';
 import 'features/auth/widgets/settings_page.dart';
@@ -223,10 +224,10 @@ class _Splash extends ConsumerWidget {
       body: Center(
         child: switch (auth.value) {
           Unreachable(:final error) when !auth.isLoading => Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(Space.xl),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              spacing: 16,
+              spacing: Space.lg,
               children: [
                 Text(errorMessage(error), textAlign: TextAlign.center),
                 FilledButton(

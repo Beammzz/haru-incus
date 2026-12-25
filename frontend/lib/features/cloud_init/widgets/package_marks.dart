@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
 
 /// What was found out about the packages of a text, for the image's [system].
 typedef PackageMarks = ({String system, Map<String, PackageCheck> checks});
@@ -62,11 +63,11 @@ class _Mark extends StatelessWidget {
     final theme = Theme.of(context);
     final color = theme.colorScheme.onSurfaceVariant;
     return Padding(
-      padding: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.only(top: Space.xs),
       child: MergeSemantics(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: 6,
+          spacing: Space.xs,
           children: [
             Icon(
               icon,

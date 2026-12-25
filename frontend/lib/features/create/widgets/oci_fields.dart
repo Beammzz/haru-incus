@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/form_fields.dart';
+import '../../../core/tokens.dart';
 import '../data/create_form.dart';
 import '../providers/create_provider.dart';
 import 'env_fields.dart';
@@ -79,7 +80,7 @@ class _OciFieldsState extends ConsumerState<OciFields> {
     final theme = Theme.of(context);
     final OciFields(:form, :registries, :options, :errors, :onChanged) = widget;
     final known = registries.value ?? const <Registry>[];
-    const gap = SizedBox(height: 16);
+    const gap = SizedBox(height: Space.lg);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -127,7 +128,7 @@ class _OciFieldsState extends ConsumerState<OciFields> {
             onChanged();
           },
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: Space.xl),
         EnvFields(rows: form.env, errors: errors, onChanged: onChanged),
         gap,
         PortFields(rows: form.ports, errors: errors, onChanged: onChanged),
@@ -152,7 +153,7 @@ class _OciFieldsState extends ConsumerState<OciFields> {
             color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: Space.xl),
         TextFormField(
           key: const ValueKey('entrypoint'),
           initialValue: form.entrypoint,

@@ -194,7 +194,7 @@ void main() {
     await type(tester, 'ci-yaml', typedText);
     await load(tester, 'web');
     expect(find.text(replaceTitle), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Cancel').last);
     await tester.pumpAndSettle();
     expect(typed(tester, 'ci-yaml'), typedText);
 
@@ -263,7 +263,7 @@ void main() {
     await saveAs(tester, 'mine');
     expect(find.text(why), findsOneWidget);
     expect(typed(tester, 'snippet-name'), 'mine');
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Cancel').last);
     await tester.pumpAndSettle();
     expect(typed(tester, 'ci-yaml'), '#cloud-config\n[\n');
   });
@@ -346,7 +346,7 @@ void main() {
     await open(tester, 'base');
     await press(tester, 'delete');
     expect(find.text('Delete “base”?'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Cancel').last);
     await tester.pumpAndSettle();
     expect(fake.saved, hasLength(2));
     await press(tester, 'delete');
@@ -362,7 +362,7 @@ void main() {
     await type(tester, 'snippet-name', 'db');
     await press(tester, 'save');
     expect(find.text('Replace “db”?'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Cancel').last);
     await tester.pumpAndSettle();
     expect(fake.saved, {'web': webText, 'db': dbText});
     expect(typed(tester, 'snippet-name'), 'db');
@@ -528,7 +528,7 @@ void main() {
     expect(tester.takeException(), isNull);
     await press(tester, 'snippet-load');
     expect(tester.takeException(), isNull);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Cancel').last);
     await tester.pumpAndSettle();
     await press(tester, 'snippet-save-as');
     expect(tester.takeException(), isNull);

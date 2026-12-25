@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart' show FlakeInputStatus;
-import '../../cloud_init/widgets/setting_field.dart' show codeStyle;
+import '../../../core/tokens.dart';
 import '../data/update_view.dart';
 
 /// Flake inputs with their old and new revision, one below the other.
@@ -13,16 +13,16 @@ class InputChanges extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
-    spacing: 4,
+    spacing: Space.xs,
     children: [
       for (final input in inputs)
         Wrap(
-          spacing: 8,
+          spacing: Space.sm,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
               input.name,
-              style: const TextStyle(fontWeight: FontWeight.w500),
+              style: const TextStyle(fontWeight: Weights.strong),
             ),
             InputChange(input),
           ],

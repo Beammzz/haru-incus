@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/api.dart';
 import '../../../core/session.dart';
+import '../../../core/tokens.dart';
 import '../providers/auth_controller.dart';
 
 /// Username, password and TOTP code; on Android also the server URL.
@@ -86,22 +87,22 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     return Scaffold(
       body: Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(Space.xl),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 380),
+            constraints: const BoxConstraints(maxWidth: Widths.dialog),
             child: AutofillGroup(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text('incus-ui', style: theme.textTheme.headlineSmall),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: Space.xs),
                   Text(
                     'Sign in to manage your hosts.',
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: Space.xl),
                   if (_asksServer) ...[
                     TextField(
                       controller: _server,
@@ -112,7 +113,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                       autocorrect: false,
                       textInputAction: TextInputAction.next,
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: Space.lg),
                   ],
                   TextField(
                     controller: _username,
@@ -121,7 +122,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                     autofillHints: const [AutofillHints.username],
                     textInputAction: TextInputAction.next,
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: Space.lg),
                   TextField(
                     controller: _password,
                     decoration: const InputDecoration(labelText: 'Password'),
@@ -129,7 +130,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                     autofillHints: const [AutofillHints.password],
                     textInputAction: TextInputAction.next,
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: Space.lg),
                   TextField(
                     controller: _totp,
                     decoration: const InputDecoration(
@@ -144,18 +145,18 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                     onSubmitted: (_) => _busy ? null : _submit(),
                   ),
                   if (_error != null) ...[
-                    const SizedBox(height: 16),
+                    const SizedBox(height: Space.lg),
                     Text(
                       _error!,
                       style: TextStyle(color: theme.colorScheme.error),
                     ),
                   ],
-                  const SizedBox(height: 24),
+                  const SizedBox(height: Space.xl),
                   FilledButton(
                     onPressed: _busy ? null : _submit,
                     child: _busy
                         ? const SizedBox.square(
-                            dimension: 18,
+                            dimension: Sizes.iconSmall,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Text('Sign in'),

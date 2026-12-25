@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/tokens.dart';
 import 'shell_layout.dart' show isWide;
 
 /// A search field above a list. On phones it fills the screen.
@@ -44,7 +45,12 @@ class SearchDialog extends StatelessWidget {
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(8, 12, 16, 8),
+            padding: const EdgeInsets.fromLTRB(
+              Space.sm,
+              Space.md,
+              Space.lg,
+              Space.sm,
+            ),
             child: Row(
               children: [
                 IconButton(
@@ -53,7 +59,7 @@ class SearchDialog extends StatelessWidget {
                   icon: const Icon(Icons.close),
                   onPressed: () => Navigator.pop(context),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: Space.sm),
                 Expanded(
                   child: CallbackShortcuts(
                     bindings: {
@@ -80,7 +86,7 @@ class SearchDialog extends StatelessWidget {
                 ? Align(
                     alignment: Alignment.topCenter,
                     child: Padding(
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(Space.lg),
                       child: Semantics(
                         liveRegion: true,
                         child: Text(noneFound),

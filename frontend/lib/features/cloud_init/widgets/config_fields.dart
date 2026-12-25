@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/confirm.dart';
+import '../../../core/tokens.dart';
 import '../data/cloud_config.dart';
 import '../data/settings.dart';
 import 'add_setting.dart';
@@ -205,7 +206,7 @@ class _ConfigFieldsState extends State<ConfigFields> {
     final others = keys.difference(withField);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 16,
+      spacing: Space.lg,
       children: [
         for (final setting in _settings) _field(setting),
         ?_sshServer(),
@@ -610,9 +611,9 @@ class _ListSettingState extends State<_ListSetting> {
         ),
         if (setting.help case final help?) ...[
           Text(help, style: small),
-          const SizedBox(height: 4),
+          const SizedBox(height: Space.xs),
         ],
-        const SizedBox(height: 8),
+        const SizedBox(height: Space.sm),
         if (_isKnown) ...[
           for (final (i, row) in _rows.indexed)
             Padding(
@@ -620,10 +621,10 @@ class _ListSettingState extends State<_ListSetting> {
               // A file is several fields. A mark stays clear of the next label.
               padding: EdgeInsets.only(
                 bottom: setting.kind == SettingKind.files
-                    ? 24
+                    ? Space.xl
                     : packageMark(widget.marks, row.package) != null
-                    ? 16
-                    : 8,
+                    ? Space.lg
+                    : Space.sm,
               ),
               child: FocusTraversalGroup(
                 policy: OrderedTraversalPolicy(),

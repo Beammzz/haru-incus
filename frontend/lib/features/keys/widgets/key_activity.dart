@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/tokens.dart';
 import '../../create/widgets/rows.dart';
 import '../providers/key_activity_provider.dart';
 
@@ -31,7 +32,7 @@ class KeyActivity extends ConsumerWidget {
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: Space.sm),
         if (activity.error case final error? when !activity.isLoading)
           LoadFailed(
             "Couldn't load the activity",
@@ -62,7 +63,7 @@ class KeyActivity extends ConsumerWidget {
             )
         else
           const Padding(
-            padding: EdgeInsets.symmetric(vertical: 16),
+            padding: EdgeInsets.symmetric(vertical: Space.lg),
             child: Center(child: CircularProgressIndicator()),
           ),
       ],
@@ -92,19 +93,22 @@ class _ActivityRow extends StatelessWidget {
       color: theme.colorScheme.onSurfaceVariant,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
-    final mono = theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace');
+    final mono = theme.textTheme.bodySmall?.copyWith(fontFamily: monoFont);
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.md,
+        vertical: Space.sm,
+      ),
       child: Row(
         children: [
           Text(_time, style: muted),
-          const SizedBox(width: 8),
+          const SizedBox(width: Space.sm),
           Text(
             entry.method,
-            style: mono?.copyWith(fontWeight: FontWeight.w600),
+            style: mono?.copyWith(fontWeight: Weights.heading),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: Space.sm),
           Expanded(
             child: Text(
               entry.path,
@@ -114,7 +118,7 @@ class _ActivityRow extends StatelessWidget {
             ),
           ),
           if (_refused) ...[
-            const SizedBox(width: 8),
+            const SizedBox(width: Space.sm),
             Text(
               'refused',
               style: theme.textTheme.bodySmall?.copyWith(
@@ -123,7 +127,7 @@ class _ActivityRow extends StatelessWidget {
             ),
           ],
           if (entry.count > 1) ...[
-            const SizedBox(width: 8),
+            const SizedBox(width: Space.sm),
             Text('\u00d7${entry.count}', style: muted),
           ],
         ],

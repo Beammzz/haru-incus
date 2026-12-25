@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/form_fields.dart';
+import '../../../core/tokens.dart';
 import '../data/create_form.dart';
 import 'rows.dart';
 
@@ -38,13 +39,13 @@ class VolumeFields extends StatelessWidget {
             remove,
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: Space.sm),
         if (row.kind == VolumeKind.existing)
           _existing(i, row)
         else ...[
           if (row.kind == VolumeKind.new2) ...[
             _pool(i, row),
-            const SizedBox(height: 8),
+            const SizedBox(height: Space.sm),
           ],
           // A new field for each kind, so it shows that kind's text.
           KeyedSubtree(
@@ -70,7 +71,7 @@ class VolumeFields extends StatelessWidget {
             ),
           ),
         ],
-        const SizedBox(height: 8),
+        const SizedBox(height: Space.sm),
         TextFormField(
           key: ValueKey('volumes.$i.path'),
           initialValue: row.path,

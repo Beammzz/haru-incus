@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/tokens.dart';
 
 /// How "Update all" is getting on, or where and why the last one stopped.
 /// Nothing when there is none, it worked, or the host it stopped at has been
@@ -25,17 +26,17 @@ class RolloutBanner extends StatelessWidget {
     final index = rollout.currentIndex.clamp(0, total - 1);
     final name = _name(rollout.hostIds[index]);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: Space.md),
       child: Card(
         key: const ValueKey('rollout-banner'),
         color: failed ? colors.errorContainer : colors.secondaryContainer,
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(Space.lg),
           child: DefaultTextStyle.merge(
             style: TextStyle(color: foreground),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 8,
+              spacing: Space.sm,
               children: [
                 Semantics(
                   liveRegion: true,
@@ -43,14 +44,14 @@ class RolloutBanner extends StatelessWidget {
                     failed
                         ? 'Update all stopped at $name (${index + 1} of $total)'
                         : 'Updating ${index + 1} of $total: $name…',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+                    style: const TextStyle(fontWeight: Weights.heading),
                   ),
                 ),
                 if (rollout.message case final message? when failed)
                   SelectableText(message),
                 Wrap(
-                  spacing: 16,
-                  runSpacing: 8,
+                  spacing: Space.lg,
+                  runSpacing: Space.sm,
                   children: [
                     for (final (i, id) in rollout.hostIds.indexed)
                       _step(
@@ -100,7 +101,7 @@ class RolloutBanner extends StatelessWidget {
 
   Widget _step(String hostId, (IconData, String) state, Color color) => Row(
     mainAxisSize: MainAxisSize.min,
-    spacing: 4,
+    spacing: Space.xs,
     children: [
       Icon(state.$1, size: 16, color: color),
       Flexible(child: Text('${_name(hostId)}: ${state.$2}')),

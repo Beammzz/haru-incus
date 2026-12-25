@@ -22,6 +22,18 @@ class Amount {
 }
 
 extension HostUsage on HostSummary {
+  /// Processes that ran or wanted to, on average over the last minute.
+  double? get load => _number('load1')?.toDouble();
+
+  /// Seconds since it started.
+  int? get uptime => _number('uptime_s')?.toInt();
+
+  num? _number(String key) =>
+      switch (isOnline ? hostInfo?.additionalProperties[key] : null) {
+        final num value => value,
+        _ => null,
+      };
+
   /// Null while it is offline: the last ones say nothing about now.
   Amount? get memory => _amount('Memory', 'mem');
   Amount? get disk => _amount('Disk', 'disk');

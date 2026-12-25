@@ -642,4 +642,26 @@ void main() {
       findsOneWidget,
     );
   });
+
+  for (final size in [wide, narrow]) {
+    testWidgets('the_buttons_stay_at_the_bottom ($size)', (tester) async {
+      await openCreate(tester, createHub(), size: size);
+      final before = tester.getRect(field('submit'));
+      expect(before.bottom, lessThanOrEqualTo(size.height));
+      await tester.drag(
+        find.byType(SingleChildScrollView).first,
+        const Offset(0, -400),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getRect(field('submit')), before);
+      final (host, name) = (
+        tester.getTopLeft(field('host')).dy,
+        tester.getTopLeft(field('name')).dy,
+      );
+      expect(host == name, size == wide);
+      await tester.tap(field('cancel'));
+      await tester.pumpAndSettle();
+      expect(field('create'), findsOneWidget);
+    });
+  }
 }

@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'tokens.dart';
+
 /// Asks to type [name] before something that can't be undone. Pops `true` when
 /// it matches.
 class ConfirmNameDialog extends StatefulWidget {
@@ -38,16 +40,16 @@ class _ConfirmNameDialogState extends State<ConfirmNameDialog> {
     return AlertDialog(
       title: Text('${widget.action} ${widget.name}?'),
       content: SizedBox(
-        width: 400,
+        width: Widths.dialog,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (final (i, text) in widget.text.indexed) ...[
-              if (i > 0) const SizedBox(height: 8),
+              if (i > 0) const SizedBox(height: Space.sm),
               Text(text),
             ],
-            const SizedBox(height: 16),
+            const SizedBox(height: Space.lg),
             TextField(
               controller: _typed,
               autofocus: true,

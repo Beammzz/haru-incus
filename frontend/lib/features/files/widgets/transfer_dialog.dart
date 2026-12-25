@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/format.dart';
+import '../../../core/tokens.dart';
 import '../../terminal/providers/screen_awake.dart';
 import '../data/hub_files.dart';
 
@@ -87,11 +88,11 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
       title: Text(widget.title),
       scrollable: true,
       content: SizedBox(
-        width: 400,
+        width: Widths.dialog,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 12,
+          spacing: Space.md,
           children: [
             LinearProgressIndicator(
               value: _total > 0 && _bytes < _total ? _bytes / _total : null,

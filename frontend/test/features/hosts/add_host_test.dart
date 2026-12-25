@@ -24,16 +24,25 @@ void main() {
       'Arch',
       'Incus',
       'Agent',
-      'Last seen',
+      'Memory',
+      'Disk',
+      'Instances',
     ]) {
-      expect(find.text(column), findsOneWidget, reason: column);
+      expect(
+        find.descendant(
+          of: find.byType(DataTable),
+          matching: find.text(column),
+        ),
+        findsOneWidget,
+        reason: column,
+      );
     }
     expect(find.text('alpha'), findsOneWidget);
     expect(find.text('Online'), findsOneWidget);
     expect(find.text('Offline'), findsOneWidget);
     expect(find.text('aarch64'), findsNWidgets(2));
     expect(find.text('6.20'), findsNWidgets(2));
-    expect(find.text('5 min ago'), findsOneWidget);
+    expect(find.text('last seen 5 min ago'), findsOneWidget);
   });
 
   for (final (label, size, updated, old) in [

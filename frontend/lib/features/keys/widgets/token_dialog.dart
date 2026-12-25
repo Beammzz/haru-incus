@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/tokens.dart';
+
 /// Shows an API key's one-time [token] with Copy and Done.
 /// Neither Back nor a tap outside closes it — only Done does.
 Future<void> showToken(BuildContext context, String token) => showDialog<void>(
@@ -23,27 +25,27 @@ class _TokenDialog extends StatelessWidget {
       child: AlertDialog(
         title: const Text('API key token'),
         content: SizedBox(
-          width: 520,
+          width: Widths.dialogWide,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text('Copy this token now. It is shown only once.'),
-              const SizedBox(height: 12),
+              const SizedBox(height: Space.md),
               Container(
                 decoration: BoxDecoration(
                   color: theme.colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(Corner.md),
                 ),
-                padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                padding: const EdgeInsets.fromLTRB(
+                  Space.md,
+                  Space.xs,
+                  Space.xs,
+                  Space.xs,
+                ),
                 child: Row(
                   children: [
-                    Expanded(
-                      child: SelectableText(
-                        token,
-                        style: const TextStyle(fontFamily: 'monospace'),
-                      ),
-                    ),
+                    Expanded(child: SelectableText(token, style: codeStyle)),
                     IconButton(
                       tooltip: 'Copy',
                       icon: const Icon(Icons.copy),

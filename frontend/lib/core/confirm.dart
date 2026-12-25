@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'tokens.dart';
+
 /// Asks before something that can lose data. True only for a clear yes.
 Future<bool> confirm(
   BuildContext context, {
@@ -17,7 +19,7 @@ Future<bool> confirm(
           title: Text(title),
           // Else a long name in the title pushes the rest off a phone.
           scrollable: true,
-          content: SizedBox(width: 400, child: Text(text)),
+          content: SizedBox(width: Widths.dialog, child: Text(text)),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),

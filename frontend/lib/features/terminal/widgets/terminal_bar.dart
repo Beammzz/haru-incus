@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/tokens.dart';
+
 /// All that a terminal with the whole screen keeps of its page: where it is,
 /// and the way back to the page's first tab, which leaves the shell open.
 class TerminalBar extends StatelessWidget {
@@ -67,7 +69,7 @@ class TerminalBar extends StatelessWidget {
                 ],
               ),
             ),
-            menu ?? const SizedBox(width: 16),
+            menu ?? const SizedBox(width: Space.lg),
           ],
         ),
       ),

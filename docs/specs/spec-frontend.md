@@ -51,8 +51,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | Route | Screen |
 |---|---|
 | `/instances` | All instances, with "n of m" when filtered. Columns: name, host, type (container / VM / OCI), status, IPv4, image (from 950 px). Filters: host, status, type. Search. |
-| `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy; only Done closes that, as it is shown once. |
-| `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts, the host's instances and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
+| `/hosts` | Hosts with status (offline: "last seen …" below it), memory and disk as bars, instance count, Incus version and, from 950 px, agent version and arch. Without numbers while offline. "Add host" = name → token + install command to copy; only Done closes that, as it is shown once. |
+| `/hosts/:h?tab=` | Host detail: Overview (the host's instances; memory, disk and CPU load while it is online; the Hosts page's facts; and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL. |
 | `/hosts/:h/edit`, `/hosts/:h/instances/:n/edit` | The editor of a text file (`?tab=files&path=<folder>&file=<name>`), see [Files](#files). |
@@ -62,7 +62,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/settings/keys/:id` | One API key: on/off, hosts, end date (Extend), permissions per area, New secret, Delete and recent activity. |
 | `/settings/snippets` | Saved cloud-init snippets, by name. |
 | `/settings/snippets/new`, `/settings/snippets/:id` | A new or a saved snippet in the editor. |
-- Host page: opened from the name in the table or the whole card; Hosts stays highlighted, and Android's Back goes to the Hosts page.
+- Host page: opened from the name in the table or the whole card on a phone; Hosts stays highlighted, and Android's Back goes to the Hosts page.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Instances table: a press on a column's name sorts by it, a second one turns it round. Names, addresses and images are in the monospace font. Two IPv4 addresses show, the rest as "+n" with a tooltip.
   Phone rows have no buttons, so none is pressed while scrolling. When nothing matches, "Clear filters" resets the search and all filters.
@@ -90,6 +90,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Create page
 - Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide (1080 px with cloud-init).
+  Cancel, Create, the progress and what went wrong are in a bar that stays at the bottom.
 - A switch at the top: App image (OCI), first, then Linux container and Virtual machine. The page keeps host, name and mode; each kind has its own fields, and what was typed in them stays.
 - "Virtual machine" is off on a host that can't run VMs, with the reason. If it was picked and the host changes to such a one, the mode becomes Linux container and a line says why.
 

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/incus_ui_api.dart';
 import 'api.dart';
+import 'tokens.dart';
 
 /// Runs [body]. If the hub wants a fresh TOTP code for it, asks for one, with
 /// the [reason] if given, and runs [body] once more. False when the code wasn't
@@ -92,14 +93,14 @@ class _CodeDialogState extends State<_CodeDialog> {
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('Enter a new code'),
     content: SizedBox(
-      width: 400,
+      width: Widths.dialog,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (widget.reason case final reason?) ...[
             Text(reason),
-            const SizedBox(height: 16),
+            const SizedBox(height: Space.lg),
           ],
           TextField(
             key: const ValueKey('code'),
