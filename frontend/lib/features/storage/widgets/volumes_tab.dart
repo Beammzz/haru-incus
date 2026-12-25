@@ -16,6 +16,7 @@ import '../providers/volume_actions.dart';
 import 'attach_dialog.dart';
 import 'edit_volume_dialogs.dart';
 import 'isos_tab.dart' show ejectIso;
+import 'job_dialog.dart' show sayFailure;
 
 const volumeColumns = [
   (title: 'Name', mono: true),
@@ -139,19 +140,12 @@ class VolumeMenu extends ConsumerWidget {
       VoidCallback run, {
       String? off,
       String? of,
-    }) => PopupMenuItem(
-      key: ValueKey(of == null ? '$name-volume' : '$name-volume:$of'),
-      value: run,
-      enabled: off == null,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label),
-          if (off != null)
-            Text(off, style: Theme.of(context).textTheme.bodySmall),
-        ],
-      ),
+    }) => rowAction(
+      context,
+      of == null ? '$name-volume' : '$name-volume:$of',
+      label,
+      run,
+      off: off,
     );
     void show(Widget dialog) =>
         showDialog<void>(context: context, builder: (_) => dialog);
@@ -241,11 +235,7 @@ class VolumeMenu extends ConsumerWidget {
         (storage) => storage.deleteVolume(host: hostId, pool: pool, name: name),
       );
     } on Object catch (error) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text("Couldn't delete $name: ${errorMessage(error)}"),
-        ),
-      );
+      sayFailure(messenger, "Couldn't delete $name: ${errorMessage(error)}");
     }
   }
 }

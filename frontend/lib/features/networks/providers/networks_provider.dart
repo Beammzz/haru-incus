@@ -19,8 +19,15 @@ class NetworksController extends HostReadController<List<Network>> {
       ref.read(apiProvider).networks.listNetworks(host: hostId);
 
   @override
-  bool changes(AppEvent event) =>
-      event is AppEventNetworksChanged && event.hostId == hostId;
+  bool changes(AppEvent event) => switch (event) {
+    AppEventNetworksChanged() => event.hostId == hostId,
+    // The event of the change can get lost.
+    AppEventJobUpdated(:final job) =>
+      job.hostId == hostId &&
+          job.state != JobState.running &&
+          job.kind.startsWith('network.'),
+    _ => false,
+  };
 }
 
 final networksProvider = AsyncNotifierProvider.autoDispose

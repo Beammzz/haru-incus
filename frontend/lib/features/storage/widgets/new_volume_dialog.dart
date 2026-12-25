@@ -148,6 +148,19 @@ int? sizeMib(String text, MemoryUnit unit) {
   return unit == MemoryUnit.gib ? number * 1024 : number;
 }
 
+/// How a limit of [bytes] is prefilled: in whole MiB, rounded up, as a block
+/// volume can't get less. No shifts: the web cuts them to 32 bits.
+({int? mib, MemoryUnit unit, String text}) prefilledSize(int? bytes) {
+  const perMib = 1048576;
+  final mib = bytes == null ? null : (bytes + perMib - 1) ~/ perMib;
+  final gib = mib == null || mib % 1024 == 0;
+  return (
+    mib: mib,
+    unit: gib ? MemoryUnit.gib : MemoryUnit.mib,
+    text: mib == null ? '' : '${gib ? mib ~/ 1024 : mib}',
+  );
+}
+
 /// Why [text] is no size; an empty one is fine unless [needed].
 String? sizeError(String text, MemoryUnit unit, {required bool needed}) {
   if (text.trim().isEmpty) {

@@ -218,6 +218,27 @@ class _Failed extends StatelessWidget {
   );
 }
 
+/// One line of a row's menu. With [off] it can't be picked, and says why.
+PopupMenuItem<VoidCallback> rowAction(
+  BuildContext context,
+  String key,
+  String label,
+  VoidCallback run, {
+  String? off,
+}) => PopupMenuItem(
+  key: ValueKey(key),
+  value: run,
+  enabled: off == null,
+  child: Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(label),
+      if (off != null) Text(off, style: Theme.of(context).textTheme.bodySmall),
+    ],
+  ),
+);
+
 /// A column of [ListedRows].
 typedef ListedColumn = ({String title, bool mono});
 

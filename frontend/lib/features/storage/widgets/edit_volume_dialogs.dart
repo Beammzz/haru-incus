@@ -39,16 +39,10 @@ class _ResizeVolumeDialogState extends State<ResizeVolumeDialog> {
   @override
   void initState() {
     super.initState();
-    // In whole MiB, rounded up: a block volume can't get less. No shifts:
-    // the web cuts them to 32 bits.
-    final bytes = widget.volume.size;
-    final mib = bytes == null ? null : (bytes + _mib - 1) ~/ _mib;
+    final (:mib, :unit, :text) = prefilledSize(widget.volume.size);
     _before = mib;
-    final gib = mib == null || mib % 1024 == 0;
-    _unit = gib ? MemoryUnit.gib : MemoryUnit.mib;
-    _size = TextEditingController(
-      text: mib == null ? '' : '${gib ? mib ~/ 1024 : mib}',
-    );
+    _unit = unit;
+    _size = TextEditingController(text: text);
   }
 
   @override

@@ -93,7 +93,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
 
 ## Storage and networks
-What they are for and what comes next: [spec-storage-networks](spec-storage-networks.md). `lib/features/storage/`, `lib/features/networks/`. So far volumes and ISOs can be changed; buckets and networks are lists.
+What they are for and what comes next: [spec-storage-networks](spec-storage-networks.md). `lib/features/storage/`, `lib/features/networks/`. No new provider outlives a page.
 - Columns. Volumes: name, host, pool, kind, size limit ("No limit"), used by. ISOs: name, host, pool, size ("—" if Incus says none), used by. Buckets: name, host, pool, size limit, keys, address ("—" while S3 gives none).
   Networks: name, host, type, IPv4, IPv6, managed, used by. The addresses of an unmanaged network are "—": Incus doesn't say how it is set up.
 - Over the volumes, each pool with its driver, a bar and "used of total"; "—" and no bar when Incus can't say.
@@ -103,6 +103,7 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - A host is read again on `storage.changed` or `networks.changed`, on `resync`, when it comes online, and when one of its instances changes or goes
   (`instance.changed`, `instance.removed`: who uses what; not on `instance.updated` or `host.stats`).
 - One read per host at a time; events during it make one more. The rows stay meanwhile, and after a failed one (`lib/core/host_read.dart`).
+  Networks also when a `network.*` job of the host ends, in case the event is lost.
   Storage also when a job `s3.set`, `network.update`, `network.delete`, `volume.attach` or `volume.detach` of the host ends, as these raise no `storage.changed`,
   and when an `iso.download` or `iso.import` ends, in case the event is lost.
 - "Create volume" (Volumes tab): host, pool (`default`, else the first), name, Filesystem or Block, size in MiB or GiB. A block volume needs a size; a filesystem's empty one is no limit.
@@ -128,6 +129,23 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - An ISO's menu: Attach (to a VM that doesn't have it), Rename, Delete, and "Eject from <VM>" for each that has it, under the device's own name.
   One that a profile gives can't be ejected, and says so. If Incus refuses while the VM runs, its message is shown, then "Stop <VM> first." (the Overview card too); not when the hub is why the job failed, as with a lost link.
   "Eject from" is off while its job runs. If a profile gives the VM the ISO as well, a snack bar says that it still has it.
+- A job's failure said in a snack bar stays until closed, as the hub's message can end with S3 being off. A failed `s3.set` or `network.*` task is not cut to one line on a phone.
+- Buckets (Buckets tab): "Create bucket" (host, a pool that can have buckets, name, size limit). Menu: Keys, Copy address (off while S3 gives none), Change limit (saved unchanged, nothing is sent), Delete (asks to type the name).
+- Keys dialog: the list is read when it opens, then only what is done there changes it. Each key has its role and access key, with Copy, "Show secret" and Delete (asks).
+  - Creating a key and showing a secret ask for a code if the hub wants one. A new key's secret is shown at once. A failed create keeps the typed name.
+  - A secret is only in the dialog's state: gone when it closes or the session ends. An answer that can't be read is never quoted in the error.
+- Over the buckets, a card "S3 on <host>" for each host that answered (`storage/widgets/s3_card.dart`): its state, "Turn on", "Change" or "Turn off".
+  - A broken address is said in the error colour, "Incus may not start again with this address", with only "Turn off". Turn off asks; if S3 changed meanwhile, nothing is sent.
+  - The dialog offers "This host's instances" (default when turning on) and "Also LAN and NetBird" (asks for a code). With no managed bridge with an IPv4 the first isn't offered, and it says why; with several the bridge is picked.
+  - The host's flake line for the firewall, with the port of the address there is: for the bridge; for LAN and NetBird one per bridge and a commented one for the other interfaces. A name that is no plain Nix identifier is quoted.
+  - "Copy certificate" (the PEM as it is) and the `/etc/hosts` line: the bridge's address and the host's name, or `<the host's address>` for LAN and NetBird.
+- Networks: "Create network", and Edit and Delete in the menu of a managed one (Edit only for a bridge). An unmanaged one says "Not managed by Incus" instead.
+  - IPv4 and IPv6 are each "Automatic (a new subnet)", "Own address" or "Off", with NAT, DHCP and its ranges. An edit starts from "Own address" with what the bridge has, as `auto` makes Incus take a new subnet.
+  - Only what was changed is sent: the description, and a family as a whole; nothing changed sends nothing. If that changed on the host while the form was open, it says so and sends nothing.
+  - The form checks only plain mistakes in what was typed; the hub decides.
+  - Before Save it names the instances and profiles that use the bridge and that they can lose their connection, and lists the other settings, which it doesn't change.
+  - With S3 on this bridge, a new address says "S3 moves to the new address", and none says that S3 is turned off.
+  - Delete is off while an instance or profile uses it; asks to type the name, and says if S3 is on it.
 - On a phone both mark Hosts in the bottom bar. Back, and the arrow, lead to the picked host's page, or to the Hosts page.
 
 ## Create page

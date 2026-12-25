@@ -2,13 +2,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/api.dart';
+import '../../../core/reauth.dart';
 import '../../../core/tokens.dart';
 import '../../updates/widgets/start_from_dialog.dart' show Problem;
 import '../providers/volume_actions.dart';
 
+/// Says why something failed until it is closed: the hub's message can be
+/// long, and say that S3 is off.
+void sayFailure(ScaffoldMessengerState messenger, String text) =>
+    messenger.showSnackBar(
+      SnackBar(content: Text(text), showCloseIcon: true, persist: true),
+    );
+
 /// A form whose button starts a job. It stays, with what was typed, until the
 /// job has succeeded. Once the hub has taken it, it can be closed; a failure
-/// is then said in a snack bar.
+/// is then said in a snack bar. If the hub wants a fresh code, it asks.
 class JobDialog extends ConsumerStatefulWidget {
   const JobDialog({
     super.key,
@@ -17,6 +25,7 @@ class JobDialog extends ConsumerStatefulWidget {
     required this.hostId,
     required this.start,
     required this.children,
+    this.codeReason,
   });
 
   final String title;
@@ -27,6 +36,9 @@ class JobDialog extends ConsumerStatefulWidget {
 
   /// The request for what is typed; null while the form has errors.
   final VolumeCall? Function() start;
+
+  /// Said where a fresh code is asked for.
+  final String? codeReason;
 
   /// The fields; off while the job runs.
   final List<Widget> Function(bool enabled) children;
@@ -57,13 +69,23 @@ class _JobDialogState extends ConsumerState<JobDialog> {
       _failure = null;
     });
     try {
-      await actions.run(
-        widget.hostId,
-        call,
-        onAccepted: () {
-          if (mounted) setState(() => _accepted = true);
-        },
+      final done = await withFreshCode(
+        context,
+        ref,
+        () => actions.run(
+          widget.hostId,
+          call,
+          onAccepted: () {
+            if (mounted) setState(() => _accepted = true);
+          },
+        ),
+        reason: widget.codeReason,
       );
+      // Without the code nothing was done, and the form stays.
+      if (!done) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
       // Not one that is closing: a pop then would take the page with it.
       // With something else on top, only this one goes.
       if (route.isCurrent) {
@@ -78,9 +100,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
           _failure = error;
         });
       } else if (messenger.mounted) {
-        messenger.showSnackBar(
-          SnackBar(content: Text('$title: ${errorMessage(error)}')),
-        );
+        sayFailure(messenger, '$title: ${errorMessage(error)}');
       }
     }
   }

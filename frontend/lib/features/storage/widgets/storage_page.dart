@@ -10,8 +10,10 @@ import '../../shell_layout/widgets/route_tabs.dart';
 import '../data/storage_view.dart';
 import '../providers/storage_provider.dart';
 import 'add_iso_dialog.dart';
+import 'buckets_tab.dart';
 import 'isos_tab.dart';
 import 'new_volume_dialog.dart';
+import 's3_card.dart';
 import 'volumes_tab.dart';
 
 /// Volumes, ISOs and buckets of every host: `/storage?tab=&host=`.
@@ -44,6 +46,11 @@ class StoragePage extends ConsumerWidget {
         if (storage.pools.isNotEmpty) (host, storage),
     ];
     final isos = isosOf(said);
+    final buckets = bucketsOf(said);
+    final forBuckets = [
+      for (final (host, storage) in said)
+        if (storage.pools.any((p) => p.buckets)) (host, storage),
+    ];
     // Who could get one; the Buckets tab doesn't ask.
     final instances = tab != StorageTab.buckets
         ? ref.watch(instancesProvider).value
@@ -51,7 +58,7 @@ class StoragePage extends ConsumerWidget {
     final (columns, rows) = switch (tab) {
       StorageTab.volumes => (volumeColumns, volumeRows(volumes)),
       StorageTab.isos => (isoColumns, isoRows(isos)),
-      StorageTab.buckets => (_bucketColumns, _buckets(said)),
+      StorageTab.buckets => (bucketColumns, bucketRows(buckets)),
     };
     return HostListPage<HostStorage>(
       title: 'Storage',
@@ -74,6 +81,15 @@ class StoragePage extends ConsumerWidget {
             ),
             child: const Text('Add ISO'),
           ),
+        if (tab == StorageTab.buckets && forBuckets.isNotEmpty)
+          FilledButton(
+            key: const ValueKey('create-bucket'),
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => NewBucketDialog(forBuckets),
+            ),
+            child: const Text('Create bucket'),
+          ),
       ],
       hosts: hosts,
       wanted: hostId,
@@ -91,6 +107,7 @@ class StoragePage extends ConsumerWidget {
       above: switch (tab) {
         StorageTab.volumes when withPools.isNotEmpty => Pools(withPools),
         StorageTab.isos => AddingIsos(hostId: picked.chosen),
+        StorageTab.buckets when said.isNotEmpty => S3Cards(said),
         _ => null,
       },
       list: rows.isEmpty
@@ -99,7 +116,8 @@ class StoragePage extends ConsumerWidget {
               columns: columns,
               rows: rows,
               menu: tab == StorageTab.buckets
-                  ? null
+                  ? (i) =>
+                        BucketMenu(host: buckets[i].$1, bucket: buckets[i].$2)
                   : (i) {
                       final (host, volume) = tab == StorageTab.isos
                           ? isos[i]
@@ -115,35 +133,3 @@ class StoragePage extends ConsumerWidget {
     );
   }
 }
-
-typedef _Said = List<(HostSummary, HostStorage)>;
-
-const _name = (title: 'Name', mono: true);
-const _host = (title: 'Host', mono: false);
-const _pool = (title: 'Pool', mono: true);
-const _limit = (title: 'Size limit', mono: false);
-
-const _bucketColumns = [
-  _name,
-  _host,
-  _pool,
-  _limit,
-  (title: 'Keys', mono: false),
-  (title: 'Address', mono: true),
-];
-
-List<ListedRow> _buckets(_Said said) => [
-  for (final (host, storage) in said)
-    for (final b in storage.buckets)
-      (
-        id: 'bucket:${host.id}/${b.pool}/${b.name}',
-        cells: [
-          b.name,
-          host.name,
-          b.pool,
-          formatLimit(b.size),
-          '${b.keys}',
-          b.url ?? '—',
-        ],
-      ),
-];

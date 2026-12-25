@@ -77,3 +77,65 @@ String storedKindLabel(StoredKind kind) => switch (kind) {
   StoredKind.block => 'Block',
   StoredKind.iso => 'ISO',
 };
+
+final _bucketName = RegExp(r'^[a-z0-9][a-z0-9.-]{2,62}$');
+
+/// Why the hub would refuse [name] as a new bucket's name.
+String? bucketNameError(String name) => _bucketName.hasMatch(name.trim())
+    ? null
+    : "3 to 63 lowercase letters, digits, '.' or '-', starting with a letter "
+          'or digit.';
+
+// `[IPv6]:port`, `IPv4:port` or `:port`; a bare IPv6 has more colons.
+final _withPort = RegExp(r'^(\[.*\]|[^:]*):([0-9]+)$');
+
+/// The port of an S3 [address]; without one Incus takes 9000.
+int s3Port(String address) {
+  final port = _withPort.firstMatch(address)?.group(2);
+  return port == null ? 9000 : int.parse(port);
+}
+
+/// The host part of an S3 [address], without port and brackets.
+String s3Host(String address) {
+  final host = _withPort.firstMatch(address)?.group(1) ?? address;
+  return host.replaceAll(RegExp(r'[\[\]]'), '');
+}
+
+final _nixIdentifier = RegExp(r"^[A-Za-z_][A-Za-z0-9_'-]*$");
+const _nixWords = {
+  'assert',
+  'else',
+  'if',
+  'in',
+  'inherit',
+  'let',
+  'or',
+  'rec',
+  'then',
+  'with',
+};
+
+/// [name] as a name in a Nix attribute path, in quotes if it has to be.
+String nixName(String name) {
+  if (_nixIdentifier.hasMatch(name) && !_nixWords.contains(name)) return name;
+  final escaped = name
+      .replaceAll(r'\', r'\\')
+      .replaceAll('"', r'\"')
+      .replaceAll(r'${', r'\${');
+  return '"$escaped"';
+}
+
+/// The line of a host's flake that lets [port] in on [interface].
+String firewallLine(String interface, int port) =>
+    'networking.firewall.interfaces.${nixName(interface)}'
+    '.allowedTCPPorts = [ $port ];';
+
+/// The managed bridges with an IPv4 address: what S3 can be on.
+List<Network> s3Bridges(List<Network> networks) => [
+  for (final n in networks)
+    if (n.managed &&
+        n.kind == 'bridge' &&
+        n.ipv4.address != null &&
+        !n.ipv4.address!.startsWith('0.0.0.0'))
+      n,
+];
