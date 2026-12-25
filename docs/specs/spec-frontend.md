@@ -55,7 +55,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/hosts/:h?tab=` | Host detail: Overview (the host's instances; CPU, memory, disk and CPU load while it is online; the Hosts page's facts; and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
 | `/dashboard` | What needs attention, each leading to its page; CPU, memory and network of every host as graphs or a table, over 5 minutes to 90 days; the instances that use the most ([spec-redesign-metrics](spec-redesign-metrics.md#dashboard)). |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
-| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL. |
+| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL; `tab=terminal&view=screen` starts on a VM's screen. |
 | `/hosts/:h/edit`, `/hosts/:h/instances/:n/edit` | The editor of a text file (`?tab=files&path=<folder>&file=<name>`), see [Files](#files). |
 | `/storage?tab=&host=` | Volumes, ISOs and buckets of every host ([Storage and networks](#storage-and-networks)). |
 | `/networks?host=` | The networks of every host. |
@@ -93,7 +93,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
 
 ## Storage and networks
-What they are for and what comes next: [spec-storage-networks](spec-storage-networks.md). `lib/features/storage/`, `lib/features/networks/`. So far only volumes can be changed; ISOs, buckets and networks are lists.
+What they are for and what comes next: [spec-storage-networks](spec-storage-networks.md). `lib/features/storage/`, `lib/features/networks/`. So far volumes and ISOs can be changed; buckets and networks are lists.
 - Columns. Volumes: name, host, pool, kind, size limit ("No limit"), used by. ISOs: name, host, pool, size ("—" if Incus says none), used by. Buckets: name, host, pool, size limit, keys, address ("—" while S3 gives none).
   Networks: name, host, type, IPv4, IPv6, managed, used by. The addresses of an unmanaged network are "—": Incus doesn't say how it is set up.
 - Over the volumes, each pool with its driver, a bar and "used of total"; "—" and no bar when Incus can't say.
@@ -103,7 +103,8 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - A host is read again on `storage.changed` or `networks.changed`, on `resync`, when it comes online, and when one of its instances changes or goes
   (`instance.changed`, `instance.removed`: who uses what; not on `instance.updated` or `host.stats`).
 - One read per host at a time; events during it make one more. The rows stay meanwhile, and after a failed one (`lib/core/host_read.dart`).
-  Storage also when a job `s3.set`, `network.update`, `network.delete`, `volume.attach` or `volume.detach` of the host ends, as these raise no `storage.changed`.
+  Storage also when a job `s3.set`, `network.update`, `network.delete`, `volume.attach` or `volume.detach` of the host ends, as these raise no `storage.changed`,
+  and when an `iso.download` or `iso.import` ends, in case the event is lost.
 - "Create volume" (Volumes tab): host, pool (`default`, else the first), name, Filesystem or Block, size in MiB or GiB. A block volume needs a size; a filesystem's empty one is no limit.
   Offered only once an online host has answered with a pool.
 - Each volume has a menu. What can't work is off and says why:
@@ -112,9 +113,20 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
     Sizes go over 2^31 bytes: no bit shifts on them, the web cuts those to 32 bits.
   - Rename: off while a running instance uses it.
   - Delete: off while an instance or profile uses it; asks to type the name.
-- An instance's Overview has a card Volumes (only if it has any): name, pool and path (or the kind), and Detach, which asks. One that a profile has says "from profile <name>" instead.
+- An instance's Overview has a card Volumes (only if it has any): name, pool and path (or the kind), and Detach (for an ISO: Eject), which asks. One that a profile has says "from profile <name>" instead.
   Which it is comes from the device's `profile` in the hub's detail. Detach is off on an offline host; if the device changed while the question was open, nothing is sent.
 - Create, change and attach dialogs stay open, with what was typed and the fields off, until their job succeeds. Once the hub has taken it they can be closed; a failure then shows in a snack bar, as one of Delete and Detach does.
+- "Add ISO" (ISOs tab): From a link or Upload, then host, pool and name. Only online hosts that can run VMs are offered (`vms` of the host's options).
+  - From a link: an `http` or `https` address and an optional SHA-256 (64 hex digits). The dialog stays as the others do.
+  - Upload: the file gives the name (without `.iso`, made a valid volume name), which can be changed. "About 35 min for 6 GB from outside your network" follows the file's size, at 2.9 MB/s.
+    A file larger than the pool's free space, and a name the pool has, are refused in the form.
+- An upload shows the transfer dialog of Files. Cancel, Back and closing or reloading the browser's tab ask first (`askBeforeUploadLostProvider`), and the screen stays on.
+  A cut one says "The upload stopped. Nothing was kept." If it broke after the whole file was sent, it says to look in the list instead, as the host may have it.
+  The hub's own refusals are shown as they are. No time limit while sending; after the last byte, Android waits 5 minutes for the answer.
+- Over the ISOs, "Being added": the running `iso.download` and `iso.import` tasks with their progress, so also after closing the dialog or a reload.
+  A success goes; a failure seen there says why until dismissed.
+- An ISO's menu: Attach (to a VM that doesn't have it), Rename, Delete, and "Eject from <VM>" for each that has it, under the device's own name.
+  One that a profile gives can't be ejected, and says so. If Incus refuses while the VM runs, its message is shown.
 - On a phone both mark Hosts in the bottom bar. Back, and the arrow, lead to the picked host's page, or to the Hosts page.
 
 ## Create page
@@ -138,6 +150,14 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - A host path asks for a fresh 6-digit code first and says why (`lib/core/reauth.dart`); Cancel creates nothing. A wrong code clears the field and focuses it again.
 - While the job runs, Create is disabled. "Downloading and creating…" shows once the hub has taken the create (`202`), only a bar before that. Success opens the instance; a failure shows its message and keeps the form.
   "created, but it didn't start" also offers to open the instance. Leaving the page doesn't stop the job; if it then fails, a snack bar says so.
+
+### VM from an ISO
+- Under Virtual machine, "Image | ISO" (Image first). ISO shows, in place of the image list and cloud-init: the host's ISOs, Secure Boot (on) and Windows (off).
+  Limits, profile and network are the Linux form's and stay; a request has only the fields of its own kind (`create/data/iso_form.dart`).
+- An ISO and a disk size are required. Another host keeps the picked ISO only if it has one of that name in that pool. Create waits for the ISOs and the host's options.
+- Windows says that it has no driver for the VM's disk, and offers "Add the driver ISO" (the Add ISO dialog, name `virtio-win`); it is attached to the VM afterwards, under Storage, ISOs.
+  A host without an ISO offers "Add an ISO".
+- Success opens the VM's screen (Terminal tab), where the installer is.
 
 ### Linux form
 - What it is for and how it goes on: [spec-create-linux](spec-create-linux.md).
@@ -235,6 +255,7 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - The editor is a page of its own above the instance's or host's page, which stays below with its shell. Leaving with changes asks, and the browser asks too.
   When the session ends, the text is kept in memory for after the next sign-in.
 - Transfers are the platform's own (`device_files_web.dart`, `device_files_io.dart` with `DocumentsChannel.kt`): the browser never has a file in memory, Android sends it in pieces of 256 KiB.
+  ISO uploads use the same (`DeviceFiles.send`, [Storage and networks](#storage-and-networks)).
   A dialog shows how far it is and can cancel.
 
 ## Screen

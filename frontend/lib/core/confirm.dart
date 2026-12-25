@@ -8,6 +8,7 @@ Future<bool> confirm(
   required String title,
   required String text,
   required String action,
+  String cancel = 'Cancel',
   // Gets the dialog's route, to close it from outside.
   ValueChanged<Route<Object?>>? onRoute,
 }) async =>
@@ -23,7 +24,7 @@ Future<bool> confirm(
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
+              child: Text(cancel),
             ),
             FilledButton(
               key: const ValueKey('confirm'),

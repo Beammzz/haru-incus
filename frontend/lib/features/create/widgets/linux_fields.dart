@@ -30,6 +30,8 @@ class LinuxFields extends ConsumerWidget {
     required this.errors,
     required this.onChanged,
     this.onSnippetBusy,
+    this.source,
+    this.extras,
   });
 
   final LinuxForm form;
@@ -41,6 +43,11 @@ class LinuxFields extends ConsumerWidget {
   final VoidCallback onChanged;
   final ValueChanged<bool>? onSnippetBusy;
 
+  /// For a VM from an ISO: in place of the image list, and of cloud-init,
+  /// which an installer ignores.
+  final Widget? source;
+  final Widget? extras;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     const gap = SizedBox(height: Space.lg);
@@ -48,30 +55,32 @@ class LinuxFields extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        ?source,
         // Not while it is tried again, which can take 20 s.
-        if (images?.error case final error? when !reading)
+        if (images?.error case final error? when !reading && source == null)
           LoadFailed(
             "Couldn't read the image list",
             error,
             retryKey: 'retry-images',
             onRetry: () => ref.invalidate(linuxImagesProvider(hostId!)),
           ),
-        ImagePicker(
-          key: const ValueKey('linux-image'),
-          images: images?.value,
-          mode: mode,
-          selected: form.image,
-          hint: hostId == null
-              ? 'Pick a host first.'
-              : reading
-              ? 'Reading the image list…'
-              : null,
-          error: errors['image'],
-          onPicked: (image) {
-            form.image = image;
-            onChanged();
-          },
-        ),
+        if (source == null)
+          ImagePicker(
+            key: const ValueKey('linux-image'),
+            images: images?.value,
+            mode: mode,
+            selected: form.image,
+            hint: hostId == null
+                ? 'Pick a host first.'
+                : reading
+                ? 'Reading the image list…'
+                : null,
+            error: errors['image'],
+            onPicked: (image) {
+              form.image = image;
+              onChanged();
+            },
+          ),
         gap,
         _limits(),
         gap,
@@ -86,8 +95,9 @@ class LinuxFields extends ConsumerWidget {
         gap,
         _network(),
         const SizedBox(height: Space.sm),
-        _cloudInit(),
-        if (form.cloudInit) ...[
+        ?extras,
+        if (extras == null) _cloudInit(),
+        if (extras == null && form.cloudInit) ...[
           const SizedBox(height: Space.sm),
           SnippetMenu(
             text: form.userData,
@@ -182,7 +192,9 @@ class LinuxFields extends ConsumerWidget {
       'disk',
       'Disk (GiB)',
       form.disk,
-      hint('10 GiB'),
+      source == null
+          ? hint('10 GiB')
+          : 'Required: the system is installed on it.',
       (text) => form.disk = text,
     );
     return LayoutBuilder(

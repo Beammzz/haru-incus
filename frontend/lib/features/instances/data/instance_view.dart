@@ -10,10 +10,11 @@ extension InstanceRefKey on InstanceRef {
 }
 
 /// The app route of an instance's page, optionally at one of its tabs.
-String instancePath(InstanceRef instance, {String? tab}) =>
+String instancePath(InstanceRef instance, {String? tab, String? view}) =>
     '/hosts/${Uri.encodeComponent(instance.hostId)}'
     '/instances/${Uri.encodeComponent(instance.name)}'
-    '${tab == null ? '' : '?tab=$tab'}';
+    '${tab == null ? '' : '?tab=$tab'}'
+    '${view == null ? '' : '&view=$view'}';
 
 extension InstanceView on InstanceSummary {
   InstanceRef get ref => (hostId: hostId, name: name);

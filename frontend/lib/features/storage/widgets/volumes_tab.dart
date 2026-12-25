@@ -14,6 +14,7 @@ import '../data/storage_view.dart';
 import '../providers/volume_actions.dart';
 import 'attach_dialog.dart';
 import 'edit_volume_dialogs.dart';
+import 'isos_tab.dart' show ejectIso;
 
 const volumeColumns = [
   (title: 'Name', mono: true),
@@ -84,7 +85,7 @@ class Pools extends StatelessWidget {
   }
 }
 
-/// What can be done with one volume. What can't work is off, and says why.
+/// What can be done with one volume or ISO. What can't work is off, and says why.
 class VolumeMenu extends ConsumerWidget {
   const VolumeMenu({
     super.key,
@@ -107,17 +108,24 @@ class VolumeMenu extends ConsumerWidget {
     ];
     final used = [...volume.instances, ...volume.profiles].isNotEmpty;
     final block = volume.kind == StoredKind.block;
+    final iso = volume.kind == StoredKind.iso;
+    // Only a VM takes a disk or an ISO, and an ISO once.
     final takers = [
       for (final i in here)
-        if (!block || i.kind == Kind.vm) i,
+        if (volume.kind == StoredKind.filesystem || i.kind == Kind.vm)
+          if (!iso || !volume.instances.contains(i.name)) i,
     ];
     final noAttach = instances == null
         ? "The instances aren't loaded"
         : block && used
         ? 'A block volume goes to one VM at a time'
-        : takers.isEmpty
-        ? (block ? 'No VM on this host' : 'No instance on this host')
-        : null;
+        : takers.isNotEmpty
+        ? null
+        : volume.kind == StoredKind.filesystem
+        ? 'No instance on this host'
+        : iso && here.any((i) => i.kind == Kind.vm)
+        ? 'No other VM on this host'
+        : 'No VM on this host';
     // Incus refuses to rename what a running one has.
     final running = [
       for (final i in here)
@@ -128,8 +136,9 @@ class VolumeMenu extends ConsumerWidget {
       String label,
       VoidCallback run, {
       String? off,
+      String? of,
     }) => PopupMenuItem(
-      key: ValueKey('$name-volume'),
+      key: ValueKey(of == null ? '$name-volume' : '$name-volume:$of'),
       value: run,
       enabled: off == null,
       child: Column(
@@ -159,11 +168,20 @@ class VolumeMenu extends ConsumerWidget {
           ),
           off: noAttach,
         ),
-        item(
-          'resize',
-          'Change size',
-          () => show(ResizeVolumeDialog(hostId: host.id, volume: volume)),
-        ),
+        if (iso)
+          for (final name in volume.instances)
+            item(
+              'eject',
+              'Eject from $name',
+              () => ejectIso(context, ref, host, volume, name),
+              of: name,
+            )
+        else
+          item(
+            'resize',
+            'Change size',
+            () => show(ResizeVolumeDialog(hostId: host.id, volume: volume)),
+          ),
         item(
           'rename',
           'Rename',
@@ -196,8 +214,12 @@ class VolumeMenu extends ConsumerWidget {
         name: name,
         action: 'Delete',
         text: [
-          'This deletes the volume $name of the pool $pool on ${host.name}, '
-              "and all that is in it. It can't be undone.",
+          if (volume.kind == StoredKind.iso)
+            'This deletes the ISO $name of the pool $pool on ${host.name}. '
+                "It can't be undone."
+          else
+            'This deletes the volume $name of the pool $pool on ${host.name}, '
+                "and all that is in it. It can't be undone.",
         ],
       ),
     );

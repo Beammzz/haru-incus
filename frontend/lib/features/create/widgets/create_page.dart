@@ -17,9 +17,12 @@ import '../../hosts/providers/hosts_provider.dart';
 import '../../instances/data/instance_view.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
+import '../../storage/providers/storage_provider.dart';
 import '../data/create_form.dart';
+import '../data/iso_form.dart';
 import '../data/linux_form.dart';
 import '../providers/create_provider.dart';
+import 'iso_fields.dart';
 import 'linux_fields.dart';
 import 'oci_fields.dart';
 import 'rows.dart';
@@ -58,6 +61,7 @@ String _errorLabel(String key) {
     'name' => 'Name',
     'registry' => 'Registry',
     'image' => 'Image',
+    'iso' => 'ISO',
     'tag' => 'Tag',
     'entrypoint' => 'Entrypoint',
     'cpus' => 'CPUs',
@@ -72,7 +76,10 @@ class _CreatePageState extends ConsumerState<CreatePage> {
   /// Its host and name count in every mode.
   late final CreateForm _form;
   late final LinuxForm _linux;
+  late final IsoForm _iso;
   late CreateMode _mode;
+
+  bool get _fromIso => _mode == CreateMode.vm && _iso.picked;
 
   // Read at the start, as dispose needs them and has no ref.
   late final ProviderContainer _container;
@@ -103,6 +110,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
     final kept = _drafts.remove(_draftKey);
     _form = kept?.form ?? CreateForm();
     _linux = kept?.linux ?? LinuxForm();
+    _iso = kept?.iso ?? IsoForm();
     _mode = kept?.mode ?? CreateMode.oci;
   }
 
@@ -123,9 +131,11 @@ class _CreatePageState extends ConsumerState<CreatePage> {
           _linux.memory.isNotEmpty ||
           _linux.disk.isNotEmpty ||
           _linux.cloudInit ||
+          _iso.iso != null ||
+          _iso.windows ||
           (_linux.userData.isNotEmpty && _linux.userData != emptyCloudConfig);
       if (!_accepted && signedOut && hasInput) {
-        _drafts[key] = (form: _form, linux: _linux, mode: _mode);
+        _drafts[key] = (form: _form, linux: _linux, iso: _iso, mode: _mode);
       } else {
         _drafts.remove(key);
       }
@@ -138,12 +148,21 @@ class _CreatePageState extends ConsumerState<CreatePage> {
   void _pickMode(CreateMode mode) => setState(() {
     _mode = mode;
     _modeChanged = null;
+    _forget();
+  });
+
+  void _pickSource(bool iso) => setState(() {
+    _iso.picked = iso;
+    _forget();
+  });
+
+  /// What was said about the form as it was before.
+  void _forget() {
     if (_busy) return;
-    // They are about the mode before.
     _tried = false;
     _failure = null;
     _made = null;
-  });
+  }
 
   /// What the hub would refuse, by field.
   Map<String, String> _errors() => _mode == CreateMode.oci
@@ -151,7 +170,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
       : {
           if (_form.hostId == null) 'host': 'Pick a host.',
           'name': ?nameError(_form.name),
-          ..._linux.errors(_mode),
+          ..._fromIso ? _iso.errors(_linux) : _linux.errors(_mode),
         };
 
   Future<void> _create() async {
@@ -171,10 +190,13 @@ class _CreatePageState extends ConsumerState<CreatePage> {
     });
     if (_errors().isNotEmpty) return;
     final instance = (hostId: _form.hostId!, name: _form.name.trim());
+    final fromIso = _fromIso;
     final request = oci
         ? _form.toRequest()
+        : fromIso
+        ? _iso.toRequest(instance.name, _linux)
         : _linux.toRequest(instance.name, _mode);
-    final cloudInit = !oci && _linux.cloudInit;
+    final cloudInit = !oci && !fromIso && _linux.cloudInit;
     final creator = ref.read(creatorProvider);
     final messenger = ScaffoldMessenger.of(context);
     setState(() {
@@ -199,7 +221,12 @@ class _CreatePageState extends ConsumerState<CreatePage> {
             : 'This profile gives access to the host.',
       );
       if (done && mounted) {
-        context.go(instancePath(instance));
+        // The installer is on the screen.
+        context.go(
+          fromIso
+              ? instancePath(instance, tab: 'terminal', view: 'screen')
+              : instancePath(instance),
+        );
         if (cloudInit) {
           messenger.showSnackBar(
             SnackBar(
@@ -269,9 +296,14 @@ class _CreatePageState extends ConsumerState<CreatePage> {
           "can't run VMs.";
     }
     final oci = _mode == CreateMode.oci;
-    final images = oci || hostId == null
+    final fromIso = _fromIso;
+    final images = oci || fromIso || hostId == null
         ? null
         : ref.watch(linuxImagesProvider(hostId));
+    final storage = !fromIso || hostId == null
+        ? null
+        : ref.watch(storageProvider(hostId));
+    if (storage?.value case final value?) _iso.useHost(value.volumes);
     if (!oci) {
       if (options?.value case final value?) {
         // Until its list is there, the picked image stays.
@@ -283,11 +315,14 @@ class _CreatePageState extends ConsumerState<CreatePage> {
     final ready =
         oci ||
         hostId == null ||
-        images?.value != null && options?.value != null;
+        (fromIso ? storage?.value != null : images?.value != null) &&
+            options?.value != null;
     final errors = _tried ? _errors() : const <String, String>{};
     final side = pageEdge(context);
     const gap = SizedBox(height: Space.lg);
-    final maxWidth = !oci && _linux.cloudInit ? _maxWidthCloudInit : _maxWidth;
+    final maxWidth = !oci && !fromIso && _linux.cloudInit
+        ? _maxWidthCloudInit
+        : _maxWidth;
 
     return PopScope(
       // Android's Back: to the list, not out of the app.
@@ -357,6 +392,10 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                                   _nameField(errors['name']),
                                 ],
                                 gap,
+                                if (_mode == CreateMode.vm) ...[
+                                  _sourceField(),
+                                  gap,
+                                ],
                                 if (oci)
                                   OciFields(
                                     form: _form,
@@ -374,6 +413,23 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                                     options: options,
                                     errors: errors,
                                     onChanged: _changed,
+                                    source: !fromIso
+                                        ? null
+                                        : IsoPicker(
+                                            form: _iso,
+                                            host: _picked(all),
+                                            storage: storage,
+                                            error: errors['iso'],
+                                            onChanged: _changed,
+                                          ),
+                                    extras: !fromIso
+                                        ? null
+                                        : IsoOptions(
+                                            form: _iso,
+                                            host: _picked(all),
+                                            storage: storage?.value,
+                                            onChanged: _changed,
+                                          ),
                                     onSnippetBusy: (busy) {
                                       if (mounted) {
                                         setState(() => _snippetBusy = busy);
@@ -437,7 +493,11 @@ class _CreatePageState extends ConsumerState<CreatePage> {
           ),
       if (_busy) const LinearProgressIndicator(),
       if (_busy && _accepted)
-        const Text('Downloading and creating. This can take a few minutes.'),
+        Text(
+          _fromIso
+              ? 'Creating. This can take a minute.'
+              : 'Downloading and creating. This can take a few minutes.',
+        ),
     ];
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -497,6 +557,24 @@ class _CreatePageState extends ConsumerState<CreatePage> {
       ),
     );
   }
+
+  HostSummary? _picked(List<HostSummary> hosts) =>
+      hosts.where((h) => h.id == _form.hostId).firstOrNull;
+
+  /// What a VM is made from.
+  Widget _sourceField() => Align(
+    alignment: Alignment.centerLeft,
+    child: SegmentedButton<bool>(
+      key: const ValueKey('source'),
+      showSelectedIcon: false,
+      segments: const [
+        ButtonSegment(value: false, label: Text('Image')),
+        ButtonSegment(value: true, label: Text('ISO')),
+      ],
+      selected: {_iso.picked},
+      onSelectionChanged: (picked) => _pickSource(picked.single),
+    ),
+  );
 
   Widget _nameField(String? error) => TextFormField(
     key: const ValueKey('name'),

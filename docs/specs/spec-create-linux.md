@@ -156,6 +156,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   - `secure_boot: false` → `security.secureboot=false`. `windows` → `image.os=Windows` and a device `tpm`.
   - Refusals are checked in this order: key, name, limits, `pool` and `iso` given, unknown host, offline host, no such ISO (also a volume of another kind), a host without VMs, unknown profile,
     a profile without a root disk, a profile with a device that the VM's own would replace (`iso`; `tpm` for Windows, unless it is a TPM itself), fresh code.
+- In the app: "Image | ISO" under Virtual machine, see [spec-frontend](spec-frontend.md#vm-from-an-iso). The driver ISO for Windows isn't part of the create: it is attached afterwards.
 - **Snippets:** a table `cloud_init_snippets` (id, unique name, text, updated_at) and
   `GET, POST /cloud-init/snippets`, `GET, PUT, DELETE /cloud-init/snippets/{id}`. The list has no texts. Same checks as `user_data`.
   The name is trimmed, 1 to 60 characters without control characters; a taken one is `409 conflict` (case counts).

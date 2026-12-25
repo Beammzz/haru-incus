@@ -9,3 +9,9 @@ import 'unload_io.dart'
 final askBeforeUnloadProvider = Provider<void Function(bool on)>(
   (_) => platform.askBeforeUnload,
 );
+
+/// The same for a running upload, apart from the other: its end must not take
+/// away what a shell or an editor asked for.
+final askBeforeUploadLostProvider = Provider<void Function(bool on)>(
+  (_) => platform.askBeforeUploadLost,
+);

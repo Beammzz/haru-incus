@@ -38,7 +38,8 @@ List<VolumeDevice> volumeDevices(InstanceDetail detail) => [
       ),
 ];
 
-/// The volumes an instance has, each with Detach, or the profile it is from.
+/// The volumes and ISOs an instance has, each with Detach (an ISO: Eject), or
+/// the profile it is from.
 class VolumesCard extends ConsumerStatefulWidget {
   const VolumesCard({
     super.key,
@@ -110,6 +111,7 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
         .where((v) => v.pool == device.pool && v.name == device.source)
         .firstOrNull;
     final profile = device.profile;
+    final iso = volume?.kind == StoredKind.iso;
     final muted = TextStyle(
       color: Theme.of(context).colorScheme.onSurfaceVariant,
     );
@@ -141,33 +143,35 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
             TextButton(
               key: ValueKey('detach:${device.device}'),
               onPressed: widget.online && !_detaching.contains(device.device)
-                  ? () => _detach(device)
+                  ? () => _detach(device, iso: iso)
                   : null,
               child: _detaching.contains(device.device)
-                  ? const SizedBox.square(
+                  ? SizedBox.square(
                       dimension: Sizes.iconSmall,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        semanticsLabel: 'Detaching',
+                        semanticsLabel: iso ? 'Ejecting' : 'Detaching',
                       ),
                     )
-                  : const Text('Detach'),
+                  : Text(iso ? 'Eject' : 'Detach'),
             ),
         ],
       ),
     );
   }
 
-  Future<void> _detach(VolumeDevice device) async {
+  Future<void> _detach(VolumeDevice device, {required bool iso}) async {
     final instance = widget.instance;
     final messenger = ScaffoldMessenger.of(context);
+    final verb = iso ? 'Eject' : 'Detach';
     final sure = await confirm(
       context,
-      title: 'Detach ${device.source}?',
+      title: '$verb ${device.source}?',
       text:
-          'Detach ${device.source} from ${instance.name}? '
-          'The volume and what is in it stay on the host.',
-      action: 'Detach',
+          '$verb ${device.source} from ${instance.name}? '
+          '${iso ? 'The ISO stays' : 'The volume and what is in it stay'} '
+          'on the host.',
+      action: verb,
     );
     if (!sure) return;
     // The name may stand for something else by now, or for nothing.
@@ -180,7 +184,8 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            '${device.source} changed meanwhile, so it was not detached.',
+            '${device.source} changed meanwhile, so it was not '
+            '${iso ? 'ejected' : 'detached'}.',
           ),
         ),
       );
@@ -201,7 +206,8 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            "Couldn't detach ${device.source}: ${errorMessage(error)}",
+            "Couldn't ${verb.toLowerCase()} ${device.source}: "
+            '${errorMessage(error)}',
           ),
         ),
       );

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -73,4 +74,66 @@ void main() {
     );
     expect(calls, ['create', 'openWrite', 'write', 'close', 'delete']);
   });
+
+  // An ISO is several GB: its length is said whole, and it is read only as fast
+  // as it goes out.
+  test('a_large_file_is_sent_piece_by_piece', () async {
+    var reads = 0;
+    const channel = MethodChannel('dev.harumi.haruincus/documents');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call.method);
+          return switch (call.method) {
+            'pick' => [
+              {'uri': 'content://a', 'name': 'a.iso', 'size': 6442450944},
+            ],
+            'openRead' => 1,
+            'read' when ++reads < 1000 => Uint8List(256 * 1024),
+            _ => null,
+          };
+        });
+    final slow = _Slow();
+    final dio = Dio(BaseOptions(baseUrl: 'http://hub'))
+      ..httpClientAdapter = slow;
+    final device = AndroidFiles(dio);
+    final file = (await device.pick()).single;
+    final cancel = CancelToken();
+    final done = device.send(file, '/api/v1/iso')((_, _) {}, cancel);
+    unawaited(done.then((_) {}, onError: (_) {}));
+    await slow.gotOne.future;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(slow.options.method, 'PUT');
+    expect(slow.options.path, '/api/v1/iso');
+    expect(slow.options.headers['content-length'], 6442450944);
+    expect(slow.options.sendTimeout, isNull);
+    expect(slow.options.receiveTimeout, const Duration(minutes: 5));
+    expect(reads, lessThan(5));
+    cancel.cancel();
+  });
+}
+
+/// Takes one piece of the body and no more.
+class _Slow implements HttpClientAdapter {
+  final gotOne = Completer<void>();
+  late RequestOptions options;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    this.options = options;
+    late final StreamSubscription<Uint8List> body;
+    body = requestStream!.listen((_) {
+      body.pause();
+      if (!gotOne.isCompleted) gotOne.complete();
+    });
+    await cancelFuture;
+    throw DioException.requestCancelled(requestOptions: options, reason: null);
+  }
+
+  @override
+  void close({bool force = false}) {}
 }

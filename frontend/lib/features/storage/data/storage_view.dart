@@ -38,6 +38,40 @@ String? volumeNameError(String name) => _volumeName.hasMatch(name.trim())
     : "1 to 63 letters, digits, '.', '_' or '-', with a letter or digit at "
           'both ends.';
 
+/// The volume name an ISO gets from the name of its file; empty if nothing of
+/// it can be one.
+String isoName(String fileName) {
+  var name = fileName
+      .replaceFirst(RegExp(r'\.iso$', caseSensitive: false), '')
+      .replaceAll(RegExp('[^A-Za-z0-9._-]+'), '-');
+  final ends = RegExp(r'^[^A-Za-z0-9]+|[^A-Za-z0-9]+$');
+  name = name.replaceAll(ends, '');
+  if (name.length > 63) name = name.substring(0, 63).replaceAll(ends, '');
+  return name;
+}
+
+/// What the proxy in front of the hub was measured to pass, in bytes a second.
+const _uploadRate = 2900000;
+
+/// How long [bytes], or 6 GB while no file is picked, take to upload from
+/// outside the LAN. No bit shifts: the web cuts them to 32 bits.
+String uploadTime(int? bytes) {
+  final size = bytes ?? 6000000000;
+  final String shown;
+  if (size >= 1000000000) {
+    final tenths = (size + 50000000) ~/ 100000000;
+    final rest = tenths % 10 == 0 ? '' : '.${tenths % 10}';
+    shown = '${tenths ~/ 10}$rest GB';
+  } else {
+    shown = '${(size + 500000) ~/ 1000000} MB';
+  }
+  final seconds = (size + _uploadRate - 1) ~/ _uploadRate;
+  final time = seconds < 60
+      ? 'Under a minute'
+      : 'About ${formatDuration(Duration(minutes: (seconds + 59) ~/ 60))}';
+  return '$time for $shown from outside your network';
+}
+
 String storedKindLabel(StoredKind kind) => switch (kind) {
   StoredKind.filesystem => 'Filesystem',
   StoredKind.block => 'Block',

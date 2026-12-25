@@ -13,6 +13,8 @@ const _unannounced = {
   'network.delete',
   'volume.attach',
   'volume.detach',
+  'iso.download',
+  'iso.import',
 };
 
 /// Pools, volumes, buckets and S3 of one host.

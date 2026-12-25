@@ -37,8 +37,9 @@ Future<void> mode(WidgetTester tester, String label) async {
 }
 
 String picked(WidgetTester tester) {
+  // A VM has a second one, for what it is made from.
   final button = tester.widget<SegmentedButton<Object?>>(
-    find.byWidgetPredicate((w) => w is SegmentedButton),
+    find.byKey(const ValueKey('mode')),
   );
   final value = button.selected.single;
   final segment = button.segments.singleWhere((s) => s.value == value);

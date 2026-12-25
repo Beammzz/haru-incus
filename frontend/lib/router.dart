@@ -97,6 +97,7 @@ final routerProvider = Provider<GoRouter>((ref) {
                 child: InstanceDetailPage(
                   instance: instance,
                   tab: state.uri.queryParameters['tab'],
+                  view: state.uri.queryParameters['view'],
                   folder: state.uri.queryParameters['path'],
                 ),
               );

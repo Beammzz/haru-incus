@@ -169,7 +169,9 @@ class HostListPage<T> extends StatelessWidget {
                 ),
               ),
           if (loading) padded(const LinearProgressIndicator()),
-          if (above case final above?) padded(above),
+          // Keyed: it keeps its state when what is over it comes and goes.
+          if (above case final above?)
+            KeyedSubtree(key: const ValueKey('above'), child: padded(above)),
           if (list case final list?) padded(list),
           if (nothing != null)
             SliverFillRemaining(

@@ -33,6 +33,7 @@ class TerminalTab extends ConsumerStatefulWidget {
     required this.online,
     required this.shown,
     this.onBack,
+    this.screenFirst = false,
     required this.error,
     required this.onRetry,
   });
@@ -51,6 +52,9 @@ class TerminalTab extends ConsumerStatefulWidget {
   /// Set when the tab has the whole screen: it then has its own bar, with this
   /// as the way back.
   final VoidCallback? onBack;
+
+  /// Start on the screen of a VM instead of a shell.
+  final bool screenFirst;
   final Object? error;
   final VoidCallback onRetry;
 
@@ -60,7 +64,7 @@ class TerminalTab extends ConsumerStatefulWidget {
 
 class _TerminalTabState extends ConsumerState<TerminalTab> {
   bool _started = false;
-  var _view = _View.shell;
+  late var _view = widget.screenFirst ? _View.screen : _View.shell;
 
   bool get _console => _view == _View.console;
 

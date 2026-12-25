@@ -494,6 +494,7 @@ Future<void> pumpApp(
         keepScreenOnProvider.overrideWithValue((on) async => screen?.add(on)),
         deviceFilesProvider.overrideWithValue(device ?? FakeDevice()),
         askBeforeUnloadProvider.overrideWithValue((on) => unload?.add(on)),
+        askBeforeUploadLostProvider.overrideWithValue((on) => unload?.add(on)),
         hubSocketConnectorProvider.overrideWithValue(
           (uri, {bearer}) => uri.path.endsWith('/shell')
               ? shell.connect(uri, bearer: bearer)

@@ -100,6 +100,9 @@ class HubFiles {
   /// How long the hub may take after the last byte: the agent still has to put
   /// all of it on the disk.
   static const writeTimeout = Duration(minutes: 2);
+
+  /// The same for an ISO: Incus writes gigabytes, and the hub waits for that.
+  static const isoTimeout = Duration(minutes: 5);
 }
 
 /// [error] with the hub's JSON in it, which a request for bytes gets as those.
