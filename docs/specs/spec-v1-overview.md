@@ -92,6 +92,8 @@ browser / Android app ──HTTPS──▶ incus.example.com  (NetBird Reverse P
 
 All phases are done since 2026-12-24.
 
+After v1: [API keys](spec-api-keys.md) (1.1.0), the [file explorer](spec-files.md) and the [screen of a VM](spec-screen.md) (1.2.0).
+
 OCI comes before the shell because it's Harumi's main pain with the current UI.
 
 ## Decisions
