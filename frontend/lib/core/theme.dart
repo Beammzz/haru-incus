@@ -255,10 +255,9 @@ ThemeData _build(Brightness brightness, bool dense, bool sheets) {
         borderSide: BorderSide(color: c.outline),
       ),
     ),
-    navigationRailTheme: NavigationRailThemeData(
-      backgroundColor: c.surface,
-      indicatorColor: c.surfaceContainerHighest,
-      indicatorShape: box,
+    badgeTheme: BadgeThemeData(
+      backgroundColor: c.primary,
+      textColor: c.onPrimary,
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: c.surface,

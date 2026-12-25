@@ -534,7 +534,8 @@ void main() {
       tester,
     ) async {
       final hub = ociHub(available: true, kept: true);
-      await pumpApp(tester, hub: hub);
+      // On a wide screen the sidebar keeps the list.
+      await pumpApp(tester, hub: hub, size: narrow);
       final router = GoRouter.of(tester.element(key('open:h-a/web1')));
       // Leaving the list drops it; then it is read afresh.
       router.go('/settings');

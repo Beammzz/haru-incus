@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:incusui/features/shell_layout/widgets/sidebar.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -704,7 +705,7 @@ void main() {
     fake.hub.hold('PUT', '$snippets/1', put.future);
     await tap(tester, 'save');
     // To another place than the save goes to by itself.
-    await tester.tap(find.text('Hosts'));
+    await tester.tap(sidebarPage('Hosts'));
     await tester.pumpAndSettle();
     expect(find.text(leaveTitle), findsOneWidget);
     put.complete();
@@ -739,9 +740,7 @@ void main() {
     tester,
   ) async {
     final fake = Snippets();
-    int highlighted() => tester
-        .widget<NavigationRail>(find.byType(NavigationRail))
-        .selectedIndex!;
+    int highlighted() => sidebarSelected(tester);
     await openSnippets(tester, fake.hub);
     expect(highlighted(), 3);
     await open(tester, 'web');
@@ -791,9 +790,8 @@ void main() {
     await tap(tester, 'save');
     // Another request finds the session gone.
     expire(fake, 'DELETE', '$snippets/2');
-    final api = ProviderScope.containerOf(
-      tester.element(find.byType(NavigationRail)),
-    ).read(apiProvider);
+    final api = ProviderScope.containerOf(tester.element(find.byType(Sidebar)))
+        .read(apiProvider);
     unawaited(api.cloudInit.deleteSnippet(id: 2).catchError((Object _) {}));
     await tester.pumpAndSettle();
     await signIn(tester);
@@ -817,7 +815,7 @@ void main() {
     await press(tester, 'delete');
     await tap(tester, 'confirm');
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Hosts'));
+    await tester.tap(sidebarPage('Hosts'));
     await tester.pumpAndSettle();
     expect(find.text(leaveTitle), findsOneWidget);
     gone.complete();
@@ -835,7 +833,7 @@ void main() {
     fake.hub.hold('PUT', '$snippets/1', put.future);
     await tap(tester, 'save');
     await type(tester, 'ci-yaml', '$typedText# more\n');
-    await tester.tap(find.text('Hosts'));
+    await tester.tap(sidebarPage('Hosts'));
     await tester.pumpAndSettle();
     put.complete();
     await tester.pumpAndSettle();

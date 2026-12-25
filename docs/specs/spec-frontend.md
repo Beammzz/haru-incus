@@ -183,6 +183,9 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, instance cards instead of table rows.
+- Sidebar (204 px): the pages with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
+  - A host shows how many instances run and its memory and disk, from `host_info` and live from `host.stats`; from 85% the bar is amber. Offline: the last contact and no bars. With five hosts or more each is one line with its highest value.
+  - Pins are kept on the device (web `localStorage`, Android's app storage) for each server, by host id and name. A pin goes when a fresh list of its online host no longer has the instance; it stays while the host is offline or sends no instances yet, and while an update or roll back has the instance under another name.
 - Detail tabs become a scrollable tab bar on phones.
 - An open Terminal or Shell tab has the whole screen on phones, also on their side: see [Terminal](#terminal).
 - Create form, ports: when the form is narrower than 480 px, protocol and Remove are on one line and the two ports under it, so that their labels fit.
@@ -258,7 +261,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 ## Live updates
 - An open instance page reads itself again on `instance.changed`, on `instance.updated` and when its host comes back online.
 - One `/api/v1/events` socket per app session. Events refresh the matching Riverpod providers.
-- On disconnect: a small "reconnecting" banner, retry with backoff (1 s doubling to 30 s), then refetch lists.
+- On disconnect: a small "reconnecting" banner (on a wide screen the sidebar's last line), retry with backoff (1 s doubling to 30 s), then refetch lists.
   The app turns a reconnect, and a first connect after failed ones, into a local `resync`; on `resync` it also asks `GET /jobs/{id}` about jobs it still waits for, with the same backoff until the hub has answered
   (a `404` there shows "finished, result unknown"). When a host comes online, the host list is read again: its agent may be another version. After every 3 failed upgrades in a row it asks `GET /auth/me`, so an
   expired cookie (the browser hides the upgrade's `401`) still reaches sign-in.

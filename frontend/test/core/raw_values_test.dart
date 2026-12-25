@@ -19,7 +19,7 @@ final _rules = <(String, RegExp, String, int)>[
     'raw padding',
     RegExp(r'EdgeInsets\.\w+\([^()]*?(?<![\w.])[1-9][\d.]*'),
     'Space, or pageEdge(context)',
-    87,
+    85,
   ),
   (
     'raw gap',
@@ -28,14 +28,14 @@ final _rules = <(String, RegExp, String, int)>[
       r'|\b(?:run|column)?[sS]pacing:\s*[1-9]',
     ),
     'Space',
-    159,
+    157,
   ),
-  ('raw corner', RegExp(r'\bcircular\(\s*[1-9]'), 'Corner', 8),
+  ('raw corner', RegExp(r'\bcircular\(\s*[1-9]'), 'Corner', 7),
   (
     'raw text style',
     RegExp(r'''\bfontSize:\s*[1-9]|\bfontFamily:\s*['"]|\bFontWeight\.'''),
     'textTheme, codeStyle, monoFont or Weights',
-    22,
+    21,
   ),
 ];
 

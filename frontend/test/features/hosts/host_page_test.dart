@@ -86,10 +86,7 @@ Future<void> _tap(WidgetTester tester, Finder what) async {
   await tester.pumpAndSettle();
 }
 
-Finder _menu(String label) => find.descendant(
-  of: find.byType(NavigationRail),
-  matching: find.text(label),
-);
+Finder _menu(String label) => sidebarPage(label);
 
 /// Ends the shell, so that no question is left for the next test.
 Future<void> _end(WidgetTester tester, FakeShells shells) async {
@@ -134,9 +131,7 @@ void main() {
             ? tester
                   .widget<NavigationBar>(find.byType(NavigationBar))
                   .selectedIndex
-            : tester
-                  .widget<NavigationRail>(find.byType(NavigationRail))
-                  .selectedIndex,
+            : sidebarSelected(tester),
         1,
       );
       await _tap(tester, _key('back'));

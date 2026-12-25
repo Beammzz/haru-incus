@@ -86,7 +86,7 @@ void main() {
     await tester.tap(find.text('All statuses').last);
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.widgetWithText(TextField, 'Search'), '192.0.2');
+    await tester.enterText(find.byType(TextField), '192.0.2');
     await tester.pumpAndSettle();
     expect(find.text('web1'), findsOneWidget);
     expect(find.text('db1'), findsNothing);

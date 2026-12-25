@@ -7,12 +7,7 @@ import '../../support/fake_hub.dart';
 import '../../support/harness.dart';
 
 Future<void> openHosts(WidgetTester tester) async {
-  await tester.tap(
-    find.descendant(
-      of: find.byType(NavigationRail),
-      matching: find.text('Hosts'),
-    ),
-  );
+  await tester.tap(sidebarPage('Hosts'));
   await tester.pumpAndSettle();
 }
 

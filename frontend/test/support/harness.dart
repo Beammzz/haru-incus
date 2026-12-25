@@ -1,11 +1,14 @@
 import 'dart:ui' show Size;
 
+import 'package:flutter/foundation.dart' show ValueKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:incusui/app.dart';
 import 'package:incusui/core/api.dart';
+import 'package:incusui/core/device_store.dart';
 import 'package:incusui/core/events.dart';
 import 'package:incusui/core/session.dart';
+import 'package:incusui/features/shell_layout/data/destinations.dart';
 import 'package:incusui/core/unload.dart';
 import 'package:incusui/features/files/data/device_files.dart';
 import 'package:incusui/features/terminal/providers/screen_awake.dart';
@@ -34,6 +37,7 @@ Map<String, Object?> host(
   int? protocolVersion = 3,
   bool isHubHost = false,
   bool updateEnabled = false,
+  Map<String, Object?>? info,
 }) => {
   'id': id,
   'name': name,
@@ -46,6 +50,18 @@ Map<String, Object?> host(
   'protocol_version': protocolVersion,
   'is_hub_host': isHubHost,
   'update_enabled': updateEnabled,
+  'host_info': info,
+};
+
+/// What an agent pushes about its host, with so much of it used.
+Map<String, Object?> hostInfo({int memory = 50, int disk = 40}) => {
+  'hostname': 'host',
+  'uptime_s': 3600,
+  'load1': 0.4,
+  'mem_total': 100 << 30,
+  'mem_used': memory << 30,
+  'disk_total': 100 << 30,
+  'disk_used': disk << 30,
 };
 
 Map<String, Object?> instance(
@@ -371,9 +387,16 @@ FakeHub signedOutHub() => signedInHub()
     FakeReply.error(401, 'unauthorized', 'not signed in'),
   );
 
+/// The lists of the frame are folded.
+DeviceStore foldedFrame() => MemoryDeviceStore({
+  for (final part in ['hosts', 'pins', 'tasks']) 'open:$part': 'no',
+});
+
 /// Start the app against [hub], [events] and [shells] at [size]. What the
 /// device is told about its screen goes to [screen], and whether the browser is
-/// to ask before its page goes to [unload].
+/// to ask before its page goes to [unload]. What this device chose is in
+/// [choices]: without it the lists of the frame are folded, so that a test finds
+/// each name once.
 Future<void> pumpApp(
   WidgetTester tester, {
   required FakeHub hub,
@@ -383,6 +406,7 @@ Future<void> pumpApp(
   Size size = wide,
   AuthMode mode = AuthMode.cookie,
   SessionStore? store,
+  DeviceStore? choices,
   List<bool>? screen,
   List<bool>? unload,
 }) async {
@@ -401,6 +425,7 @@ Future<void> pumpApp(
         dioProvider.overrideWith(
           (ref) => createDio(ref)..interceptors.add(hub),
         ),
+        deviceStoreProvider.overrideWithValue(choices ?? foldedFrame()),
         keepScreenOnProvider.overrideWithValue((on) async => screen?.add(on)),
         deviceFilesProvider.overrideWithValue(device ?? FakeDevice()),
         askBeforeUnloadProvider.overrideWithValue((on) => unload?.add(on)),
@@ -436,3 +461,18 @@ Map<String, Object?> hostGeneration(
   'kernel': null,
   'nixos_version': nixosVersion,
 };
+
+/// A main page in the sidebar, by its label.
+Finder sidebarPage(String label) =>
+    find.byKey(ValueKey('nav-${label.toLowerCase()}'));
+
+/// Which main page the sidebar marks as open, from the top.
+int sidebarSelected(WidgetTester tester) {
+  final marked = [
+    for (final d in Destination.values)
+      if (tester.widget(sidebarPage(d.label)) case final dynamic row
+          when row.selected as bool)
+        d.index,
+  ];
+  return marked.single;
+}

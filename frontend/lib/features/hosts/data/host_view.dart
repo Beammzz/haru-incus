@@ -38,9 +38,18 @@ extension HostView on HostSummary {
   };
 
   /// This host with a new status from a `host.status` event.
-  HostSummary withStatus(HostStatus next) => HostSummary(
+  /// Its numbers go when it does: the next connection sends new ones.
+  HostSummary withStatus(HostStatus next) =>
+      _copy(next, next is HostStatusOnline ? hostInfo : null);
+
+  /// This host with the numbers of a `host.stats` event.
+  HostSummary withInfo(Map<String, Object?> info) =>
+      _copy(status, HostDetailHostInfo(additionalProperties: info));
+
+  HostSummary _copy(HostStatus next, HostDetailHostInfo? info) => HostSummary(
     agentVersion: agentVersion,
     arch: arch,
+    hostInfo: info,
     id: id,
     incusVersion: incusVersion,
     isHubHost: isHubHost,

@@ -77,8 +77,7 @@ void main() {
   testWidgets('detail_highlights_instances_in_the_sidebar', (tester) async {
     await pumpApp(tester, hub: detailHub());
     await open(tester, 'h-a/web1');
-    final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
-    expect(rail.selectedIndex, 0);
+    expect(sidebarSelected(tester), 0);
   });
 
   testWidgets('deep_link_opens_the_page', (tester) async {

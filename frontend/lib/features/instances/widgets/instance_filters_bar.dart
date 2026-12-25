@@ -2,6 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../../shell_layout/widgets/shell_layout.dart';
 import '../data/instance_view.dart';
@@ -53,47 +55,61 @@ class _InstanceFiltersBarState extends ConsumerState<InstanceFiltersBar> {
     final filter = ref.watch(instanceFilterProvider);
     final hosts = ref.watch(hostsProvider).value ?? const [];
     final statuses = {...widget.statuses, ?filter.status}.toList()..sort();
-    return Wrap(
-      spacing: 12,
-      runSpacing: 12,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    final search = TextField(
+      controller: _search,
+      decoration: const InputDecoration(
+        hintText: 'Search name, host, IP or image',
+        prefixIcon: Icon(Icons.search),
+      ),
+      onChanged: (text) => _set(query: text),
+    );
+    final choices = [
+      _Choice<String?>(
+        key: const ValueKey('filter-host'),
+        value: hosts.any((h) => h.id == filter.hostId) ? filter.hostId : null,
+        items: {null: 'All hosts', for (final h in hosts) h.id: h.name},
+        onChanged: (id) => _set(hostId: id),
+      ),
+      _Choice<String?>(
+        key: const ValueKey('filter-status'),
+        value: filter.status,
+        items: {null: 'All statuses', for (final s in statuses) s: s},
+        onChanged: (status) => _set(status: status),
+      ),
+      _Choice<Kind?>(
+        key: const ValueKey('filter-type'),
+        value: filter.kind,
+        items: {
+          null: 'All types',
+          for (final k in Kind.values) k: kindLabel(k),
+        },
+        onChanged: (kind) => _set(kind: kind),
+      ),
+    ];
+    if (isWide(context)) {
+      return Row(
+        spacing: Space.sm,
+        children: [
+          Expanded(child: search),
+          for (final choice in choices)
+            SizedBox(width: _choiceWidth, child: choice),
+        ],
+      );
+    }
+    return Column(
+      spacing: Space.sm,
       children: [
-        SizedBox(
-          width: isWide(context) ? 260 : double.infinity,
-          child: TextField(
-            controller: _search,
-            decoration: const InputDecoration(
-              labelText: 'Search',
-              prefixIcon: Icon(Icons.search),
-            ),
-            onChanged: (text) => _set(query: text),
-          ),
-        ),
-        _Choice<String?>(
-          key: const ValueKey('filter-host'),
-          value: hosts.any((h) => h.id == filter.hostId) ? filter.hostId : null,
-          items: {null: 'All hosts', for (final h in hosts) h.id: h.name},
-          onChanged: (id) => _set(hostId: id),
-        ),
-        _Choice<String?>(
-          key: const ValueKey('filter-status'),
-          value: filter.status,
-          items: {null: 'All statuses', for (final s in statuses) s: s},
-          onChanged: (status) => _set(status: status),
-        ),
-        _Choice<Kind?>(
-          key: const ValueKey('filter-type'),
-          value: filter.kind,
-          items: {
-            null: 'All types',
-            for (final k in Kind.values) k: kindLabel(k),
-          },
-          onChanged: (kind) => _set(kind: kind),
+        search,
+        Row(
+          spacing: Space.sm,
+          children: [for (final choice in choices) Expanded(child: choice)],
         ),
       ],
     );
   }
 }
+
+const _choiceWidth = 132.0;
 
 const _keep = Object();
 
@@ -112,21 +128,37 @@ class _Choice<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return DecoratedBox(
       decoration: BoxDecoration(
-        border: Border.all(color: Theme.of(context).colorScheme.outline),
-        borderRadius: BorderRadius.circular(4),
+        color: scheme.surfaceContainer,
+        border: Border.all(color: scheme.outline),
+        borderRadius: BorderRadius.circular(Corner.md),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: DropdownButtonHideUnderline(
-          child: DropdownButton<T>(
-            value: value,
-            items: [
-              for (final entry in items.entries)
-                DropdownMenuItem<T>(value: entry.key, child: Text(entry.value)),
-            ],
-            onChanged: (v) => onChanged(v as T),
+        padding: const EdgeInsets.symmetric(horizontal: Space.sm),
+        child: SizedBox(
+          height: isDense(context) ? Sizes.controlDense : Sizes.control,
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<T>(
+              value: value,
+              isExpanded: true,
+              isDense: true,
+              iconSize: Sizes.icon,
+              style: Theme.of(context).textTheme.bodyMedium,
+              items: [
+                for (final entry in items.entries)
+                  DropdownMenuItem<T>(
+                    value: entry.key,
+                    child: Text(
+                      entry.value,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (v) => onChanged(v as T),
+            ),
           ),
         ),
       ),

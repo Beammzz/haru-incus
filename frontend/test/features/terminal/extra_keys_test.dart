@@ -1,5 +1,6 @@
 import 'dart:ui' show Tristate;
 
+import 'package:incusui/features/shell_layout/widgets/sidebar.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -603,10 +604,7 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(_key('terminal-back'), slim ? findsOneWidget : findsNothing);
         expect(_key('back'), slim ? findsNothing : findsOneWidget);
-        expect(
-          find.byType(NavigationRail),
-          slim ? findsNothing : findsOneWidget,
-        );
+        expect(find.byType(Sidebar), slim ? findsNothing : findsOneWidget);
         expect(_terminal(tester), same(terminal));
         shells.last.print('at $width ');
         await tester.pumpAndSettle();
@@ -632,7 +630,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.byType(NavigationBar), findsNothing);
-      expect(find.byType(NavigationRail), findsNothing);
+      expect(find.byType(Sidebar), findsNothing);
       expect(
         tester.getRect(_key('key:Esc')).bottom,
         lessThanOrEqualTo(size.height - 200),

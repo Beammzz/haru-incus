@@ -518,10 +518,7 @@ void main() {
   testWidgets('menu_asks_with_an_open_shell', (tester) async {
     final shells = FakeShells();
     await _openPage(tester, shells: shells);
-    final hosts = find.descendant(
-      of: find.byType(NavigationRail),
-      matching: find.text('Hosts'),
-    );
+    final hosts = sidebarPage('Hosts');
     // Asked every time, not just the first.
     for (var i = 0; i < 2; i++) {
       await tester.tap(hosts);

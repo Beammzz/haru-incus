@@ -110,12 +110,7 @@ void main() {
       ..reply('POST', '/api/v1/auth/logout', const FakeReply(204));
     await pumpApp(tester, hub: hub);
 
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationRail),
-        matching: find.text('Settings'),
-      ),
-    );
+    await tester.tap(sidebarPage('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('owner'), findsOneWidget);
     await tester.tap(find.text('Sign out'));
@@ -136,12 +131,7 @@ void main() {
         FakeReply.error(502, 'bad_gateway', 'the hub is down'),
       );
     await pumpApp(tester, hub: hub);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationRail),
-        matching: find.text('Settings'),
-      ),
-    );
+    await tester.tap(sidebarPage('Settings'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Sign out'));
     await tester.pumpAndSettle();
@@ -229,20 +219,10 @@ void main() {
         }),
       );
     await pumpApp(tester, hub: hub);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationRail),
-        matching: find.text('Hosts'),
-      ),
-    );
+    await tester.tap(sidebarPage('Hosts'));
     await tester.pumpAndSettle();
     expect(find.text('beta'), findsOneWidget);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationRail),
-        matching: find.text('Settings'),
-      ),
-    );
+    await tester.tap(sidebarPage('Settings'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Sign out'));
     await tester.pumpAndSettle();
@@ -250,12 +230,7 @@ void main() {
     // Another server, or the same one changed: the old list must not show.
     hub.reply('GET', '/api/v1/hosts', FakeReply(200, [host('h-z', 'zeta')]));
     await signIn(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationRail),
-        matching: find.text('Hosts'),
-      ),
-    );
+    await tester.tap(sidebarPage('Hosts'));
     await tester.pumpAndSettle();
     expect(find.text('zeta'), findsOneWidget);
     expect(find.text('beta'), findsNothing);
