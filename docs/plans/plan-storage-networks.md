@@ -20,7 +20,11 @@ summary: Build plan for volumes, ISOs, S3 buckets and networks: hub endpoints, t
 **Spec:** [spec-storage-networks](../specs/spec-storage-networks.md). Read it, and `DESIGN.md` for the app, before each task.
 
 ## Start
-- **Wait until the pull request of the redesign has merged.** Then bring this branch up to `main`, read the files named here again and correct this plan where they differ. It was written against `claude/admiring-goodall-ivnwkj` at `5640bd9`; parts 2 and 3 of the redesign (Dashboard, metrics) weren't there yet.
+- **Rechecked against `main` at `adcd28b`** (2026-12-25), after the redesign merged as pull request #12; `5640bd9` of its branch is `3e128a2` there. The design stands. What changed here:
+  - `VolumeKind` is taken by the OCI form, and two schemas of one name would overwrite each other in the API file: Task 1 has `StoredKind`.
+  - `Caller` takes the place of `AuthUser` in `spawn_host_job` (Task 2), as in `spawn_write`. A handler makes it with `Caller::Person(user)`.
+  - The existing `POST /instances` also takes API keys: `kind: iso` refuses them (Task 4).
+  - Dashboard is there: the bottom bar has its five, and the sidebar and the helper `sidebarSelected` go by `Destination` (Task 7). Sample data for `screens_test.dart` is in `test/support/sample_hub.dart` (Task 11).
 - **How it is built** (Harumi, 2026-12-25): subagent-driven, each task by a fresh agent and reviewed before the next starts, then a review of the whole branch.
 
 ## Global Constraints
@@ -68,8 +72,8 @@ summary: Build plan for volumes, ISOs, S3 buckets and networks: hub endpoints, t
 // GET /api/v1/hosts/{host}/storage  (getStorage)
 pub struct HostStorage { pub pools: Vec<Pool>, pub volumes: Vec<Volume>, pub buckets: Vec<Bucket>, pub s3: S3Status }
 pub struct Pool { pub name: String, pub driver: String, pub used: Option<u64>, pub total: Option<u64>, pub buckets: bool }
-pub enum VolumeKind { Filesystem, Block, Iso }                      // lowercase in JSON
-pub struct Volume { pub pool: String, pub name: String, pub kind: VolumeKind, pub size: Option<u64>,
+pub enum StoredKind { Filesystem, Block, Iso }                      // lowercase in JSON
+pub struct Volume { pub pool: String, pub name: String, pub kind: StoredKind, pub size: Option<u64>,
     pub instances: Vec<String>, pub profiles: Vec<String> }
 pub struct Bucket { pub pool: String, pub name: String, pub size: Option<u64>, pub keys: u32, pub url: Option<String> }
 pub struct S3Status { pub mode: S3Mode, pub address: Option<String>, pub network: Option<String>, pub certificate: Option<String>, pub server_name: String }
@@ -89,6 +93,7 @@ AppEvent::NetworksChanged { host_id } // "networks.changed"
 pub fn area(kind: &str) -> Option<Area>;   // None: people only (volume.*, iso.*, bucket.*, s3.*, network.*)
 ```
 - Reads: `/1.0`, `/1.0/storage-pools?recursion=1`, `/1.0/networks?recursion=1`, and for each pool `/resources`, `/volumes/custom?recursion=1`, `/buckets?recursion=1`, `/buckets/{b}/keys`. A pool whose `/resources` fails has no `used` and `total`; any other failure fails the request.
+- `dhcp` is true and `nat` false when unset, as Incus takes them.
 - Kind is `content_type`. Snapshots (a `/` in the name) and the network type `loopback` are left out. Two devices of one instance count once. `ipv4.address` is `None` for `none` or unset.
 - `S3Mode`: no address `Off`; host part empty, `0.0.0.0` or `[::]` `Everywhere`; the IPv4 or IPv6 of a managed bridge `Bridge`; anything else `Broken`. `url` is `https://<bridge address, or server_name when everywhere>:<port>/<bucket>`, none when `Off` or `Broken`.
 
@@ -113,7 +118,7 @@ pub struct Tagged { pub value: Value, pub etag: String }
 pub async fn get_tagged(reg, host, path) -> Result<Tagged, IncusError>;      // no `etag`: code "agent_too_old"
 pub async fn put_tagged(reg, host, path, body: Value, etag: &str) -> Result<(), IncusError>;  // waits for the operation
 // target.rs
-pub fn spawn_host_job(state, user: &AuthUser, job: NewJob, write: impl Future<…>) -> (StatusCode, Json<ActionResponse>);
+pub fn spawn_host_job(state, caller: &Caller, job: NewJob, write: impl Future<…>) -> (StatusCode, Json<ActionResponse>);
 ```
 | Method, path under `/api/v1/hosts/{host}` | Body | Job |
 |---|---|---|
@@ -171,9 +176,9 @@ pub fn spawn_with_progress<F>(self: &Arc<Self>, new: NewJob, f: impl FnOnce(Prog
 **Interfaces (produces):** `POST /hosts/{host}/instances` also takes
 `{kind: "iso", name, pool, iso, cpus?, memory_mib?, disk_gib, profile, network?, secure_boot, windows}`, job `instance.create`.
 - Body to Incus: `type: virtual-machine`, `source: {"type": "none"}`, root disk with `size`, device `iso` `{type: disk, pool, source, "boot.priority": "10"}`. `secure_boot: false` → `security.secureboot: "false"`. `windows` → `image.os: "Windows"` and device `tpm` `{type: tpm}`.
-- Checks and their order as for an image, with the ISO's existence in the place of the alias. A profile that opens the host needs a fresh code, as there.
+- Checks and their order as for an image, with the ISO's existence in the place of the alias. A profile that opens the host needs a fresh code, as there. An API key gets `403 key_forbidden`.
 
-- [ ] **Step 1: Failing tests:** `the_body` for Linux and for Windows without Secure Boot, compared whole; `no_such_iso`; `a_block_volume_is_no_iso`; `a_host_without_vms`; `a_profile_without_a_root_disk`; `a_privileged_profile_needs_a_code`; `eject`: `DELETE …/volumes/iso` leaves all else.
+- [ ] **Step 1: Failing tests:** `the_body` for Linux and for Windows without Secure Boot, compared whole; `no_such_iso`; `a_block_volume_is_no_iso`; `a_host_without_vms`; `a_profile_without_a_root_disk`; `a_privileged_profile_needs_a_code`; `a_key_is_refused`; `eject`: `DELETE …/volumes/iso` leaves all else.
 - [ ] **Step 2:** They fail. **Step 3:** Implement. **Step 4:** Regenerate, gates, `spec-create-linux.md` (non-goal and hub). Commit `feat(hub): create a VM from an ISO`.
 
 ### Task 5: Networks
@@ -235,7 +240,7 @@ final networksProvider;  // the same for List<Network> and networks.changed
 enum StorageTab { volumes, isos, buckets }   // `/storage?tab=&host=`, `/networks?host=`
 String formatLimit(int? bytes);              // "No limit" for null
 ```
-- [ ] **Step 1: Failing tests:** both in the sidebar under Hosts, not in the bottom bar; a phone gets there from two rows on a host's Overview, with that host picked, and Back returns; two hosts in one table, with a host filter in the URL; one host fails: its error with "Try again" above the other's rows; an offline host: "Not shown: phone-2 is offline"; no online host; pools with their bars, `—` without numbers; `storage.changed` reads just that host; empty texts "No volumes yet.", "No ISOs yet.", "No buckets yet."; no overflow at 400, 840, 950, 1600 px with 63 character names.
+- [ ] **Step 1: Failing tests:** both in the sidebar under Hosts, not in the bottom bar, which marks Hosts for them; a phone gets there from two rows on a host's Overview, with that host picked, and Back returns; two hosts in one table, with a host filter in the URL; one host fails: its error with "Try again" above the other's rows; an offline host: "Not shown: phone-2 is offline"; no online host; pools with their bars, `—` without numbers; `storage.changed` reads just that host; empty texts "No volumes yet.", "No ISOs yet.", "No buckets yet."; no overflow at 400, 840, 950, 1600 px with 63 character names.
   - Tasks: titles for every new kind; a `volume.*` task whose target is also an instance's name opens Storage; `volume.attach` opens the instance; `progress` shows as `2.1 of 5.8 GiB`.
 - [ ] **Step 2:** Implement, lists only. App gate, `spec-frontend.md`. Commit `feat(app): Storage and Networks pages`.
 
@@ -259,13 +264,13 @@ String formatLimit(int? bytes);              // "No limit" for null
 - [ ] **Step 1: Failing tests**
   - S3 card per host: off with "Turn on"; bridge; LAN and NetBird asks for a code and says who can connect; `broken` in the error colour with "Incus may not start again with this address" and "Turn off"; the firewall line for the state, with the bridge's name, "Copy certificate" and the `/etc/hosts` line.
   - Buckets: a limit; delete asks for the name and says that all in it goes; address and copy; keys with role; a new key's secret shown once more only after a code; closing the dialog forgets it.
-  - Networks: edit shows the instances and profiles that use it before Save; other settings listed, not editable; an unmanaged one has no buttons, with "Not managed by Incus"; delete off while used, else asks for the name; S3 on this bridge: "S3 moves to the new address".
+  - Networks: an edit sends the address the bridge has, and `auto` only when picked, as Incus then takes a new one; edit shows the instances and profiles that use it before Save; other settings listed, not editable; an unmanaged one has no buttons, with "Not managed by Incus"; delete off while used, else asks for the name; S3 on this bridge: "S3 moves to the new address".
 - [ ] **Step 2:** Implement with `withFreshCode`. App gate, `spec-frontend.md`. Commit `feat(app): buckets, S3 and networks`.
 
 ### Task 11: Close
 
-- [ ] **Step 1:** Extend the redesign's `screens_test.dart` by both pages and their dialogs, light and dark.
-- [ ] **Step 2:** Web build in the browser against a hub with sample data; screenshots, wide and phone, for Harumi.
+- [ ] **Step 1:** Extend the redesign's `screens_test.dart` by both pages and their dialogs, light and dark, with samples in `sample_hub.dart`.
+- [ ] **Step 2:** Web build in the browser against a hub with sample data (`test/support/sample_hub.dart` has some); screenshots, wide and phone, for Harumi.
 - [ ] **Step 3:** Docs: `spec-storage-networks.md` `active`; the non-goals in `spec-v1-overview.md`; `guide-dev-setup.md` (firewall line, `preseed` writes networks back); `README.md`; this plan `done`; `docs/index.sh`.
 - [ ] **Step 4:** Both gates, the VM test in CI. Commit and push.
 - [ ] **Step 5:** With Harumi's go-ahead only: a Linux install from an ISO on `homelab`, and S3 on one host.

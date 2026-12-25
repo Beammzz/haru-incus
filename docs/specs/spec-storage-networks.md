@@ -23,7 +23,7 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - Creating, changing or deleting pools; volume snapshots, copies, backups and moves between pools or hosts.
 - A file browser inside buckets. Buckets reachable from the internet (a job of its own).
 - ACLs, forwards, peers, zones, OVN, and changing networks that Incus doesn't manage.
-- API keys: every new endpoint refuses them (`403 key_forbidden`) until Harumi wants an area for it.
+- API keys: every new endpoint refuses them (`403 key_forbidden`) until Harumi wants an area for it. So does `kind: iso` of the existing create.
 
 ## Anti-goals (fail even if it works)
 - **Incus doesn't start any more because of a setting made here** (see S3).
@@ -103,7 +103,7 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - A transfer takes one of the host's 16 streams, as files do. A download of the agent stops when its link to the hub is lost; the job then fails.
 
 ## Order of work
-Starts when the redesign has merged; one pull request and one release for all.
+The redesign has merged; one pull request and one release for all.
 1. Volumes and the Storage page. 2. ISOs, with the agent, and VMs from an ISO. 3. Buckets and S3. 4. Networks, with the S3 guard. 5. Docs: this one, backend, agent, frontend, the v1 non-goals.
 
 ## Tests that matter
