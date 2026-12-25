@@ -28,7 +28,7 @@ While part 1 is built, the places of the others are left out: no empty Dashboard
 - 2026-12-25, Harumi: one pull request for everything, so that there is only one wait for CI.
 - 2026-12-25, Harumi: what API keys do isn't in the Tasks bar; it stays in Settings.
 - Open, with today's default: accent (lavender), font (Roboto). Each is one line in `tokens.dart`, a new font also its files.
-- All else here is a proposal until this doc is approved.
+- Part 1 is approved (Harumi, 2026-12-25). Parts 2 and 3 are still proposals.
 
 ## Approaches
 - **A. Shared pieces and the frame first, then screen by screen (proposed).** The app works at each commit and is released once, with parts 2 and 3. The pull request is large, but its commits can be read one by one.

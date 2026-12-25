@@ -22,7 +22,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
   `hosts`, `instances` (cache, model, API), `oci`, `images` (list of the image server, create of containers and VMs),
-  `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `openapi`.
+  `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
 - On NixOS: `services.incus-ui-hub` (`nixosModules.hub` in the flake). Its `settings` (TOML) become `/etc/incus-ui/config.toml`;
@@ -191,9 +191,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - The backend follows the Incus operation (`incus.request GET /1.0/operations/{id}/wait?timeout=30`, repeated; a `timeout` from the agent
   just means poll again; about an hour of polls at most) and sends `job.updated`
   (`running`, `success`, `failure` + message). `GET /api/v1/jobs/{id}` is there for polling:
-  `{id, kind, host_id, state: running|success|failure, message?}`; unknown or expired is `404 not_found`.
+  `{id, kind, host_id, action?, target?, state: running|success|failure, message?, started_at, finished_at?, by_key?}`; unknown or expired is `404 not_found`.
 - A failed or cancelled operation, an Incus error reply, a lost link or a panic is a `failure` whose `message` is Incus's text (or the error's).
 - Jobs live in memory; a finished job is kept for 1 h on the hub clock (running ones until they end).
+- **History** (`tasks.rs`, migration 6): the jobs people start are also in the table `jobs`, the newest 10,000. It keeps the host's name and has no foreign key, so a removed host's jobs stay.
+  - `GET /tasks` is that table and the update and rollback runs ([spec-updates](spec-updates.md)) as one list, newest first, in pages. The runs of a removed host are gone with it.
+  - A job neither waits for the database nor fails because of it: a write that fails is one `WARN` line. What the hub still knows of a job counts more than a row without an end.
+  - A row without an end that the hub knows nothing of is `interrupted`: it was cut off by a restart, and how it ended is unknown. This is found when read; nothing is written for it.
+  - What an API key starts is left out: it is in the key's activity ([spec-api-keys](spec-api-keys.md)). Its jobs, runs and rollouts say `by_key: true` in `job.updated`, `update.run` and `update.rollout`, so the app can leave them out too.
 - A job that fails is logged as one `WARN` line: kind, host id and its message, with line breaks escaped.
 - `POST /api/v1/hosts/{host}/instances/{name}/actions {action: start|stop|restart, force}` (signed in, normal CSRF rules) → `202 {job_id}`.
   It sends `PUT /1.0/instances/{name}/state {action, force, timeout: 60}`; `force` only applies to stop and restart.
@@ -232,6 +237,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET, POST | `/cloud-init/snippets` | list snippets `{id, name, updated_at}` / save `{name, text}` ([spec-create-linux](spec-create-linux.md)) |
 | GET, PUT, DELETE | `/cloud-init/snippets/{id}` | one snippet with its text / change `{name, text}` / delete |
 | GET | `/jobs/{id}` | job status |
+| GET | `/tasks?before=&limit=` | what people started, newest first: `{tasks, next?}`, 50 per page and at most 200; `next` is the `before` of the next page. Not for API keys |
 | WS | `/events` | event stream |
 | WS | `.../{name}/shell?kind=exec|console|screen&force=&cols=&rows=` | instance terminal, see [Shells](#shells); `screen` is a VM's graphical console, see [spec-screen](spec-screen.md) |
 | * | `.../{name}/files...`, `/hosts/{host}/files...` | list, change, up- and download files, see [spec-files](spec-files.md) |

@@ -14,6 +14,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::instances::model::InstanceSummary;
 use crate::instances::target::{self, ActionResponse};
 use crate::instances::{detail, log, snapshots};
+use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, ReadInstances, WriteInstances};
 use crate::oci::steps::{IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value};
 use crate::oci::update::hide_secrets;
@@ -219,6 +220,7 @@ async fn action(
         "timeout": STATE_TIMEOUT_SECS,
     });
     let target = Target::new(state.clone(), host.clone());
-    let job = act(target, name.clone(), req.action, incus_body);
-    target::spawn_write(&state, &caller, "instance.action", &host, &name, job)
+    let write = act(target, name.clone(), req.action, incus_body);
+    let job = NewJob::new("instance.action", &host).action(req.action.name());
+    target::spawn_write(&state, &caller, job, &host, &name, write)
 }

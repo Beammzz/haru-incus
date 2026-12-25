@@ -225,8 +225,8 @@ class CreateInstanceImage implements CreateInstance {
 sealed class CreateInstance {
   factory CreateInstance.fromJson(Object? json) {
     final matches = <String>[
-      if (_matches101(json)) "Oci",
-      if (_matches131(json)) "Image",
+      if (_matches108(json)) "Oci",
+      if (_matches138(json)) "Image",
     ];
     if (matches.length != 1) {
       throw FormatException(
@@ -243,9 +243,9 @@ sealed class CreateInstance {
   Object? toJson();
 }
 
-bool _matches101(Object? value) => (_matches102(value)) && (_matches103(value));
-bool _matches102(Object? value) => (_matches104(value));
-bool _matches104(Object? value) =>
+bool _matches108(Object? value) => (_matches109(value)) && (_matches110(value));
+bool _matches109(Object? value) => (_matches111(value));
+bool _matches111(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("name")) &&
     (value is! Map<String, Object?> || value.containsKey("registry")) &&
     (value is! Map<String, Object?> || value.containsKey("image")) &&
@@ -255,182 +255,182 @@ bool _matches104(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("volumes")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("entrypoint") ||
-        _matches106(value["entrypoint"])) &&
+        _matches113(value["entrypoint"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("env") ||
-        _matches107(value["env"])) &&
+        _matches114(value["env"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("image") ||
-        _matches108(value["image"])) &&
+        _matches115(value["image"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("name") ||
-        _matches109(value["name"])) &&
+        _matches116(value["name"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("ports") ||
-        _matches110(value["ports"])) &&
+        _matches117(value["ports"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("registry") ||
-        _matches111(value["registry"])) &&
+        _matches118(value["registry"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("tag") ||
-        _matches112(value["tag"])) &&
+        _matches119(value["tag"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("volumes") ||
-        _matches113(value["volumes"])) &&
+        _matches120(value["volumes"])) &&
     ((value is Map<String, Object?>));
-bool _matches106(Object? value) => ((value is String));
-bool _matches107(Object? value) =>
-    (value is! List<Object?> || value.skip(0).every(_matches114)) &&
+bool _matches113(Object? value) => ((value is String));
+bool _matches114(Object? value) =>
+    (value is! List<Object?> || value.skip(0).every(_matches121)) &&
     ((value is List<Object?>));
-bool _matches114(Object? value) => (_matches117(value));
-bool _matches117(Object? value) =>
+bool _matches121(Object? value) => (_matches124(value));
+bool _matches124(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("key")) &&
     (value is! Map<String, Object?> || value.containsKey("value")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("key") ||
-        _matches120(value["key"])) &&
+        _matches127(value["key"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("value") ||
-        _matches121(value["value"])) &&
+        _matches128(value["value"])) &&
     ((value is Map<String, Object?>));
-bool _matches120(Object? value) => ((value is String));
-bool _matches121(Object? value) => ((value is String));
-bool _matches108(Object? value) => ((value is String));
-bool _matches109(Object? value) => ((value is String));
-bool _matches110(Object? value) =>
-    (value is! List<Object?> || value.skip(0).every(_matches115)) &&
+bool _matches127(Object? value) => ((value is String));
+bool _matches128(Object? value) => ((value is String));
+bool _matches115(Object? value) => ((value is String));
+bool _matches116(Object? value) => ((value is String));
+bool _matches117(Object? value) =>
+    (value is! List<Object?> || value.skip(0).every(_matches122)) &&
     ((value is List<Object?>));
-bool _matches115(Object? value) => (_matches118(value));
-bool _matches118(Object? value) =>
+bool _matches122(Object? value) => (_matches125(value));
+bool _matches125(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("protocol")) &&
     (value is! Map<String, Object?> || value.containsKey("host")) &&
     (value is! Map<String, Object?> || value.containsKey("container")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("container") ||
-        _matches122(value["container"])) &&
+        _matches129(value["container"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("host") ||
-        _matches123(value["host"])) &&
+        _matches130(value["host"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("protocol") ||
-        _matches124(value["protocol"])) &&
+        _matches131(value["protocol"])) &&
     ((value is Map<String, Object?>));
-bool _matches122(Object? value) =>
-    (value is! num || (value >= 0)) &&
-    ((value is num &&
-        (value is int ||
-            (value.isFinite && value == value.truncateToDouble()))));
-bool _matches123(Object? value) =>
-    (value is! num || (value >= 0)) &&
-    ((value is num &&
-        (value is int ||
-            (value.isFinite && value == value.truncateToDouble()))));
-bool _matches124(Object? value) => (_matches129(value));
 bool _matches129(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches130(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches131(Object? value) => (_matches136(value));
+bool _matches136(Object? value) =>
     (const <Object?>["tcp", "udp"].contains(value)) && ((value is String));
-bool _matches111(Object? value) => ((value is String));
-bool _matches112(Object? value) => ((value is String));
-bool _matches113(Object? value) =>
-    (value is! List<Object?> || value.skip(0).every(_matches116)) &&
+bool _matches118(Object? value) => ((value is String));
+bool _matches119(Object? value) => ((value is String));
+bool _matches120(Object? value) =>
+    (value is! List<Object?> || value.skip(0).every(_matches123)) &&
     ((value is List<Object?>));
-bool _matches116(Object? value) => (_matches119(value));
-bool _matches119(Object? value) =>
+bool _matches123(Object? value) => (_matches126(value));
+bool _matches126(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("kind")) &&
     (value is! Map<String, Object?> || value.containsKey("source")) &&
     (value is! Map<String, Object?> || value.containsKey("path")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("kind") ||
-        _matches125(value["kind"])) &&
+        _matches132(value["kind"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("path") ||
-        _matches126(value["path"])) &&
+        _matches133(value["path"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("pool") ||
-        _matches127(value["pool"])) &&
+        _matches134(value["pool"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("source") ||
-        _matches128(value["source"])) &&
+        _matches135(value["source"])) &&
     ((value is Map<String, Object?>));
-bool _matches125(Object? value) => (_matches130(value));
-bool _matches130(Object? value) =>
+bool _matches132(Object? value) => (_matches137(value));
+bool _matches137(Object? value) =>
     (const <Object?>["new", "existing", "path"].contains(value)) &&
     ((value is String));
-bool _matches126(Object? value) => ((value is String));
-bool _matches127(Object? value) => ((value is String));
-bool _matches128(Object? value) => ((value is String));
-bool _matches103(Object? value) =>
+bool _matches133(Object? value) => ((value is String));
+bool _matches134(Object? value) => ((value is String));
+bool _matches135(Object? value) => ((value is String));
+bool _matches110(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("kind")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("kind") ||
-        _matches105(value["kind"])) &&
+        _matches112(value["kind"])) &&
     ((value is Map<String, Object?>));
-bool _matches105(Object? value) =>
+bool _matches112(Object? value) =>
     (const <Object?>["oci"].contains(value)) && ((value is String));
-bool _matches131(Object? value) => (_matches132(value)) && (_matches133(value));
-bool _matches132(Object? value) => (_matches134(value));
-bool _matches134(Object? value) =>
+bool _matches138(Object? value) => (_matches139(value)) && (_matches140(value));
+bool _matches139(Object? value) => (_matches141(value));
+bool _matches141(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("name")) &&
     (value is! Map<String, Object?> || value.containsKey("type")) &&
     (value is! Map<String, Object?> || value.containsKey("alias")) &&
     (value is! Map<String, Object?> || value.containsKey("profile")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("alias") ||
-        _matches136(value["alias"])) &&
+        _matches143(value["alias"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("cpus") ||
-        _matches137(value["cpus"])) &&
+        _matches144(value["cpus"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("disk_gib") ||
-        _matches138(value["disk_gib"])) &&
+        _matches145(value["disk_gib"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("memory_mib") ||
-        _matches139(value["memory_mib"])) &&
+        _matches146(value["memory_mib"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("name") ||
-        _matches140(value["name"])) &&
+        _matches147(value["name"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("network") ||
-        _matches141(value["network"])) &&
+        _matches148(value["network"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("profile") ||
-        _matches142(value["profile"])) &&
+        _matches149(value["profile"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("type") ||
-        _matches143(value["type"])) &&
+        _matches150(value["type"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("user_data") ||
-        _matches144(value["user_data"])) &&
+        _matches151(value["user_data"])) &&
     ((value is Map<String, Object?>));
-bool _matches136(Object? value) => ((value is String));
-bool _matches137(Object? value) =>
+bool _matches143(Object? value) => ((value is String));
+bool _matches144(Object? value) =>
     (value is! num || (value >= 0)) &&
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))));
-bool _matches138(Object? value) =>
-    (value is! num || (value >= 0)) &&
-    ((value is num &&
-        (value is int ||
-            (value.isFinite && value == value.truncateToDouble()))));
-bool _matches139(Object? value) =>
-    (value is! num || (value >= 0)) &&
-    ((value is num &&
-        (value is int ||
-            (value.isFinite && value == value.truncateToDouble()))));
-bool _matches140(Object? value) => ((value is String));
-bool _matches141(Object? value) => ((value is String));
-bool _matches142(Object? value) => ((value is String));
-bool _matches143(Object? value) => (_matches145(value));
 bool _matches145(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches146(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches147(Object? value) => ((value is String));
+bool _matches148(Object? value) => ((value is String));
+bool _matches149(Object? value) => ((value is String));
+bool _matches150(Object? value) => (_matches152(value));
+bool _matches152(Object? value) =>
     (const <Object?>["container", "vm"].contains(value)) && ((value is String));
-bool _matches144(Object? value) => ((value is String));
-bool _matches133(Object? value) =>
+bool _matches151(Object? value) => ((value is String));
+bool _matches140(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("kind")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("kind") ||
-        _matches135(value["kind"])) &&
+        _matches142(value["kind"])) &&
     ((value is Map<String, Object?>));
-bool _matches135(Object? value) =>
+bool _matches142(Object? value) =>
     (const <Object?>["image"].contains(value)) && ((value is String));
 int _readJsonInteger(Object? value) {
   if (value is int) {

@@ -191,6 +191,10 @@ pub struct UpdateRunSummary {
     pub started_at: i64,
     #[schema(required = true)]
     pub finished_at: Option<i64>,
+    /// `true` when an API key started it, and so no person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub by_key: bool,
 }
 
 /// Full record for a host update or rollback run, including the stored log tail.
@@ -213,6 +217,10 @@ pub struct UpdateRunDetail {
     pub started_at: i64,
     #[schema(required = true)]
     pub finished_at: Option<i64>,
+    /// `true` when an API key started it, and so no person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub by_key: bool,
     pub log: String,
 }
 
@@ -229,6 +237,10 @@ pub struct RolloutSummary {
     pub started_at: i64,
     #[schema(required = true)]
     pub finished_at: Option<i64>,
+    /// `true` when an API key started it, and so no person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub by_key: bool,
 }
 
 /// Update status and latest run metadata for one managed host.

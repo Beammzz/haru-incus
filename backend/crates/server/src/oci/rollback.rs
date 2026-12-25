@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use crate::app::AppState;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::target::{self, ActionResponse};
+use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, WriteInstances};
 use crate::oci::lock::Claim;
 use crate::oci::steps::{
@@ -281,11 +282,9 @@ pub async fn rollback(
     target::check(&state, &host, &name).await?;
     let claim = state.locks.claim_rollback(&host, &name)?;
     let target = Target::new(state.clone(), host.clone());
-    let job_id = state
-        .jobs
-        .spawn("instance.rollback", &host, run(target, name, claim));
-    if let Some(key) = caller.key() {
-        state.jobs.started_by(&job_id, key.id);
-    }
+    let job = NewJob::new("instance.rollback", &host)
+        .target(&name)
+        .by(&caller);
+    let job_id = state.jobs.spawn(job, run(target, name, claim));
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
 }

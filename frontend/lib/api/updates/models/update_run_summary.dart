@@ -7,6 +7,8 @@ import 'update_scope.dart';
 /// Metadata for a host update or rollback run (without the full log body).
 class UpdateRunSummary {
   const UpdateRunSummary({
+    /// `true` when an API key started it, and so no person.
+    this.byKey,
     required this.finishedAt,
     required this.hostId,
     required this.id,
@@ -45,6 +47,7 @@ class UpdateRunSummary {
       throw ArgumentError("Missing required property: target_system");
     }
     return UpdateRunSummary(
+      byKey: json.containsKey("by_key") ? json["by_key"] as bool : null,
       finishedAt: json["finished_at"] == null
           ? null
           : _readJsonInteger(json["finished_at"]),
@@ -64,6 +67,9 @@ class UpdateRunSummary {
       },
     );
   }
+
+  /// `true` when an API key started it, and so no person.
+  final bool? byKey;
 
   final int? finishedAt;
 
@@ -90,6 +96,7 @@ class UpdateRunSummary {
   final String? targetSystem;
 
   static const _knownKeys = <String>{
+    "by_key",
     "finished_at",
     "host_id",
     "id",
@@ -108,6 +115,7 @@ class UpdateRunSummary {
   Map<String, Object?> toJson() => {
     for (final entry in additionalProperties.entries)
       if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+    if (this.byKey != null) "by_key": this.byKey,
     "finished_at": this.finishedAt,
     "host_id": this.hostId,
     "id": this.id,

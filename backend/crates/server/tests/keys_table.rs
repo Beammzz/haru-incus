@@ -48,6 +48,7 @@ const RULES: &[(&str, Rule)] = &[
     ("deleteKey", Rule::Never),
     ("newKeySecret", Rule::Never),
     ("keyActivity", Rule::Never),
+    ("listTasks", Rule::Never),
     // AnyKey
     ("currentKey", Rule::AnyKey),
     ("getJob", Rule::AnyKey),

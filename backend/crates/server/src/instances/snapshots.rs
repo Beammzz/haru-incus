@@ -15,6 +15,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::incus;
 use crate::instances::detail::unix_seconds;
 use crate::instances::target::{self, ActionResponse};
+use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, Delete, ReadInstances, WriteInstances};
 use crate::oci::steps::{NEW_FOR, PREVIOUS_OF, Target, config_value, is_version};
 use crate::oci::update::hide_secrets;
@@ -233,7 +234,8 @@ pub async fn restore(
     target::check(&state, &host, &name).await?;
     let target = Target::new(state.clone(), host.clone());
     let job = run_restore(target, name.clone(), snap);
-    target::spawn_write(&state, &caller, "snapshot.restore", &host, &name, job)
+    let new = NewJob::new("snapshot.restore", &host);
+    target::spawn_write(&state, &caller, new, &host, &name, job)
 }
 
 /// `DELETE .../{name}/snapshots/{snap}` → `202 {job_id}`.

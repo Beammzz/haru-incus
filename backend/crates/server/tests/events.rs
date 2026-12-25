@@ -16,6 +16,7 @@ use server::app::router;
 use server::auth::session;
 use server::hosts::status::HostStatus;
 use server::instances::model::{InstanceSummary, Kind};
+use server::jobs::NewJob;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tower::ServiceExt;
 
@@ -149,19 +150,23 @@ async fn job_update_is_pushed() {
     let addr = serve(&hub).await;
     let mut ws = connect(&hub, addr).await;
 
+    let now = session::unix(hub.clock.now());
     let (gate, wait) = tokio::sync::oneshot::channel::<Result<(), String>>();
     let id = hub
         .state
         .jobs
-        .spawn("instance.action", "h1", async move { wait.await.unwrap() });
+        .spawn(NewJob::new("instance.action", "h1"), async move {
+            wait.await.unwrap()
+        });
     let running = json!({"type": "job.updated", "job": {
-        "id": id, "kind": "instance.action", "host_id": "h1", "state": "running"}});
+        "id": id, "kind": "instance.action", "host_id": "h1", "state": "running",
+        "started_at": now}});
     assert_eq!(next(&mut ws).await, running);
 
     gate.send(Err("it broke".into())).unwrap();
     let want = json!({"type": "job.updated", "job": {
         "id": id, "kind": "instance.action", "host_id": "h1",
-        "state": "failure", "message": "it broke"}});
+        "state": "failure", "message": "it broke", "started_at": now, "finished_at": now}});
     assert_eq!(next(&mut ws).await, want);
     // The same shape as the polling endpoint.
     let (_, polled) = hub.get(&format!("/api/v1/jobs/{id}")).await;
@@ -170,7 +175,7 @@ async fn job_update_is_pushed() {
     let id = hub
         .state
         .jobs
-        .spawn("instance.action", "h1", async { Ok(()) });
+        .spawn(NewJob::new("instance.action", "h1"), async { Ok(()) });
     assert_eq!(next(&mut ws).await["job"]["state"], "running");
     let done = next(&mut ws).await;
     assert_eq!(done["job"]["id"], json!(id));
@@ -265,7 +270,11 @@ async fn instance_changes_are_pushed() {
     let addr = serve(&hub).await;
     let mut ws = connect(&hub, addr).await;
     let cache = &hub.state.instances;
-    let marker = || hub.state.jobs.spawn("marker", "h1", async { Ok(()) });
+    let marker = || {
+        hub.state
+            .jobs
+            .spawn(NewJob::new("marker", "h1"), async { Ok(()) })
+    };
 
     // First sight: everything is new.
     cache.set(
@@ -375,7 +384,9 @@ async fn client_messages_are_ignored_and_big_ones_close_the_socket() {
         .await
         .unwrap();
     ws.send(Message::binary(vec![0u8; 100])).await.unwrap();
-    hub.state.jobs.spawn("k", "h1", async { Ok(()) });
+    hub.state
+        .jobs
+        .spawn(NewJob::new("k", "h1"), async { Ok(()) });
     assert_eq!(next(&mut ws).await["type"], "job.updated");
 
     ws.send(Message::text("x".repeat(5 * 1024))).await.unwrap();
@@ -416,7 +427,9 @@ async fn patient_hub() -> Hub {
 /// beside that and may still be in flight; `guard.rs` has the test that the
 /// broadcast alone ends a socket.
 async fn expect_event(hub: &Hub, ws: &mut Ws) {
-    hub.state.jobs.spawn("marker", "h1", async { Ok(()) });
+    hub.state
+        .jobs
+        .spawn(NewJob::new("marker", "h1"), async { Ok(()) });
     assert_eq!(next(ws).await["type"], "job.updated");
     assert_eq!(next(ws).await["type"], "job.updated");
 }
@@ -578,7 +591,9 @@ async fn quick_hub() -> Hub {
 /// `ws` is still delivering events after several re-check intervals.
 async fn expect_open(hub: &Hub, ws: &mut Ws) {
     tokio::time::sleep(Duration::from_millis(250)).await;
-    hub.state.jobs.spawn("marker", "h1", async { Ok(()) });
+    hub.state
+        .jobs
+        .spawn(NewJob::new("marker", "h1"), async { Ok(()) });
     assert_eq!(next(ws).await["type"], "job.updated");
     assert_eq!(next(ws).await["type"], "job.updated");
 }

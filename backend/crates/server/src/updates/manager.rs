@@ -20,7 +20,7 @@ use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::events::AppEvent;
 use crate::hosts::status::HostStatus;
-use crate::jobs::Jobs;
+use crate::jobs::{Jobs, NewJob};
 
 use super::store;
 use super::{
@@ -532,14 +532,16 @@ impl Updates {
     /// Start a detached flake update on `host_id` and begin watching its logs and status.
     /// `Ok` also when the agent's answer was lost: the run exists then, and the
     /// watcher finds out what became of it. `rollout_id` is only for the active
-    /// rollout itself; anything else is refused while there is one.
+    /// rollout itself; anything else is refused while there is one. `by_key`:
+    /// an API key starts it.
     pub async fn start_update(
         self: &Arc<Self>,
         host_id: &str,
         scope: UpdateScope,
         rollout_id: Option<String>,
+        by_key: bool,
     ) -> Result<String, ApiError> {
-        let mut run = self.new_run(host_id, UpdateRunKind::Update)?;
+        let mut run = self.new_run(host_id, UpdateRunKind::Update, by_key)?;
         run.scope = Some(scope);
         run.rollout_id = rollout_id;
         let args = json!({ "run_id": run.id, "scope": scope });
@@ -553,14 +555,20 @@ impl Updates {
         self: &Arc<Self>,
         host_id: &str,
         generation: Option<u32>,
+        by_key: bool,
     ) -> Result<String, ApiError> {
-        let run = self.new_run(host_id, UpdateRunKind::Rollback)?;
+        let run = self.new_run(host_id, UpdateRunKind::Rollback, by_key)?;
         let args = json!({ "run_id": run.id, "generation": generation });
         let this = self.clone();
         uncancelled(async move { this.start_run(run, "host.rollback", args).await }).await
     }
 
-    fn new_run(&self, host_id: &str, kind: UpdateRunKind) -> Result<UpdateRunSummary, ApiError> {
+    fn new_run(
+        &self,
+        host_id: &str,
+        kind: UpdateRunKind,
+        by_key: bool,
+    ) -> Result<UpdateRunSummary, ApiError> {
         Ok(UpdateRunSummary {
             id: generate_id("run")?,
             host_id: host_id.to_owned(),
@@ -573,6 +581,7 @@ impl Updates {
             message: None,
             started_at: unix(self.clock.now()),
             finished_at: None,
+            by_key,
         })
     }
 
@@ -632,12 +641,20 @@ impl Updates {
     }
 
     /// Start a sequential "Update all" rollout across eligible online hosts.
-    pub async fn start_rollout(self: &Arc<Self>, scope: UpdateScope) -> Result<String, ApiError> {
+    pub async fn start_rollout(
+        self: &Arc<Self>,
+        scope: UpdateScope,
+        by_key: bool,
+    ) -> Result<String, ApiError> {
         let this = self.clone();
-        uncancelled(async move { this.begin_rollout(scope).await }).await
+        uncancelled(async move { this.begin_rollout(scope, by_key).await }).await
     }
 
-    async fn begin_rollout(self: &Arc<Self>, scope: UpdateScope) -> Result<String, ApiError> {
+    async fn begin_rollout(
+        self: &Arc<Self>,
+        scope: UpdateScope,
+        by_key: bool,
+    ) -> Result<String, ApiError> {
         // Before the claim, which would keep one from being resumed at startup.
         self.refuse_during_rollout().await?;
         let claim = self.claim_rollout()?;
@@ -665,6 +682,7 @@ impl Updates {
             message: None,
             started_at: unix(self.clock.now()),
             finished_at: None,
+            by_key,
         };
         store::insert_rollout(&self.db, &rollout).await?;
         self.emit(AppEvent::UpdateRollout { rollout });
@@ -699,7 +717,7 @@ impl Updates {
     }
 
     /// Schedule a reboot on `host_id` via a tracked background job.
-    pub async fn reboot(&self, host_id: &str) -> Result<String, ApiError> {
+    pub async fn reboot(&self, host_id: &str, key: Option<i64>) -> Result<String, ApiError> {
         let view = self.require_v3_online_host(host_id).await?;
         let hello = view.hello.as_ref().ok_or(ApiError::HOST_OFFLINE)?;
         if !hello.update_enabled {
@@ -711,12 +729,14 @@ impl Updates {
         let _claim = self.claim_host(host_id, false).await?;
         let reg = self.registry.clone();
         let hid = host_id.to_owned();
-        let job_id = self.jobs.spawn("host.reboot", host_id, async move {
-            reg.call_timeout(&hid, "host.reboot", json!({}), REBOOT_RPC_TIMEOUT)
-                .await
-                .map(|_| ())
-                .map_err(|e| e.message)
-        });
+        let job_id = self
+            .jobs
+            .spawn(NewJob::new("host.reboot", host_id).key(key), async move {
+                reg.call_timeout(&hid, "host.reboot", json!({}), REBOOT_RPC_TIMEOUT)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.message)
+            });
         Ok(job_id)
     }
 
@@ -1158,10 +1178,7 @@ impl Updates {
                     self.spawn_watcher(run.id.clone());
                     run.id
                 }
-                None => match self
-                    .start_rollout_host(host_id, rollout.scope, &rollout_id)
-                    .await
-                {
+                None => match self.start_rollout_host(host_id, &rollout).await {
                     Ok(rid) => rid,
                     Err(err) => {
                         self.finish_rollout(
@@ -1208,14 +1225,18 @@ impl Updates {
     async fn start_rollout_host(
         self: &Arc<Self>,
         host_id: &str,
-        scope: UpdateScope,
-        rollout_id: &str,
+        rollout: &RolloutSummary,
     ) -> Result<String, ApiError> {
         let mut offline_since: Option<Instant> = None;
         let mut busy_since: Option<Instant> = None;
         loop {
             let err = match self
-                .start_update(host_id, scope, Some(rollout_id.to_owned()))
+                .start_update(
+                    host_id,
+                    rollout.scope,
+                    Some(rollout.id.clone()),
+                    rollout.by_key,
+                )
                 .await
             {
                 Ok(run_id) => return Ok(run_id),
@@ -1533,10 +1554,11 @@ mod tests {
     async fn a_rollout_and_a_manual_start_exclude_each_other() {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let changes = tokio::sync::broadcast::channel(8).0;
+        let db = crate::db::open_in_memory().await.unwrap();
         let updates = Arc::new(Updates::new(
-            crate::db::open_in_memory().await.unwrap(),
+            db.clone(),
             Arc::new(Registry::new(clock.clone(), LinkTiming::default())),
-            Arc::new(Jobs::new(clock.clone(), changes.clone())),
+            Arc::new(Jobs::new(clock.clone(), changes.clone(), db)),
             clock,
             changes,
         ));

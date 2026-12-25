@@ -3,7 +3,7 @@ id: spec-updates
 type: spec
 status: active
 tags: [updates, nix, agent, backend, frontend, rollout]
-updated: 2026-12-24
+updated: 2026-12-25
 summary: Self-contained NixOS updates from the UI: each host checks, builds and switches its own local flake, with rollback.
 ---
 
@@ -113,6 +113,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 ### Persistence (`migrations/0004_updates.sql`)
 - `host_update_runs`: `id`, `host_id`, `rollout_id`, `kind` (`update`|`rollback`), `scope` (`incus_ui`|`all`|null), `state` (`running`|`verifying`|`succeeded`|`failed`), `previous_system`, `target_system`, `message`, `started_at`, `finished_at`, `log` (capped at 512 KiB tail), `log_offset` (where the agent's log goes on after `log`; internal, not in the API).
 - `update_rollouts`: `id`, `scope` (`incus_ui`|`all`), `state` (`running`|`succeeded`|`failed`), `host_ids` (JSON array in execution order), `current_index`, `message`, `started_at`, `finished_at`.
+- Both have `by_key` (migration 6): an API key started it. The runs of a rollout take it from the rollout. Without it they are also in `GET /tasks` ([spec-backend](spec-backend.md)).
 
 ### Orchestration
 - **Check cache:** In-memory per host. Background poller checks online update-enabled hosts every 30 min (skipping hosts with an active run) and once shortly after a host comes online if never checked. `POST /api/v1/updates/check` triggers an immediate background refresh (for one host or all online hosts) and emits `update.status` as each finishes. The hub waits 310 s, so that the agent's own timeout message wins.

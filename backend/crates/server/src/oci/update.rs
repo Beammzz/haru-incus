@@ -14,6 +14,7 @@ use crate::app::AppState;
 use crate::error::{ApiError, ErrorResponse};
 use crate::incus;
 use crate::instances::target::{self, ActionResponse};
+use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, ReadInstances, WriteInstances};
 use crate::oci;
 use crate::oci::image::ImageRef;
@@ -307,11 +308,9 @@ pub async fn update(
     let claim = state.locks.claim_update(&host, &name)?;
     let (_, source) = read(&state, &host, &name).await?;
     let target = Target::new(state.clone(), host.clone());
-    let job_id = state
-        .jobs
-        .spawn("instance.update", &host, run(target, name, source, claim));
-    if let Some(key) = caller.key() {
-        state.jobs.started_by(&job_id, key.id);
-    }
+    let job = NewJob::new("instance.update", &host)
+        .target(&name)
+        .by(&caller);
+    let job_id = state.jobs.spawn(job, run(target, name, source, claim));
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
 }

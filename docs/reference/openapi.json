@@ -5588,6 +5588,76 @@
         ]
       }
     },
+    "/api/v1/tasks": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "List what people started: jobs, host updates and rollbacks",
+        "operationId": "listTasks",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "The `next` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 200; 50 if not given.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad `before` or `limit`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/updates": {
       "get": {
         "tags": [
@@ -7577,7 +7647,7 @@
       },
       "Job": {
         "type": "object",
-        "description": "A job, flat: `{id, kind, host_id, state}`, plus `message` when it failed.",
+        "description": "A job, flat: `{id, kind, host_id, state, started_at}`, plus `message` when\nit failed.",
         "required": [
           "id",
           "kind",
@@ -7585,6 +7655,18 @@
           "state"
         ],
         "properties": {
+          "action": {
+            "type": "string",
+            "description": "`start`, `stop` or `restart`, for `instance.action`."
+          },
+          "by_key": {
+            "type": "boolean",
+            "description": "`true` when an API key started it, and so no person."
+          },
+          "finished_at": {
+            "type": "integer",
+            "format": "int64"
+          },
           "host_id": {
             "type": "string"
           },
@@ -7599,8 +7681,17 @@
             "type": "string",
             "description": "Why it failed; only with `state: failure`."
           },
+          "started_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
           "state": {
             "$ref": "#/components/schemas/JobState"
+          },
+          "target": {
+            "type": "string",
+            "description": "The instance it is about."
           }
         }
       },
@@ -8078,6 +8169,10 @@
           "finished_at"
         ],
         "properties": {
+          "by_key": {
+            "type": "boolean",
+            "description": "`true` when an API key started it, and so no person."
+          },
           "current_index": {
             "type": "integer",
             "minimum": 0
@@ -8310,6 +8405,87 @@
           }
         }
       },
+      "Task": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "host_id",
+          "host_name",
+          "state",
+          "started_at"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`start`, `stop` or `restart` for `instance.action`; the scope for\n`host.update`."
+          },
+          "finished_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "host_name": {
+            "type": "string",
+            "description": "The host's name when it started; the host may be gone."
+          },
+          "id": {
+            "type": "string",
+            "description": "The id of the job, or of the update run for `host.update` and\n`host.rollback`."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The kind of the job, for example `instance.action`, or `host.update` or\n`host.rollback`."
+          },
+          "message": {
+            "type": "string",
+            "description": "Why it failed, or what is known of its end."
+          },
+          "started_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "state": {
+            "$ref": "#/components/schemas/TaskState"
+          },
+          "target": {
+            "type": "string",
+            "description": "The instance."
+          }
+        }
+      },
+      "TaskPage": {
+        "type": "object",
+        "required": [
+          "tasks"
+        ],
+        "properties": {
+          "next": {
+            "type": "string",
+            "description": "The `before` of the next page; not there on the last one."
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Task"
+            },
+            "description": "Newest first."
+          }
+        }
+      },
+      "TaskState": {
+        "type": "string",
+        "description": "Where a task is. `interrupted`: the hub stopped while it ran, and how it\nended is unknown.",
+        "enum": [
+          "running",
+          "success",
+          "failure",
+          "interrupted"
+        ]
+      },
       "UpdateCheck": {
         "type": "object",
         "required": [
@@ -8467,6 +8643,10 @@
           "log"
         ],
         "properties": {
+          "by_key": {
+            "type": "boolean",
+            "description": "`true` when an API key started it, and so no person."
+          },
           "finished_at": {
             "type": [
               "integer",
@@ -8564,6 +8744,10 @@
           "finished_at"
         ],
         "properties": {
+          "by_key": {
+            "type": "boolean",
+            "description": "`true` when an API key started it, and so no person."
+          },
           "finished_at": {
             "type": [
               "integer",

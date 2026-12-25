@@ -53,6 +53,7 @@ impl Modify for Security {
         crate::instances::snapshots::restore,
         crate::instances::snapshots::remove,
         crate::jobs::show,
+        crate::tasks::list,
         crate::oci::list,
         crate::oci::create::create,
         crate::oci::options::options,

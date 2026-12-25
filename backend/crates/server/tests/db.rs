@@ -194,9 +194,9 @@ async fn ways_back_to_0_4() {
 
     // Without the migrations added after 0.4.
     sqlx::raw_sql(
-        "DROP TABLE api_key_activity; DROP TABLE api_key_hosts; DROP TABLE api_keys; \
+        "DROP TABLE jobs; DROP TABLE api_key_activity; DROP TABLE api_key_hosts; DROP TABLE api_keys; \
          DROP TABLE host_update_runs; DROP TABLE update_rollouts; DROP TABLE cloud_init_snippets; \
-         DELETE FROM _sqlx_migrations WHERE version IN (3, 4, 5);",
+         DELETE FROM _sqlx_migrations WHERE version IN (3, 4, 5, 6);",
     )
     .execute(&pool)
     .await

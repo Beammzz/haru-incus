@@ -27,4 +27,5 @@ pub mod oci;
 pub mod openapi;
 pub mod packages;
 pub mod shells;
+pub mod tasks;
 pub mod updates;

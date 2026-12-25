@@ -38,7 +38,7 @@ use crate::oci::registry::Registries;
 use crate::oci::{steps, swap};
 use crate::packages::{self, Packages};
 use crate::updates::{self, Updates};
-use crate::{access_log, diag, files, host_logs, hosts, instances, jobs, keys, oci, shells};
+use crate::{access_log, diag, files, host_logs, hosts, instances, jobs, keys, oci, shells, tasks};
 
 /// State shared by all handlers.
 #[derive(Clone)]
@@ -106,7 +106,7 @@ impl AppState {
     pub fn new(config: Config, clock: Arc<dyn Clock>, db: SqlitePool, identity: Identity) -> Self {
         let changes = events::channel();
         let registry = Arc::new(Registry::new(clock.clone(), LinkTiming::default()));
-        let jobs = Arc::new(Jobs::new(clock.clone(), changes.clone()));
+        let jobs = Arc::new(Jobs::new(clock.clone(), changes.clone(), db.clone()));
         let updates = Arc::new(Updates::new(
             db.clone(),
             registry.clone(),
@@ -192,6 +192,7 @@ pub fn router(state: AppState) -> Router {
         .merge(packages::routes())
         .merge(shells::routes())
         .merge(snippets::routes())
+        .merge(tasks::routes())
         .merge(updates::api::routes())
         .fallback(move |req: Request| {
             let web = web.clone();
