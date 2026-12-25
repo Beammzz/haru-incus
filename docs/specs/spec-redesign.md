@@ -20,16 +20,18 @@ summary: Redesign of the app in three parts; part 1 is every existing screen, a 
 2. **Small data:** host CPU %, and which IPv4 is the main one.
 3. **Metrics:** history in the hub, Dashboard, Prometheus. Also needs CPU and memory per instance, which the hub doesn't collect today.
 
-Parts 2 and 3 get a design of their own. Until then their places are left out: no empty Dashboard, no CPU bar for hosts, no Metrics in Settings.
+Parts 2 and 3 get a design of their own, and are built on the same branch after part 1. All three, with the design tokens, go out in one pull request and one release.
+While part 1 is built, the places of the others are left out: no empty Dashboard, no CPU bar for hosts, no Metrics in Settings.
 
 ## Decisions
 - 2026-12-25, Harumi: the hub keeps the full history of tasks. The sidebar has hosts with usage bars and pinned instances. Dashboard will be the fifth destination, in the centre. Minimal style.
+- 2026-12-25, Harumi: one pull request for everything, so that there is only one wait for CI.
 - Open, with today's default: accent (lavender), font (Roboto). Each is one line in `tokens.dart`, a new font also its files.
 - All else here is a proposal until this doc is approved.
 
 ## Approaches
-- **A. Shared pieces and the frame first, then screen by screen, in one pull request (proposed).** The app is whole at each commit and is released once. The pull request is large, but its commits can be read one by one.
-- B. A release per group of screens. Sooner on the hosts, but for weeks half the app looks old, and each release costs its CI and roll-out.
+- **A. Shared pieces and the frame first, then screen by screen (proposed).** The app works at each commit and is released once, with parts 2 and 3. The pull request is large, but its commits can be read one by one.
+- B. A release per group of screens. Sooner on the hosts, but half the app looks old meanwhile, and each release costs a wait for CI and a roll-out. Ruled out by the single pull request.
 - C. New screens beside the old ones behind a switch. Safe to compare, but every screen and its tests exist twice.
 
 ## Frame
