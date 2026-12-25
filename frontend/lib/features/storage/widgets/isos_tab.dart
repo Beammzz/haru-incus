@@ -7,9 +7,11 @@ import '../../../core/confirm.dart';
 import '../../../core/format.dart';
 import '../../../core/section.dart';
 import '../../../core/tokens.dart';
+import '../../instances/data/instance_view.dart';
 import '../../instances/widgets/detail/volumes_card.dart' show volumeDevices;
 import '../../shell_layout/widgets/host_list_page.dart';
 import '../../tasks/providers/tasks_provider.dart';
+import '../providers/iso_jobs.dart';
 import '../providers/volume_actions.dart';
 
 const isoColumns = [
@@ -54,6 +56,13 @@ Future<void> ejectIso(
   // The row may be gone before the job ends.
   final actions = ref.read(volumeActionsProvider);
   final api = ref.read(apiProvider);
+  final ejecting = ref.read(ejectingIsosProvider.notifier);
+  final IsoIn it = (
+    hostId: host.id,
+    instance: instance,
+    pool: iso.pool,
+    iso: iso.name,
+  );
   final messenger = ScaffoldMessenger.of(context);
   void say(String text) =>
       messenger.showSnackBar(SnackBar(content: Text(text)));
@@ -64,6 +73,8 @@ Future<void> ejectIso(
     action: 'Eject',
   );
   if (!sure) return;
+  var running = false;
+  ejecting.started(it);
   try {
     final detail = await api.instances.getInstance(
       host: host.id,
@@ -73,12 +84,13 @@ Future<void> ejectIso(
       for (final d in volumeDevices(detail))
         if (d.pool == iso.pool && d.source == iso.name) d,
     ];
+    running = detail.summary.isRunning;
+    final profile = devices.map((d) => d.profile).nonNulls.firstOrNull;
     final own = [
       for (final d in devices)
         if (d.profile == null) d,
     ];
     if (own.isEmpty) {
-      final profile = devices.firstOrNull?.profile;
       return say(
         profile == null
             ? '$instance no longer has ${iso.name}.'
@@ -96,47 +108,44 @@ Future<void> ejectIso(
         ),
       );
     }
+    if (profile != null) {
+      say('$instance still has ${iso.name} from profile $profile.');
+    }
   } on Object catch (error) {
-    say("Couldn't eject ${iso.name}: ${errorMessage(error)}");
+    final why = ejectError(error, instance: instance, running: running);
+    say("Couldn't eject ${iso.name}: $why");
+  } finally {
+    ejecting.ended(it);
   }
 }
 
 /// The ISOs that hosts are getting just now, from the tasks, so also after a
 /// reload. One that ends well goes; one that fails says why until dismissed.
-class AddingIsos extends ConsumerStatefulWidget {
+class AddingIsos extends ConsumerWidget {
   const AddingIsos({super.key, this.hostId});
 
   /// Only those of this host.
   final String? hostId;
 
   @override
-  ConsumerState<AddingIsos> createState() => _AddingIsosState();
-}
-
-class _AddingIsosState extends ConsumerState<AddingIsos> {
-  /// Those seen running here: an older failure is only in Tasks.
-  final _seen = <String>{};
-
-  @override
-  Widget build(BuildContext context) {
-    final tasks = ref.watch(tasksProvider).value?.tasks ?? const <Task>[];
-    final shown = <Task>[];
-    for (final task in tasks) {
-      if (task.kind != 'iso.download' && task.kind != 'iso.import') continue;
-      if (task.state == TaskState.running) _seen.add(task.id);
-      if (task.state == TaskState.success) _seen.remove(task.id);
-      if (widget.hostId != null && task.hostId != widget.hostId) continue;
-      if (_seen.contains(task.id)) shown.add(task);
-    }
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Those seen running here: an older failure is only in Tasks.
+    final seen = ref.watch(seenIsoJobsProvider);
+    final shown = [
+      for (final task
+          in ref.watch(tasksProvider).value?.tasks ?? const <Task>[])
+        if (seen.contains(task.id) && (hostId == null || task.hostId == hostId))
+          task,
+    ];
     if (shown.isEmpty) return const SizedBox.shrink();
     return Section(
       title: 'Being added',
       rows: true,
-      children: [for (final task in shown) _row(task)],
+      children: [for (final task in shown) _row(context, ref, task)],
     );
   }
 
-  Widget _row(Task task) {
+  Widget _row(BuildContext context, WidgetRef ref, Task task) {
     final theme = Theme.of(context);
     final running = task.state == TaskState.running;
     // Of a running one: how far it is, once the host has said.
@@ -184,7 +193,8 @@ class _AddingIsosState extends ConsumerState<AddingIsos> {
               key: ValueKey('dismiss:${task.id}'),
               tooltip: 'Dismiss',
               icon: const Icon(Icons.close),
-              onPressed: () => setState(() => _seen.remove(task.id)),
+              onPressed: () =>
+                  ref.read(seenIsoJobsProvider.notifier).dismiss(task.id),
             ),
         ],
       ),

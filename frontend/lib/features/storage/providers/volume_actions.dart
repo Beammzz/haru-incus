@@ -36,4 +36,16 @@ class VolumeActions {
   }
 }
 
+/// Why an ISO wasn't ejected. Incus doesn't say that a running VM may have to
+/// be stopped for it.
+String ejectError(
+  Object error, {
+  required String instance,
+  required bool running,
+}) {
+  final why = errorMessage(error);
+  if (error is! ActionFailed || !running) return why;
+  return '${why.endsWith('.') ? why : '$why.'} Stop $instance first.';
+}
+
 final volumeActionsProvider = Provider<VolumeActions>(VolumeActions.new);

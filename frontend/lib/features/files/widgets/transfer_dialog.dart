@@ -57,6 +57,9 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
   /// The question whether to stop, while it is open.
   Route<Object?>? _question;
 
+  /// What it says: with all of it sent, the other side may keep it anyway.
+  final _warning = ValueNotifier('Nothing of it is kept on the host.');
+
   @override
   void initState() {
     super.initState();
@@ -71,6 +74,7 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
     if (widget.ask) _unload(false);
     // Gone with the session: nobody waits for it any more.
     if (!_cancel.isCancelled) _cancel.cancel();
+    _warning.dispose();
     super.dispose();
   }
 
@@ -83,6 +87,10 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
           _bytes = done;
           _total = total;
         });
+        if (total > 0 && done >= total) {
+          _warning.value =
+              'The whole file is sent, so the host may still keep it.';
+        }
       }, _cancel);
     } on Object catch (error) {
       result = error;
@@ -101,7 +109,8 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
       final sure = await confirm(
         context,
         title: 'Stop the upload?',
-        text: 'Nothing of it is kept on the host.',
+        text: _warning.value,
+        textNow: _warning,
         action: 'Stop',
         cancel: 'Keep uploading',
         onRoute: (route) => _question = route,

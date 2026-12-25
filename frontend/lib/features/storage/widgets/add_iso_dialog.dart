@@ -109,8 +109,8 @@ class _AddIsoDialogState extends ConsumerState<AddIsoDialog> {
   String? _fileError(HostStorage storage, String pool) {
     final file = _file;
     if (file == null) return 'Pick a file.';
-    final in_ = storage.pools.firstWhere((p) => p.name == pool);
-    final (used, total) = (in_.used, in_.total);
+    final in_ = storage.pools.where((p) => p.name == pool).firstOrNull;
+    final (used, total) = (in_?.used, in_?.total);
     if (used == null || total == null || total == 0) return null;
     final free = total - used;
     return file.size > free
@@ -144,7 +144,21 @@ class _AddIsoDialogState extends ConsumerState<AddIsoDialog> {
         }, cancel),
         ask: true,
       );
-      if (!sent || !mounted) return;
+      if (!mounted) return;
+      if (!sent) {
+        // Stopped, but the host may have had all of it by then.
+        if (sentAll) {
+          ref.invalidate(storageProvider(host));
+          setState(
+            () => _problem = HubError(
+              'stopped',
+              'Stopped after the whole file was sent. Look in the list '
+                  'before you upload it again.',
+            ),
+          );
+        }
+        return;
+      }
     } on Object catch (error) {
       if (mounted) {
         setState(() => _problem = _whyNot(error, sentAll: sentAll));
@@ -198,10 +212,13 @@ class _AddIsoDialogState extends ConsumerState<AddIsoDialog> {
     }
     if (offered.isEmpty) return _none(asking, failed);
 
-    final (host, storage) = offered.firstWhere(
+    final (host, atOpen) = offered.firstWhere(
       (h) => h.$1.id == _host,
       orElse: () => offered.first,
     );
+    // As it is now: names get taken and pools fill up while this is open.
+    final now = ref.watch(storageProvider(host.id)).value;
+    final storage = now == null || now.pools.isEmpty ? atOpen : now;
     final pools = [for (final p in storage.pools) p.name];
     final pool = pools.contains(_pool) ? _pool! : defaultPool(pools)!;
     final upload = _source == _Source.upload;

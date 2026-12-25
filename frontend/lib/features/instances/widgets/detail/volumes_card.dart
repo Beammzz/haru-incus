@@ -192,6 +192,7 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
       return;
     }
     final actions = ref.read(volumeActionsProvider);
+    final running = widget.detail.summary.isRunning;
     setState(() => _detaching.add(device.device));
     try {
       await actions.run(
@@ -207,7 +208,7 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
         SnackBar(
           content: Text(
             "Couldn't ${verb.toLowerCase()} ${device.source}: "
-            '${errorMessage(error)}',
+            '${iso ? ejectError(error, instance: instance.name, running: running) : errorMessage(error)}',
           ),
         ),
       );

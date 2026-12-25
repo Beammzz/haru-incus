@@ -11,6 +11,7 @@ import '../../../core/usage_bar.dart';
 import '../../instances/data/instance_view.dart';
 import '../../shell_layout/widgets/host_list_page.dart';
 import '../data/storage_view.dart';
+import '../providers/iso_jobs.dart';
 import '../providers/volume_actions.dart';
 import 'attach_dialog.dart';
 import 'edit_volume_dialogs.dart';
@@ -109,6 +110,7 @@ class VolumeMenu extends ConsumerWidget {
     final used = [...volume.instances, ...volume.profiles].isNotEmpty;
     final block = volume.kind == StoredKind.block;
     final iso = volume.kind == StoredKind.iso;
+    final ejecting = ref.watch(ejectingIsosProvider);
     // Only a VM takes a disk or an ISO, and an ISO once.
     final takers = [
       for (final i in here)
@@ -175,6 +177,15 @@ class VolumeMenu extends ConsumerWidget {
               'Eject from $name',
               () => ejectIso(context, ref, host, volume, name),
               of: name,
+              off:
+                  ejecting.contains((
+                    hostId: host.id,
+                    instance: name,
+                    pool: volume.pool,
+                    iso: volume.name,
+                  ))
+                  ? 'Ejecting…'
+                  : null,
             )
         else
           item(

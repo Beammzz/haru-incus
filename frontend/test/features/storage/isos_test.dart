@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:incusui/features/storage/providers/storage_provider.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../support/fake_device.dart';
@@ -27,11 +29,13 @@ Map<String, Object?> _disk(String name, String source, {String? profile}) => {
   ],
 };
 
-Map<String, Object?> _detail(List<Map<String, Object?>> devices) =>
-    instanceDetail(
-      instance('h-a', 'alpha', 'db1', status: 'Stopped', kind: 'vm'),
-      devices: devices,
-    );
+Map<String, Object?> _detail(
+  List<Map<String, Object?>> devices, {
+  String status = 'Stopped',
+}) => instanceDetail(
+  instance('h-a', 'alpha', 'db1', status: status, kind: 'vm'),
+  devices: devices,
+);
 
 Map<String, Object?> _options({bool vms = true}) => {
   'pools': ['default'],
@@ -447,6 +451,182 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('stopping_once_all_is_sent_does_not_promise', (tester) async {
+    final gate = Completer<void>();
+    final device = FakeDevice()
+      ..picks = [_iso]
+      ..sentAll = true
+      ..gate = gate.future
+      ..answer = Completer<void>().future;
+    await _open(tester, _hub(), device: device);
+    await _openUpload(tester);
+    await _chooseAndSend(tester);
+    await _press(tester, _key('cancel-transfer'));
+    expect(find.text('Nothing of it is kept on the host.'), findsOneWidget);
+
+    // The last byte goes while the question is open.
+    gate.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Nothing of it is kept on the host.'), findsNothing);
+    expect(
+      find.text('The whole file is sent, so the host may still keep it.'),
+      findsOneWidget,
+    );
+    await _press(tester, find.text('Stop'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Stopped after the whole file was sent. '
+        'Look in the list before you upload it again.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('the_dialog_reads_the_storage_as_it_is_now', (tester) async {
+    final hub = _hub();
+    final device = FakeDevice()..picks = [_iso];
+    await _open(tester, hub, device: device);
+    await _openUpload(tester);
+    await _tap(tester, _key('iso-file'));
+
+    // Since the dialog opened: the name was taken and the pool filled up.
+    hub.reply(
+      'GET',
+      _storage,
+      FakeReply(
+        200,
+        hostStorage(
+          pools: [
+            storagePool('default', used: 107374182400, total: 107374182400),
+          ],
+          volumes: [storedVolume('Debian-13', kind: 'iso', size: 1)],
+        ),
+      ),
+    );
+    ProviderScope.containerOf(tester.element(_key('iso-name')))
+        .invalidate(storageProvider('h-a'));
+    await tester.pumpAndSettle();
+    await _tap(tester, _key('confirm'));
+
+    expect(
+      find.text('There is already a volume with this name in this pool.'),
+      findsOneWidget,
+    );
+    expect(find.text('The pool has only 0 B free.'), findsOneWidget);
+    expect(device.sends, isEmpty);
+  });
+
+  testWidgets('a_failure_is_still_there_after_another_tab', (tester) async {
+    final events = await _open(tester, _hub());
+    await _job(tester, events, 'running');
+    await _job(tester, events, 'failure', message: "this isn't an ISO");
+    await tester.pumpAndSettle();
+    final router = GoRouter.of(tester.element(find.byType(Scaffold).first));
+    router.go('/storage?tab=volumes');
+    await tester.pumpAndSettle();
+    router.go('/storage?tab=isos');
+    await tester.pumpAndSettle();
+    expect(find.text("Failed: this isn't an ISO"), findsOneWidget);
+
+    await _tap(tester, _key('dismiss:j1'));
+    router.go('/storage?tab=volumes');
+    await tester.pumpAndSettle();
+    router.go('/storage?tab=isos');
+    await tester.pumpAndSettle();
+    expect(find.text("Failed: this isn't an ISO"), findsNothing);
+  });
+
+  // What Incus says doesn't say what to do.
+  const busy = 'Failed to detach block device after 10s';
+
+  for (final status in ['Running', 'Stopped']) {
+    final hint = status == 'Running' ? '. Stop db1 first.' : '';
+    final running = _detail([_disk('vol-3', 'debian')], status: status);
+
+    testWidgets('a_refused_eject_of_a_${status}_vm', (tester) async {
+      final hub = _hub()..reply('GET', _db1, FakeReply(200, running));
+      final events = await _open(tester, hub);
+      await _tap(tester, _key('more-volume:h-a/default/debian'));
+      await _tap(tester, _key('eject-volume:db1'));
+      await _press(tester, _key('confirm'));
+      await deliver(tester);
+      await _job(
+        tester,
+        events,
+        'failure',
+        kind: 'volume.detach',
+        message: busy,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("Couldn't eject debian: $busy$hint"), findsOneWidget);
+    });
+
+    testWidgets('a_refused_eject_on_the_page_of_a_${status}_vm', (
+      tester,
+    ) async {
+      final hub = _hub()..reply('GET', _db1, FakeReply(200, running));
+      final events = await _open(tester, hub, path: '/hosts/h-a/instances/db1');
+      await _tap(tester, _key('detach:vol-3'));
+      await _press(tester, _key('confirm'));
+      await _job(
+        tester,
+        events,
+        'failure',
+        kind: 'volume.detach',
+        message: busy,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("Couldn't eject debian: $busy$hint"), findsOneWidget);
+    });
+  }
+
+  testWidgets('an_eject_shows_that_it_runs', (tester) async {
+    final events = await _open(tester, _hub());
+    await _tap(tester, _key('more-volume:h-a/default/debian'));
+    await _tap(tester, _key('eject-volume:db1'));
+    await _press(tester, _key('confirm'));
+    await deliver(tester);
+
+    await _press(tester, _key('more-volume:h-a/default/debian'));
+    final eject = tester.widget<PopupMenuItem<Object?>>(
+      _key('eject-volume:db1'),
+    );
+    expect(eject.enabled, false);
+    expect(find.text('Ejecting…'), findsOneWidget);
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+
+    await _job(tester, events, 'success', kind: 'volume.detach');
+    await tester.pumpAndSettle();
+    await _tap(tester, _key('more-volume:h-a/default/debian'));
+    expect(find.text('Ejecting…'), findsNothing);
+  });
+
+  testWidgets('an_iso_also_from_a_profile_stays_and_says_so', (tester) async {
+    final hub = _hub()
+      ..reply(
+        'GET',
+        _db1,
+        FakeReply(
+          200,
+          _detail([
+            _disk('vol-3', 'debian'),
+            _disk('cd', 'debian', profile: 'lan'),
+          ]),
+        ),
+      );
+    final events = await _open(tester, hub);
+    await _tap(tester, _key('more-volume:h-a/default/debian'));
+    await _tap(tester, _key('eject-volume:db1'));
+    await _press(tester, _key('confirm'));
+    await deliver(tester);
+    await _job(tester, events, 'success', kind: 'volume.detach');
+    await tester.pumpAndSettle();
+    expect(find.text('db1 still has debian from profile lan.'), findsOneWidget);
   });
 
   testWidgets('an_iso_that_does_not_fit_is_not_sent', (tester) async {

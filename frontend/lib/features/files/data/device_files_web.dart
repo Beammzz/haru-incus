@@ -116,8 +116,9 @@ class BrowserFiles implements DeviceFiles {
       // The browser gave it up by itself, such as for a page in the background.
       ..onabort = cut.toJS;
     cancel.whenCancel.then((error) {
-      request.abort();
+      // First: abort() fires `abort` at once, which would fail it as cut off.
       fail(error);
+      request.abort();
     }).ignore();
     request.send((file as _BrowserFile).file);
     await done.future;

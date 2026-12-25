@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'tokens.dart';
@@ -9,6 +10,8 @@ Future<bool> confirm(
   required String text,
   required String action,
   String cancel = 'Cancel',
+  // Stands for [text], for one that can change while it is asked.
+  ValueListenable<String>? textNow,
   // Gets the dialog's route, to close it from outside.
   ValueChanged<Route<Object?>>? onRoute,
 }) async =>
@@ -20,7 +23,15 @@ Future<bool> confirm(
           title: Text(title),
           // Else a long name in the title pushes the rest off a phone.
           scrollable: true,
-          content: SizedBox(width: Widths.dialog, child: Text(text)),
+          content: SizedBox(
+            width: Widths.dialog,
+            child: textNow == null
+                ? Text(text)
+                : ValueListenableBuilder(
+                    valueListenable: textNow,
+                    builder: (_, now, _) => Text(now),
+                  ),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),

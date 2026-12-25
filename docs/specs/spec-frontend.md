@@ -121,12 +121,13 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
   - Upload: the file gives the name (without `.iso`, made a valid volume name), which can be changed. "About 35 min for 6 GB from outside your network" follows the file's size, at 2.9 MB/s.
     A file larger than the pool's free space, and a name the pool has, are refused in the form.
 - An upload shows the transfer dialog of Files. Cancel, Back and closing or reloading the browser's tab ask first (`askBeforeUploadLostProvider`), and the screen stays on.
-  A cut one says "The upload stopped. Nothing was kept." If it broke after the whole file was sent, it says to look in the list instead, as the host may have it.
+  A cut one says "The upload stopped. Nothing was kept." If it broke after the whole file was sent, it says to look in the list instead, as the host may have it. With all of it sent, the question says that the host may still keep it, and Stop says to look in the list too.
   The hub's own refusals are shown as they are. No time limit while sending; after the last byte, Android waits 5 minutes for the answer.
 - Over the ISOs, "Being added": the running `iso.download` and `iso.import` tasks with their progress, so also after closing the dialog or a reload.
-  A success goes; a failure seen there says why until dismissed.
+  A success goes; a failure seen there says why until dismissed, also after leaving the tab.
 - An ISO's menu: Attach (to a VM that doesn't have it), Rename, Delete, and "Eject from <VM>" for each that has it, under the device's own name.
-  One that a profile gives can't be ejected, and says so. If Incus refuses while the VM runs, its message is shown.
+  One that a profile gives can't be ejected, and says so. If Incus refuses while the VM runs, its message is shown, then "Stop <VM> first." (the Overview card too).
+  "Eject from" is off while its job runs. If a profile gives the VM the ISO as well, a snack bar says that it still has it.
 - On a phone both mark Hosts in the bottom bar. Back, and the arrow, lead to the picked host's page, or to the Hosts page.
 
 ## Create page
