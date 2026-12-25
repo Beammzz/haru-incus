@@ -186,6 +186,10 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Sidebar (204 px): the pages with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
   - A host shows how many instances run and its memory and disk, from `host_info` and live from `host.stats`; from 85% the bar is amber. Offline: the last contact and no bars. With five hosts or more each is one line with its highest value.
   - Pins are kept on the device (web `localStorage`, Android's app storage) for each server, by host id and name. A pin goes when a fresh list of its online host no longer has the instance; it stays while the host is offline or sends no instances yet, and while an update or roll back has the instance under another name.
+- Tasks: a bar below every page with what people did, from `GET /tasks` and live from `job.updated` and `update.run` ([spec-redesign](spec-redesign.md#tasks)). What an API key started isn't there.
+  - Open, a wide screen lists time, what, on what, host, state and result; folded, the latest one. That choice is kept on the device. On a phone it is a line with the latest, which opens to a list; none while there are no tasks.
+  - A row opens the instance, the host, or the host's Updates tab; none if it is gone. An ended task never goes back to running because of a list read earlier. After a gap longer than the first page, the list starts afresh.
+  - Not shown: beside a full-screen terminal, on a wide screen lower than 480 px, and with a hub that has no `/tasks`.
 - Detail tabs become a scrollable tab bar on phones.
 - An open Terminal or Shell tab has the whole screen on phones, also on their side: see [Terminal](#terminal).
 - Create form, ports: when the form is narrower than 480 px, protocol and Remove are on one line and the two ports under it, so that their labels fit.

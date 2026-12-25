@@ -6,9 +6,13 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/events.dart';
 import '../../../core/tokens.dart';
 import '../../updates/providers/updates_provider.dart';
+import '../../tasks/widgets/tasks_bar.dart';
 import '../data/destinations.dart';
 import 'reconnecting_banner.dart';
 import 'sidebar.dart';
+
+/// The lowest page that still has the tasks below it.
+const _roomForTasks = 480.0;
 
 /// Whether there is a sidebar with tables, or else a bottom bar with cards.
 bool isWide(BuildContext context) =>
@@ -61,7 +65,18 @@ class ShellLayout extends ConsumerWidget {
             children: [
               Sidebar(location: location),
               const VerticalDivider(width: 1),
-              Expanded(child: child),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, box) => Column(
+                    children: [
+                      Expanded(child: child),
+                      // No room for it on a phone on its side.
+                      if (box.maxHeight >= _roomForTasks)
+                        const TasksBar(wide: true),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -77,17 +92,23 @@ class ShellLayout extends ConsumerWidget {
         : Icon(data);
     return Scaffold(
       body: SafeArea(bottom: false, child: body),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: Destination.of(location).index,
-        onDestinationSelected: (index) =>
-            context.go(Destination.values[index].path),
-        destinations: [
-          for (final d in Destination.values)
-            NavigationDestination(
-              icon: icon(d, d.icon),
-              selectedIcon: icon(d, d.selectedIcon),
-              label: d.label,
-            ),
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const TasksBar(wide: false),
+          NavigationBar(
+            selectedIndex: Destination.of(location).index,
+            onDestinationSelected: (index) =>
+                context.go(Destination.values[index].path),
+            destinations: [
+              for (final d in Destination.values)
+                NavigationDestination(
+                  icon: icon(d, d.icon),
+                  selectedIcon: icon(d, d.selectedIcon),
+                  label: d.label,
+                ),
+            ],
+          ),
         ],
       ),
     );

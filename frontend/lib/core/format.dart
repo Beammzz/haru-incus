@@ -43,4 +43,10 @@ String formatDay(int unixSeconds) {
   return '${t.year}-${_two(t.month)}-${_two(t.day)}';
 }
 
+/// Local `09:41:07` for a unix time.
+String formatTime(int unixSeconds) {
+  final t = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
+  return '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}';
+}
+
 String _two(int n) => n.toString().padLeft(2, '0');
