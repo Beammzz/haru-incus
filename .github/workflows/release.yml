@@ -36,6 +36,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # What is checked out, before any step can change it. A release reuses the
+      # builds of a pull request that tested its tree (find-tested.sh).
+      - name: Note the tested tree
+        id: tree
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "$tree" > "$RUNNER_TEMP/tested-tree"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - id: version
         run: |
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' backend/Cargo.toml)
@@ -48,6 +58,15 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$released" = "$version" ]; then build=false; fi
           echo "version $version, on stable: $released, build: $build"
           printf 'version=%s\nbuild=%s\n' "$version" "$build" >> "$GITHUB_OUTPUT"
+      - name: Mark the tree as tested
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-tree-${{ steps.tree.outputs.tree }}
+          path: ${{ runner.temp }}/tested-tree
+          if-no-files-found: error
+          # So that a run can be run again.
+          overwrite: true
 
   static:
     name: Static binaries (${{ matrix.arch }})
@@ -71,6 +90,25 @@ jobs:
           name: release-static-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
+
+  # Beside `static`, so that the VM test doesn't wait for the tests.
+  static-tests:
+    name: Static tests (${{ matrix.arch }})
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+          - { arch: x86_64, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker run --rm --volume "$PWD:/src" --workdir /src "$RUST_IMAGE" .github/scripts/test-static.sh
 
   web:
     name: Web app
@@ -175,7 +213,7 @@ jobs:
   # only `main` may use. It runs nothing but GitHub's own actions and tools/apk.
   sign:
     name: Sign the Android app
-    needs: [ci, version, static, web, nixos, android]
+    needs: [ci, version, static, static-tests, web, nixos, android]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -203,7 +241,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [ci, version, static, web, nixos, sign]
+    needs: [ci, version, static, static-tests, web, nixos, sign]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

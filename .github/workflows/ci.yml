@@ -26,6 +26,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # What is checked out, before any step can change it. A release reuses the
+      # builds of a pull request that tested its tree (find-tested.sh).
+      - name: Note the tested tree
+        id: tree
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "$tree" > "$RUNNER_TEMP/tested-tree"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       # Its keys come from the Rust version, so the dev shell's must be on PATH.
       - name: Put the dev shell's tools on PATH
@@ -37,6 +47,15 @@ jobs:
       - run: cd backend && cargo fmt --all --check
       - run: cd backend && cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cd backend && cargo test --locked --workspace --no-fail-fast
+      - name: Mark the tree as tested
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-tree-${{ steps.tree.outputs.tree }}
+          path: ${{ runner.temp }}/tested-tree
+          if-no-files-found: error
+          # So that a run can be run again.
+          overwrite: true
 
   app:
     name: App
