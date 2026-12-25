@@ -74,7 +74,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tested=$(.github/scripts/find-tested.sh "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')")
+          tree=$(git rev-parse 'HEAD^{tree}')
+          # If GitHub doesn't answer, build everything instead of failing.
+          tested=$(timeout 120 .github/scripts/find-tested.sh "$GITHUB_SHA" "$tree" || true)
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
       - name: Mark the tree as tested
         if: github.event_name == 'pull_request'
