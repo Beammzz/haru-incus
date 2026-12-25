@@ -424,14 +424,20 @@ async fn a_shell_never_reaches_the_log() {
             };
             for id in [2, 3] {
                 ws.send(Message::text(open(id).to_string())).await.unwrap();
-                let typed = protocol::frame::encode(id, b"typed-too\r");
-                ws.send(Message::binary(typed)).await.unwrap();
             }
             let mut shown = [String::new(), String::new()];
+            let mut typed = [false; 2];
             while !shown.iter().all(|s| s.contains("host-typed-too")) {
                 if let Message::Binary(b) = ws.next().await.unwrap().unwrap() {
                     let (id, data) = protocol::frame::decode(&b).unwrap();
-                    shown[id as usize - 2] += std::str::from_utf8(data).unwrap();
+                    let i = id as usize - 2;
+                    shown[i] += std::str::from_utf8(data).unwrap();
+                    // Not before: the terminal's echo could land in the pid's line.
+                    if !typed[i] && shown[i].contains('\n') {
+                        typed[i] = true;
+                        let typed = protocol::frame::encode(id, b"typed-too\r");
+                        ws.send(Message::binary(typed)).await.unwrap();
+                    }
                 }
             }
             // One ends before the agent, one with it.
