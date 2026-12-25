@@ -16,6 +16,7 @@ import '../../providers/instance_detail_provider.dart';
 import 'detail_placeholder.dart';
 import 'image_card.dart';
 import 'network_card.dart';
+import 'volumes_card.dart';
 
 /// Usage and facts. While it is on screen and the instance runs, it reads the
 /// usage again every [pollEvery]: Incus has no events for that. So it does
@@ -93,6 +94,13 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
             current: widget.state.error == null,
           );
     final network = NetworkCard(detail);
+    final volumes = volumeDevices(detail).isEmpty
+        ? null
+        : VolumesCard(
+            instance: widget.instance,
+            detail: detail,
+            online: widget.online,
+          );
     final facts = Section(title: 'Details', children: _facts(detail));
     Widget column(List<Widget> children) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -107,10 +115,10 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
               spacing: Space.lg,
               children: [
                 Expanded(flex: 3, child: column([usage, ?image])),
-                Expanded(flex: 2, child: column([network, facts])),
+                Expanded(flex: 2, child: column([network, ?volumes, facts])),
               ],
             )
-          : column([usage, ?image, network, facts]),
+          : column([usage, ?image, network, ?volumes, facts]),
     );
   }
 

@@ -41,6 +41,7 @@ class HostListPage<T> extends StatelessWidget {
     required this.onHost,
     required this.onRetry,
     required this.onRetryHosts,
+    this.actions = const [],
     this.tabs,
     this.above,
     required this.list,
@@ -62,6 +63,9 @@ class HostListPage<T> extends StatelessWidget {
   /// Read this host again.
   final ValueChanged<String> onRetry;
   final VoidCallback onRetryHosts;
+
+  /// Beside the title.
+  final List<Widget> actions;
 
   /// Under the title.
   final Widget? tabs;
@@ -107,6 +111,7 @@ class HostListPage<T> extends StatelessWidget {
         SliverToBoxAdapter(
           child: PageHeader(
             title: title,
+            actions: actions,
             back: wide
                 ? null
                 : IconButton(
@@ -220,10 +225,18 @@ typedef ListedRow = ({String id, List<String> cells});
 
 /// A table (wide), or a card per row.
 class ListedRows extends StatelessWidget {
-  const ListedRows({super.key, required this.columns, required this.rows});
+  const ListedRows({
+    super.key,
+    required this.columns,
+    required this.rows,
+    this.menu,
+  });
 
   final List<ListedColumn> columns;
   final List<ListedRow> rows;
+
+  /// What can be done with the row of this number.
+  final Widget Function(int row)? menu;
 
   @override
   Widget build(BuildContext context) {
@@ -231,7 +244,7 @@ class ListedRows extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Space.md,
-        children: [for (final row in rows) _card(row)],
+        children: [for (final (i, row) in rows.indexed) _card(i, row)],
       );
     }
     return Card(
@@ -245,9 +258,10 @@ class ListedRows extends StatelessWidget {
               columns: [
                 for (final column in columns)
                   DataColumn(label: Text(column.title)),
+                if (menu != null) const DataColumn(label: SizedBox.shrink()),
               ],
               rows: [
-                for (final row in rows)
+                for (final (at, row) in rows.indexed)
                   DataRow(
                     key: ValueKey(row.id),
                     cells: [
@@ -263,6 +277,7 @@ class ListedRows extends StatelessWidget {
                                 : codeStyle,
                           ),
                         ),
+                      if (menu != null) DataCell(menu!(at)),
                     ],
                   ),
               ],
@@ -273,7 +288,7 @@ class ListedRows extends StatelessWidget {
     );
   }
 
-  Widget _card(ListedRow row) => Card(
+  Widget _card(int at, ListedRow row) => Card(
     key: ValueKey(row.id),
     child: Padding(
       padding: const EdgeInsets.all(Space.lg),
@@ -281,12 +296,20 @@ class ListedRows extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Space.xs,
         children: [
-          Text(
-            row.cells.first,
-            style: codeStyle.copyWith(
-              fontSize: FontSizes.body,
-              fontWeight: Weights.strong,
-            ),
+          Row(
+            spacing: Space.sm,
+            children: [
+              Expanded(
+                child: Text(
+                  row.cells.first,
+                  style: codeStyle.copyWith(
+                    fontSize: FontSizes.body,
+                    fontWeight: Weights.strong,
+                  ),
+                ),
+              ),
+              ?menu?.call(at),
+            ],
           ),
           for (final (i, cell) in row.cells.indexed.skip(1))
             Fact(columns[i].title, cell, mono: columns[i].mono),

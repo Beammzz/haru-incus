@@ -93,7 +93,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
 
 ## Storage and networks
-What they are for and what comes next: [spec-storage-networks](spec-storage-networks.md). `lib/features/storage/`, `lib/features/networks/`; so far lists only.
+What they are for and what comes next: [spec-storage-networks](spec-storage-networks.md). `lib/features/storage/`, `lib/features/networks/`. So far only volumes can be changed; ISOs, buckets and networks are lists.
 - Columns. Volumes: name, host, pool, kind, size limit ("No limit"), used by. ISOs: name, host, pool, size ("—" if Incus says none), used by. Buckets: name, host, pool, size limit, keys, address ("—" while S3 gives none).
   Networks: name, host, type, IPv4, IPv6, managed, used by. The addresses of an unmanaged network are "—": Incus doesn't say how it is set up.
 - Over the volumes, each pool with its driver, a bar and "used of total"; "—" and no bar when Incus can't say.
@@ -104,6 +104,16 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
   (`instance.changed`, `instance.removed`: who uses what; not on `instance.updated` or `host.stats`).
 - One read per host at a time; events during it make one more. The rows stay meanwhile, and after a failed one (`lib/core/host_read.dart`).
   Storage also when a job `s3.set`, `network.update`, `network.delete`, `volume.attach` or `volume.detach` of the host ends, as these raise no `storage.changed`.
+- "Create volume" (Volumes tab): host, pool (`default`, else the first), name, Filesystem or Block, size in MiB or GiB. A block volume needs a size; a filesystem's empty one is no limit.
+  Offered only once an online host has answered with a pool.
+- Each volume has a menu. What can't work is off and says why:
+  - Attach: a filesystem to any instance of the host at a path, a block volume only to a VM and only while nothing uses it.
+  - Change size: a filesystem's limit up, down or away, a block volume only up.
+  - Rename: off while a running instance uses it.
+  - Delete: off while an instance or profile uses it; asks to type the name.
+- An instance's Overview has a card Volumes (only if it has any): name, pool and path (or the kind), and Detach, which asks. One that a profile has says "from profile <name>" instead.
+  The hub's detail doesn't say which devices are the instance's own: it goes by the profiles that Incus lists as using the volume. Detach is off until the storage is read, and on an offline host.
+- Create, change and attach dialogs stay open, with what was typed, until their job succeeds. Once the hub has taken it they can be closed; a failure then shows in a snack bar, as one of Delete and Detach does.
 - On a phone both mark Hosts in the bottom bar. Back, and the arrow, lead to the picked host's page, or to the Hosts page.
 
 ## Create page

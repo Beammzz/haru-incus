@@ -1,0 +1,120 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/api.dart';
+import '../../../core/tokens.dart';
+import '../../updates/widgets/start_from_dialog.dart' show Problem;
+import '../providers/volume_actions.dart';
+
+/// A form whose button starts a job. It stays, with what was typed, until the
+/// job has succeeded. Once the hub has taken it, it can be closed; a failure
+/// is then said in a snack bar.
+class JobDialog extends ConsumerStatefulWidget {
+  const JobDialog({
+    super.key,
+    required this.title,
+    required this.action,
+    required this.hostId,
+    required this.start,
+    required this.children,
+  });
+
+  final String title;
+
+  /// The button's verb.
+  final String action;
+  final String hostId;
+
+  /// The request for what is typed; null while the form has errors.
+  final VolumeCall? Function() start;
+
+  /// The fields.
+  final List<Widget> children;
+
+  @override
+  ConsumerState<JobDialog> createState() => _JobDialogState();
+}
+
+class _JobDialogState extends ConsumerState<JobDialog> {
+  bool _busy = false;
+
+  /// The hub has taken it, and its job runs.
+  bool _accepted = false;
+  Object? _failure;
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    final call = widget.start();
+    if (call == null) return;
+    final actions = ref.read(volumeActionsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context)!;
+    final title = widget.title;
+    setState(() {
+      _busy = true;
+      _accepted = false;
+      _failure = null;
+    });
+    try {
+      await actions.run(
+        widget.hostId,
+        call,
+        onAccepted: () {
+          if (mounted) setState(() => _accepted = true);
+        },
+      );
+      // Not while it closes: a pop then would take the page with it.
+      if (route.isCurrent) navigator.pop();
+    } on Object catch (error) {
+      if (mounted && route.isCurrent) {
+        setState(() {
+          _busy = false;
+          _failure = error;
+        });
+      } else if (messenger.mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('$title: ${errorMessage(error)}')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final closable = !_busy || _accepted;
+    return PopScope(
+      // Else nobody hears why it didn't start.
+      canPop: closable,
+      child: AlertDialog(
+        title: Text(widget.title),
+        // A long name, or the keyboard, else pushes the buttons off a phone.
+        scrollable: true,
+        content: SizedBox(
+          width: Widths.dialog,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: Space.md,
+            children: [
+              ...widget.children,
+              if (_failure case final failure?) Problem(failure),
+              if (_busy) const LinearProgressIndicator(),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: closable ? () => Navigator.pop(context) : null,
+            child: Text(_busy && _accepted ? 'Close' : 'Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('confirm'),
+            onPressed: _busy ? null : _submit,
+            child: Text(widget.action),
+          ),
+        ],
+      ),
+    );
+  }
+}
