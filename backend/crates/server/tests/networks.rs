@@ -79,6 +79,8 @@ fn answer(config: &Value, used_by: &Value, call: &Call) -> (u16, Value) {
         }))
     };
     match call.path.as_str() {
+        // S3 is off; with it on, see `buckets.rs`.
+        "/1.0" => sync(json!({"config": {}})),
         "/1.0/networks/incusbr0" => {
             network("incusbr0", "bridge", true, config.clone(), used_by.clone())
         }

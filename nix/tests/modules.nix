@@ -2,8 +2,10 @@
 # user with `admin init` (driven through a pty), sign in with password + TOTP,
 # add a host, enroll the agent with its token, start it, and wait until the
 # hub lists the host as online. Then move files to and from the host and a small
-# container, and open shells on both, as the app does (shells.py). Last, turn on updates and start one of
-# a flake that can't be built, in the git repository of a normal user.
+# container, and open shells on both, as the app does (shells.py). Turn on S3 at a
+# bridge's address, and see that an object stays readable when the address changes
+# and when Incus restarts. Last, turn on updates and start one of a flake that
+# can't be built, in the git repository of a normal user.
 self:
 { ... }:
 let
@@ -108,8 +110,20 @@ in
 
       virtualisation.memorySize = 2048;
       virtualisation.incus.enable = true;
-      # No network: the instance needs none.
       virtualisation.incus.preseed = {
+        # For S3. The instance needs no network.
+        networks = [
+          {
+            name = "incusbr0";
+            type = "bridge";
+            config = {
+              "ipv4.address" = "192.0.2.1/24";
+              "ipv4.nat" = "false";
+              "ipv4.dhcp.ranges" = "192.0.2.10-192.0.2.20";
+              "ipv6.address" = "none";
+            };
+          }
+        ];
         storage_pools = [
           {
             name = "default";
@@ -331,6 +345,131 @@ in
         with subtest(f"shells: {check}"):
             print(machine.succeed(f"shell-test {check} 2>&1"))
 
+    # What follows needs a fresh code, of a step in which none was used yet.
+    def fresh_code():
+        code = machine.succeed(
+            "sleep $((31 - $(date +%s) % 30)); totp-code /root/totp-secret"
+        ).strip()
+        machine.succeed(
+            f"curl -sf {auth} -H 'content-type: application/json' "
+            f"{api}/auth/reauth -d '{{\"totp\":\"{code}\"}}'"
+        )
+
+    # The status and the body of a request about the host.
+    def request(method, path, body=None):
+        data = ""
+        if body:
+            data = f"-H 'content-type: application/json' -d {shlex.quote(json.dumps(body))}"
+        out = machine.succeed(
+            f"curl -s -w '\\n%{{http_code}}' {auth} -X {method} {data} "
+            f"{api}/hosts/{host['host_id']}{path}"
+        )
+        text, status = out.rsplit("\n", 1)
+        return int(status), json.loads(text) if text else None
+
+    # The end of the job that a request starts.
+    def job(method, path, body=None):
+        status, reply = request(method, path, body)
+        assert status == 202, (status, reply)
+        jobs = []
+
+        def is_done(_):
+            jobs.append(json.loads(
+                machine.succeed(f"curl -sf {api}/jobs/{reply['job_id']} {auth}")
+            ))
+            return jobs[-1]["state"] != "running"
+
+        retry(is_done, timeout_seconds=120)
+        return jobs[-1]
+
+    def succeeds(method, path, body=None):
+        ended = job(method, path, body)
+        assert ended["state"] == "success", ended
+
+    def s3_status():
+        return request("GET", "/storage")[1]["s3"]
+
+    def s3_listeners():
+        return machine.succeed("ss -Hltn 'sport = :8555'")
+
+    with subtest("S3 that can't be turned on is off"):
+        machine.succeed("ip addr del 192.0.2.1/24 dev incusbr0")
+        ended = job("PUT", "/s3", {"mode": "bridge"})
+        assert ended["state"] == "failure", ended
+        assert "S3 is off" in ended["message"], ended
+        assert s3_status()["mode"] == "off"
+        # The setting alone doesn't show that nothing listens.
+        assert s3_listeners() == "", s3_listeners()
+        machine.succeed("ip addr add 192.0.2.1/24 dev incusbr0")
+
+    with subtest("an object at the bridge's address"):
+        succeeds("PUT", "/s3", {"mode": "bridge"})
+        s3 = s3_status()
+        assert (s3["mode"], s3["address"], s3["network"]) == (
+            "bridge", "192.0.2.1:8555", "incusbr0"
+        ), s3
+        listening = s3_listeners()
+        assert len(listening.splitlines()) == 1 and "192.0.2.1:8555" in listening, listening
+        machine.succeed(f"printf %s {shlex.quote(s3['certificate'])} > /root/incus.crt")
+
+        succeeds("POST", "/buckets", {"pool": "default", "name": "photos"})
+        keys = "/pools/default/buckets/photos/keys"
+        fresh_code()
+        status, key = request("POST", keys, {"name": "app", "role": "admin"})
+        assert status == 201, (status, key)
+        assert request("POST", keys, {"name": "app", "role": "admin"})[0] == 409
+        listed = request("GET", keys)[1]
+        # Incus makes the first one with the bucket.
+        assert [k["name"] for k in listed] == ["admin", "app"], listed
+        assert "secret_key" not in listed[1], listed
+        assert request("GET", f"{keys}/app/secret")[1] == {"secret_key": key["secret_key"]}
+
+        # The certificate names the host, not the bridge's address.
+        def s3_curl(ip, arguments=""):
+            user = shlex.quote(f"{key['access_key']}:{key['secret_key']}")
+            return (
+                f"curl -sf --aws-sigv4 aws:amz:us-east-1:s3 --user {user} "
+                f"--cacert /root/incus.crt --resolve {s3['server_name']}:8555:{ip} "
+                f"{arguments} https://{s3['server_name']}:8555/photos/object"
+            )
+
+        def reads_object(ip):
+            return f"{s3_curl(ip)} | cmp - /root/object"
+
+        machine.succeed("seq 1000 > /root/object")
+        machine.succeed(s3_curl("192.0.2.1", "-T /root/object"))
+        machine.succeed(reads_object("192.0.2.1"))
+
+    with subtest("a DHCP range is removed"):
+        ranges = "incus network get incusbr0 ipv4.dhcp.ranges"
+        assert machine.succeed(ranges).strip() == "192.0.2.10-192.0.2.20"
+        ipv4 = {"address": "192.0.2.1/24", "nat": False, "dhcp": True}
+        succeeds("PATCH", "/networks/incusbr0", {"ipv4": ipv4})
+        machine.fail("incus network show incusbr0 | grep dhcp.ranges")
+        machine.succeed(reads_object("192.0.2.1"))
+
+    with subtest("S3 follows the bridge's address"):
+        ipv4["address"] = "198.51.100.1/24"
+        succeeds("PATCH", "/networks/incusbr0", {"ipv4": ipv4})
+        s3 = s3_status()
+        assert (s3["mode"], s3["address"]) == ("bridge", "198.51.100.1:8555"), s3
+        machine.succeed(reads_object("198.51.100.1"))
+
+    with subtest("Incus restarts with S3 on"):
+        machine.succeed("systemctl restart incus")
+        machine.succeed("incus list")
+        machine.wait_until_succeeds(reads_object("198.51.100.1"), timeout=120)
+
+    with subtest("S3 off, and no secret in the journal"):
+        succeeds("PUT", "/s3", {"mode": "off"})
+        assert s3_listeners() == "", s3_listeners()
+        succeeds("DELETE", "/pools/default/buckets/photos")
+        assert request("GET", "/storage")[1]["buckets"] == []
+        secret = shlex.quote(key["secret_key"])
+        machine.fail(
+            f"journalctl -u incus-ui -u incus-ui-agent -u incus | grep -F -e {secret}"
+        )
+
     with subtest("the flake is in the repository of a normal user"):
         def alice(command):
             return machine.succeed(f"su alice -c {shlex.quote(command)}")
@@ -375,12 +514,9 @@ in
         )
         assert "${buildError}" in preview, preview
 
-        # Starting one needs a fresh code, of a step in which none was used yet.
-        code = machine.succeed(
-            "sleep $((31 - $(date +%s) % 30)); totp-code /root/totp-secret"
-        ).strip()
+        # Starting one needs a fresh code too.
+        fresh_code()
         post = f"curl -sf {auth} -H 'content-type: application/json'"
-        machine.succeed(f"{post} {api}/auth/reauth -d '{{\"totp\":\"{code}\"}}'")
         run_id = json.loads(machine.succeed(
             f"{post} {api}/hosts/{host['host_id']}/update -d '{{\"scope\":\"all\"}}'"
         ))["run_id"]

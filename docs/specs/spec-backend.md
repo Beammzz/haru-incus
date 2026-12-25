@@ -240,6 +240,19 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - With `none` only the address is sent and the ranges removed; `nat` and `dhcp` are ignored.
   - With no difference the job succeeds and Incus gets no request. The description is sent with every `PATCH`, as Incus would clear it.
   - `DELETE` of the same path, only for a managed network: `409 conflict` naming whatever uses it (instances, profiles, anything else), checked before the `202` and again right before the delete.
+  - Where S3 listens follows a change here, see below. Only one job of a host at a time changes networks, sets S3 or makes a bucket (`Locks::host_wide`).
+- Buckets of the default project. Writes are jobs (`bucket.create|resize|delete`), `target` the bucket.
+  - `POST /hosts/{host}/buckets {pool, name, size_mib?}`. A name is 3 to 63 of `a-z`, digits, `.`, `-`, starting with a letter or digit.
+    `409 conflict` when any pool of the host has a bucket of that name, as S3 clients find it by its name alone; checked before the `202` and again in the job. Incus makes a first key, `admin`.
+  - `PATCH /hosts/{host}/pools/{pool}/buckets/{name} {size_mib}` (0 is no limit); `DELETE` of the same path, with all in it.
+- Keys of a bucket, under its path, answer at once:
+  - `GET .../keys` → `[{name, role: read-only|admin, access_key}]`. `POST .../keys {name, role}` → `201 {name, role, access_key, secret_key}` and `GET .../keys/{key}/secret` → `{secret_key}`, both with a fresh TOTP and `no-store`. `DELETE .../keys/{key}` → `204`.
+  - The hub makes the secret, so that it can take it out of an error of Incus that quotes the request. An error to a read of keys is passed on without Incus's text.
+- `PUT /hosts/{host}/s3 {mode: off|bridge|everywhere, network?}` → job `s3.set`, without a `target`. Port `8555`.
+  - `bridge`: the IPv4 of a managed bridge, read in the job. `400` when `network` isn't one, or is left out and there isn't exactly one. `everywhere` (`:8555`) needs a fresh TOTP. No other address can be given.
+  - Incus doesn't start when it can't open the address. So `networks::apply`, when a change takes away the bridge's address that S3 has (IPv4 or IPv6), turns S3 off, does the change, reads the bridge and turns S3 on at the new address, on the same port. Without a new address it stays off.
+  - If turning off fails, nothing else is done. After a later failure S3 is off and the job says so. If the reply to turning it on is lost, the job says "may be off": then it is off or right.
+  - An address is always changed over off: Incus that can't open a new address goes back to the one before, which may be gone. From off it stays off and closed (VM test, Incus 7.0.2).
 - A name that Incus gave is percent-encoded into a path (`incus::segment`).
 - A `404` of Incus to a storage read says what is missing ("no such volume", "no such pool", "no such bucket", "no such network").
 - Volume writes are jobs (`volume.create|rename|resize|delete|attach|detach`) of the default project. The job's `target` is the volume; for attach and detach the instance.
@@ -275,6 +288,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | PATCH, DELETE | `/hosts/{host}/networks/{name}` | change a bridge / delete a network ([Storage and networks](#storage-and-networks)). Not for API keys |
 | POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |
 | PATCH, DELETE | `/hosts/{host}/pools/{pool}/volumes/{name}` | rename or resize / delete |
+| POST | `/hosts/{host}/buckets` | create a bucket. Buckets, keys and S3: [Storage and networks](#storage-and-networks), not for API keys |
+| PATCH, DELETE | `/hosts/{host}/pools/{pool}/buckets/{name}` | resize / delete |
+| GET, POST | `/hosts/{host}/pools/{pool}/buckets/{name}/keys` | its keys / create one (fresh TOTP) |
+| DELETE, GET | `/hosts/{host}/pools/{pool}/buckets/{name}/keys/{key}[/secret]` | delete a key / its secret (fresh TOTP) |
+| PUT | `/hosts/{host}/s3` | who can reach S3: nobody, a bridge or everyone (fresh TOTP) |
 | POST | `/hosts/{host}/isos` | have the host download an ISO, not for API keys |
 | PUT | `/hosts/{host}/pools/{pool}/isos/{name}` | upload an ISO (the body is the file), not for API keys |
 | POST | `/hosts/{host}/instances/{name}/volumes` | attach a volume |

@@ -1,8 +1,9 @@
 //! `/api/v1/hosts/{host}/storage`: the custom volumes, ISOs, S3 buckets and
 //! pools of a host, read live.
 
+pub(crate) mod buckets;
 pub(crate) mod isos;
-mod s3;
+pub(crate) mod s3;
 pub(crate) mod volumes;
 
 use axum::extract::{Path, State};
@@ -27,6 +28,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/hosts/{host}/storage", get(show))
         .merge(volumes::routes())
         .merge(isos::routes())
+        .merge(buckets::routes())
+        .merge(s3::routes())
 }
 
 /// The error of a storage read: Incus's 404 is about `what`, not the instance
@@ -128,6 +131,10 @@ pub fn volume_path(pool: &str, name: &str) -> String {
     format!("{}/volumes/custom/{}", pool_path(pool), segment(name))
 }
 
+fn bucket_path(pool: &str, name: &str) -> String {
+    format!("{}/buckets/{}", pool_path(pool), segment(name))
+}
+
 /// The instances and the profiles among `used_by` URLs, which also name
 /// snapshots and networks. Each once, sorted.
 pub fn users(used_by: &Value) -> (Vec<String>, Vec<String>) {
@@ -216,7 +223,7 @@ fn has_no_buckets(e: &IncusError) -> bool {
 /// How many keys the bucket has. The list without `recursion` is only URLs, so
 /// no secret comes to the hub.
 async fn keys(reg: &Registry, host: &str, pool: &str, name: &str) -> Result<u32, IncusError> {
-    let path = format!("{}/buckets/{}/keys", pool_path(pool), segment(name));
+    let path = format!("{}/keys", bucket_path(pool, name));
     let keys = incus::get(reg, host, &path).await?;
     Ok(keys.as_array().map_or(0, |keys| keys.len() as u32))
 }

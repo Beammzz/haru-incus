@@ -91,7 +91,7 @@ pub(crate) fn body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiErro
 }
 
 /// The size as Incus takes it; empty, which is no limit, for none or 0.
-fn size(mib: Option<u64>) -> Option<String> {
+pub(super) fn size(mib: Option<u64>) -> Option<String> {
     mib.filter(|mib| *mib > 0).map(|mib| format!("{mib}MiB"))
 }
 
@@ -108,20 +108,21 @@ fn in_use(volume: &Value) -> Option<String> {
     (!users.is_empty()).then(|| format!("it is used by {}", users.join(" and ")))
 }
 
-/// Run one request to the host's Incus, which changes a volume, as `job`.
-fn request_job(
+/// Run one request to the host's Incus, which changes a volume or a bucket, as
+/// `job`.
+pub(super) fn request_job(
     state: &AppState,
     user: AuthUser,
     host: &str,
     job: NewJob,
     method: &'static str,
     path: String,
-    body: Value,
+    body: Option<Value>,
 ) -> Accepted {
     let registry = state.registry.clone();
     let host_id = host.to_owned();
     target::spawn_host_job(state, &Caller::Person(user), job, async move {
-        incus::call(&registry, &host_id, method, &path, Some(body))
+        incus::call(&registry, &host_id, method, &path, body)
             .await
             .map(drop)
             .map_err(|e| e.to_string())
@@ -176,7 +177,15 @@ pub async fn create(
     });
     let path = format!("{}/volumes/custom", pool_path(&req.pool));
     let job = NewJob::new("volume.create", &host).target(&req.name);
-    Ok(request_job(&state, user, &host, job, "POST", path, new))
+    Ok(request_job(
+        &state,
+        user,
+        &host,
+        job,
+        "POST",
+        path,
+        Some(new),
+    ))
 }
 
 /// The `PATCH` that gives `volume` the new size limit.
@@ -259,6 +268,7 @@ pub async fn update(
         _ => return Err(ApiError::bad_request("one of name and size_mib")),
     };
     let job = NewJob::new(kind, &host).target(&name);
+    let new = Some(new);
     Ok(request_job(&state, user, &host, job, method, path, new))
 }
 

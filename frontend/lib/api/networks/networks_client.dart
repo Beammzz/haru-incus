@@ -4,7 +4,7 @@ import 'dart:convert' as convert;
 
 import 'package:dio/dio.dart' show Dio, Options, ResponseType, CancelToken;
 
-import '../instances/models/action_response.dart' as models show ActionResponse;
+import '../storage/models/action_response.dart' as models show ActionResponse;
 import 'models/create_network.dart' as models show CreateNetwork;
 import 'models/network.dart' as models show Network;
 import 'models/update_network.dart' as models show UpdateNetwork;

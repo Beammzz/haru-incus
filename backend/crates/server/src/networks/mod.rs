@@ -3,7 +3,7 @@
 //! before the `202`.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -22,7 +22,7 @@ use crate::incus::{self, segment};
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
-use crate::storage;
+use crate::storage::{self, s3};
 
 type Accepted = (StatusCode, Json<ActionResponse>);
 
@@ -74,6 +74,11 @@ pub(crate) fn address<'a>(config: &'a Value, key: &str) -> Option<&'a str> {
     config[key]
         .as_str()
         .filter(|a| !a.is_empty() && *a != "none")
+}
+
+/// The bridge's own IP in the subnet at `key`.
+pub(crate) fn own_ip(config: &Value, key: &str) -> Option<IpAddr> {
+    address(config, key)?.split('/').next()?.parse().ok()
 }
 
 /// Whether Incus reads the value as true.
@@ -394,24 +399,80 @@ pub enum Change {
 
 /// Do `change` to the network `name`. A delete looks again right before whether
 /// something has taken the network meanwhile.
+///
+/// Incus doesn't start when S3 is set to an address that is gone. So when S3 has
+/// the address that this change takes away, it is off before, and comes on again
+/// at the new one after. Whatever fails or gets lost in between leaves it off.
 pub async fn apply(state: &AppState, host: &str, name: &str, change: Change) -> Result<(), String> {
+    let turn = state.locks.host_wide(host);
+    let _turn = turn.lock().await;
     let registry = &state.registry;
+    let record = managed(registry, host, name)
+        .await
+        .map_err(|e| e.message.into_owned())?;
+    let deletes = matches!(change, Change::Delete);
+    if deletes && let Some(why) = in_use(&record) {
+        return Err(why);
+    }
+    let moved = moved_s3(registry, host, &record, &change).await?;
+    if moved.is_some() {
+        s3::set_address(state, host, "").await.map_err(|e| {
+            format!("S3 has to be turned off first, which failed, so nothing was changed: {e}")
+        })?;
+    }
     let (method, body) = match change {
         Change::Update(body) => ("PATCH", Some(body)),
-        Change::Delete => {
-            let record = managed(registry, host, name)
-                .await
-                .map_err(|e| e.message.into_owned())?;
-            if let Some(why) = in_use(&record) {
-                return Err(why);
-            }
-            ("DELETE", None)
-        }
+        Change::Delete => ("DELETE", None),
     };
-    incus::call(registry, host, method, &network_path(name), body)
+    let done = incus::call(registry, host, method, &network_path(name), body).await;
+    let Some((key, port)) = moved else {
+        return done.map(drop).map_err(|e| e.to_string());
+    };
+    done.map_err(|e| s3::stays_off(&e.message))?;
+    if deletes {
+        return Ok(());
+    }
+    // `auto` is an address by now.
+    let record = managed(registry, host, name)
         .await
-        .map(drop)
-        .map_err(|e| e.to_string())
+        .map_err(|e| s3::stays_off(&e.message))?;
+    let Some(ip) = own_ip(&record["config"], key) else {
+        return Ok(());
+    };
+    s3::turn_on(state, host, &SocketAddr::new(ip, port).to_string()).await
+}
+
+/// The key of the address in `record` that S3 listens at and `change` takes
+/// away, and the port of S3.
+async fn moved_s3(
+    registry: &Registry,
+    host: &str,
+    record: &Value,
+    change: &Change,
+) -> Result<Option<(&'static str, u16)>, String> {
+    let now = &record["config"];
+    let keys: Vec<&str> = ["ipv4.address", "ipv6.address"]
+        .into_iter()
+        .filter(|key| own_ip(now, key).is_some())
+        .filter(|key| match change {
+            Change::Update(body) => {
+                let new = body["config"][*key].as_str();
+                new.is_some_and(|new| !has(now, key, new))
+            }
+            Change::Delete => true,
+        })
+        .collect();
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let server = incus::get(registry, host, "/1.0")
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some((ip, port)) = s3::own_address(&server) else {
+        return Ok(None);
+    };
+    let key = keys.into_iter().find(|key| own_ip(now, key) == Some(ip));
+    Ok(key.map(|key| (key, port)))
 }
 
 /// [`apply`] as a job of `kind`; without a change the job only succeeds.

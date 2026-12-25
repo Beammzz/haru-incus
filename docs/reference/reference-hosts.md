@@ -3,7 +3,7 @@ id: reference-hosts
 type: reference
 status: active
 tags: [hosts, incus-api, network]
-updated: 2026-12-20
+updated: 2026-12-25
 summary: The Incus hosts incus-ui is built for: names, hardware, architecture and Incus version.
 ---
 
@@ -21,4 +21,6 @@ summary: The Incus hosts incus-ui is built for: names, hardware, architecture an
 - Each host is independent: no Incus clustering.
 - Phones can't run VMs (no KVM): containers only there.
 - Checked 2026-12-20: `incus.service` and `incus.socket` are active on all three.
+- S3 of a host listens on port `8555`, HTTPS only, once it is turned on ([spec-storage-networks](../specs/spec-storage-networks.md#buckets)). NixOS closes it for every interface that isn't trusted, the bridge too.
+  In the host's flake, for its instances: `networking.firewall.interfaces.<bridge>.allowedTCPPorts = [ 8555 ];`, and one more line per LAN or NetBird interface that may use it.
 - Real addresses and how to log in to the hosts are kept outside git (`local/`, gitignored).

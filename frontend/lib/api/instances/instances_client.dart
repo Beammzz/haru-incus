@@ -4,8 +4,8 @@ import 'dart:convert' as convert;
 
 import 'package:dio/dio.dart' show Dio, Options, ResponseType, CancelToken;
 
+import '../storage/models/action_response.dart' as models show ActionResponse;
 import 'models/action_request.dart' as models show ActionRequest;
-import 'models/action_response.dart' as models show ActionResponse;
 import 'models/create_instance.dart' as models show CreateInstance;
 import 'models/create_snapshot_request.dart'
     as models
