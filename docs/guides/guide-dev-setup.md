@@ -24,7 +24,7 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
 - VM test of the NixOS modules (hub + agent + Incus on one node, enroll, host `online`, then shells on the host and in a container, then an update of a flake that can't be built, in the git repository of a normal user): `nix build .#checks.aarch64-linux.modules -L`
   (on an x86_64 machine `checks.x86_64-linux.modules`). Without KVM it runs in emulation, in about 5 minutes once the packages are built. `nix flake check --no-build` evaluates everything.
 - GitHub Actions (`.github/workflows/ci.yml`) runs the format, lint and test gates of both parts and the web build on each pull request, and on a push to `main` unless the pull request's run is reused ([spec-ci-speed](../specs/spec-ci-speed.md)).
-  `release.yml` runs the VM test on both arches (same exception) and makes the releases ([spec-releases](../specs/spec-releases.md)): merging a new version into `main` publishes it. Actions are pinned by commit.
+  `release.yml` runs the VM test on both arches on each pull request, and on a push to `main` only for a new version whose run isn't reused. It also makes the releases ([spec-releases](../specs/spec-releases.md)): merging a new version into `main` publishes it. Actions are pinned by commit.
 - Cross builds, no emulation needed: `nix build .#hub-aarch64 .#agent-aarch64` and `.#hub-x86_64 .#agent-x86_64`
 - Check the target: `nix shell nixpkgs#file -c file result*/bin/*` must say `ARM aarch64` or `x86-64`
 - Flake outputs exist for `x86_64-linux` and `aarch64-linux` dev machines. The target arch of the machine itself builds natively.

@@ -42,7 +42,7 @@ The release built all of it again, although `main` was identical to the pull req
 - **Password hashing is optimised in dev builds** (`argon2`, `blake2`): the sign-in tests took 1.6 s instead of 22 s where measured.
 
 ## Security
-- Released files come from a pull request's run instead of one on `main`. That run has no secrets, and its files are signed (Android) and hashed only on `main`.
+- Released files come from a pull request's run instead of one on `main`. That run has no secrets: it signs the Android app with throwaway keys and hashes the files, both only for its own tests. The release key's signature and the published hashes are made only on `main`.
 - Whoever can push a branch here could already merge it, as `main` asks for no approval. If that changes, look at this again: a run's workflow file is the pull request's own.
 
 ## Open
