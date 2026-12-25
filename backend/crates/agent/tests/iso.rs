@@ -389,6 +389,24 @@ async fn a_cut_download() {
     s.download(&base, None).await;
     let error = s.error().await;
     assert!(error.message.contains("SHA-256"), "{}", error.message);
+    // Nor does a coding that isn't chunked at last have an end, whatever the
+    // length says.
+    for headers in [
+        "Transfer-Encoding: identity",
+        "Transfer-Encoding: identity\r\nContent-Length: 100000",
+        "Transfer-Encoding: chunked, identity",
+        "Transfer-Encoding: chunked\r\nTransfer-Encoding: identity",
+    ] {
+        let part = file[..60_000].to_vec();
+        let head = format!("HTTP/1.1 200 OK\r\n{headers}\r\n\r\n");
+        let cut = web(move |_| vec![now(&head[..]), now(&part[..])]).await;
+        let mut s = setup(Incus::Takes).await;
+        s.download(&cut, None).await;
+        let error = s.error().await;
+        assert_eq!(error.code, "download_failed", "{headers}");
+        assert!(error.message.contains("SHA-256"), "{}", error.message);
+        assert!(s.posts.try_recv().is_err(), "{headers} got to Incus");
+    }
     // The sum tells.
     let mut s = setup(Incus::Takes).await;
     s.download(&base, Some(&sum(&file))).await;
@@ -396,6 +414,36 @@ async fn a_cut_download() {
     assert_eq!(error, None);
     assert_eq!(lines[0], json!({"done": 0}));
     assert!(s.posted().await.ended);
+}
+
+/// Chunks have an end of their own.
+#[tokio::test]
+async fn a_chunked_download() {
+    let file = iso(100_000);
+    let whole = file.clone();
+    let base = web(move |head| {
+        let mut parts = vec![
+            now("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n"),
+            now(format!("{:x}\r\n", whole.len())),
+            now(&whole[..]),
+            now("\r\n"),
+        ];
+        if head.starts_with("GET /whole") {
+            parts.push(now("0\r\n\r\n"));
+        }
+        parts
+    })
+    .await;
+    let mut s = setup(Incus::Takes).await;
+    s.download(&format!("{base}/whole"), None).await;
+    assert_eq!(s.rest().await.1, None);
+    let posted = s.posted().await;
+    assert!(posted.ended && posted.body == file);
+
+    let mut s = setup(Incus::Takes).await;
+    s.download(&format!("{base}/cut"), None).await;
+    assert_eq!(s.error().await.code, "download_failed");
+    s.left_open().await;
 }
 
 #[tokio::test]
@@ -413,6 +461,36 @@ async fn a_download_ends_with_its_stream() {
         .send(json!({"type": "stream_close", "stream_id": 1}))
         .await;
     s.left_open().await;
+}
+
+/// The hub is gone without a word, one byte before the end.
+#[tokio::test]
+async fn a_lost_link_never_ends_the_body() {
+    let file = iso(100_000);
+    let most = file[..file.len() - 1].to_vec();
+    let part = most.clone();
+    let base = web(move |_| {
+        let last = (Duration::from_secs(60), vec![0]);
+        vec![ok(100_000), now(&part[..]), last]
+    })
+    .await;
+    for kind in ["upload", "download"] {
+        let mut s = setup(Incus::Takes).await;
+        match kind {
+            "upload" => {
+                s.upload(file.len()).await;
+                s.hub.input(1, &most).await;
+            }
+            _ => s.download(&base, None).await,
+        }
+        // The transfer runs.
+        assert!(matches!(s.hub.next_stream().await, Frame::Data(1, _)));
+        let Setup { hub, mut posts } = s;
+        drop(hub.ws);
+        let posted = timeout(Duration::from_secs(5), posts.recv()).await;
+        let posted = posted.expect("the transfer goes on").unwrap();
+        assert!(!posted.ended, "{kind}: Incus took it for whole");
+    }
 }
 
 #[tokio::test]

@@ -247,6 +247,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `POST /hosts/{host}/isos {pool, name, url, sha256?}` → `202`, job `iso.download`: the agent fetches the link ([spec-agent](spec-agent.md#isos)). It goes on after signing out, and fails when the host's link is lost.
     The size is known only then, so too little room in the pool fails the job right after the download has begun. The URL is in no job, log or error.
   - `PUT /hosts/{host}/pools/{pool}/isos/{name}` with the file as the body and a `Content-Length` (else `411`) → `202` once Incus has all of it, job `iso.import` for the move into the pool. It ends with the session, like an upload of [spec-files](spec-files.md), and shares its code.
+  - An upload whose client goes away after the agent has the last byte can still become a whole ISO, without a job.
   - An agent that doesn't know the streams is `409 agent_too_old`, "update incus-ui on this host first".
 
 ## REST API (`/api/v1`, JSON)

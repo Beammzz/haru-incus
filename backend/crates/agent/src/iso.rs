@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures_util::stream;
 use http_body_util::{BodyExt, Limited, StreamBody};
 use hyper::body::{Body, Bytes, Frame};
-use hyper::{Request, header};
+use hyper::{HeaderMap, Request, header};
 use hyper_util::rt::TokioIo;
 use protocol::RpcError;
 use reqwest::{Response, StatusCode, redirect};
@@ -128,8 +128,7 @@ async fn fetch(ctx: &Ctx, args: Value, output: &Output) -> Result<()> {
         None => {
             // Else the end of the connection is that of the file, and a cut
             // looks the same.
-            let has_end = response.headers().contains_key(header::TRANSFER_ENCODING);
-            if !has_end && args.sha256.is_none() {
+            if !is_chunked(response.headers()) && args.sha256.is_none() {
                 let why = "the server doesn't say how big the file is, so a part can't be told \
                            from the whole: give its SHA-256";
                 return Err(err("download_failed", why));
@@ -169,6 +168,16 @@ async fn operation_line(output: &Output, operation: String) {
 
 fn is_web(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
+}
+
+/// Whether the body has an end mark: `chunked` is the last coding, as hyper
+/// reads it. With any other one the body lasts until the connection ends, even
+/// if there is a `Content-Length`.
+fn is_chunked(headers: &HeaderMap) -> bool {
+    let codings = headers.get_all(header::TRANSFER_ENCODING);
+    let last = codings.iter().next_back().and_then(|c| c.to_str().ok());
+    last.and_then(|codings| codings.rsplit(',').next())
+        .is_some_and(|coding| coding.trim().eq_ignore_ascii_case("chunked"))
 }
 
 /// The answer for `url`, once its head is there. Addresses of the LAN are
