@@ -176,3 +176,21 @@ final pinsProvider = NotifierProvider<PinsController, List<InstanceRef>>; // has
 - [x] **Step 2:** `test/screens_test.dart`: each page at 400, 840, 950 and 1600 px, light and dark, with a mouse and with a finger, without overflow.
 - [x] **Step 3:** Web build in the pre-installed browser against a hub with sample data; screenshots of each screen, wide and phone, for Harumi.
 - [x] **Step 4:** `spec-frontend.md`, `spec-redesign.md` (`active`), `README.md`. Both gates. Commit and push.
+
+## Part 2: host CPU and main IPv4
+Spec: [spec-redesign-data](../specs/spec-redesign-data.md), approved by Harumi on 2026-12-25. Same constraints as above.
+
+### Task 11: Agent and hub
+
+**Files:** Modify `agent/src/{info,link}.rs`, `server/src/instances/{model,detail}.rs`, `server/src/openapi.rs`. Create `server/src/instances/network.rs`.
+- Produces: `info::cpu_times(&Path) -> Option<CpuTimes>`, `CpuTimes::used_since(&self, &CpuTimes) -> Option<f64>`; `cpu_used` in `stats` only; `Role {main, nic, vpn, internal, other}`; `InstanceSummary.networks: [{nic, address, role}]`; `Address.role`.
+- `networks` and `role` are optional in the schema: a new APK can meet an old hub.
+- [x] **Step 1: Tests:** those of the spec for agent and hub.
+- [x] **Step 2:** Implement, `openapi.json`, `spec-agent.md`, `spec-backend.md`. Backend gate. Commit.
+
+### Task 12: App
+
+**Files:** The Dart client; `hosts/data/host_usage.dart`, `sidebar.dart`, `hosts_page.dart`, `host_page.dart`; `instances/data/instance_view.dart`, `instance_{table,row}.dart`, `network_card.dart`; `sample_hub.dart`.
+- Produces: `HostSummary.usage` (CPU, Memory, Disk; those that are known), `InstanceSummary.reachable` (main one first, without internal ones), `InstanceSummary.addressFor(query)`.
+- [x] **Step 1: Tests:** those of the spec for the app.
+- [x] **Step 2:** Implement, `spec-frontend.md`, this spec `active`. App gate, screenshots. Commit.

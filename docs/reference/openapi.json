@@ -6086,6 +6086,10 @@
           },
           "nic": {
             "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/NetworkRole",
+            "description": "Never `main` for IPv6."
           }
         }
       },
@@ -7579,6 +7583,27 @@
           }
         }
       },
+      "InstanceNetwork": {
+        "type": "object",
+        "description": "An IPv4 address of an instance.",
+        "required": [
+          "nic",
+          "address",
+          "role"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "nic": {
+            "type": "string",
+            "description": "The interface, as the instance calls it."
+          },
+          "role": {
+            "$ref": "#/components/schemas/NetworkRole"
+          }
+        }
+      },
       "InstanceSummary": {
         "type": "object",
         "required": [
@@ -7619,6 +7644,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstanceNetwork"
+            },
+            "description": "The same addresses, each with its interface and what it is for."
           },
           "new_for": {
             "type": [
@@ -7899,6 +7931,17 @@
           }
         },
         "additionalProperties": false
+      },
+      "NetworkRole": {
+        "type": "string",
+        "description": "What an address of an instance is for.",
+        "enum": [
+          "main",
+          "nic",
+          "vpn",
+          "internal",
+          "other"
+        ]
       },
       "NewSecretResponse": {
         "type": "object",

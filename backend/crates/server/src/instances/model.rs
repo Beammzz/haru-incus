@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 use utoipa::ToSchema;
 
+use crate::instances::network::{self, InstanceNetwork};
 use crate::oci::steps::{NEW_FOR, PREVIOUS_OF};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -25,6 +26,9 @@ pub struct InstanceSummary {
     pub status: String,
     /// Global IPv4 addresses from the guest's network state (none when stopped).
     pub ipv4: Vec<String>,
+    /// The same addresses, each with its interface and what it is for.
+    #[schema(required = false)]
+    pub networks: Vec<InstanceNetwork>,
     /// The image's description, if it has one.
     #[schema(required = true)]
     pub image: Option<String>,
@@ -63,30 +67,18 @@ pub fn summary(host_id: &str, host_name: &str, record: &Value) -> Option<Instanc
     } else {
         Kind::Container
     };
+    let networks = network::ipv4(record);
     Some(InstanceSummary {
         host_id: host_id.to_owned(),
         host_name: host_name.to_owned(),
         name: name.to_owned(),
         kind,
         status: record["status"].as_str().unwrap_or_default().to_owned(),
-        ipv4: ipv4(&record["state"]),
+        ipv4: networks.iter().map(|n| n.address.clone()).collect(),
+        networks,
         image: config["image.description"].as_str().map(str::to_owned),
         previous_of: config[PREVIOUS_OF].as_str().map(str::to_owned),
         new_for: config[NEW_FOR].as_str().map(str::to_owned),
         stale: false,
     })
-}
-
-/// Global-scope `inet` addresses of every interface but `lo`.
-fn ipv4(state: &Value) -> Vec<String> {
-    let Some(network) = state["network"].as_object() else {
-        return Vec::new();
-    };
-    network
-        .iter()
-        .filter(|(nic, _)| nic.as_str() != "lo")
-        .flat_map(|(_, nic)| nic["addresses"].as_array().into_iter().flatten())
-        .filter(|a| a["family"] == "inet" && a["scope"] == "global")
-        .filter_map(|a| a["address"].as_str().map(str::to_owned))
-        .collect()
 }

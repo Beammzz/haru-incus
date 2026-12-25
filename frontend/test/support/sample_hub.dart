@@ -9,7 +9,13 @@ const _seen = 7200;
 int _ago(int seconds) =>
     DateTime.now().millisecondsSinceEpoch ~/ 1000 - seconds;
 
-Map<String, Object?> _info(double memory, double disk, {int gib = 32}) => {
+Map<String, Object?> _info(
+  double? cpu,
+  double memory,
+  double disk, {
+  int gib = 32,
+}) => {
+  'cpu_used': ?cpu,
   'hostname': 'host',
   'uptime_s': 1036800,
   'load1': 1.24,
@@ -24,7 +30,12 @@ final _web = instance(
   'homelab',
   'web',
   kind: 'oci',
-  ipv4: ['192.0.2.21', '198.51.100.21', '198.51.100.22'],
+  networks: [
+    ('docker0', '172.17.0.1', 'internal'),
+    ('eth0', '192.0.2.21', 'main'),
+    ('eth1', '203.0.113.21', 'nic'),
+    ('wt0', '198.51.100.21', 'vpn'),
+  ],
   image: 'docker.io/library/caddy:2',
 );
 
@@ -140,14 +151,14 @@ Map<String, Object?> sampleReplies() {
   };
   return {
     '$base/hosts': [
-      host('h-a', 'homelab', isHubHost: true, info: _info(.62, .41)),
+      host('h-a', 'homelab', isHubHost: true, info: _info(.23, .62, .41)),
       host(
         'h-b',
         'nas',
         status: {'state': 'offline', 'last_seen': _ago(_seen)},
         lastSeen: _ago(_seen),
       ),
-      host('h-c', 'phone-1', info: _info(.91, .3, gib: 8)),
+      host('h-c', 'phone-1', info: _info(.88, .91, .3, gib: 8)),
     ],
     '$base/instances': _instances,
     web: {
@@ -169,14 +180,14 @@ Map<String, Object?> sampleReplies() {
         ],
       ),
       'addresses': [
-        for (final (nic, family, address) in [
-          ('eth0', 'inet', '192.0.2.21'),
-          ('eth0', 'inet6', '2001:db8:4f2c:81d0:a9e3:21ff:fe5d:77b1'),
-          ('wt0', 'inet', '198.51.100.21'),
-          ('docker0', 'inet', '172.17.0.1'),
-          ('br-4f2c81d0a9e3', 'inet', '172.18.0.1'),
+        for (final (nic, family, address, role) in [
+          ('eth0', 'inet', '192.0.2.21', 'main'),
+          ('eth0', 'inet6', '2001:db8:4f2c:81d0:a9e3:21ff:fe5d:77b1', 'nic'),
+          ('wt0', 'inet', '198.51.100.21', 'vpn'),
+          ('docker0', 'inet', '172.17.0.1', 'internal'),
+          ('br-4f2c81d0a9e3', 'inet', '172.18.0.1', 'internal'),
         ])
-          {'nic': nic, 'family': family, 'address': address},
+          {'nic': nic, 'family': family, 'address': address, 'role': role},
       ],
     },
     '$web/snapshots': [

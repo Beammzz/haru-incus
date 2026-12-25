@@ -1,7 +1,7 @@
 ---
 id: spec-redesign-data
 type: spec
-status: draft
+status: active
 tags: [frontend, backend, agent, ui, api]
 updated: 2026-12-25
 summary: Redesign, part 2: CPU % of a host, and which IPv4 of an instance is the main one.
@@ -10,23 +10,23 @@ summary: Redesign, part 2: CPU % of a host, and which IPv4 of an instance is the
 # Redesign, part 2: host CPU and main IPv4
 
 ## Context
-- Second part of [spec-redesign](spec-redesign.md). The draft was asked for by Harumi on 2026-12-25; no code before it is approved.
+- Second part of [spec-redesign](spec-redesign.md). Built as [plan-phase-8-redesign](../plans/plan-phase-8-redesign.md), tasks 11 and 12.
 - Hosts show memory and disk, but not how busy they are: `load1` says nothing without the number of cores.
 - The instance list shows the first two IPv4 addresses Incus reports, which can be a VPN or a Docker bridge instead of the one to connect to.
 - It has failed if it shows an old or guessed number as current, or marks an address as main that isn't on an Incus NIC.
 
 ## Decisions
 - 2026-12-25, Harumi: the main IPv4 is the one on the instance's Incus NIC.
-- The rest is a proposal, made from the mockup.
+- 2026-12-25, Harumi: this design is approved.
 
 ## Approaches
 CPU:
-- **A. The agent reads `/proc/stat` and sends the share used since its last push (proposed).** One number more in a message it already sends. Needs the new agent on each host.
+- **A. The agent reads `/proc/stat` and sends the share used since its last push (chosen).** One number more in a message it already sends. Needs the new agent on each host.
 - B. `load1` divided by cores. No new measurement, but load isn't CPU: a slow disk alone can make it read 100%.
 - C. Incus's own metrics. They are per instance, so work of the host itself is missing. Something for part 3.
 
 Main IPv4:
-- **A. The hub compares MAC addresses and tells the app (proposed).** One rule in one place, for the list and the instance's page. Incus sends all it needs already.
+- **A. The hub compares MAC addresses and tells the app (chosen).** One rule in one place, for the list and the instance's page. Incus sends all it needs already.
 - B. The app picks by interface name (`eth0`, `enp5s0`). No change in the hub, but wrong as soon as a guest names its interfaces otherwise.
 
 ## Host CPU
@@ -49,7 +49,7 @@ Each IPv4 of an instance gets a role. The first rule that fits decides:
 - With no address on an Incus NIC there is no main one. The app then shows the first that isn't internal, unmarked.
 - `InstanceSummary` gets `networks: [{nic, address, role}]`, `role` being `main`, `nic`, `vpn`, `internal` or `other`. `ipv4` stays as it is, for older apps and API keys.
 - `Address` in the instance's detail gets the same `role`. IPv6 has one too, but is never `main`.
-- MAC addresses are not sent to the app.
+- The MAC addresses it compares are not in `networks` or `addresses`.
 
 ## Screens
     Sidebar                       Instances
@@ -84,8 +84,10 @@ Each IPv4 of an instance gets a role. The first rule that fits decides:
 4. `spec-agent.md`, `spec-backend.md`, `spec-frontend.md`; this doc `active`.
 
 ## Left to the builder
-- That Incus reports VPN interfaces as `point-to-point` in containers and VMs. If not, they are told by name (`wt*`, `wg*`, `tailscale*`, `tun*`).
-- Names of types and widgets.
+- Names of types and widgets. The role is `NetworkRole` in the API.
+
+## Open
+- Incus reports NetBird's interface in a container as `point-to-point` (seen in the test fixture). VMs aren't checked yet: there it would be "other", without a tag.
 
 ## See also
 - [spec-redesign](spec-redesign.md), [spec-agent](spec-agent.md), [spec-backend](spec-backend.md), [spec-frontend](spec-frontend.md)

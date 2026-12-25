@@ -92,6 +92,29 @@ void main() {
     });
   }
 
+  testWidgets('the_cpu_comes_first_and_counts_as_the_highest', (tester) async {
+    Future<void> show(int count) => pumpApp(
+      tester,
+      hub: _hub([
+        for (var i = 0; i < count; i++)
+          host('h-$i', 'host$i', info: hostInfo(cpu: .9, memory: 20, disk: 30)),
+      ]),
+      choices: MemoryDeviceStore(),
+    );
+    await show(1);
+    expect(_in(find.byType(UsageBar)), findsNWidgets(3));
+    double left(String text) => tester.getTopLeft(_in(find.text(text))).dx;
+    expect(left('CPU 90%'), lessThan(left('Mem 20%')));
+    // None wraps, and the bars are on one line.
+    expect(tester.getSize(_in(find.text('Mem 20%'))).height, lessThan(24));
+    final bars = _in(find.byType(UsageBar));
+    expect({
+      for (var i = 0; i < 3; i++) tester.getTopLeft(bars.at(i)).dy,
+    }, hasLength(1));
+    await show(5);
+    expect(_of('side-host-h-0', find.text('CPU 90%')), findsOne);
+  });
+
   testWidgets('usage_is_live_and_goes_with_the_host', (tester) async {
     final events = FakeEvents();
     final hub = _hub([host('h-a', 'alpha', info: hostInfo())]);

@@ -17,7 +17,7 @@ summary: Redesign of the app in three parts; part 1 is every existing screen, a 
 
 ## The three parts
 1. **The app** (this doc): all screens, sidebar, Tasks bar with full history in the hub.
-2. **Small data:** host CPU %, and which IPv4 is the main one. Draft: [spec-redesign-data](spec-redesign-data.md).
+2. **Small data:** host CPU %, and which IPv4 is the main one. See [spec-redesign-data](spec-redesign-data.md).
 3. **Metrics:** history in the hub, Dashboard, Prometheus. Also needs CPU and memory per instance, which the hub doesn't collect today.
 
 Parts 2 and 3 get a design of their own, and are built on the same branch after part 1. All three, with the design tokens, go out in one pull request and one release.
@@ -28,7 +28,7 @@ While part 1 is built, the places of the others are left out: no empty Dashboard
 - 2026-12-25, Harumi: one pull request for everything, so that there is only one wait for CI.
 - 2026-12-25, Harumi: what API keys do isn't in the Tasks bar; it stays in Settings.
 - Open, with today's default: accent (lavender), font (Roboto). Each is one line in `tokens.dart`, a new font also its files.
-- Part 1 is approved (Harumi, 2026-12-25). Parts 2 and 3 are still proposals.
+- Part 1 is approved (Harumi, 2026-12-25). So is part 2, the same day. Part 3 has no design yet.
 
 ## Approaches
 - **A. Shared pieces and the frame first, then screen by screen (proposed).** The app works at each commit and is released once, with parts 2 and 3. The pull request is large, but its commits can be read one by one.

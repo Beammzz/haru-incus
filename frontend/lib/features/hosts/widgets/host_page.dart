@@ -223,7 +223,7 @@ class _Overview extends StatelessWidget {
     final instances = _Instances(host);
     final load = host.load;
     final uptime = host.uptime;
-    final amounts = [?host.memory, ?host.disk];
+    final amounts = host.usage;
     final facts = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: Space.lg,

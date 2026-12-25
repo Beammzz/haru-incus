@@ -105,9 +105,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   requests that arrive meanwhile collapse into a single further run, so an event burst is a few requests, not one per event.
 - That reply has every snapshot and cloud-init text, and an agent passes on at most 4 MiB. When it says `too_large`, the hub reads the names (`GET /1.0/instances`), then each instance and its `/state`.
 - `GET /api/v1/instances?host=` → `[InstanceSummary]` by host name, then instance name; `host` is optional (a host id); an unknown host gives `[]`.
-  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], image, previous_of, new_for, stale}`.
+  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], networks: [{nic, address, role}], image, previous_of, new_for, stale}`.
   - `status`: Incus's `status` string as is (`Running`, `Stopped`, ...).
   - `ipv4`: global-scope `inet` addresses in `state.network` of every NIC but `lo`; empty when the instance has no state (stopped).
+  - `networks`: the same addresses with their interface and `role` (`instances::network`), the first that fits: on an Incus NIC (its MAC is that of a `nic` device in the expanded config, or its name if Incus knows no MAC) `main` for the first one of the first NIC by device name, else `nic`; `internal` for `docker0`, `br-*`, `veth*`; `vpn` for a point-to-point interface; else `other`.
   - `image`: `config["image.description"]` or null.
   - `previous_of`: on the version an update kept, the name of its container (`user.incusui.previous_of`), else null.
   - `new_for`: on an update's new version until the update is done, the name of its container (`user.incusui.new_for`), else null.
@@ -125,7 +126,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Instance detail
 - `GET /api/v1/hosts/{host}/instances/{name}` → `InstanceDetail`, read live from `GET /1.0/instances/{name}?recursion=1` (no cache, `Cache-Control: no-store`:
   the config can hold passwords; `too_large` with its snapshots: without them and with `/state`, as in the list). `summary` is the same `InstanceSummary` as in the list; the rest is `description`, `architecture`, `ephemeral`, `profiles`,
-  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null), `running`,
+  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`, each with its `role`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null), `running`,
   `config` (`expanded_config` without `volatile.*`) and `devices` (`expanded_devices`). Lists are sorted by key or name.
 - `running` is null unless the status is `Running`: `started_at`, `processes`, `cpu_ns`, `cpu_allocated` (ns per second), `memory_used`, `memory_total`, `sampled_at_ms`
   (hub clock). The app works out the CPU load from two samples. Where Incus says `0` for a total, or `-1` processes, the field is null.
@@ -160,7 +161,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   |---|---|---|
   | `host.status` | `host_id`, `status` (as in `GET /hosts`: `{state: pending|online|offline|error, ...}`) | a host's status changed |
   | `host.removed` | `host_id` | the host was deleted |
-  | `host.stats` | `host_id`, `data` (the agent's `host.info` data) | the agent pushed stats |
+  | `host.stats` | `host_id`, `data` (the agent's `stats`: `host.info` data and `cpu_used`) | the agent pushed stats |
   | `instance.updated` | `instance` (an `InstanceSummary`) | an instance is new or changed, including `stale` flipping |
   | `instance.changed` | `host_id`, `name` | Incus raised a lifecycle event for the instance or one of its snapshots (project `default`, not the `*-retrieved` reads): read its open page again |
   | `instance.removed` | `host_id`, `name` | an instance vanished, or its host was deleted |

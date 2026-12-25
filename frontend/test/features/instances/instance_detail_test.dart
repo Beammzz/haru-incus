@@ -587,10 +587,11 @@ void main() {
         return null;
       },
     );
-    Map<String, Object?> address(String nic, String at) => {
+    Map<String, Object?> address(String nic, String at, String role) => {
       'nic': nic,
       'family': 'inet',
       'address': at,
+      'role': role,
     };
     final hub = detailHub()
       ..reply(
@@ -599,16 +600,23 @@ void main() {
         FakeReply(200, {
           ...instanceDetail(web1),
           'addresses': [
-            address('eth0', '192.0.2.10'),
-            address('wt0', '198.51.100.7'),
-            address('docker0', '172.17.0.1'),
-            address('br-4f2c81d0a9e3', '172.18.0.1'),
+            address('a-vpn', '198.51.100.7', 'vpn'),
+            address('docker0', '172.17.0.1', 'internal'),
+            address('br-4f2c81d0a9e3', '172.18.0.1', 'internal'),
+            address('br-lan', '192.0.2.10', 'main'),
+            address('eth1', '203.0.113.10', 'nic'),
+            address('tap3', '203.0.113.11', 'other'),
           ],
         }),
       );
     await pumpApp(tester, hub: hub);
     await open(tester, 'h-a/web1');
-    expect(find.text('wt0'), findsOneWidget);
+    double top(String text) => tester.getTopLeft(find.text(text)).dy;
+    expect(top('192.0.2.10'), lessThan(top('198.51.100.7')));
+    expect(top('Main'), closeTo(top('192.0.2.10'), 8));
+    expect(top('VPN'), closeTo(top('198.51.100.7'), 8));
+    expect(top('NIC'), closeTo(top('203.0.113.10'), 8));
+    expect(find.text('tap3'), findsOneWidget);
     expect(find.text('172.17.0.1'), findsNothing);
     expect(find.text('2 internal bridges'), findsOneWidget);
     await tester.tap(key('internal-bridges'));

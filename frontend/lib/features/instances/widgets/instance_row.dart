@@ -15,9 +15,12 @@ import 'version_note.dart';
 
 /// Narrow layout: the instances as rows of one box.
 class InstanceRows extends StatelessWidget {
-  const InstanceRows({super.key, required this.instances});
+  const InstanceRows({super.key, required this.instances, this.query = ''});
 
   final List<InstanceSummary> instances;
+
+  /// What they were searched by.
+  final String query;
 
   @override
   Widget build(BuildContext context) {
@@ -31,7 +34,8 @@ class InstanceRows extends StatelessWidget {
       sliver: SliverList.separated(
         itemCount: instances.length,
         separatorBuilder: (_, _) => const Divider(),
-        itemBuilder: (_, i) => InstanceRow(instance: instances[i]),
+        itemBuilder: (_, i) =>
+            InstanceRow(instance: instances[i], query: query),
       ),
     );
   }
@@ -40,9 +44,10 @@ class InstanceRows extends StatelessWidget {
 /// It has no buttons: those are on the instance's page, so that none is
 /// pressed by mistake while scrolling.
 class InstanceRow extends ConsumerWidget {
-  const InstanceRow({super.key, required this.instance});
+  const InstanceRow({super.key, required this.instance, this.query = ''});
 
   final InstanceSummary instance;
+  final String query;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -50,7 +55,7 @@ class InstanceRow extends ConsumerWidget {
     final busy = ref.watch(
       instanceActionsProvider.select((ops) => ops.containsKey(instance.key)),
     );
-    final InstanceSummary(:ipv4) = instance;
+    final address = instance.addressFor(query);
     return Material(
       type: MaterialType.transparency,
       child: InkWell(
@@ -103,11 +108,14 @@ class InstanceRow extends ConsumerWidget {
                     children: [
                       Text(instance.hostName),
                       Text(kindLabel(instance.kind)),
-                      if (ipv4.isNotEmpty)
+                      if (address != null)
                         Text(
-                          ipv4.length == 1
-                              ? ipv4.first
-                              : '${ipv4.first} +${ipv4.length - 1}',
+                          [
+                            address.network.address,
+                            if (address.found) address.network.nic,
+                            if (address.more.isNotEmpty)
+                              '+${address.more.length}',
+                          ].join(' '),
                           style: codeStyle,
                         ),
                     ],

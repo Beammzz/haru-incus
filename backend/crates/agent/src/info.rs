@@ -35,6 +35,46 @@ pub fn host_info(root: &Path) -> anyhow::Result<HostInfo> {
     })
 }
 
+/// Time the CPUs have spent since boot, all cores together, in clock ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuTimes {
+    total: u64,
+    busy: u64,
+}
+
+impl CpuTimes {
+    /// The part (0 to 1) of the time since `earlier` that the CPUs were busy.
+    /// `None` if the counters stood still or went backwards.
+    pub fn used_since(&self, earlier: &CpuTimes) -> Option<f64> {
+        let total = self.total.checked_sub(earlier.total)?;
+        let busy = self.busy.checked_sub(earlier.busy)?;
+        // The kernel's idle time can go back a little: never more than 1.
+        (total > 0).then(|| (busy as f64 / total as f64 * 1000.0).round().min(1000.0) / 1000.0)
+    }
+}
+
+/// The CPU times under `root`, or `None` if they can't be read.
+pub fn cpu_times(root: &Path) -> Option<CpuTimes> {
+    parse_cpu(&read(root, "proc/stat").ok()?)
+}
+
+/// The `cpu` line: user, nice, system, idle, iowait, irq, softirq, steal. The
+/// guest times after them are part of user and nice.
+fn parse_cpu(stat: &str) -> Option<CpuTimes> {
+    let line = stat.lines().find_map(|l| l.strip_prefix("cpu "))?;
+    let ticks: Vec<u64> = line
+        .split_whitespace()
+        .take(8)
+        .map(|n| n.parse().ok())
+        .collect::<Option<_>>()?;
+    let idle = ticks.get(3)? + ticks.get(4).unwrap_or(&0);
+    let total = ticks.iter().sum::<u64>();
+    Some(CpuTimes {
+        total,
+        busy: total - idle,
+    })
+}
+
 /// The kernel's hostname, or `unknown`.
 pub fn hostname(root: &Path) -> String {
     read(root, "proc/sys/kernel/hostname")
@@ -131,6 +171,24 @@ mod tests {
         let text = "MemTotal:       16384 kB\nMemFree:  100 kB\nMemAvailable:    4096 kB\n";
         assert_eq!(memory(text).unwrap(), (16384 * 1024, 12288 * 1024));
         assert!(memory("MemTotal: 1 kB\n").is_err());
+    }
+
+    #[test]
+    fn cpu_used_is_the_busy_part_between_two_readings() {
+        let at = |line: &str| parse_cpu(&format!("cpu  {line}\ncpu0 1 1 1 1\n")).unwrap();
+        // user nice system idle iowait irq softirq steal guest guest_nice
+        let first = at("100 0 100 700 100 0 0 0 50 0");
+        // 200 ticks more: 40 busy, 100 idle, 60 waiting for the disk.
+        let second = at("120 0 120 800 160 0 0 0 90 0");
+        assert_eq!(second.used_since(&first), Some(0.2));
+        // Stood still, and went back.
+        assert_eq!(first.used_since(&first), None);
+        assert_eq!(first.used_since(&second), None);
+        // Idle time that went back a little doesn't make more than all.
+        let third = at("180 0 120 795 160 0 0 0 0 0");
+        assert_eq!(third.used_since(&second), Some(1.0));
+        assert_eq!(parse_cpu("cpu0 1 2 3 4\n"), None);
+        assert_eq!(parse_cpu("cpu  1 2 x 4\n"), None);
     }
 
     #[test]

@@ -2,23 +2,21 @@ import '../../../api/incus_ui_api.dart' show HostSummary;
 import '../../../core/format.dart';
 import 'host_view.dart';
 
-/// How much of a host's memory or disk is used.
+/// How much of a host's CPU, memory or disk is used.
 class Amount {
-  const Amount(this.label, this.used, this.total);
+  Amount(this.label, num part, {this.of}) : part = part.clamp(0, 1).toDouble();
 
   final String label;
 
-  /// Bytes; [total] is more than 0.
-  final int used;
-  final int total;
-
   /// 0 to 1.
-  double get part => (used / total).clamp(0, 1).toDouble();
+  final double part;
+
+  /// "41.2 GiB of 62.7 GiB"; null for the CPU.
+  final String? of;
 
   String get percent => '${(part * 100).round()}%';
 
-  /// "41.2 GiB of 62.7 GiB"
-  String get text => '${formatBytes(used)} of ${formatBytes(total)}';
+  String get text => of ?? percent;
 }
 
 extension HostUsage on HostSummary {
@@ -34,7 +32,15 @@ extension HostUsage on HostSummary {
         _ => null,
       };
 
-  /// Null while it is offline: the last ones say nothing about now.
+  /// Those that are known; none while it is offline, as the last ones say
+  /// nothing about now.
+  List<Amount> get usage => [?cpu, ?memory, ?disk];
+
+  /// Over the last 15 seconds. Older agents don't send it.
+  Amount? get cpu => switch (_number('cpu_used')) {
+    final part? => Amount('CPU', part),
+    _ => null,
+  };
   Amount? get memory => _amount('Memory', 'mem');
   Amount? get disk => _amount('Disk', 'disk');
 
@@ -44,8 +50,8 @@ extension HostUsage on HostSummary {
     return switch ((info?['${key}_used'], info?['${key}_total'])) {
       (final num used, final num total) when total > 0 => Amount(
         label,
-        used.toInt(),
-        total.toInt(),
+        used / total,
+        of: '${formatBytes(used.toInt())} of ${formatBytes(total.toInt())}',
       ),
       _ => null,
     };

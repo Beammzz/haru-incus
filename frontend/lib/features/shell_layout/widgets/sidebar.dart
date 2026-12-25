@@ -283,7 +283,7 @@ class _HostEntry extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final amounts = [?host.memory, ?host.disk];
+    final amounts = host.usage;
     final top = amounts.isEmpty
         ? null
         : amounts.reduce((a, b) => b.part > a.part ? b : a);
@@ -323,16 +323,21 @@ class _HostEntry extends StatelessWidget {
           ),
           if (!small && amounts.isNotEmpty)
             Row(
-              spacing: Space.md,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              spacing: Space.sm,
               children: [
                 for (final amount in amounts)
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _Note(
-                          '${_short(amount)} ${amount.percent}',
-                          high: isHigh(amount.part),
+                        // Three fit but for a percent or two.
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: _Note(
+                            '${_short(amount)} ${amount.percent}',
+                            high: isHigh(amount.part),
+                          ),
                         ),
                         UsageBar(
                           amount.part,

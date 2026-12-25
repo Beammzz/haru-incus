@@ -1,12 +1,13 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../api/incus_ui_api.dart' show Address, InstanceDetail;
+import '../../../../api/incus_ui_api.dart'
+    show Address, InstanceDetail, NetworkRole;
 import '../../../../core/section.dart';
+import '../../../../core/tag.dart';
 import '../../../../core/tokens.dart';
-import '../../data/instance_view.dart';
 
-/// Its addresses, each with its interface. Those of bridges inside it, which
+/// Its addresses, each with its interface, the main one first. Those of bridges inside it, which
 /// nothing outside can reach, are folded.
 class NetworkCard extends StatefulWidget {
   const NetworkCard(this.detail, {super.key});
@@ -23,14 +24,17 @@ class _NetworkCardState extends State<NetworkCard> {
   @override
   Widget build(BuildContext context) {
     final all = widget.detail.addresses;
-    final internal = all.where((a) => isInternalNic(a.nic)).toList();
+    final internal = all.where((a) => a.role == NetworkRole.internal).toList();
+    final reachable = all.where((a) => a.role != NetworkRole.internal);
     final bridges = {for (final a in internal) a.nic}.length;
     return Section(
       title: 'Network',
       rows: true,
       children: [
-        for (final address in all)
-          if (!isInternalNic(address.nic)) _AddressRow(address),
+        for (final address in reachable)
+          if (address.role == NetworkRole.main) _AddressRow(address),
+        for (final address in reachable)
+          if (address.role != NetworkRole.main) _AddressRow(address),
         if (all.isEmpty)
           _Padded(
             Text(
@@ -112,6 +116,12 @@ class _AddressRow extends StatelessWidget {
       children: [
         Expanded(child: Text(address.address, style: codeStyle)),
         Text(address.nic, style: codeStyle.merge(_muted(context))),
+        ?switch (address.role) {
+          NetworkRole.main => const Tag('Main', tone: TagTone.accent),
+          NetworkRole.nic => const Tag('NIC'),
+          NetworkRole.vpn => const Tag('VPN'),
+          _ => null,
+        },
         IconButton(
           key: ValueKey('copy:${address.address}'),
           tooltip: 'Copy ${address.address}',

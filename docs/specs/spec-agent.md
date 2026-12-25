@@ -71,7 +71,8 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   Note: on homelab the NetBird peer is a container, not the host, so it uses the LAN URL.
 - One WebSocket per agent. On drop: retry with backoff 1 s, doubling to 30 s (1, 2, 4, 8, 16, 30, 30… s).
   A link that stayed up at least 60 s resets the backoff to 1 s.
-- Ping every 15 s, and push `stats` (the `host.info` data) every 15 s. The hub marks the host `offline` 30 s after the last message
+- Ping every 15 s, and push `stats` (the `host.info` data, and `cpu_used`) every 15 s.
+  `cpu_used` is the part (0 to 1) of all cores' time since the last push that was busy, from `/proc/stat`; waiting for the disk is idle. The first reading is taken when the link opens. It is left out if it can't be known. The hub marks the host `offline` 30 s after the last message
   (checked every second; the silent link is then dropped) or at once when the link drops.
   The agent drops the link if nothing (not even a pong) came from the hub for 45 s, or if one send to the hub is stuck for 45 s.
 - The hub pings every 15 s too, so a healthy link never trips the agent's 45 s limit; a send to the agent stuck for 30 s drops the link.

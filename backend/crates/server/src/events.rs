@@ -620,6 +620,7 @@ pub(crate) mod tests {
                         kind: Kind::Container,
                         status: "Running".into(),
                         ipv4: vec![],
+                        networks: vec![],
                         image: None,
                         previous_of: None,
                         new_for: None,

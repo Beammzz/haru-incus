@@ -29,6 +29,49 @@ extension InstanceView on InstanceSummary {
   /// Incus deletes neither a running nor a paused instance.
   bool get mustStopToDelete => isRunning || status == 'Frozen';
 
+  /// Its IPv4 addresses, the main one first, without those that nothing outside
+  /// of it can reach. An older hub doesn't say which is which.
+  List<InstanceNetwork> get reachable {
+    final all = _networks.where((n) => n.role != NetworkRole.internal);
+    return [
+      ...all.where((n) => n.role == NetworkRole.main),
+      ...all.where((n) => n.role != NetworkRole.main),
+    ];
+  }
+
+  List<InstanceNetwork> get _networks =>
+      networks ??
+      [
+        for (final address in ipv4)
+          InstanceNetwork(nic: '', address: address, role: NetworkRole.other),
+      ];
+
+  /// The address to show for it in a list, and the other [reachable] ones: the
+  /// first of them, or ([found]) another one that a search for [query] found
+  /// it by.
+  ({InstanceNetwork network, bool found, List<InstanceNetwork> more})?
+  addressFor(String query) {
+    final all = reachable;
+    final q = query.trim();
+    final first = all.firstOrNull;
+    if (_ipPart.hasMatch(q) && !(first?.address.contains(q) ?? false)) {
+      final hit = [
+        ...all,
+        ..._networks,
+      ].where((n) => n.address.contains(q)).firstOrNull;
+      if (hit != null) {
+        return (
+          network: hit,
+          found: true,
+          more: [...all.where((n) => n.address != hit.address)],
+        );
+      }
+    }
+    return first == null
+        ? null
+        : (network: first, found: false, more: all.sublist(1));
+  }
+
   StatusTone get statusTone => switch (status) {
     'Running' => StatusTone.running,
     'Frozen' => StatusTone.frozen,
@@ -36,6 +79,8 @@ extension InstanceView on InstanceSummary {
     _ => StatusTone.stopped,
   };
 }
+
+final _ipPart = RegExp(r'^[\d.]+$');
 
 String kindLabel(Kind kind) => switch (kind) {
   Kind.container => 'Container',
@@ -69,16 +114,14 @@ List<InstanceSummary> sortInstances(
   });
 }
 
-/// Its first address, so that .9 comes before .10; those without one last.
-int _ipNumber(InstanceSummary i) => i.ipv4.isEmpty
-    ? 0x100000000 // more than any
-    : i.ipv4.first
-          .split('.')
-          .fold(0, (sum, part) => sum * 256 + (int.tryParse(part) ?? 0));
-
-/// Whether [nic] is a bridge a container runtime made inside the instance.
-bool isInternalNic(String nic) =>
-    nic == 'docker0' || nic.startsWith('br-') || nic.startsWith('veth');
+/// The address it shows, so that .9 comes before .10; those without one last.
+int _ipNumber(InstanceSummary i) => switch (i.reachable.firstOrNull) {
+  null => 0x100000000, // more than any
+  final first =>
+    first.address
+        .split('.')
+        .fold(0, (sum, part) => sum * 256 + (int.tryParse(part) ?? 0)),
+};
 
 /// Host, status and type filters plus free-text search.
 class InstanceFilter {

@@ -80,6 +80,7 @@ fn instance(name: &str, status: &str) -> InstanceSummary {
         kind: Kind::Container,
         status: status.into(),
         ipv4: vec!["192.0.2.7".into()],
+        networks: vec![],
         image: None,
         previous_of: None,
         new_for: None,

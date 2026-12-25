@@ -80,8 +80,10 @@ class InstancesPage extends ConsumerWidget {
           AsyncValue(hasValue: true) => SliverPadding(
             padding: page,
             sliver: wide
-                ? SliverToBoxAdapter(child: InstanceTable(instances: shown))
-                : InstanceRows(instances: shown),
+                ? SliverToBoxAdapter(
+                    child: InstanceTable(instances: shown, query: filter.query),
+                  )
+                : InstanceRows(instances: shown, query: filter.query),
           ),
           AsyncValue(:final error?) => _middle(
             Text("Couldn't load instances: ${errorMessage(error)}"),

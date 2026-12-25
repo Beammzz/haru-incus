@@ -104,11 +104,12 @@ class _HostTable extends ConsumerWidget {
               columns: [
                 const DataColumn(label: Text('Name')),
                 const DataColumn(label: Text('Status')),
+                const DataColumn(label: Text('CPU')),
                 const DataColumn(label: Text('Memory')),
                 const DataColumn(label: Text('Disk')),
                 const DataColumn(label: Text('Instances'), numeric: true),
-                const DataColumn(label: Text('Incus')),
                 if (all) ...const [
+                  DataColumn(label: Text('Incus')),
                   DataColumn(label: Text('Agent')),
                   DataColumn(label: Text('Arch')),
                 ],
@@ -140,11 +141,12 @@ class _HostTable extends ConsumerWidget {
                           child: HostStatusLabel(host),
                         ),
                       ),
+                      DataCell(_Cell(host.cpu)),
                       DataCell(_Cell(host.memory)),
                       DataCell(_Cell(host.disk)),
                       DataCell(Text('${_instances(ref, host) ?? '—'}')),
-                      DataCell(Text(host.incusVersion ?? '—')),
                       if (all) ...[
+                        DataCell(Text(host.incusVersion ?? '—')),
                         DataCell(Text(host.agentVersion ?? '—')),
                         DataCell(Text(host.arch ?? '—')),
                       ],
@@ -171,20 +173,19 @@ class _Cell extends StatelessWidget {
   Widget build(BuildContext context) {
     final amount = this.amount;
     if (amount == null) return const Text('—');
-    return Tooltip(
-      message: amount.text,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: Space.sm,
-        children: [
-          SizedBox(
-            width: _bar,
-            child: UsageBar(amount.part, label: amount.label),
-          ),
-          Text(amount.percent),
-        ],
-      ),
+    final bar = Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: Space.sm,
+      children: [
+        SizedBox(
+          width: _bar,
+          child: UsageBar(amount.part, label: amount.label),
+        ),
+        Text(amount.percent),
+      ],
     );
+    final of = amount.of;
+    return of == null ? bar : Tooltip(message: of, child: bar);
   }
 }
 
@@ -223,7 +224,7 @@ class _HostCard extends ConsumerWidget {
                   EndOfRow(HostStatusLabel(host)),
                 ],
               ),
-              for (final amount in [?host.memory, ?host.disk])
+              for (final amount in host.usage)
                 UsageRow(
                   label: amount.label,
                   value: amount.text,

@@ -175,26 +175,82 @@ void main() {
       at('nine', ['192.0.2.9']),
     ], InstanceSort.ipv4);
     expect([for (final i in sorted) i.name], ['nine', 'ten', 'none']);
+    // By the one it shows, not by the first.
+    final main = InstanceSummary.fromJson(
+      instance(
+        'h',
+        'alpha',
+        'main',
+        networks: [
+          ('br-1', '10.0.0.1', 'internal'),
+          ('wt0', '100.64.0.1', 'vpn'),
+          ('eth0', '192.0.2.99', 'main'),
+        ],
+      ),
+    );
+    expect(
+      sortInstances([main, ...sorted], InstanceSort.ipv4).map((i) => i.name),
+      ['nine', 'ten', 'main', 'none'],
+    );
   });
 
-  testWidgets('three_addresses_show_two_and_how_many_more', (tester) async {
-    final hub = signedInHub()
-      ..reply(
-        'GET',
-        '/api/v1/instances',
-        FakeReply(200, [
-          instance(
-            'h-a',
-            'alpha',
-            'web1',
-            ipv4: ['192.0.2.1', '192.0.2.2', '192.0.2.3'],
-          ),
-        ]),
-      );
-    await pumpApp(tester, hub: hub);
-    expect(find.text('192.0.2.1\n192.0.2.2'), findsOneWidget);
-    expect(find.text('+1'), findsOneWidget);
-    expect(find.byTooltip('192.0.2.3'), findsOneWidget);
+  /// The main address isn't the first the hub names.
+  FakeHub addressesHub() => signedInHub()
+    ..reply(
+      'GET',
+      '/api/v1/instances',
+      FakeReply(200, [
+        instance(
+          'h-a',
+          'alpha',
+          'web1',
+          networks: [
+            ('docker0', '172.17.0.1', 'internal'),
+            ('eth0', '192.0.2.9', 'main'),
+            ('wt0', '198.51.100.1', 'vpn'),
+          ],
+        ),
+        instance(
+          'h-a',
+          'alpha',
+          'web2',
+          networks: [('docker0', '172.17.0.1', 'internal')],
+        ),
+        // From an older hub.
+        instance('h-a', 'alpha', 'web3', ipv4: ['192.0.2.1', '192.0.2.2']),
+      ]),
+    );
+
+  testWidgets('the_main_address_shows_and_how_many_more', (tester) async {
+    await pumpApp(tester, hub: addressesHub());
+    expect(find.text('192.0.2.9'), findsOneWidget);
+    expect(find.byTooltip('wt0 198.51.100.1'), findsOneWidget);
+    expect(find.text('192.0.2.1'), findsOneWidget);
+    expect(find.byTooltip('192.0.2.2'), findsOneWidget);
+    expect(find.text('+1'), findsNWidgets(2));
+    expect(find.textContaining('172.17'), findsNothing);
+  });
+
+  testWidgets('an_address_that_was_searched_takes_the_place', (tester) async {
+    await pumpApp(tester, hub: addressesHub());
+    await tester.enterText(find.byType(TextField).first, '172.17');
+    await tester.pumpAndSettle();
+    expect(find.text('172.17.0.1'), findsNWidgets(2));
+    expect(find.text('docker0'), findsNWidgets(2));
+    expect(find.text('+2'), findsOneWidget);
+    expect(find.text('192.0.2.9'), findsNothing);
+    await tester.enterText(find.byType(TextField).first, '192.0');
+    await tester.pumpAndSettle();
+    expect(find.text('192.0.2.9'), findsOneWidget);
+    expect(find.text('eth0'), findsNothing);
+  });
+
+  testWidgets('on_a_phone_the_address_says_how_many_more', (tester) async {
+    await pumpApp(tester, hub: addressesHub(), size: narrow);
+    expect(find.text('192.0.2.9 +1'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, '198.51');
+    await tester.pumpAndSettle();
+    expect(find.text('198.51.100.1 wt0 +1'), findsOneWidget);
   });
 
   for (final (width, images) in [(949.0, 0), (950.0, 1)]) {

@@ -17,6 +17,7 @@ use crate::app::AppState;
 use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::model::{InstanceSummary, summary};
+use crate::instances::network::{self, Address};
 use crate::instances::{read, target};
 use crate::keys::access::{Area, Level};
 use crate::keys::extract::{Allow, ReadInstances};
@@ -53,14 +54,6 @@ pub struct InstanceDetail {
     /// True when an API key without `settings: read` asked for the detail;
     /// `config` and `devices` are then empty.
     pub settings_hidden: bool,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub struct Address {
-    pub nic: String,
-    /// `inet` or `inet6`.
-    pub family: String,
-    pub address: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -137,25 +130,6 @@ fn entries(map: &Value) -> Vec<ConfigEntry> {
     all
 }
 
-fn addresses(state: &Value) -> Vec<Address> {
-    let mut all = Vec::new();
-    for (nic, info) in state["network"].as_object().into_iter().flatten() {
-        if nic == "lo" {
-            continue;
-        }
-        for a in info["addresses"].as_array().into_iter().flatten() {
-            if a["scope"] == "global" {
-                all.push(Address {
-                    nic: nic.clone(),
-                    family: text(&a["family"]),
-                    address: text(&a["address"]),
-                });
-            }
-        }
-    }
-    all
-}
-
 fn disks(state: &Value) -> Vec<DiskUsage> {
     let mut all: Vec<DiskUsage> = state["disk"]
         .as_object()
@@ -214,7 +188,7 @@ fn from_record(
             .collect(),
         created_at: unix_seconds(&record["created_at"]),
         last_used_at: unix_seconds(&record["last_used_at"]),
-        addresses: addresses(state),
+        addresses: network::addresses(record),
         disks: disks(state),
         oci_image: record["config"][IMAGE].as_str().map(str::to_owned),
         running,

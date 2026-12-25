@@ -78,7 +78,9 @@ async fn detail_maps_a_running_container() {
         json!([{"name": "root", "used": 183_377_920, "total": 3_221_225_472_u64}])
     );
     let addresses = d["addresses"].as_array().unwrap();
-    assert!(addresses.contains(&json!({"nic": "eth0", "family": "inet", "address": "192.0.2.10"})));
+    assert!(addresses.contains(
+        &json!({"nic": "eth0", "family": "inet", "address": "192.0.2.10", "role": "main"})
+    ));
     for a in addresses {
         let ip = a["address"].as_str().unwrap();
         assert!(!ip.starts_with("fe80::") && ip != "127.0.0.1", "{ip}");

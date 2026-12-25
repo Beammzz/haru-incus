@@ -15,10 +15,13 @@ import 'version_note.dart';
 /// Wide layout: one row per instance; a press on a column's name sorts by it.
 /// Rows of hosts that are not online are dimmed and their actions disabled.
 class InstanceTable extends ConsumerWidget {
-  const InstanceTable({super.key, required this.instances});
+  const InstanceTable({super.key, required this.instances, this.query = ''});
 
   /// In the order to show them.
   final List<InstanceSummary> instances;
+
+  /// What they were searched by.
+  final String query;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -116,7 +119,7 @@ class InstanceTable extends ConsumerWidget {
                 instance: instance,
                 availability: availability,
               ),
-              InstanceSort.ipv4 => _Addresses(instance.ipv4),
+              InstanceSort.ipv4 => _Addresses(instance, query),
               InstanceSort.image => _Short(
                 instance.image ?? '—',
                 style: codeStyle,
@@ -167,26 +170,33 @@ class _Short extends StatelessWidget {
   }
 }
 
-/// Two addresses at most, and how many more there are.
+/// One address, and how many more there are.
 class _Addresses extends StatelessWidget {
-  const _Addresses(this.all);
+  const _Addresses(this.instance, this.query);
 
-  final List<String> all;
-
-  static const _shown = 2;
+  final InstanceSummary instance;
+  final String query;
 
   @override
   Widget build(BuildContext context) {
-    if (all.isEmpty) return const Text('—');
-    final text = Text(all.take(_shown).join('\n'), style: codeStyle);
-    final more = all.skip(_shown).toList();
-    if (more.isEmpty) return text;
+    final shown = instance.addressFor(query);
+    if (shown == null) return const Text('—');
+    final more = [for (final n in shown.more) '${n.nic} ${n.address}'.trim()];
+    final muted = TextStyle(
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
     return Row(
       mainAxisSize: MainAxisSize.min,
       spacing: Space.sm,
       children: [
-        text,
-        Tooltip(message: more.join('\n'), child: Text('+${more.length}')),
+        Text(shown.network.address, style: codeStyle),
+        if (shown.found && shown.network.nic.isNotEmpty)
+          Text(shown.network.nic, style: codeStyle.merge(muted)),
+        if (more.isNotEmpty)
+          Tooltip(
+            message: more.join('\n'),
+            child: Text('+${more.length}', style: muted),
+          ),
       ],
     );
   }

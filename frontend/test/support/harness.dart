@@ -54,15 +54,17 @@ Map<String, Object?> host(
 };
 
 /// What an agent pushes about its host, with so much of it used.
-Map<String, Object?> hostInfo({int memory = 50, int disk = 40}) => {
-  'hostname': 'host',
-  'uptime_s': 3600,
-  'load1': 0.4,
-  'mem_total': 100 << 30,
-  'mem_used': memory << 30,
-  'disk_total': 100 << 30,
-  'disk_used': disk << 30,
-};
+Map<String, Object?> hostInfo({double? cpu, int memory = 50, int disk = 40}) =>
+    {
+      'cpu_used': ?cpu,
+      'hostname': 'host',
+      'uptime_s': 3600,
+      'load1': 0.4,
+      'mem_total': 100 << 30,
+      'mem_used': memory << 30,
+      'disk_total': 100 << 30,
+      'disk_used': disk << 30,
+    };
 
 Map<String, Object?> instance(
   String hostId,
@@ -71,6 +73,7 @@ Map<String, Object?> instance(
   String status = 'Running',
   String kind = 'container',
   List<String> ipv4 = const [],
+  List<(String nic, String address, String role)>? networks,
   String? image,
   String? previousOf,
   String? newFor,
@@ -81,7 +84,12 @@ Map<String, Object?> instance(
   'name': name,
   'kind': kind,
   'status': status,
-  'ipv4': ipv4,
+  'ipv4': networks == null ? ipv4 : [for (final n in networks) n.$2],
+  if (networks != null)
+    'networks': [
+      for (final (nic, address, role) in networks)
+        {'nic': nic, 'address': address, 'role': role},
+    ],
   'image': image,
   'previous_of': previousOf,
   'new_for': newFor,
@@ -110,7 +118,7 @@ Map<String, Object?> instanceDetail(
   'created_at': 1797742800,
   'last_used_at': null,
   'addresses': [
-    {'nic': 'eth0', 'family': 'inet', 'address': '192.0.2.10'},
+    {'nic': 'eth0', 'family': 'inet', 'address': '192.0.2.10', 'role': 'main'},
   ],
   'disks': [
     {'name': 'root', 'used': 536870912, 'total': 1073741824},
