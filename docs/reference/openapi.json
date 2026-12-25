@@ -4154,6 +4154,99 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/networks": {
+      "get": {
+        "tags": [
+          "networks"
+        ],
+        "summary": "The networks of a host",
+        "operationId": "listNetworks",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "By name, without loopback",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Network"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API keys may not use it (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/options": {
       "get": {
         "tags": [
@@ -4504,6 +4597,96 @@
           },
           "404": {
             "description": "Host outside API key scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/storage": {
+      "get": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Pools, volumes, ISOs, buckets and S3 of a host",
+        "operationId": "getStorage",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What the host stores",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostStorage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API keys may not use it (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6590,6 +6773,46 @@
           },
           {
             "type": "object",
+            "title": "StorageChanged",
+            "description": "A volume, bucket or pool of a host changed: read its storage again.",
+            "required": [
+              "host_id",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "storage.changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "NetworksChanged",
+            "description": "A network of a host changed: read its networks again.",
+            "required": [
+              "host_id",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "networks.changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "title": "JobUpdated",
             "description": "A job started or ended (same shape as `GET /jobs/{id}`).",
             "required": [
@@ -6714,6 +6937,46 @@
           }
         ],
         "description": "A message to the app."
+      },
+      "Bucket": {
+        "type": "object",
+        "required": [
+          "pool",
+          "name",
+          "size",
+          "keys",
+          "url"
+        ],
+        "properties": {
+          "keys": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many keys it has.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "pool": {
+            "type": "string"
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The size limit in bytes; null when there is none.",
+            "minimum": 0
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where S3 clients find it; null while S3 is off or broken."
+          }
+        }
       },
       "CheckUpdatesRequest": {
         "type": "object",
@@ -7607,6 +7870,41 @@
         ],
         "description": "Serialised flat, tagged by `state`: `{\"state\":\"pending\"}`, `{\"state\":\"online\"}`,\n`{\"state\":\"offline\",\"last_seen\":<unix s>}`, `{\"state\":\"error\",\"message\":\"…\"}`."
       },
+      "HostStorage": {
+        "type": "object",
+        "required": [
+          "pools",
+          "volumes",
+          "buckets",
+          "s3"
+        ],
+        "properties": {
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bucket"
+            },
+            "description": "By pool then name."
+          },
+          "pools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Pool"
+            },
+            "description": "By name."
+          },
+          "s3": {
+            "$ref": "#/components/schemas/S3Status"
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Volume"
+            },
+            "description": "Custom volumes and ISOs, by pool then name."
+          }
+        }
+      },
       "HostSummary": {
         "type": "object",
         "description": "A host as listed.",
@@ -8098,6 +8396,37 @@
           }
         }
       },
+      "IpSettings": {
+        "type": "object",
+        "required": [
+          "address",
+          "nat",
+          "dhcp",
+          "ranges"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The bridge's address with the prefix length; null when off or unset."
+          },
+          "dhcp": {
+            "type": "boolean"
+          },
+          "nat": {
+            "type": "boolean"
+          },
+          "ranges": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The DHCP ranges; null is the whole subnet."
+          }
+        }
+      },
       "Job": {
         "type": "object",
         "description": "A job, flat: `{id, kind, host_id, state, started_at}`, plus `message` when\nit failed.",
@@ -8426,6 +8755,66 @@
         },
         "additionalProperties": false
       },
+      "Network": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "managed",
+          "description",
+          "ipv4",
+          "ipv6",
+          "other",
+          "instances",
+          "profiles"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The instances on it."
+          },
+          "ipv4": {
+            "$ref": "#/components/schemas/IpSettings"
+          },
+          "ipv6": {
+            "$ref": "#/components/schemas/IpSettings"
+          },
+          "kind": {
+            "type": "string",
+            "description": "The type Incus gives it, such as `bridge` or `physical`."
+          },
+          "managed": {
+            "type": "boolean",
+            "description": "Whether Incus manages it."
+          },
+          "name": {
+            "type": "string"
+          },
+          "other": {
+            "type": "object",
+            "description": "The settings that are in neither of those.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The profiles that have it."
+          }
+        }
+      },
       "NetworkRole": {
         "type": "string",
         "description": "What an address of an instance is for.",
@@ -8607,6 +8996,46 @@
           }
         },
         "additionalProperties": false
+      },
+      "Pool": {
+        "type": "object",
+        "required": [
+          "name",
+          "driver",
+          "used",
+          "total",
+          "buckets"
+        ],
+        "properties": {
+          "buckets": {
+            "type": "boolean",
+            "description": "Whether it can hold buckets."
+          },
+          "driver": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes; null when Incus can't say.",
+            "minimum": 0
+          },
+          "used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes; null when Incus can't say.",
+            "minimum": 0
+          }
+        }
       },
       "PortMap": {
         "type": "object",
@@ -8823,6 +9252,56 @@
           }
         }
       },
+      "S3Mode": {
+        "type": "string",
+        "description": "Who the S3 address lets in.",
+        "enum": [
+          "off",
+          "bridge",
+          "everywhere",
+          "broken"
+        ]
+      },
+      "S3Status": {
+        "type": "object",
+        "required": [
+          "mode",
+          "address",
+          "network",
+          "certificate",
+          "server_name"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As Incus has it; null when off."
+          },
+          "certificate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Incus's certificate, which S3 clients have to trust."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/S3Mode"
+          },
+          "network": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The bridge that has the address, with `bridge`."
+          },
+          "server_name": {
+            "type": "string",
+            "description": "The host's name in that certificate."
+          }
+        }
+      },
       "ShellKind": {
         "type": "string",
         "enum": [
@@ -8940,6 +9419,15 @@
             "description": "Unix seconds."
           }
         }
+      },
+      "StoredKind": {
+        "type": "string",
+        "description": "What a custom volume holds.",
+        "enum": [
+          "filesystem",
+          "block",
+          "iso"
+        ]
       },
       "Task": {
         "type": "object",
@@ -9431,6 +9919,51 @@
           }
         }
       },
+      "Volume": {
+        "type": "object",
+        "required": [
+          "pool",
+          "name",
+          "kind",
+          "size",
+          "instances",
+          "profiles"
+        ],
+        "properties": {
+          "instances": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The instances that have it."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StoredKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pool": {
+            "type": "string"
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The profiles that have it."
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The size limit in bytes; null when there is none.",
+            "minimum": 0
+          }
+        }
+      },
       "VolumeKind": {
         "type": "string",
         "enum": [
@@ -9520,6 +10053,14 @@
     {
       "name": "metrics",
       "description": "Usage over time, and its export"
+    },
+    {
+      "name": "storage",
+      "description": "Volumes, ISOs and buckets of a host"
+    },
+    {
+      "name": "networks",
+      "description": "Networks of a host"
     },
     {
       "name": "packages",

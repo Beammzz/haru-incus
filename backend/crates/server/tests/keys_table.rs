@@ -52,6 +52,9 @@ const RULES: &[(&str, Rule)] = &[
     ("metricsSettings", Rule::Never),
     ("updateMetricsSettings", Rule::Never),
     ("newMetricsToken", Rule::Never),
+    // Never: storage and networks
+    ("getStorage", Rule::Never),
+    ("listNetworks", Rule::Never),
     // AnyKey
     ("currentKey", Rule::AnyKey),
     ("getJob", Rule::AnyKey),

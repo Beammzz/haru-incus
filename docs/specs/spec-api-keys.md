@@ -66,9 +66,9 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 - Read from the database on each request, never cached: a change counts from the next request.
 - What isn't on a path:
   - `GET /hosts`, `/instances`, `/updates`: only the key's hosts; a rollout only with "all hosts". `POST /updates/check` without `host_id`: only the key's hosts.
-  - `GET /updates/runs/{id}` and `/jobs/{id}`: by the host in them, else `404`. A `host.reboot` job needs `updates` read, the others `instances` read. A key can always read a job it started itself, else `delete` alone couldn't follow its own.
+  - `GET /updates/runs/{id}` and `/jobs/{id}`: by the host in them, else `404`. A `host.reboot` job needs `updates` read, `instance.*` and `snapshot.*` jobs `instances` read, any other kind (volumes, ISOs, buckets, S3, networks) is for people only (`403`). A key can always read a job it started itself, else `delete` alone couldn't follow its own.
   - The detail without `settings`: `config` and `devices` are empty and `settings_hidden` is `true`.
-- `GET /events`: each event is checked against the key as it is then. `host.*` needs `hosts`; `instance.*` and `job.updated` `instances` (the reboot job `updates`); `update.*` `updates`. `resync` always passes. With no area at all: `403`.
+- `GET /events`: each event is checked against the key as it is then. `host.*` needs `hosts`; `instance.*` `instances`; `job.updated` as for `GET /jobs/{id}`; `update.*` `updates`. `storage.changed` and `networks.changed` never reach a key. `resync` always passes. With no area at all: `403`.
 - **Open sockets:** a change to a key is announced inside the hub like a logout is (`ended_sessions`), and the check every 5 s is the fallback. An events socket gets a `resync` and goes on with the new rights.
   A shell ends at once (`1008`, `access ended`) if its area, host or hour is gone.
 - **Limits:** 120 requests a minute per key, then `429 rate_limited`; 4 open sockets per key.

@@ -4,6 +4,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use protocol::RpcError;
 use serde_json::{Value, json};
 
@@ -19,6 +20,19 @@ const MAX_POLLS: u32 = 120;
 
 /// The `code` of an error that is Incus's own reply, not the link's or agent's.
 pub const INCUS_ERROR: &str = "incus_error";
+
+/// What [`segment`] leaves as it is.
+const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// `name` as one segment of a path. For every name that didn't pass a check of
+/// its own, such as one that Incus gave.
+pub fn segment(name: &str) -> String {
+    utf8_percent_encode(name, UNRESERVED).to_string()
+}
 
 /// What went wrong: the registry's or agent's error as is (`host_offline`,
 /// `timeout`, `incus_unavailable`, ...), or `incus_error` carrying Incus's text.

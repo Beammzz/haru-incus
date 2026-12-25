@@ -29,7 +29,7 @@ use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::hosts::status::HostStatus;
 use crate::instances::model::InstanceSummary;
-use crate::jobs::Job;
+use crate::jobs::{self, Job};
 use crate::keys::access::{Area, KeyGrant, KeyHosts, Level};
 use crate::keys::extract::Caller;
 use crate::updates::{RolloutSummary, UpdateRunSummary};
@@ -81,6 +81,14 @@ pub enum AppEvent {
     #[schema(title = "InstanceRemoved")]
     #[serde(rename = "instance.removed")]
     InstanceRemoved { host_id: String, name: String },
+    /// A volume, bucket or pool of a host changed: read its storage again.
+    #[schema(title = "StorageChanged")]
+    #[serde(rename = "storage.changed")]
+    StorageChanged { host_id: String },
+    /// A network of a host changed: read its networks again.
+    #[schema(title = "NetworksChanged")]
+    #[serde(rename = "networks.changed")]
+    NetworksChanged { host_id: String },
     /// A job started or ended (same shape as `GET /jobs/{id}`).
     #[schema(title = "JobUpdated")]
     #[serde(rename = "job.updated")]
@@ -120,22 +128,40 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/api/v1/events", get(events))
 }
 
-/// The instance (of the `default` project) a raw Incus event says something
-/// about: its own changes and those of its snapshots. Reads (`...-retrieved`)
-/// change nothing, and passing them on would make a page that reads on every
-/// change loop.
-fn changed_instance(data: &Value) -> Option<String> {
+/// The action and the source of a raw Incus lifecycle event of the `default`
+/// project. Reads (`...-retrieved`) change nothing, and passing them on would
+/// make a page that reads on every change loop.
+fn change(data: &Value) -> Option<(&str, &str)> {
     if data["type"] != "lifecycle" || data["project"].as_str().is_some_and(|p| p != "default") {
         return None;
     }
     let event = &data["metadata"];
-    if event["action"].as_str()?.ends_with("-retrieved") {
+    let action = event["action"].as_str()?;
+    if action.ends_with("-retrieved") {
         return None;
     }
-    let source = event["source"].as_str()?;
+    Some((action, event["source"].as_str().unwrap_or_default()))
+}
+
+/// The instance a raw Incus event says something about: its own changes and
+/// those of its snapshots.
+fn changed_instance(data: &Value) -> Option<String> {
+    let (_, source) = change(data)?;
     let path = source.split_once('?').map_or(source, |(path, _)| path);
     let name = path.strip_prefix("/1.0/instances/")?.split('/').next()?;
     (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// What the app hears of a raw Incus event.
+fn from_incus(host_id: String, data: &Value) -> Option<AppEvent> {
+    let (action, _) = change(data)?;
+    if action.starts_with("storage-") {
+        Some(AppEvent::StorageChanged { host_id })
+    } else if action.starts_with("network-") {
+        Some(AppEvent::NetworksChanged { host_id })
+    } else {
+        changed_instance(data).map(|name| AppEvent::InstanceChanged { host_id, name })
+    }
 }
 
 /// The hub's own events (what the app sees), from `HubEvent`. Raw Incus
@@ -145,9 +171,7 @@ fn from_hub(event: HubEvent) -> Option<AppEvent> {
         HubEvent::HostStatus { host_id, status } => Some(AppEvent::HostStatus { host_id, status }),
         HubEvent::HostRemoved { host_id } => Some(AppEvent::HostRemoved { host_id }),
         HubEvent::HostStats { host_id, data } => Some(AppEvent::HostStats { host_id, data }),
-        HubEvent::IncusEvent { host_id, data } => {
-            changed_instance(&data).map(|name| AppEvent::InstanceChanged { host_id, name })
-        }
+        HubEvent::IncusEvent { host_id, data } => from_incus(host_id, &data),
     }
 }
 
@@ -196,14 +220,10 @@ pub fn visible(event: &AppEvent, grant: &KeyGrant, now: i64) -> bool {
         AppEvent::InstanceChanged { host_id, .. } | AppEvent::InstanceRemoved { host_id, .. } => {
             grant.may(Area::Instances, Level::Read, now) && grant.sees(host_id)
         }
-        AppEvent::JobUpdated { job } => {
-            let area = if job.kind == "host.reboot" {
-                Area::Updates
-            } else {
-                Area::Instances
-            };
-            grant.may(area, Level::Read, now) && grant.sees(&job.host_id)
-        }
+        // No key may use the storage and network endpoints.
+        AppEvent::StorageChanged { .. } | AppEvent::NetworksChanged { .. } => false,
+        AppEvent::JobUpdated { job } => jobs::area(&job.kind)
+            .is_some_and(|area| grant.may(area, Level::Read, now) && grant.sees(&job.host_id)),
         AppEvent::UpdateStatus { host_id } | AppEvent::UpdateLog { host_id, .. } => {
             grant.may(Area::Updates, Level::Read, now) && grant.sees(host_id)
         }
@@ -409,6 +429,42 @@ pub(crate) mod tests {
             operation,
         ] {
             assert_eq!(changed_instance(&e), None, "{e}");
+        }
+    }
+
+    fn app_event(data: Value) -> Option<AppEvent> {
+        from_hub(HubEvent::IncusEvent {
+            host_id: "h".into(),
+            data,
+        })
+    }
+
+    #[test]
+    fn storage_and_network_events_are_passed_on() {
+        let storage = Some(AppEvent::StorageChanged {
+            host_id: "h".into(),
+        });
+        for action in [
+            "storage-volume-created",
+            "storage-bucket-key-deleted",
+            "storage-pool-updated",
+        ] {
+            let e = lifecycle(action, "/1.0/storage-pools/default");
+            assert_eq!(app_event(e), storage, "{action}");
+        }
+        assert_eq!(
+            app_event(lifecycle("network-updated", "/1.0/networks/br0")),
+            Some(AppEvent::NetworksChanged {
+                host_id: "h".into()
+            })
+        );
+        for action in ["storage-volume-backup-retrieved", "network-retrieved"] {
+            assert_eq!(app_event(lifecycle(action, "/1.0/x")), None, "{action}");
+        }
+        for action in ["storage-volume-created", "network-updated"] {
+            let mut e = lifecycle(action, "/1.0/x");
+            e["project"] = json!("other");
+            assert_eq!(app_event(e), None, "{action}");
         }
     }
 
@@ -723,6 +779,34 @@ pub(crate) mod tests {
             ),
             ("resync", AppEvent::Resync, None, false),
         ];
+        // Kinds and events that no key may have, whatever it is allowed.
+        let everything = grant(
+            KeyHosts::All,
+            Permissions {
+                hosts: ReadLevel::Read,
+                instances: Level::Write,
+                settings: ReadLevel::Read,
+                logs: ReadLevel::Read,
+                system_logs: ReadLevel::Read,
+                snippets: Level::Write,
+                updates: Level::Write,
+                delete: true,
+                shell: true,
+            },
+        );
+        for event in [
+            AppEvent::StorageChanged {
+                host_id: "host-a".into(),
+            },
+            AppEvent::NetworksChanged {
+                host_id: "host-a".into(),
+            },
+            AppEvent::JobUpdated {
+                job: Job::dummy("volume.create", "host-a"),
+            },
+        ] {
+            assert!(!visible(&event, &everything, NOW), "{event:?}");
+        }
 
         for (label, event, area, needs_all_hosts) in cases {
             match area {

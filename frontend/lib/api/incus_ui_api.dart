@@ -14,9 +14,11 @@ import 'exports.dart'
         JobsClient,
         KeysClient,
         MetricsClient,
+        NetworksClient,
         PackagesClient,
         RegistriesClient,
         ShellsClient,
+        StorageClient,
         UpdatesClient;
 
 export 'exports.dart';
@@ -47,10 +49,12 @@ final class IncusUiApi {
   late final clients.JobsClient jobs = clients.JobsClient(_client);
   late final clients.KeysClient keys = clients.KeysClient(_client);
   late final clients.MetricsClient metrics = clients.MetricsClient(_client);
+  late final clients.NetworksClient networks = clients.NetworksClient(_client);
   late final clients.PackagesClient packages = clients.PackagesClient(_client);
   late final clients.RegistriesClient registries = clients.RegistriesClient(
     _client,
   );
   late final clients.ShellsClient shells = clients.ShellsClient(_client);
+  late final clients.StorageClient storage = clients.StorageClient(_client);
   late final clients.UpdatesClient updates = clients.UpdatesClient(_client);
 }

@@ -308,6 +308,17 @@ impl Jobs {
     }
 }
 
+/// What an API key needs `read` of to hear of a job of this `kind`, unless it
+/// started the job itself. `None`: only people may, as for every kind that
+/// isn't listed here.
+pub fn area(kind: &str) -> Option<Area> {
+    match kind.split_once('.')? {
+        ("instance" | "snapshot", _) => Some(Area::Instances),
+        ("host", "reboot") => Some(Area::Updates),
+        _ => None,
+    }
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/v1/jobs/{id}", get(show))
 }
@@ -338,12 +349,8 @@ async fn show(
         return Err(ApiError::JOB_NOT_FOUND);
     }
     let own = caller.key().is_some_and(|k| job.started_by == Some(k.id));
-    if !own {
-        let area = if job.kind == "host.reboot" {
-            Area::Updates
-        } else {
-            Area::Instances
-        };
+    if !own && caller.key().is_some() {
+        let area = area(&job.kind).ok_or(ApiError::KEY_FORBIDDEN)?;
         caller.require(area, Level::Read, unix(state.clock.now()))?;
     }
     Ok(Json(job))
@@ -355,6 +362,34 @@ mod tests {
     use crate::clock::SystemClock;
     use crate::error::tests::Sink;
     use crate::events;
+
+    #[test]
+    fn a_kind_of_job_has_its_area_or_none() {
+        for kind in [
+            "instance.create",
+            "instance.action",
+            "instance.update",
+            "instance.rollback",
+            "instance.delete",
+            "snapshot.create",
+            "snapshot.restore",
+            "snapshot.delete",
+        ] {
+            assert_eq!(area(kind), Some(Area::Instances), "{kind}");
+        }
+        assert_eq!(area("host.reboot"), Some(Area::Updates));
+        for kind in [
+            "volume.create",
+            "iso.upload",
+            "bucket.delete",
+            "s3.set",
+            "network.update",
+            "host.other",
+            "something",
+        ] {
+            assert_eq!(area(kind), None, "{kind}");
+        }
+    }
 
     #[tokio::test]
     async fn failed_jobs_are_logged() {
