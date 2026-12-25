@@ -21,6 +21,7 @@ summary: Build plan for volumes, ISOs, S3 buckets and networks: hub endpoints, t
 
 ## Start
 - **Wait until the pull request of the redesign has merged.** Then bring this branch up to `main`, read the files named here again and correct this plan where they differ. It was written against `claude/admiring-goodall-ivnwkj` at `5640bd9`; parts 2 and 3 of the redesign (Dashboard, metrics) weren't there yet.
+- **How it is built** (Harumi, 2026-12-25): subagent-driven, each task by a fresh agent and reviewed before the next starts, then a review of the whole branch.
 
 ## Global Constraints
 - Public repo: no secrets, real IPs, domains or names of private instances. Examples use RFC 5737 addresses.
