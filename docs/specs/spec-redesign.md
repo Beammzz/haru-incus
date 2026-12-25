@@ -17,7 +17,7 @@ summary: Redesign of the app in three parts; part 1 is every existing screen, a 
 
 ## The three parts
 1. **The app** (this doc): all screens, sidebar, Tasks bar with full history in the hub.
-2. **Small data:** host CPU %, and which IPv4 is the main one.
+2. **Small data:** host CPU %, and which IPv4 is the main one. Draft: [spec-redesign-data](spec-redesign-data.md).
 3. **Metrics:** history in the hub, Dashboard, Prometheus. Also needs CPU and memory per instance, which the hub doesn't collect today.
 
 Parts 2 and 3 get a design of their own, and are built on the same branch after part 1. All three, with the design tokens, go out in one pull request and one release.
