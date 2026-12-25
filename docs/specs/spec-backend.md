@@ -47,7 +47,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Auth (user → backend)
 - No public sign-up. Make the user on the host: `incus-ui admin init` asks for a username and a password (twice, not echoed), prints a TOTP URI/QR in the terminal, and saves only after one valid code is typed.
 - Single user: `admin init` and the user-creation code refuse when a user already exists. Username: 1–64 characters of letters, digits, `.`, `_`, `-`, `@`. Password: at least 12 characters.
-- `incus-ui admin sign-out-all` ends every session, such as a lost phone's, and turns off every API key. `incus-ui admin reset-login` also gives the user a new password and TOTP secret, asked for and confirmed as in `admin init`;
+- `incus-ui admin sign-out-all` ends every session, such as a lost phone's, and turns off every API key and the export for Prometheus. `incus-ui admin reset-login` also gives the user a new password and TOTP secret, asked for and confirmed as in `admin init`;
   nothing changes before that code. Both take `--config` and run like `admin init`, also while the hub runs. Open sockets end at their next check.
 - `POST /api/v1/auth/login` `{username, password, totp, bearer?}` → `200 {user: {id, username}}` + `Set-Cookie`. The body also has `token` only when the request
   has `"bearer": true` (default `false`): the web app never gets the token in JSON, only the HttpOnly cookie.
@@ -122,6 +122,13 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Incus replies: a `type: error` reply or an HTTP status of 400 or more is an `incus_error` with Incus's `error` text; the agent's and
   registry's errors (`host_offline`, `timeout`, `incus_unavailable`, ...) keep their codes. `incus::send` gives the `metadata` of a sync reply
   and the operation path of an async one.
+
+## Metrics
+- `server/src/metrics/`: what hosts and instances use, over time ([spec-redesign-metrics](spec-redesign-metrics.md)). It works from the agents' `stats` and the instance cache, and asks Incus for nothing.
+- Samples wait in memory and are written every minute, and on `SIGTERM` or `SIGINT`: `serve` then writes them and exits with 0. A crash loses up to a minute.
+- `host_samples` has 15-second rows for 24 hours, `host_samples_5m` averages and highest values for 7, 30 or 90 days. The 5-minute rows are made again from the others at each write.
+- A rate needs two readings 5 to 60 s apart. A counter that went back, a restart or a longer gap gives null, never a guess.
+- `GET /metrics` for Prometheus is outside `/api/v1` and `openapi.json`, has a token of its own (stored as a SHA-256) and is `404` while off: [guide-prometheus](../guides/guide-prometheus.md).
 
 ## Instance detail
 - `GET /api/v1/hosts/{host}/instances/{name}` → `InstanceDetail`, read live from `GET /1.0/instances/{name}?recursion=1` (no cache, `Cache-Control: no-store`:
@@ -237,6 +244,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/generations` | the host's NixOS generations |
 | GET, POST | `/cloud-init/snippets` | list snippets `{id, name, updated_at}` / save `{name, text}` ([spec-create-linux](spec-create-linux.md)) |
 | GET, PUT, DELETE | `/cloud-init/snippets/{id}` | one snippet with its text / change `{name, text}` / delete |
+| GET | `/metrics/hosts?range=`, `/metrics/instances` | use of the hosts over `live`, `1h`, `24h`, `7d`, `30d` or `90d` / of running instances now ([Metrics](#metrics)) |
+| GET, PATCH | `/settings/metrics` | `{keep_days, prometheus, has_token, last_read_at}` / change the first two (turning the export on: fresh TOTP). Not for API keys |
+| POST | `/settings/metrics/token` | a new token for `/metrics`, shown once (fresh TOTP). Not for API keys |
 | GET | `/jobs/{id}` | job status |
 | GET | `/tasks?before=&limit=` | what people started, newest first: `{tasks, next?}`, 50 per page and at most 200; `next` is the `before` of the next page. Not for API keys |
 | WS | `/events` | event stream |

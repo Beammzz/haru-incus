@@ -23,6 +23,7 @@ pub mod instances;
 pub mod jobs;
 pub mod keys;
 pub mod listen;
+pub mod metrics;
 pub mod oci;
 pub mod openapi;
 pub mod packages;

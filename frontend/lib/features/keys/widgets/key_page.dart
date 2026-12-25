@@ -21,7 +21,7 @@ import '../providers/keys_provider.dart';
 import 'key_activity.dart';
 import 'key_hosts_dialog.dart';
 import 'permission_rows.dart';
-import 'token_dialog.dart';
+import '../../../core/token_dialog.dart';
 
 /// `/settings/keys/:id`: view and change one API key while it is in use.
 class KeyPage extends ConsumerStatefulWidget {
@@ -139,7 +139,7 @@ class _KeyPageState extends ConsumerState<KeyPage> {
         token = await ref.read(keysProvider.notifier).newSecret(key.id);
       }, reason: 'Creating a new secret requires a fresh code.');
       if (ran && token != null && mounted) {
-        await showToken(context, token!);
+        await showToken(context, token!, title: 'API key token');
       }
     } on Object catch (error) {
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(error))));

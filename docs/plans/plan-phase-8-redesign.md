@@ -194,3 +194,39 @@ Spec: [spec-redesign-data](../specs/spec-redesign-data.md), approved by Harumi o
 - Produces: `HostSummary.usage` (CPU, Memory, Disk; those that are known), `InstanceSummary.reachable` (main one first, without internal ones), `InstanceSummary.addressFor(query)`.
 - [x] **Step 1: Tests:** those of the spec for the app.
 - [x] **Step 2:** Implement, `spec-frontend.md`, this spec `active`. App gate, screenshots. Commit.
+
+## Part 3: metrics and Dashboard
+Spec: [spec-redesign-metrics](../specs/spec-redesign-metrics.md), approved by Harumi on 2026-12-25. Same constraints as above.
+
+### Task 13: Network counters, history in the hub
+
+**Files:** Modify `agent/src/{info,link}.rs`, `server/src/{app,main,lib,openapi}.rs`, `server/tests/keys_table.rs`. Create `server/migrations/0007_metrics.sql`, `server/src/metrics/{mod,history,api}.rs`, `server/tests/metrics.rs`.
+- Produces: `net_rx`, `net_tx` in `stats` only; `AppState.metrics: Arc<Metrics>`; `metrics::spawn(state)`; `Metrics::flush(&db)`; `GET /metrics/hosts` (`hostMetrics`).
+- The 5-minute rows are made again from the 15-second ones at each write, so no part is counted twice or lost.
+- [x] **Step 1: Tests:** hardware interfaces only; each range, averages, highest values, gaps; a counter that starts again; two pushes at once; written on stop; what is old is deleted; a removed host doesn't block the others.
+- [x] **Step 2:** Implement. Backend gate. Commit.
+
+### Task 14: Instances
+
+**Files:** Create `server/src/metrics/instances.rs`. Modify `instances/{cache,network}.rs`.
+- Produces: `GET /metrics/instances` (`instanceMetrics`), fed by the refresh of the instance list.
+- [x] **Step 1: Tests:** share of what it may use; quick reads; a restart; stopped, offline.
+- [x] **Step 2:** Implement. Commit with Task 13.
+
+### Task 15: Settings and export
+
+**Files:** Create `server/src/metrics/{settings,export}.rs`. Modify `auth/{mod,session}.rs`.
+- Produces: `GET`, `PATCH /settings/metrics` (`metricsSettings`, `updateMetricsSettings`), `POST /settings/metrics/token` (`newMetricsToken`), `GET /metrics` (not in `openapi.json`: the app doesn't call it).
+- [x] **Step 1: Tests:** off, wrong token, new token, offline host, escaped names; the token opens nothing else and nothing else opens `/metrics`; fresh code; a shorter time deletes.
+- [x] **Step 2:** Implement, `spec-agent.md`, `spec-backend.md`, `openapi.json`. Backend gate. Commit.
+
+### Task 16: Dashboard
+
+**Files:** The Dart client; create `features/dashboard/**`; modify the sidebar, bottom bar, router, `sample_hub.dart`, `screens_test.dart`.
+- [x] **Step 1: Tests:** those of the spec for the app.
+- [x] **Step 2:** Implement. App gate. Commit.
+
+### Task 17: Settings → Metrics, close
+
+- [x] **Step 1: Tests:** time to keep asks before it deletes; export with and without a token; scrape config.
+- [x] **Step 2:** Implement, `guide-prometheus.md`, `spec-frontend.md`, `README.md`. Both gates, screenshots. Commit.

@@ -234,6 +234,8 @@ ThemeData _build(Brightness brightness, bool dense, bool sheets) {
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
+        // Its height can only be set this way: 40, and 4 more or less a step.
+        visualDensity: VisualDensity(vertical: (height - 40) / 4),
         shape: WidgetStatePropertyAll(box),
         side: WidgetStatePropertyAll(BorderSide(color: c.outline)),
       ),

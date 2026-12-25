@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'fake_hub.dart';
 import 'harness.dart';
@@ -138,6 +139,38 @@ Map<String, Object?> _key(int id, String name, {bool expired = false}) => {
   'last_ip': '203.0.113.9',
 };
 
+/// A day of a host: [base] with a slow wave, some noise and now and then a peak;
+/// unknown for the last [gone] points.
+Map<String, Object?> _day(
+  String id, {
+  required double cpu,
+  required double memory,
+  required double net,
+  int gone = 0,
+}) {
+  const points = 96;
+  final random = Random(id.hashCode);
+  List<double?> wave(double base, double swing) => [
+    for (var i = 0; i < points; i++)
+      i >= points - gone
+          ? null
+          : base *
+                (1 + swing * sin(i / 9) + swing * (random.nextDouble() - .5)),
+  ];
+  final load = wave(cpu, .3);
+  return hostHistory(
+    id,
+    points,
+    cpu: load,
+    cpuMax: [
+      for (final v in load)
+        v == null ? null : min(1, v * (1.2 + random.nextDouble())),
+    ],
+    memory: wave(memory, .04),
+    net: wave(net, .6),
+  );
+}
+
 /// Every `GET` of the app, with something on each page: hosts that are full,
 /// offline and nearly idle, and instances in each state.
 Map<String, Object?> sampleReplies() {
@@ -161,6 +194,31 @@ Map<String, Object?> sampleReplies() {
       host('h-c', 'phone-1', info: _info(.88, .91, .3, gib: 8)),
     ],
     '$base/instances': _instances,
+    '$base/metrics/hosts': metricsHistory([
+      _day('h-a', cpu: .23, memory: .62, net: 12e6),
+      _day('h-b', cpu: .1, memory: .4, net: 2e6, gone: 8),
+      _day('h-c', cpu: .7, memory: .9, net: 3e5),
+    ]),
+    '$base/metrics/instances': [
+      for (final (host, name, cpu, mib) in [
+        ('h-a', 'web', .34, 210),
+        ('h-a', 'db', .12, 1830),
+        ('h-a', 'media-server-with-a-rather-long-name', .58, 5120),
+        ('h-c', 'dns', .03, 64),
+      ])
+        {
+          'host_id': host,
+          'name': name,
+          'cpu': cpu,
+          'memory_used': mib << 20,
+          'memory_total': 8 * _gib,
+        },
+    ],
+    '$base/settings/metrics': metricsSettings(
+      prometheus: true,
+      hasToken: true,
+      lastReadAt: _ago(12),
+    ),
     web: {
       ...instanceDetail(
         _web,
@@ -312,6 +370,7 @@ const samplePages = {
   'host-offline': '/hosts/h-b',
   'host-shell': '/hosts/h-a?tab=shell',
   'host-updates': '/hosts/h-a?tab=updates',
+  'dashboard': '/dashboard',
   'updates': '/updates',
   'create': '/create',
   'settings': '/settings',

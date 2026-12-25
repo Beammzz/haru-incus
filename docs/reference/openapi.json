@@ -5453,6 +5453,137 @@
         ]
       }
     },
+    "/api/v1/metrics/hosts": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "What the hosts used over time",
+        "operationId": "hostMetrics",
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "description": "`live` is the last 5 minutes. One that is longer than the history is\nkept is a `400`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "How far back to look.",
+              "enum": [
+                "live",
+                "1h",
+                "24h",
+                "7d",
+                "30d",
+                "90d"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every host the caller sees, by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown range, or longer than the history is kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The API key may not do this (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/metrics/instances": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "What the running instances use now",
+        "operationId": "instanceMetrics",
+        "responses": {
+          "200": {
+            "description": "The running instances of the hosts that are online, at most 30 seconds old",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InstanceUsage"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The API key may not do this (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/packages": {
       "get": {
         "tags": [
@@ -5569,6 +5700,161 @@
           },
           "401": {
             "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/settings/metrics": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "How long the history is kept, and the export for Prometheus",
+        "operationId": "metricsSettings",
+        "responses": {
+          "200": {
+            "description": "The settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Change how long the history is kept, or open and close the export",
+        "operationId": "updateMetricsSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMetricsSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The settings as they are now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not 7, 30 or 90 days, or a bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Fresh TOTP required, or CSRF check failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/settings/metrics/token": {
+      "post": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Make a token for the export; the one before ends",
+        "operationId": "newMetricsToken",
+        "responses": {
+          "200": {
+            "description": "The token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsToken"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Fresh TOTP required, or CSRF check failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -7067,6 +7353,100 @@
           }
         }
       },
+      "HostHistory": {
+        "type": "object",
+        "required": [
+          "host_id",
+          "cpu",
+          "cpu_max",
+          "memory",
+          "memory_max",
+          "net_rx",
+          "net_tx",
+          "net_max"
+        ],
+        "properties": {
+          "cpu": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "description": "Part of all cores, 0 to 1: the average."
+          },
+          "cpu_max": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "description": "The highest of 15 seconds."
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "memory": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "description": "Part of the memory, 0 to 1: the average."
+          },
+          "memory_max": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "net_max": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "description": "The highest of both ways together."
+          },
+          "net_rx": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "description": "Bytes a second received, on average."
+          },
+          "net_tx": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "description": "Bytes a second sent, on average."
+          }
+        }
+      },
       "HostLog": {
         "type": "object",
         "required": [
@@ -7676,6 +8056,48 @@
           }
         }
       },
+      "InstanceUsage": {
+        "type": "object",
+        "description": "What a running instance uses now.",
+        "required": [
+          "host_id",
+          "name",
+          "cpu",
+          "memory_used",
+          "memory_total"
+        ],
+        "properties": {
+          "cpu": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Part of what it may use, 0 to 1; null for the first half a minute."
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "memory_total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes; null when unknown.",
+            "minimum": 0
+          },
+          "memory_used": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "Job": {
         "type": "object",
         "description": "A job, flat: `{id, kind, host_id, state, started_at}`, plus `message` when\nit failed.",
@@ -7912,6 +8334,78 @@
           },
           "user": {
             "$ref": "#/components/schemas/User"
+          }
+        }
+      },
+      "MetricsHistory": {
+        "type": "object",
+        "description": "Usage of the hosts over time. In every list the first entry is the time from\n`from` to `from + step`, and null means that nothing is known of it.",
+        "required": [
+          "from",
+          "step",
+          "hosts"
+        ],
+        "properties": {
+          "from": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostHistory"
+            },
+            "description": "By name."
+          },
+          "step": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds."
+          }
+        }
+      },
+      "MetricsSettings": {
+        "type": "object",
+        "required": [
+          "keep_days",
+          "prometheus",
+          "has_token",
+          "last_read_at"
+        ],
+        "properties": {
+          "has_token": {
+            "type": "boolean",
+            "description": "Whether a token for it was made."
+          },
+          "keep_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "7, 30 or 90."
+          },
+          "last_read_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was last read, in unix seconds; null if not since the hub started."
+          },
+          "prometheus": {
+            "type": "boolean",
+            "description": "Whether `/metrics` is open for Prometheus."
+          }
+        }
+      },
+      "MetricsToken": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Shown once."
           }
         }
       },
@@ -8616,6 +9110,22 @@
         },
         "additionalProperties": false
       },
+      "UpdateMetricsSettings": {
+        "type": "object",
+        "description": "Only what is given changes.",
+        "properties": {
+          "keep_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "7, 30 or 90. Less than now deletes what is older at once."
+          },
+          "prometheus": {
+            "type": "boolean",
+            "description": "Turning it on needs a fresh TOTP code."
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdatePreview": {
         "type": "object",
         "description": "Result of an on-demand dry-build preview for a host and scope.",
@@ -9006,6 +9516,10 @@
     {
       "name": "jobs",
       "description": "Background jobs that follow Incus operations"
+    },
+    {
+      "name": "metrics",
+      "description": "Usage over time, and its export"
     },
     {
       "name": "packages",

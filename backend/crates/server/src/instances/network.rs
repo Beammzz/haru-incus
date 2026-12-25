@@ -110,6 +110,28 @@ pub fn ipv4(record: &Value) -> Vec<InstanceNetwork> {
         .collect()
 }
 
+/// Bytes the instance received and sent on its Incus NICs, from a record with
+/// its `state`; `None` if none of them is known.
+pub fn nic_bytes(record: &Value) -> Option<(u64, u64)> {
+    let network = record["state"]["network"].as_object()?;
+    nics(record)
+        .iter()
+        .filter_map(|nic| {
+            network
+                .iter()
+                .filter(|(name, info)| nic.is(name, info))
+                .filter_map(|(_, info)| {
+                    let counters = &info["counters"];
+                    let received = counters["bytes_received"].as_u64()?;
+                    Some((received, counters["bytes_sent"].as_u64()?))
+                })
+                // A bridge or VLAN on the NIC shares its MAC, and what goes over
+                // it goes over the NIC: only the one with the most is counted.
+                .max_by_key(|(received, sent)| received + sent)
+        })
+        .reduce(|a, b| (a.0 + b.0, a.1 + b.1))
+}
+
 /// Profiles included, by device name.
 fn nics(record: &Value) -> Vec<Nic> {
     let mut devices: Vec<_> = record["expanded_devices"]
@@ -151,6 +173,33 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn nic_bytes_count_each_nic_once() {
+        let info = |mac: &str, n: u64| {
+            json!({
+                "hwaddr": mac,
+                "counters": {"bytes_received": n, "bytes_sent": 1},
+            })
+        };
+        let mut record = json!({
+            "expanded_devices": {
+                "eth0": {"type": "nic", "hwaddr": "00:16:3E:00:00:01"},
+                "lan": {"type": "nic", "nictype": "physical", "name": "eth1"},
+                "root": {"type": "disk"},
+            },
+            "state": {"network": {
+                "br0": info("00:16:3e:00:00:01", 90),
+                "enp5s0": info("00:16:3e:00:00:01", 100),
+                "eth1": info("02:00:00:00:00:09", 1000),
+                "wt0": info("", 5000),
+                "lo": info("", 7000),
+            }},
+        });
+        assert_eq!(nic_bytes(&record), Some((1100, 2)));
+        record["state"]["network"] = Value::Null;
+        assert_eq!(nic_bytes(&record), None);
+    }
 
     const MAC: &str = "00:16:3e:00:00:01";
 

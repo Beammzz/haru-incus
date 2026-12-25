@@ -226,6 +226,10 @@ where
                         {
                             data["cpu_used"] = used.into();
                         }
+                        if let Some((rx, tx)) = info::net_bytes(&ctx.root) {
+                            data["net_rx"] = rx.into();
+                            data["net_tx"] = tx.into();
+                        }
                         send(sink, text(&AgentMsg::Stats { data })).await?;
                     }
                     Err(e) => tracing::warn!("host stats: {e:#}"),

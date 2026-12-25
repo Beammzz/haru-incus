@@ -132,7 +132,8 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
       'DROP TABLE cloud_init_snippets; DELETE FROM _sqlx_migrations WHERE version = 3;
        DROP TABLE host_update_runs; DROP TABLE update_rollouts; DELETE FROM _sqlx_migrations WHERE version = 4;
        DROP TABLE api_key_activity; DROP TABLE api_key_hosts; DROP TABLE api_keys; DELETE FROM _sqlx_migrations WHERE version = 5;
-       DROP TABLE jobs; DELETE FROM _sqlx_migrations WHERE version = 6;'
+       DROP TABLE host_samples; DROP TABLE host_samples_5m; DROP TABLE metrics_settings;
+       DROP TABLE jobs; DELETE FROM _sqlx_migrations WHERE version IN (6, 7);'
     chown incus-ui: /var/lib/incus-ui/incus-ui.db*
     ```
 - Hub (one host):

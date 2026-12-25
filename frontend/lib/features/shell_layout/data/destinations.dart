@@ -9,6 +9,12 @@ enum Destination {
     Icons.view_list,
   ),
   hosts('Hosts', '/hosts', Icons.dns_outlined, Icons.dns),
+  dashboard(
+    'Dashboard',
+    '/dashboard',
+    Icons.space_dashboard_outlined,
+    Icons.space_dashboard,
+  ),
   updates(
     'Updates',
     '/updates',

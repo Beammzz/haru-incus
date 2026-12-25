@@ -300,6 +300,55 @@ FakeReply updatesReply(
   'last_rollout': last ?? active,
 });
 
+/// One host in `GET /metrics/hosts`; what isn't given isn't known. [net] is
+/// received, and nothing is sent.
+Map<String, Object?> hostHistory(
+  String id,
+  int points, {
+  List<double?>? cpu,
+  List<double?>? cpuMax,
+  List<double?>? memory,
+  List<double?>? net,
+}) {
+  final none = List<double?>.filled(points, null);
+  return {
+    'host_id': id,
+    'cpu': cpu ?? none,
+    'cpu_max': cpuMax ?? cpu ?? none,
+    'memory': memory ?? none,
+    'memory_max': memory ?? none,
+    'net_rx': net ?? none,
+    'net_tx': net == null ? none : [for (final v in net) v == null ? null : 0],
+    'net_max': net ?? none,
+  };
+}
+
+/// `GET /metrics/hosts`: its last point is now.
+Map<String, Object?> metricsHistory(
+  List<Map<String, Object?>> hosts, {
+  int step = 900,
+}) {
+  final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  final points = hosts.isEmpty ? 1 : (hosts.first['cpu'] as List).length;
+  return {
+    'from': (now ~/ step - points + 1) * step,
+    'step': step,
+    'hosts': hosts,
+  };
+}
+
+Map<String, Object?> metricsSettings({
+  int keepDays = 30,
+  bool prometheus = false,
+  bool hasToken = false,
+  int? lastReadAt,
+}) => {
+  'keep_days': keepDays,
+  'prometheus': prometheus,
+  'has_token': hasToken,
+  'last_read_at': lastReadAt,
+};
+
 /// Two hosts (`alpha` online, `beta` offline) and three instances. `alpha` has
 /// four images: two for both types, one for containers and one for VMs.
 FakeHub signedInHub() {
@@ -314,6 +363,13 @@ FakeHub signedInHub() {
     )
     ..reply('GET', '/api/v1/hosts', FakeReply(200, defaultHosts()))
     ..reply('GET', '/api/v1/updates', updatesReply(const []))
+    ..reply('GET', '/api/v1/metrics/hosts', FakeReply(200, metricsHistory([])))
+    ..reply('GET', '/api/v1/metrics/instances', const FakeReply(200, []))
+    ..reply(
+      'GET',
+      '/api/v1/settings/metrics',
+      FakeReply(200, metricsSettings()),
+    )
     ..reply(
       'GET',
       '/api/v1/registries',

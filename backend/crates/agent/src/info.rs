@@ -75,6 +75,31 @@ fn parse_cpu(stat: &str) -> Option<CpuTimes> {
     })
 }
 
+/// Bytes received and sent since boot on the network hardware under `root`.
+/// `None` if there is none. Bridges, `veth*` and VPNs aren't hardware: what
+/// goes over them goes over it too, or stays inside the host.
+pub fn net_bytes(root: &Path) -> Option<(u64, u64)> {
+    let mut sum = None;
+    for entry in std::fs::read_dir(root.join("sys/class/net"))
+        .ok()?
+        .flatten()
+    {
+        let dir = entry.path();
+        if !dir.join("device").exists() {
+            continue;
+        }
+        let count = |name: &str| -> Option<u64> {
+            let text = std::fs::read_to_string(dir.join("statistics").join(name)).ok()?;
+            text.trim().parse().ok()
+        };
+        if let (Some(rx), Some(tx)) = (count("rx_bytes"), count("tx_bytes")) {
+            let (a, b) = sum.unwrap_or((0, 0));
+            sum = Some((a + rx, b + tx));
+        }
+    }
+    sum
+}
+
 /// The kernel's hostname, or `unknown`.
 pub fn hostname(root: &Path) -> String {
     read(root, "proc/sys/kernel/hostname")
@@ -189,6 +214,29 @@ mod tests {
         assert_eq!(third.used_since(&second), Some(1.0));
         assert_eq!(parse_cpu("cpu0 1 2 3 4\n"), None);
         assert_eq!(parse_cpu("cpu  1 2 x 4\n"), None);
+    }
+
+    #[test]
+    fn net_bytes_are_those_of_the_hardware() {
+        let dir = std::env::temp_dir().join(format!("incus-ui-agent-net-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(net_bytes(&dir), None);
+        let add = |name: &str, hardware: bool, rx: &str, tx: &str| {
+            let one = dir.join("sys/class/net").join(name);
+            std::fs::create_dir_all(one.join("statistics")).unwrap();
+            if hardware {
+                std::fs::create_dir(one.join("device")).unwrap();
+            }
+            std::fs::write(one.join("statistics/rx_bytes"), rx).unwrap();
+            std::fs::write(one.join("statistics/tx_bytes"), tx).unwrap();
+        };
+        add("incusbr0", false, "100\n", "100\n");
+        assert_eq!(net_bytes(&dir), None);
+        add("enp1s0", true, "5000\n", "300\n");
+        add("wlan0", true, "7\n", "1\n");
+        add("broken", true, "x\n", "9\n");
+        assert_eq!(net_bytes(&dir), Some((5007, 301)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

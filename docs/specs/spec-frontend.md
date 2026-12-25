@@ -53,11 +53,12 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/instances` | All instances, with "n of m" when filtered. Columns: name, host, type (container / VM / OCI), status, IPv4, image (from 950 px). Filters: host, status, type. Search. |
 | `/hosts` | Hosts with status (offline: "last seen …" below it), CPU, memory and disk as bars, instance count and, from 950 px, Incus version, agent version and arch. "—" for the CPU if the agent is older. Without numbers while offline. "Add host" = name → token + install command to copy; only Done closes that, as it is shown once. |
 | `/hosts/:h?tab=` | Host detail: Overview (the host's instances; CPU, memory, disk and CPU load while it is online; the Hosts page's facts; and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
+| `/dashboard` | What needs attention, each leading to its page; CPU, memory and network of every host as graphs or a table, over 5 minutes to 90 days; the instances that use the most ([spec-redesign-metrics](spec-redesign-metrics.md#dashboard)). |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL. |
 | `/hosts/:h/edit`, `/hosts/:h/instances/:n/edit` | The editor of a text file (`?tab=files&path=<folder>&file=<name>`), see [Files](#files). |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
-| `/settings` | Account and sign out, app info. Leads to the [API keys](#api-keys) and [Snippets page](#snippets-page). |
+| `/settings` | Account and sign out, how long the history of the Dashboard is kept and the export for Prometheus, app info. Leads to the [API keys](#api-keys) and [Snippets page](#snippets-page). |
 | `/settings/keys` | API keys: name, on/off switch, hosts, end date, last use. "New key" creates one and shows its token once. |
 | `/settings/keys/:id` | One API key: on/off, hosts, end date (Extend), permissions per area, New secret, Delete and recent activity. |
 | `/settings/snippets` | Saved cloud-init snippets, by name. |
@@ -187,7 +188,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   A list whose last reload failed, or that is being reloaded after a `resync`, doesn't count as loaded; an event doesn't change that.
 
 ## Responsive layout
-- Width ≥ 840 px: sidebar + table. Narrower: bottom navigation, rows of two lines instead of tables.
+- Width ≥ 840 px: sidebar + table. Narrower: bottom navigation with Dashboard in the centre, rows of two lines instead of tables.
 - Sidebar (204 px): the pages with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
   - A host shows how many instances run and its CPU (the last 15 s), memory and disk, from `host_info` and live from `host.stats`; from 85% the bar is amber. Offline: the last contact and no bars. With five hosts or more each is one line with its highest value.
   - Pins are kept on the device (web `localStorage`, Android's app storage) for each server, by host id and name. A pin goes when a fresh list of its online host no longer has the instance; it stays while the host is offline or sends no instances yet, and while an update or roll back has the instance under another name.
@@ -274,6 +275,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   The app turns a reconnect, and a first connect after failed ones, into a local `resync`; on `resync` it also asks `GET /jobs/{id}` about jobs it still waits for, with the same backoff until the hub has answered
   (a `404` there shows "finished, result unknown"). When a host comes online, the host list is read again: its agent may be another version. After every 3 failed upgrades in a row it asks `GET /auth/me`, so an
   expired cookie (the browser hides the upgrade's `401`) still reaches sign-in.
+- The Dashboard's history has no events: it is read again every 15 s (Live) to 5 min, only while the page is seen.
 - Code: `lib/core/events.dart` (socket, bus), list providers in `lib/features/{hosts,instances}/providers/`.
 
 ## Theme

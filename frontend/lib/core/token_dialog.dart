@@ -1,20 +1,25 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../core/tokens.dart';
+import 'tokens.dart';
 
-/// Shows an API key's one-time [token] with Copy and Done.
+/// Shows a one-time [token] with Copy and Done.
 /// Neither Back nor a tap outside closes it — only Done does.
-Future<void> showToken(BuildContext context, String token) => showDialog<void>(
+Future<void> showToken(
+  BuildContext context,
+  String token, {
+  required String title,
+}) => showDialog<void>(
   context: context,
   barrierDismissible: false,
-  builder: (_) => _TokenDialog(token),
+  builder: (_) => _TokenDialog(token, title),
 );
 
 class _TokenDialog extends StatelessWidget {
-  const _TokenDialog(this.token);
+  const _TokenDialog(this.token, this.title);
 
   final String token;
+  final String title;
 
   @override
   Widget build(BuildContext context) {
@@ -23,7 +28,7 @@ class _TokenDialog extends StatelessWidget {
       // Else Android's Back loses the token, which only Done may close.
       canPop: false,
       child: AlertDialog(
-        title: const Text('API key token'),
+        title: Text(title),
         content: SizedBox(
           width: Widths.dialogWide,
           child: Column(

@@ -2,7 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
-import '../../../core/theme.dart';
+import '../../../core/choice.dart';
 import '../../../core/tokens.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../../shell_layout/widgets/shell_layout.dart';
@@ -68,19 +68,19 @@ class _InstanceFiltersBarState extends ConsumerState<InstanceFiltersBar> {
       onChanged: (text) => _set(query: text),
     );
     final choices = [
-      _Choice<String?>(
+      Choice<String?>(
         key: const ValueKey('filter-host'),
         value: hosts.any((h) => h.id == filter.hostId) ? filter.hostId : null,
         items: {null: 'All hosts', for (final h in hosts) h.id: h.name},
         onChanged: (id) => _set(hostId: id),
       ),
-      _Choice<String?>(
+      Choice<String?>(
         key: const ValueKey('filter-status'),
         value: filter.status,
         items: {null: 'All statuses', for (final s in statuses) s: s},
         onChanged: (status) => _set(status: status),
       ),
-      _Choice<Kind?>(
+      Choice<Kind?>(
         key: const ValueKey('filter-type'),
         value: filter.kind,
         items: {
@@ -116,56 +116,3 @@ class _InstanceFiltersBarState extends ConsumerState<InstanceFiltersBar> {
 const _choiceWidth = 132.0;
 
 const _keep = Object();
-
-/// A compact outlined dropdown.
-class _Choice<T> extends StatelessWidget {
-  const _Choice({
-    super.key,
-    required this.value,
-    required this.items,
-    required this.onChanged,
-  });
-
-  final T value;
-  final Map<T, String> items;
-  final ValueChanged<T> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainer,
-        border: Border.all(color: scheme.outline),
-        borderRadius: BorderRadius.circular(Corner.md),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: Space.sm),
-        child: SizedBox(
-          height: isDense(context) ? Sizes.controlDense : Sizes.control,
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<T>(
-              value: value,
-              isExpanded: true,
-              isDense: true,
-              iconSize: Sizes.icon,
-              style: Theme.of(context).textTheme.bodyMedium,
-              items: [
-                for (final entry in items.entries)
-                  DropdownMenuItem<T>(
-                    value: entry.key,
-                    child: Text(
-                      entry.value,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-              ],
-              onChanged: (v) => onChanged(v as T),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}

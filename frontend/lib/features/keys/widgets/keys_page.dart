@@ -14,7 +14,7 @@ import '../../hosts/providers/hosts_provider.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../providers/keys_provider.dart';
 import 'new_key_dialog.dart';
-import 'token_dialog.dart';
+import '../../../core/token_dialog.dart';
 
 /// `/settings/keys`: list of API keys and creating a new one.
 class KeysPage extends ConsumerWidget {
@@ -26,7 +26,7 @@ class KeysPage extends ConsumerWidget {
       builder: (_) => const NewKeyDialog(),
     );
     if (created != null && context.mounted) {
-      await showToken(context, created.token);
+      await showToken(context, created.token, title: 'API key token');
     }
   }
 

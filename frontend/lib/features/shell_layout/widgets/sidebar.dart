@@ -86,6 +86,7 @@ class Sidebar extends ConsumerWidget {
         end: count(running, instances.length, 'running'),
       ),
       page(Destination.hosts, end: count(online, hosts.length, 'online')),
+      page(Destination.dashboard),
       page(
         Destination.updates,
         end: updateCount == 0

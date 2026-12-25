@@ -9,10 +9,11 @@ import '../../../core/session.dart';
 import '../../../core/theme.dart';
 import '../../../core/tokens.dart';
 import '../../../core/version.dart';
+import '../../dashboard/widgets/metrics_settings.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../providers/auth_controller.dart';
 
-/// Sign out and app info. Registries and sessions come later.
+/// The account, and what goes for the whole hub.
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
 
@@ -88,6 +89,7 @@ class SettingsPage extends ConsumerWidget {
             ),
           ],
         ),
+        const _Section(title: 'Metrics', children: [MetricsSettingsRows()]),
         const _Section(
           title: 'About',
           children: [

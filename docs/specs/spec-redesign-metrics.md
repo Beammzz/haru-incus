@@ -1,7 +1,7 @@
 ---
 id: spec-redesign-metrics
 type: spec
-status: draft
+status: active
 tags: [frontend, backend, agent, ui, api]
 updated: 2026-12-25
 summary: Redesign, part 3: usage history in the hub, the Dashboard, and an export for Prometheus.
@@ -10,14 +10,14 @@ summary: Redesign, part 3: usage history in the hub, the Dashboard, and an expor
 # Redesign, part 3: metrics and Dashboard
 
 ## Context
-- Last part of [spec-redesign](spec-redesign.md). The draft was asked for by Harumi on 2026-12-25; no code before it is approved.
+- Last part of [spec-redesign](spec-redesign.md). Approved by Harumi on 2026-12-25.
 - Today every number is only "now": nobody can see what a host did last night, and what needs attention is spread over three pages.
 - It has failed if a graph fills a gap with made-up or old numbers, if it needs Prometheus to work, or if it wears out the phone that runs the hub.
 
 ## Decisions
 - 2026-12-23, Harumi: the hub keeps the history itself, and passes the data on to Prometheus.
 - 2026-12-25, Harumi: Dashboard is the fifth destination, in the centre.
-- The rest is a proposal, made from the mockup. Where it differs, it says so.
+- The rest was proposed from the mockup, and approved with it. Where it differs, it says so.
 
 ## Not goals
 - Alerts and notifications. History of single instances, of disks and of temperatures in the app: Prometheus gets the numbers for the first two.
@@ -68,22 +68,23 @@ How Prometheus signs in:
 
 - `GET /api/v1/metrics/instances` → `[{host_id, name, cpu, memory_used, memory_total}]`, running ones on online hosts. Not in `GET /instances`: every reading would then send an event for every instance.
 - API keys may read both, with `hosts` and `instances` read, and only for their hosts.
-- `GET`, `PATCH /api/v1/settings/metrics` `{keep_days, export}` and `POST /api/v1/settings/metrics/token`: people only. Turning the export on and a new token need a fresh code; turning it off doesn't.
+- `GET`, `PATCH /api/v1/settings/metrics` `{keep_days, prometheus}` and `POST /api/v1/settings/metrics/token`: people only. Turning the export on and a new token need a fresh code; turning it off doesn't.
 
 ## Prometheus
-- `GET /metrics` on the hub's port, in the text format, with `Authorization: Bearer ium_…`. Off by default, and then `404`. A wrong token: `401`, counted by the login limiter.
-- The token has 32 random bytes, is stored as a SHA-256, is shown once, and opens nothing else.
+- `GET /metrics` on the hub's port, in the text format, with `Authorization: Bearer ium_…`. Off by default, and then `404`. A wrong token: `401`. It isn't counted by the login limiter: a Prometheus with an old token would lock people out, and 32 random bytes can't be guessed.
+- The token has 32 random bytes, is stored as a SHA-256, is shown once, and opens nothing else. `sign-out-all` and `reset-login` turn the export off, as they do with API keys.
 - `incusui_host_up`, `…_host_cpu_ratio`, `…_host_memory_bytes`, `…_host_memory_total_bytes`, `…_host_disk_bytes`, `…_host_disk_total_bytes`, `…_host_network_receive_bytes_total`, `…_host_network_transmit_bytes_total`; label `host`.
 - `incusui_instance_cpu_seconds_total`, `…_instance_memory_bytes`, `…_instance_network_receive_bytes_total`, `…_instance_network_transmit_bytes_total` (its Incus NICs); labels `host`, `instance`.
 - An offline host has only `incusui_host_up 0`: no old value is sent again. The same goes for the instances on it.
 - It shows names of hosts and instances to whoever has the token. If the hub can be reached from the internet, so can `/metrics`.
 
 ## Dashboard
-    Dashboard        [All hosts v] [Live|1 h|24 h|7 d|30 d] [Table]
+    Dashboard
     +- Needs attention --------------------------------------------+
     | △ broken  Error     : nas  Offline, last seen 2 h ago        |
     | ↑ Updates 1 host    ! phone-1  Memory 91%                    |
     +--------------------------------------------------------------+
+    [Live|1 h|24 h|7 d|30 d] [All hosts v] [Table]
     +- CPU --------------+ +- Memory -----------+
     | homelab        23% | | homelab        62% |
     |  ▁▂▁▃▂▅▂▁▂▂▁▁      | |  ▅▅▅▅▅▆▆▆▆▅▅▅     |
@@ -97,17 +98,17 @@ How Prometheus signs in:
 
 - Sidebar: under Hosts. Phone: in the centre of the bottom bar, everything in one column. The app still opens on Instances.
 - **Needs attention:** instances with an error, offline hosts, failed updates, memory or disk from 85%, a needed reboot, updates. CPU only after 5 minutes at 85% or more, so that a peak doesn't flicker there. Each opens its page. Else "Nothing needs attention".
-- **Graphs:** one small graph per host in each box, all with the same scale: 0 to 100%, or the highest network value. The line is the average; from 24 h on, a pale area reaches up to the highest value, as an average of two hours hides every peak.
+- **Graphs:** one small graph per host in each box, all with the same scale: 0 to 100%, or a round number above the highest network value. The line is the average; from 24 h on, a pale area reaches up to the highest value, as an average of two hours hides every peak.
 - Pointing, dragging or the arrow keys show the values at one time in all graphs at once. "Table" shows now, average and highest per host instead, also for screen readers.
-- With more than four hosts, the four busiest show, and "Show all n hosts".
-- **Live** is the last 5 minutes and goes on with `host.stats`. It is full at once, unlike in the mockup, as the hub has these minutes; a point every 15 s instead of 5 s, as agents send no more often.
+- With more than four hosts, the four busiest show, by name, and "Show all n hosts".
+- **Live** is the last 5 minutes and is read again every 15 s, while the page is seen. It is full at once, unlike in the mockup, as the hub has these minutes; a point every 15 s instead of 5 s, as agents send no more often.
 - Other ranges are read again every step, at most once a minute, and only while the page is seen. Top instances: every 30 s, the six highest by CPU or memory.
 - An offline host's graph ends where it went offline. Its value says "Offline".
 - The range, the host and Graphs or Table stay while the app is open.
 - The graphs are drawn by the app itself (`CustomPainter`), without a new package.
 
 ## Settings → Metrics
-- "Keep history for": 7, 30 or 90 days. The ranges 30 d and 90 d are only offered when that much is kept; the mockup had no way to see more than 7 days.
+- "Keep history": 7, 30 or 90 days. The ranges 30 d and 90 d are only offered when that much is kept; the mockup had no way to see more than 7 days.
 - "Prometheus export": on or off; when it was last read; "Copy scrape config" (with a place for the token); "New token", which ends the old one.
 
 ## Tests
@@ -123,4 +124,4 @@ How Prometheus signs in:
 - Names of types and widgets, how samples wait in memory, the exact text of help lines.
 
 ## See also
-- [spec-redesign-data](spec-redesign-data.md), [spec-agent](spec-agent.md), [spec-backend](spec-backend.md), [spec-api-keys](spec-api-keys.md), [reference-proxy](../reference/reference-proxy.md)
+- [spec-redesign-data](spec-redesign-data.md), [spec-agent](spec-agent.md), [spec-backend](spec-backend.md), [spec-api-keys](spec-api-keys.md), [guide-prometheus](../guides/guide-prometheus.md), [reference-proxy](../reference/reference-proxy.md)

@@ -10,7 +10,8 @@ use server::agents::{identity, listener};
 use server::app::{AppState, router};
 use server::clock::SystemClock;
 use server::config::Config;
-use server::{cli, db, instances, listen};
+use server::{cli, db, instances, listen, metrics};
+use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::layer::{Filter, Layer as _, SubscriberExt as _};
 use tracing_subscriber::util::SubscriberInitExt as _;
@@ -130,6 +131,7 @@ async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
     let state = AppState::new(config, Arc::new(SystemClock), db, identity);
     instances::cache::spawn(state.clone());
     state.updates.spawn();
+    metrics::spawn(state.clone());
     let web = axum::serve(
         // A key pressed in a shell, and its echo, shouldn't wait for more.
         listener.tap_io(|tcp| {
@@ -137,9 +139,30 @@ async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
         }),
         router(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
     );
-    tokio::try_join!(
-        async { web.await.context("serving the web listener") },
-        listener::serve(agent_listener, state),
-    )?;
+    let serving = async {
+        tokio::try_join!(
+            async { web.await.context("serving the web listener") },
+            listener::serve(agent_listener, state.clone()),
+        )?;
+        Ok(())
+    };
+    let done = tokio::select! {
+        done = serving => done,
+        asked = stop_asked() => asked.context("listening for signals"),
+    };
+    if let Err(e) = state.metrics.flush(&state.db).await {
+        tracing::warn!("writing metrics failed: {e}");
+    }
+    done
+}
+
+/// Wait until the service manager, or Ctrl-C, asks the hub to stop.
+async fn stop_asked() -> std::io::Result<()> {
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = int.recv() => {}
+    }
     Ok(())
 }
