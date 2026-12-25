@@ -7,8 +7,10 @@ import 'package:incusui/core/api.dart';
 import 'package:incusui/core/events.dart';
 import 'package:incusui/core/session.dart';
 import 'package:incusui/core/unload.dart';
+import 'package:incusui/features/files/data/device_files.dart';
 import 'package:incusui/features/terminal/providers/screen_awake.dart';
 
+import 'fake_device.dart';
 import 'fake_events.dart';
 import 'fake_hub.dart';
 import 'fake_shells.dart';
@@ -377,6 +379,7 @@ Future<void> pumpApp(
   required FakeHub hub,
   FakeEvents? events,
   FakeShells? shells,
+  FakeDevice? device,
   Size size = wide,
   AuthMode mode = AuthMode.cookie,
   SessionStore? store,
@@ -399,6 +402,7 @@ Future<void> pumpApp(
           (ref) => createDio(ref)..interceptors.add(hub),
         ),
         keepScreenOnProvider.overrideWithValue((on) async => screen?.add(on)),
+        deviceFilesProvider.overrideWithValue(device ?? FakeDevice()),
         askBeforeUnloadProvider.overrideWithValue((on) => unload?.add(on)),
         hubSocketConnectorProvider.overrideWithValue(
           (uri, {bearer}) => uri.path.endsWith('/shell')

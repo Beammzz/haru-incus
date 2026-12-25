@@ -21,6 +21,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Bytes, Message};
 use url::Url;
 
+use crate::files::{self, SftpServer};
 use crate::host_shell::HostShell;
 use crate::incus::Incus;
 use crate::state::State;
@@ -57,6 +58,7 @@ pub struct Ctx {
     /// Root for the host facts (`/` in production).
     pub root: PathBuf,
     pub host_shell: HostShell,
+    pub sftp_server: SftpServer,
     pub state_dir: PathBuf,
     pub update: Option<UpdateConfig>,
     pub is_hub_host: bool,
@@ -430,6 +432,7 @@ pub async fn handle(ctx: &Ctx, id: u64, op: &str, args: Value) -> AgentMsg {
         }
         "host.generations" => ctx.updates.handle_generations(&ctx.root),
         "host.logs" => crate::journal::handle(Path::new("journalctl"), ctx.is_hub_host, args).await,
+        op if op.starts_with("files.") => files::handle(ctx, op, args).await,
         _ => Err(RpcError {
             code: "unknown_op".into(),
             message: format!("unknown op {op:?}"),

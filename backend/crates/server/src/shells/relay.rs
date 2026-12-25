@@ -9,7 +9,8 @@ use protocol::RpcError;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout, timeout_at};
 
-use crate::agents::rpc::error;
+use crate::agents::registry::AGENT_TOO_OLD;
+use crate::agents::rpc::{self, error};
 use crate::agents::streams::{AgentStream, StreamEvent};
 
 /// Columns or rows of a terminal.
@@ -155,12 +156,19 @@ where
                 stream.ack(len);
             }
             StreamEvent::Closed { code, error } => {
-                let last = match &error {
+                let ended = error.map(|e| match e.code.as_str() {
+                    // An agent from before the VM screen.
+                    "unknown_kind" => {
+                        rpc::error(AGENT_TOO_OLD, "update incus-ui on this host first")
+                    }
+                    _ => e,
+                });
+                let last = match &ended {
                     Some(RpcError { code, message }) => ToApp::Error { code, message },
                     None => ToApp::Exit { code },
                 };
                 send_last(sink, last, limits.silence).await?;
-                return Ok(error.map_or(Ended::Exit(code), Ended::Error));
+                return Ok(ended.map_or(Ended::Exit(code), Ended::Error));
             }
         }
     }

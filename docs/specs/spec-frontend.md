@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-24
+updated: 2026-12-25
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -52,9 +52,10 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 |---|---|
 | `/instances` | All instances. Columns: name, host, type (container / VM / OCI), status, IPv4, image. Filters: host, status, type. Search. |
 | `/hosts` | Hosts with status, Incus version, agent version, arch, CPU load, memory, disk, instance count, last seen. "Add host" = name → token + install command to copy; only Done closes that, as it is shown once. |
-| `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts, the host's instances and "Remove host", which asks to type the name and for a fresh code), Shell and Updates (status, last log, generations, roll back). Later: stats. |
+| `/hosts/:h?tab=` | Host detail: Overview (the Hosts page's facts, the host's instances and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
-| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, Log, Config (read-only in v1). The tab is in the URL. |
+| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL. |
+| `/hosts/:h/edit`, `/hosts/:h/instances/:n/edit` | The editor of a text file (`?tab=files&path=<folder>&file=<name>`), see [Files](#files). |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
 | `/settings` | Account and sign out, app info. Leads to the [API keys](#api-keys) and [Snippets page](#snippets-page). |
 | `/settings/keys` | API keys: name, on/off switch, hosts, end date, last use. "New key" creates one and shows its token once. |
@@ -186,13 +187,28 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - An open Terminal or Shell tab has the whole screen on phones, also on their side: see [Terminal](#terminal).
 - Create form, ports: when the form is narrower than 480 px, protocol and Remove are on one line and the two ports under it, so that their labels fit.
 
+## Files
+`lib/features/files/`; what it does: [spec-files](spec-files.md#app).
+- The folder is in the URL (`path`), so the browser's Back works. Android's Back goes up one folder, and from `/` to the list.
+- The editor is a page of its own above the instance's or host's page, which stays below with its shell. Leaving with changes asks, and the browser asks too.
+  When the session ends, the text is kept in memory for after the next sign-in.
+- Transfers are the platform's own (`device_files_web.dart`, `device_files_io.dart` with `DocumentsChannel.kt`): the browser never has a file in memory, Android sends it in pieces of 256 KiB.
+  A dialog shows how far it is and can cancel.
+
+## Screen
+`lib/features/screen/`; the messages: [spec-screen](spec-screen.md).
+- The picture is a grid of 64 px cells, each showing the newest piece over it, so a change copies nothing.
+- A frame is answered once it is drawn. Behind another tab, or in a window that can't be seen, nothing is answered, and the agent soon stops sending.
+- The keyboard gives scan codes by place. All keys go up when the focus leaves. A hidden text field brings up a phone's keyboard.
+- Ctrl, Alt and Win in the row stay down until the next key or click. The browser keeps some keys for itself (Ctrl+W, on most systems Win).
+
 ## Terminal
 - One terminal widget for instance shells and host shells (`lib/features/terminal/`, protocol in [spec-backend](spec-backend.md#shells)). It sends `resize` on layout change.
   JetBrains Mono 14, 5000 lines of scrollback, dark in both themes of the app.
 - A bar under it shows the state: "Connecting…", nothing while open, then "Shell ended (code 3)", "Shell ended" (no code), "Console closed", "Connection lost" or the error's message.
   The bar is always there, so opening a shell doesn't change the terminal's size. With the whole screen it isn't there while a shell is open:
   before that it covers the terminal's last lines, and after it, it goes below them.
-- Instance page: a choice between Shell (default) and Console. It opens when the tab is first shown with the instance running. `agent_unavailable` and `no_shell` offer the console; `console_busy` offers to take it over,
+- Instance page: a choice between Shell (default), Console and, for a VM, [Screen](#screen). It opens when the tab is first shown with the instance running. `agent_unavailable` and `no_shell` offer the console; `console_busy` offers to take it over,
   for that one time: a later Reconnect takes it from nobody. In an OCI container the console is the app itself, so Ctrl-C stops it: the page says so.
   - Before the first shell, a stopped instance or an offline host is said instead. After it, the tab keeps the output and the bar, also when the instance stops.
 - Host shell (the Shell tab): opens only from a button, "Open shell", also after a reload of `?tab=shell`. The hub's `reauth_required` comes as a message on the socket;
@@ -200,7 +216,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   - A host that isn't online says "The host is offline." with no button. After a shell has opened, the tab keeps the output and the bar, also when the host goes offline.
 - Reconnect opens a new shell under the old output, below a dim line "── New shell ──": nothing of the old one runs on in it. A console gets no such line, as it is the same one.
   It first leaves the full screen mode and the keyboard and paste modes that a cut off program had set, and undoes its colours (OSC 4, 10, 11, 12).
-- A shell lives as long as its page: other tabs keep it. Leaving the page (Back, the menu) or switching Shell/Console asks first while one is connected; signed out, nothing is asked.
+- A shell lives as long as its page: other tabs keep it. Leaving the page (Back, the menu) or switching Shell/Console/Screen asks first while one is connected; signed out, nothing is asked.
   For a shell: "Close the shell?", what runs in it is stopped. For a console: "Close the console?", what runs in the instance goes on.
   One that is still connecting is dropped without a question: its socket is closed at once, or as soon as it connects.
   - On the web, the browser asks too before the page is closed or loaded again (Ctrl-W, F5) while a shell or console is connected and the app is signed in (`lib/core/unload.dart`). The text is the browser's own.

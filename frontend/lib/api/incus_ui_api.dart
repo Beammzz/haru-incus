@@ -8,6 +8,7 @@ import 'exports.dart'
         AuthClient,
         CloudInitClient,
         EventsClient,
+        FilesClient,
         HostsClient,
         InstancesClient,
         JobsClient,
@@ -24,7 +25,7 @@ final class IncusUiApi {
   static const String title = "incus-ui hub API";
 
   /// API version from info.version.
-  static const String apiVersion = "1.1.0";
+  static const String apiVersion = "1.2.0";
 
   /// Exact Swagger or OpenAPI version.
   static const String specVersion = "3.1.0";
@@ -37,6 +38,7 @@ final class IncusUiApi {
     _client,
   );
   late final clients.EventsClient events = clients.EventsClient(_client);
+  late final clients.FilesClient files = clients.FilesClient(_client);
   late final clients.HostsClient hosts = clients.HostsClient(_client);
   late final clients.InstancesClient instances = clients.InstancesClient(
     _client,

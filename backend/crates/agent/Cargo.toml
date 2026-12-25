@@ -33,6 +33,10 @@ hyperlocal = { version = "0.9", default-features = false, features = ["client"] 
 tokio-tungstenite = "0.30.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 libc = "0.2.192"
+num-bigint = "0.4"
+sha1 = "0.10"
+png = "0.18.1"
+jpeg-encoder = "0.7.1"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 

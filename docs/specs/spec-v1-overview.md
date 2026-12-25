@@ -3,7 +3,7 @@ id: spec-v1-overview
 type: spec
 status: active
 tags: [overview, scope, roadmap, oci, auth, agent]
-updated: 2026-12-24
+updated: 2026-12-25
 summary: v1 design: what incus-ui is for, goals and non-goals, chosen architecture, v1 scope and phases.
 ---
 
@@ -28,11 +28,11 @@ summary: v1 design: what incus-ui is for, goals and non-goals, chosen architectu
 ## Non-goals (v1)
 - Incus clustering, failover or moving instances between hosts.
 - Building images. Harumi pushes images to `ghcr.io`; incus-ui only pulls.
-- VGA/SPICE graphical consoles. Only the text console and exec shell.
+- VGA/SPICE graphical consoles. Only the text console and exec shell. (Added after v1: [spec-screen](spec-screen.md).)
 - Multiple users, roles, Incus projects other than `default`.
 - iOS, desktop apps (Windows desktop maybe later).
 - Managing storage pools, networks or profiles beyond picking them.
-- Host features beyond the shell and basic stats (Samba, file browser): v2, through the agent.
+- Host features beyond the shell and basic stats (Samba, file browser): v2, through the agent. (The file explorer is there: [spec-files](spec-files.md).)
 
 ## Anti-goals (fail even if it works)
 - Needing a cert or any per-device setup on a phone or browser.

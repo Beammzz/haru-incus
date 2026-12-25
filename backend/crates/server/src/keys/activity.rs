@@ -1,6 +1,6 @@
 //! API key activity log and recording middleware.
 //!
-//! Records every write, shell open/close, and refusal (`401`, `403`, `404`) for
+//! Records every write, read of files, shell open/close, and refusal (`401`, `403`, `404`) for
 //! known API keys. Never records query strings, request bodies, tokens, or
 //! shell input. Equal consecutive entries merge into one with an incremented
 //! `count`; at most the newest 500 entries per key are kept.
@@ -140,7 +140,12 @@ pub async fn record(State(state): State<AppState>, mut req: Request, next: Next)
         touch_last_used(&state, used.id, ip.as_deref()).await;
     }
 
-    if is_write || refused {
+    // Reading files with a shell's permission; a shell itself (`101`) has
+    // entries of its own.
+    let reads_files =
+        matches!(used.area, Some(Area::Shell | Area::HostShell)) && status == StatusCode::OK;
+
+    if is_write || refused || reads_files {
         note(
             &state,
             used.id,

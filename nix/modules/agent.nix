@@ -153,6 +153,8 @@ in
             "--login-program"
             # Not on the unit's PATH.
             config.services.getty.loginProgram
+            "--sftp-server"
+            "${config.services.openssh.package}/libexec/sftp-server"
           ]
           ++ lib.optionals update.enable (
             [

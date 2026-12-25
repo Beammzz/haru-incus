@@ -107,6 +107,7 @@ fn apply_ctx(
             args: vec![],
             user: "nobody".into(),
         },
+        sftp_server: None,
         state_dir,
         update,
         is_hub_host: false,

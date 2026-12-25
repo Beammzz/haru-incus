@@ -3,7 +3,7 @@ id: guide-agent-api
 type: guide
 status: active
 tags: [auth, backend, shell, events, agent]
-updated: 2026-12-24
+updated: 2026-12-25
 summary: How a script or AI agent uses an incus-ui API key: environment, curl examples, jobs, shells and refusals.
 ---
 
@@ -81,11 +81,25 @@ while true; do
 done
 ```
 
+## Files
+Instance files need `shell: on` (and `host_shell` for an instance that opens the host), a host's own files `host_shell: on`.
+The path is in the query and must be absolute. The same endpoints without `/instances/{name}` are for the host itself.
+
+```bash
+FILES="$INCUS_UI_URL/api/v1/hosts/phone-1/instances/web/files"
+AUTH="Authorization: Bearer $INCUS_UI_KEY"
+curl -sS -H "$AUTH" -G "$FILES" --data-urlencode "path=/etc"                      # list a folder
+curl -sS -H "$AUTH" -G "$FILES/content" --data-urlencode "path=/etc/hosts" -o hosts  # download
+curl -sS -H "$AUTH" -T hosts "$FILES/content?path=/etc/hosts&overwrite=true"        # upload
+```
+
+Each read and change is in the key's activity, without the path. Everything there is: [spec-files](../specs/spec-files.md).
+
 ## Opening a shell from a script
 Shells use WebSockets (`wss://` for `https://`, `ws://` for `http://`) with `Authorization: Bearer $INCUS_UI_KEY`:
 
 - Instance shell or console (`shell: on`; privileged containers or host-path mounts also require `host_shell`):
-  `GET /api/v1/hosts/{host}/instances/{name}/shell?kind=exec&cols=80&rows=24` (`kind=exec|console`, optional `force=true`)
+  `GET /api/v1/hosts/{host}/instances/{name}/shell?kind=exec&cols=80&rows=24` (`kind=exec|console`, optional `force=true`; `kind=screen` sends pictures, see [spec-screen](../specs/spec-screen.md))
 - Host root shell (`host_shell: on`, expires 1 hour after it was enabled):
   `GET /api/v1/hosts/{host}/shell?cols=80&rows=24`
 

@@ -1,5 +1,5 @@
 //! Streams over the hub link: each runs one program (an instance's shell or
-//! console, or the host's shell) and relays its input and output. [`Streams`] is the link's side,
+//! console, the host's shell, or the transfer of a file) and relays its input and output. [`Streams`] is the link's side,
 //! [`StreamIo`] the program's.
 //!
 //! All stream frames go through one queue of their own, so output can't crowd
@@ -19,7 +19,7 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::link::{Ctx, text};
-use crate::{exec, host_shell};
+use crate::{exec, files, host_shell, screen};
 
 /// Frames of all streams waiting to go to the hub.
 pub const STREAM_OUTBOX: usize = 64;
@@ -275,6 +275,11 @@ impl Streams {
             "host.shell" => self.start(id, |io| async move {
                 host_shell::host_shell(&ctx.host_shell, args, io).await
             }),
+            "incus.screen" => self.start(id, |io| async move {
+                screen::screen(&ctx.incus, args, io).await
+            }),
+            "files.read" => self.start(id, |io| async move { files::read(&ctx, args, io).await }),
+            "files.write" => self.start(id, |io| async move { files::write(&ctx, args, io).await }),
             _ => self.refuse(id, "unknown_kind", format!("unknown stream kind {kind:?}")),
         }
     }
@@ -451,6 +456,7 @@ mod tests {
             incus: Incus::new("/nonexistent"),
             root: "/nonexistent".into(),
             host_shell: host_shell::HostShell::login("/nonexistent".into(), "root").unwrap(),
+            sftp_server: None,
             state_dir: "/nonexistent".into(),
             update: None,
             is_hub_host: false,

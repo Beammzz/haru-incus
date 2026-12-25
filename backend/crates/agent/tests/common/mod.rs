@@ -449,6 +449,7 @@ pub fn ctx(socket: &Path, root: &Path) -> Arc<Ctx> {
             args: vec![],
             user: "nobody".into(),
         },
+        sftp_server: None,
         state_dir: root.join("var/lib/incus-ui-agent"),
         update: None,
         is_hub_host: false,
@@ -464,6 +465,7 @@ pub fn shell_ctx(host_shell: HostShell) -> Arc<Ctx> {
         state_dir: root.join("var/lib/incus-ui-agent"),
         root,
         host_shell,
+        sftp_server: None,
         update: None,
         is_hub_host: false,
         updates: agent::updates::Updates::new(),
@@ -477,6 +479,16 @@ pub fn which(name: &str) -> PathBuf {
         .map(|dir| dir.join(name))
         .find(|file| file.is_file())
         .unwrap_or_else(|| panic!("{name} is not on the PATH"))
+}
+
+/// OpenSSH's `sftp-server`, which is on no `PATH`: the Nix dev shell gives it.
+pub fn sftp_server() -> PathBuf {
+    std::env::var_os("SFTP_SERVER")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(["/usr/lib/openssh/sftp-server".into()])
+        .find(|file| file.is_file())
+        .expect("set SFTP_SERVER to OpenSSH's sftp-server")
 }
 
 pub fn test_hello() -> Hello {

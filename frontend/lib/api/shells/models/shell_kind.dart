@@ -2,7 +2,8 @@
 
 enum ShellKind {
   exec("exec"),
-  console("console");
+  console("console"),
+  screen("screen");
 
   const ShellKind(this.value);
 

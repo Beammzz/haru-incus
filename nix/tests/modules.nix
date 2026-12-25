@@ -1,8 +1,8 @@
 # NixOS VM test: the hub and agent modules on one node with Incus. Make the
 # user with `admin init` (driven through a pty), sign in with password + TOTP,
 # add a host, enroll the agent with its token, start it, and wait until the
-# hub lists the host as online. Then open shells on the host and in a small
-# container, as the app does (shells.py). Last, turn on updates and start one of
+# hub lists the host as online. Then move files to and from the host and a small
+# container, and open shells on both, as the app does (shells.py). Last, turn on updates and start one of
 # a flake that can't be built, in the git repository of a normal user.
 self:
 { ... }:
@@ -277,6 +277,39 @@ in
         machine.succeed("incus image import /etc/tiny-image.tar.gz --alias tiny")
         machine.succeed("incus launch tiny web")
         machine.succeed("incus exec web -- true")
+
+    # A real sftp-server on the host, and Incus's own for the container.
+    for target in [f"{api}/hosts/{host['host_id']}/instances/web", f"{api}/hosts/{host['host_id']}"]:
+        with subtest(f"files: {'the container' if 'instances' in target else 'the host'}"):
+            files = f"{target}/files"
+            json_post = f"curl -sf {auth} -H 'content-type: application/json'"
+            machine.succeed(f"{json_post} {files}/folder -d '{{\"path\":\"/tmp/f\"}}'")
+            machine.succeed("seq 200000 > /root/up")
+            machine.succeed(
+                f"curl -sf {auth} -T /root/up '{files}/content?path=/tmp/f/new&overwrite=false'"
+            )
+            machine.fail(
+                f"curl -sf {auth} -T /root/up '{files}/content?path=/tmp/f/new&overwrite=false'"
+            )
+            machine.succeed(
+                f"{json_post} {files}/move -d '{{\"path\":\"/tmp/f/new\",\"to\":\"/tmp/f/moved\"}}'"
+            )
+            listed = json.loads(machine.succeed(f"curl -sf {auth} '{files}?path=/tmp/f'"))
+            assert [e["name"] for e in listed["entries"]] == ["moved"], listed
+            machine.succeed(
+                f"curl -sf {auth} '{files}/content?path=/tmp/f/moved' | cmp - /root/up"
+            )
+            # Incus's server doesn't resolve links as OpenSSH's does.
+            run = "incus exec web -- " if "instances" in target else ""
+            machine.succeed(f"{run}ln -s moved /tmp/f/link")
+            machine.succeed("seq 3 > /root/up")
+            machine.succeed(
+                f"curl -sf {auth} -T /root/up '{files}/content?path=/tmp/f/link&overwrite=true'"
+            )
+            machine.succeed(f"{run}test -L /tmp/f/link")
+            machine.succeed(f"{run}cat /tmp/f/moved | cmp - /root/up")
+            machine.succeed(f"curl -sf {auth} -X DELETE '{files}?path=/tmp/f&recursive=true'")
+            machine.fail(f"curl -sf {auth} '{files}?path=/tmp/f'")
 
     # For shells.py.
     login = json.dumps({"username": "${username}", "password": "${password}"})

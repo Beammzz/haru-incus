@@ -16,6 +16,8 @@ import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
 import 'features/keys/widgets/key_page.dart';
 import 'features/keys/widgets/keys_page.dart';
+import 'features/files/data/file_paths.dart';
+import 'features/files/widgets/file_page.dart';
 import 'features/shell_layout/widgets/route_tabs.dart';
 import 'features/shell_layout/widgets/shell_layout.dart';
 import 'features/terminal/providers/open_shells.dart';
@@ -24,7 +26,7 @@ import 'features/updates/widgets/updates_page.dart';
 const _home = '/instances';
 
 /// `/login`, `/instances`, `/create`, `/hosts`, `/hosts/:h`,
-/// `/hosts/:h/instances/:n`, `/updates`, `/settings`, `/settings/snippets` with
+/// `/hosts/:h/instances/:n`, both with `/edit` for a file, `/updates`, `/settings`, `/settings/snippets` with
 /// `/new` and `/:id`. Signed out, everything goes to `/login` (remembering where it was
 /// going); `/splash` while auth loads, and while the hub can't be asked.
 final routerProvider = Provider<GoRouter>((ref) {
@@ -71,9 +73,11 @@ final routerProvider = Provider<GoRouter>((ref) {
                 child: HostPage(
                   hostId: hostId,
                   tab: state.uri.queryParameters['tab'],
+                  folder: state.uri.queryParameters['path'],
                 ),
               );
             },
+            routes: [_editor],
           ),
           GoRoute(
             path: '/hosts/:h/instances/:n',
@@ -89,9 +93,11 @@ final routerProvider = Provider<GoRouter>((ref) {
                 child: InstanceDetailPage(
                   instance: instance,
                   tab: state.uri.queryParameters['tab'],
+                  folder: state.uri.queryParameters['path'],
                 ),
               );
             },
+            routes: [_editor],
           ),
           GoRoute(
             path: '/updates',
@@ -150,8 +156,32 @@ final routerProvider = Provider<GoRouter>((ref) {
   return router;
 });
 
+/// The editor of a file, above the page of its instance or host: that stays
+/// there, with its shell.
+final _editor = GoRoute(
+  path: 'edit',
+  onExit: mayExitFilePage,
+  pageBuilder: (_, state) {
+    final query = state.uri.queryParameters;
+    final owner = (
+      hostId: state.pathParameters['h']!,
+      instance: state.pathParameters['n'],
+    );
+    final folder = cleanFolder(query['path']);
+    final file = query['file'] ?? '';
+    return NoTransitionPage(
+      key: ValueKey('file:$owner:${joinPath(folder, file)}'),
+      child: FilePage(owner: owner, folder: folder, name: file),
+    );
+  },
+);
+
 /// Whether the page is at its tab with a terminal.
 bool _hasTerminal(GoRouterState state) {
+  if (state.matchedLocation.endsWith('/edit') &&
+      state.uri.queryParameters.containsKey('file')) {
+    return false;
+  }
   final List<PageTab> tabs;
   if (state.pathParameters.containsKey('n')) {
     tabs = DetailTab.values;

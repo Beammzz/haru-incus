@@ -16,29 +16,29 @@ class ExtraKeys extends StatelessWidget {
   /// Called after each key but Ctrl and Alt.
   final VoidCallback onSent;
 
-  static const _size = 44.0;
-
-  /// How wide each of [count] is in a row of [width]: they fill it, or else
-  /// the last one in sight is cut in half, which shows that there are more.
-  static double _keyWidth(double width, int count) {
-    if (width >= count * _size) return width / count;
-    final whole = max(1, (width / _size - 0.5).floor());
-    return max(_size, width / (whole + 0.5));
-  }
-
   @override
   Widget build(BuildContext context) {
     final sticky = terminal.sticky;
-    _Key key(String label, TerminalKey key, {String? name, bool held = false}) {
+    ExtraKey key(
+      String label,
+      TerminalKey key, {
+      String? name,
+      bool held = false,
+    }) {
       void press() {
         terminal.keyInput(key);
         onSent();
       }
 
-      return _Key(label, name: name, onTap: press, onHeld: held ? press : null);
+      return ExtraKey(
+        label,
+        name: name,
+        onTap: press,
+        onHeld: held ? press : null,
+      );
     }
 
-    _Key text(String char, String name) => _Key(
+    ExtraKey text(String char, String name) => ExtraKey(
       char,
       name: name,
       onTap: () {
@@ -56,8 +56,8 @@ class ExtraKeys extends StatelessWidget {
             final keys = [
               key('Esc', TerminalKey.escape, name: 'Escape'),
               key('Tab', TerminalKey.tab),
-              _Key('Ctrl', state: sticky.ctrl, onTap: sticky.tapCtrl),
-              _Key('Alt', state: sticky.alt, onTap: sticky.tapAlt),
+              ExtraKey('Ctrl', state: sticky.ctrl, onTap: sticky.tapCtrl),
+              ExtraKey('Alt', state: sticky.alt, onTap: sticky.tapAlt),
               key('←', TerminalKey.arrowLeft, name: 'Left', held: true),
               key('↑', TerminalKey.arrowUp, name: 'Up', held: true),
               key('↓', TerminalKey.arrowDown, name: 'Down', held: true),
@@ -67,23 +67,7 @@ class ExtraKeys extends StatelessWidget {
               text('/', 'Slash'),
               text('-', 'Minus'),
             ];
-            return LayoutBuilder(
-              builder: (context, box) => SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final key in keys)
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minHeight: _size,
-                          minWidth: _keyWidth(box.maxWidth, keys.length),
-                        ),
-                        child: key,
-                      ),
-                  ],
-                ),
-              ),
-            );
+            return ExtraKeyRow(keys);
           },
         ),
       ),
@@ -91,10 +75,52 @@ class ExtraKeys extends StatelessWidget {
   }
 }
 
-class _Key extends StatefulWidget {
-  _Key(this.label, {String? name, required this.onTap, this.onHeld, this.state})
-    : name = name ?? label,
-      super(key: ValueKey('key:$label'));
+/// The [keys] side by side, over the whole width.
+class ExtraKeyRow extends StatelessWidget {
+  const ExtraKeyRow(this.keys, {super.key});
+
+  final List<Widget> keys;
+
+  static const _size = 44.0;
+
+  /// How wide each of [count] is in a row of [width]: they fill it, or else
+  /// the last one in sight is cut in half, which shows that there are more.
+  static double _keyWidth(double width, int count) {
+    if (width >= count * _size) return width / count;
+    final whole = max(1, (width / _size - 0.5).floor());
+    return max(_size, width / (whole + 0.5));
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final key in keys)
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: _size,
+                minWidth: _keyWidth(box.maxWidth, keys.length),
+              ),
+              child: key,
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// One of them.
+class ExtraKey extends StatefulWidget {
+  ExtraKey(
+    this.label, {
+    String? name,
+    required this.onTap,
+    this.onHeld,
+    this.state,
+  }) : name = name ?? label,
+       super(key: ValueKey('key:$label'));
 
   final String label;
 
@@ -109,10 +135,10 @@ class _Key extends StatefulWidget {
   final StickyState? state;
 
   @override
-  State<_Key> createState() => _KeyState();
+  State<ExtraKey> createState() => _ExtraKeyState();
 }
 
-class _KeyState extends State<_Key> {
+class _ExtraKeyState extends State<ExtraKey> {
   static const _repeatEvery = Duration(milliseconds: 50);
 
   Timer? _repeat;
