@@ -232,7 +232,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `ipv4` and `ipv6`: `{address, nat, dhcp, ranges}`; `address` is null for `none` or unset. Unset `nat` is false and unset `dhcp` true. `other` is every other config key.
 - Network writes are jobs (`network.create|update|delete`), `target` the network. They take no instance's lock.
   - `POST /hosts/{host}/networks {name, description?, ipv4, ipv6}` makes a `bridge`. A new name is 2 to 15 of letters, digits, `.`, `_`, `-`, starting with a letter.
-  - `ipv4`, `ipv6`: `{address, nat, dhcp, ranges?}`. `address` is `auto`, `none` or `<address>/<prefix>` of that family; an IPv4 one can't be the subnet's own. `ranges` (`FIRST-LAST,...`) only with an own address, inside its subnet (`400`).
+  - `ipv4`, `ipv6`: `{address, nat, dhcp, ranges?}`. `address` is `auto`, `none` or `<address>/<prefix>` of that family; an IPv4 one can't be the subnet's own or its broadcast address, nor above `/30`. `ranges` (`FIRST-LAST,...`) only with an own address, inside its subnet (`400`).
+    What the host already has isn't checked again, so an address or a range set by hand doesn't block other edits; a range is, once its address changes.
   - `PATCH /hosts/{host}/networks/{name} {description?, ipv4?, ipv6?}`, only for a managed bridge (else `409`). Only keys that differ from the host's are sent, with an unset one counted as Incus does; a family left out is left alone.
   - `auto` is always sent: Incus picks a new subnet. To keep the address, send the address.
   - `ranges` left out removes the range (`""`). IPv6 ranges that are written set `ipv6.dhcp.stateful: "true"`; nothing turns it off again.

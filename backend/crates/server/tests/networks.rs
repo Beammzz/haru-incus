@@ -313,16 +313,20 @@ async fn bad_addresses() {
     let env = bridge_env(config(), json!([])).await;
     let address = |family: &str| {
         format!(
-            "{family}.address: 'auto', 'none' or an address of this family with its prefix length, such as {}",
+            "{family}.address: 'auto', 'none' or an address of this family with its prefix length{}",
             if family == "ipv4" {
-                "192.0.2.1/24"
+                ", up to /30 and not the subnet's first or last, such as 192.0.2.1/24"
             } else {
-                "2001:db8::1/64"
+                ", such as 2001:db8::1/64"
             }
         )
     };
     for bad in [
         "192.0.2.0/24",
+        "192.0.2.255/24",
+        "192.0.2.127/25",
+        "192.0.2.1/31",
+        "192.0.2.1/32",
         "192.0.2.1",
         "192.0.2.1/33",
         "192.0.2.1/",
@@ -364,11 +368,46 @@ async fn bad_addresses() {
         StatusCode::BAD_REQUEST,
         "ipv4.ranges: only with an own address",
     );
-    assert!(
-        env.fake
-            .calls()
-            .iter()
-            .all(|c| !c.path.contains("networks/"))
+    assert!(writes(&env).is_empty());
+
+    // The same for a new bridge.
+    let body = |address: &str| {
+        json!({
+            "name": "br1", "ipv6": off(),
+            "ipv4": {"address": address, "nat": true, "dhcp": true},
+        })
+    };
+    let reply = create(&env, body("192.0.2.3/30")).await;
+    refused(reply, StatusCode::BAD_REQUEST, &address("ipv4"));
+    let reply = create(&env, body("192.0.2.2/30")).await;
+    sends(&env, reply, "network.create", "br1").await;
+}
+
+/// Set by hand, an address or a range that the form refuses doesn't block the
+/// rest of the form.
+#[tokio::test]
+async fn what_the_bridge_has_is_not_checked_again() {
+    for (address, ranges) in [
+        ("192.0.2.1/24", "198.51.100.10-198.51.100.20"),
+        ("192.0.2.1/32", ""),
+        ("192.0.2.1/32", "192.0.2.10-192.0.2.20"),
+    ] {
+        let now = json!({
+            "ipv4.address": address, "ipv4.nat": "true", "ipv4.dhcp.ranges": ranges,
+        });
+        let ipv4 = json!({"address": address, "nat": false, "dhcp": true, "ranges": ranges});
+        let sent = edit(now, json!({"ipv4": ipv4})).await;
+        assert_eq!(sent["config"], json!({"ipv4.nat": "false"}));
+    }
+    // A range that was right isn't in another subnet.
+    let env = bridge_env(config(), json!([])).await;
+    let mut ipv4 = ipv4();
+    ipv4["address"] = "198.51.100.1/24".into();
+    let reply = patch(&env, "incusbr0", json!({"ipv4": ipv4})).await;
+    refused(
+        reply,
+        StatusCode::BAD_REQUEST,
+        "ipv4.ranges: FIRST-LAST inside the subnet, more than one with ','",
     );
 }
 

@@ -243,8 +243,7 @@ impl Family {
     }
 
     /// The bits of a host within the subnet of `address/prefix`, and the
-    /// address. An IPv4 address can't be the subnet's own; for IPv6, Incus
-    /// takes that and makes the host part itself.
+    /// address.
     fn subnet(self, cidr: &str) -> Option<(u128, u128)> {
         let (address, prefix) = cidr.split_once('/')?;
         let address = self.number(address)?;
@@ -254,30 +253,50 @@ impl Family {
         };
         let host_bits = bits.checked_sub(prefix.parse().ok()?)?;
         let mask = 1u128.checked_shl(host_bits).map_or(u128::MAX, |m| m - 1);
-        (self == Family::V6 || address & mask != 0).then_some((mask, address))
+        Some((mask, address))
+    }
+
+    /// Whether a bridge can have the address of this [`Family::subnet`]. For
+    /// IPv4 it can't be the subnet's own or its broadcast address, which leaves
+    /// none above `/30`; for IPv6, Incus takes the subnet's own and makes the
+    /// host part itself.
+    fn usable(self, (mask, address): (u128, u128)) -> bool {
+        let host = address & mask;
+        self == Family::V6 || (host != 0 && host != mask)
     }
 }
 
-/// Whether what `ip` asks for can be. The message names the field.
-fn check(family: Family, ip: &IpRequest) -> Result<(), ApiError> {
+/// Whether what `ip` asks for can be, on a bridge that has the config `now`.
+/// The message names the field. What the bridge already has isn't checked again:
+/// set by hand, it would block every other edit.
+fn check(family: Family, ip: &IpRequest, now: &Value) -> Result<(), ApiError> {
     let key = family.key();
     if ip.address == "none" {
         return Ok(());
     }
+    let stays = has(now, &format!("{key}.address"), &ip.address);
     let subnet = family.subnet(&ip.address);
-    if subnet.is_none() && ip.address != "auto" {
-        let example = match family {
-            Family::V4 => "192.0.2.1/24",
-            Family::V6 => "2001:db8::1/64",
+    let usable = subnet.is_some_and(|subnet| family.usable(subnet));
+    if !(stays || usable || ip.address == "auto") {
+        let (rule, example) = match family {
+            Family::V4 => (
+                ", up to /30 and not the subnet's first or last",
+                "192.0.2.1/24",
+            ),
+            Family::V6 => ("", "2001:db8::1/64"),
         };
         return Err(ApiError::bad_request(format!(
-            "{key}.address: 'auto', 'none' or an address of this family with its prefix length, \
-             such as {example}"
+            "{key}.address: 'auto', 'none' or an address of this family with its prefix length\
+             {rule}, such as {example}"
         )));
     }
     let Some(ranges) = ip.ranges.as_deref().filter(|r| !r.is_empty()) else {
         return Ok(());
     };
+    // In another subnet, the same range has to be looked at.
+    if stays && has(now, &format!("{key}.dhcp.ranges"), ranges) {
+        return Ok(());
+    }
     let Some((mask, address)) = subnet else {
         return Err(ApiError::bad_request(format!(
             "{key}.ranges: only with an own address"
@@ -445,8 +464,8 @@ pub async fn create(
             "name: 2 to 15 letters, digits, '.', '_' or '-', starting with a letter",
         ));
     }
-    check(Family::V4, &req.ipv4)?;
-    check(Family::V6, &req.ipv6)?;
+    check(Family::V4, &req.ipv4, &Value::Null)?;
+    check(Family::V6, &req.ipv6, &Value::Null)?;
     target::check_host(&state, &host).await?;
     let mut config: Map<String, Value> = settings(Family::V4, &req.ipv4)
         .into_iter()
@@ -503,17 +522,17 @@ pub async fn update(
 ) -> Result<Accepted, ApiError> {
     let req = storage::volumes::body(request)?;
     let families = [(Family::V4, req.ipv4), (Family::V6, req.ipv6)];
-    for (family, ip) in &families {
-        if let Some(ip) = ip {
-            check(*family, ip)?;
-        }
-    }
     target::check_host(&state, &host).await?;
     let record = managed(&state.registry, &host, &name).await?;
     if record["type"] != "bridge" {
         return Err(ApiError::conflict("only a bridge can be changed here"));
     }
     let now = &record["config"];
+    for (family, ip) in &families {
+        if let Some(ip) = ip {
+            check(*family, ip, now)?;
+        }
+    }
     let mut config: Map<String, Value> = families
         .iter()
         .filter_map(|(family, ip)| Some(settings(*family, ip.as_ref()?)))
