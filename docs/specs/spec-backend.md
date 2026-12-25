@@ -230,8 +230,17 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - A bucket's `url` uses the bridge's address, or `server_name` when everywhere; null when off or broken.
 - `GET /api/v1/hosts/{host}/networks` → `[{name, kind, managed, description, ipv4, ipv6, other, instances, profiles}]`, without `loopback`.
   - `ipv4` and `ipv6`: `{address, nat, dhcp, ranges}`; `address` is null for `none` or unset. Unset `nat` is false and unset `dhcp` true. `other` is every other config key.
+- Network writes are jobs (`network.create|update|delete`), `target` the network. They take no instance's lock.
+  - `POST /hosts/{host}/networks {name, description?, ipv4, ipv6}` makes a `bridge`. A new name is 2 to 15 of letters, digits, `.`, `_`, `-`, starting with a letter.
+  - `ipv4`, `ipv6`: `{address, nat, dhcp, ranges?}`. `address` is `auto`, `none` or `<address>/<prefix>` of that family; an IPv4 one can't be the subnet's own. `ranges` (`FIRST-LAST,...`) only with an own address, inside its subnet (`400`).
+  - `PATCH /hosts/{host}/networks/{name} {description?, ipv4?, ipv6?}`, only for a managed bridge (else `409`). Only keys that differ from the host's are sent, with an unset one counted as Incus does; a family left out is left alone.
+  - `auto` is always sent: Incus picks a new subnet. To keep the address, send the address.
+  - `ranges` left out removes the range (`""`). IPv6 ranges that are written set `ipv6.dhcp.stateful: "true"`; nothing turns it off again.
+  - With `none` only the address is sent and the ranges removed; `nat` and `dhcp` are ignored.
+  - With no difference the job succeeds and Incus gets no request. The description is sent with every `PATCH`, as Incus would clear it.
+  - `DELETE` of the same path, only for a managed network: `409 conflict` naming whatever uses it (instances, profiles, anything else), checked before the `202` and again right before the delete.
 - A name that Incus gave is percent-encoded into a path (`incus::segment`).
-- A `404` of Incus to a storage read says what is missing ("no such volume", "no such pool", "no such bucket").
+- A `404` of Incus to a storage read says what is missing ("no such volume", "no such pool", "no such bucket", "no such network").
 - Volume writes are jobs (`volume.create|rename|resize|delete|attach|detach`) of the default project. The job's `target` is the volume; for attach and detach the instance.
   - `POST /hosts/{host}/volumes {pool, name, kind: filesystem|block, size_mib?}`. A block volume needs a size. A new name is 1 to 63 of letters, digits, `.`, `_`, `-`, with a letter or digit at both ends.
   - `PATCH /hosts/{host}/pools/{pool}/volumes/{name} {name?, size_mib?}`, one of them. `size_mib: 0` is no limit. A block volume only grows, an ISO keeps its size (both `400`).
@@ -261,7 +270,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/options` | what the create form can pick from: pools, custom volumes, VM support, profiles, networks |
 | GET | `/hosts/{host}/images` | Linux images for the host's architecture, from images.linuxcontainers.org ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/hosts/{host}/storage` | pools, volumes, ISOs, buckets and S3 ([Storage and networks](#storage-and-networks)). Not for API keys |
-| GET | `/hosts/{host}/networks` | the host's networks. Not for API keys |
+| GET, POST | `/hosts/{host}/networks` | the host's networks / create a bridge. Not for API keys |
+| PATCH, DELETE | `/hosts/{host}/networks/{name}` | change a bridge / delete a network ([Storage and networks](#storage-and-networks)). Not for API keys |
 | POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |
 | PATCH, DELETE | `/hosts/{host}/pools/{pool}/volumes/{name}` | rename or resize / delete |
 | POST | `/hosts/{host}/isos` | have the host download an ISO, not for API keys |

@@ -4613,6 +4613,320 @@
             "cookie": []
           }
         ]
+      },
+      "post": {
+        "tags": [
+          "networks"
+        ],
+        "summary": "Create a bridge",
+        "operationId": "createNetwork",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNetwork"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/networks/{name}": {
+      "delete": {
+        "tags": [
+          "networks"
+        ],
+        "summary": "Delete a network that nothing uses",
+        "operationId": "deleteNetwork",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Network name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or the network is unmanaged or in use (`conflict`, naming the user)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "networks"
+        ],
+        "summary": "Change a bridge",
+        "operationId": "updateNetwork",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Network name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNetwork"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or the network is unmanaged or no bridge (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/api/v1/hosts/{host}/options": {
@@ -8125,6 +8439,29 @@
         },
         "additionalProperties": false
       },
+      "CreateNetwork": {
+        "type": "object",
+        "required": [
+          "name",
+          "ipv4",
+          "ipv6"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "ipv4": {
+            "$ref": "#/components/schemas/IpRequest"
+          },
+          "ipv6": {
+            "$ref": "#/components/schemas/IpRequest"
+          },
+          "name": {
+            "type": "string",
+            "description": "2 to 15 of letters, digits, `.`, `_` and `-`, starting with a letter."
+          }
+        }
+      },
       "CreateOci": {
         "type": "object",
         "description": "An OCI container from a registry.",
@@ -9424,6 +9761,31 @@
           }
         }
       },
+      "IpRequest": {
+        "type": "object",
+        "description": "The IPv4 or IPv6 settings of a bridge to create or change.",
+        "required": [
+          "address",
+          "nat",
+          "dhcp"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "`auto` (a new subnet that Incus picks), `none`, or the bridge's address\nwith the prefix length. With `none` the other fields count for nothing."
+          },
+          "dhcp": {
+            "type": "boolean"
+          },
+          "nat": {
+            "type": "boolean"
+          },
+          "ranges": {
+            "type": "string",
+            "description": "DHCP ranges `FIRST-LAST`, with `,` between them, inside the subnet of an\nown address; none is the whole subnet."
+          }
+        }
+      },
       "IpSettings": {
         "type": "object",
         "required": [
@@ -10673,6 +11035,21 @@
           }
         },
         "additionalProperties": false
+      },
+      "UpdateNetwork": {
+        "type": "object",
+        "description": "What is left out stays.",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "ipv4": {
+            "$ref": "#/components/schemas/IpRequest"
+          },
+          "ipv6": {
+            "$ref": "#/components/schemas/IpRequest"
+          }
+        }
       },
       "UpdatePreview": {
         "type": "object",

@@ -84,7 +84,7 @@ pub(super) const BAD_NAME: &str =
     "name: 1 to 63 letters, digits, '.', '_' or '-', with a letter or digit at both ends";
 const NEEDS_SIZE: &str = "size_mib: a block volume needs a size";
 
-pub(super) fn body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+pub(crate) fn body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     // The rejection says which field it is.
     let Json(body) = body.map_err(|e| ApiError::bad_request(e.body_text()))?;
     Ok(body)

@@ -62,6 +62,9 @@ const RULES: &[(&str, Rule)] = &[
     ("downloadIso", Rule::Never),
     ("uploadIso", Rule::Never),
     ("listNetworks", Rule::Never),
+    ("createNetwork", Rule::Never),
+    ("updateNetwork", Rule::Never),
+    ("deleteNetwork", Rule::Never),
     // AnyKey
     ("currentKey", Rule::AnyKey),
     ("getJob", Rule::AnyKey),

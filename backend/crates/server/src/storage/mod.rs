@@ -31,7 +31,7 @@ pub fn routes() -> Router<AppState> {
 
 /// The error of a storage read: Incus's 404 is about `what`, not the instance
 /// that the general text names.
-fn missing(what: &'static str) -> impl FnOnce(IncusError) -> ApiError {
+pub(crate) fn missing(what: &'static str) -> impl FnOnce(IncusError) -> ApiError {
     move |e| match e.http {
         Some(404) => ApiError::not_found(what),
         _ => e.into(),

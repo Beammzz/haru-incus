@@ -1,23 +1,38 @@
-//! `/api/v1/hosts/{host}/networks`: the networks of a host, read live.
+//! `/api/v1/hosts/{host}/networks`: the networks of a host, read live, and the
+//! writes of its bridges. Every write is a job; what it may not do is checked
+//! before the `202`.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::routing::get;
+use axum::http::StatusCode;
+use axum::routing::{get, patch};
 use axum::{Json, Router};
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 
+use crate::agents::registry::Registry;
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
-use crate::incus;
-use crate::instances::target;
+use crate::incus::{self, segment};
+use crate::instances::target::{self, ActionResponse};
+use crate::jobs::NewJob;
+use crate::keys::extract::Caller;
 use crate::storage;
 
+type Accepted = (StatusCode, Json<ActionResponse>);
+
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/v1/hosts/{host}/networks", get(list))
+    Router::new()
+        .route("/api/v1/hosts/{host}/networks", get(list).post(create))
+        .route(
+            "/api/v1/hosts/{host}/networks/{name}",
+            patch(update).delete(remove),
+        )
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -61,12 +76,30 @@ pub(crate) fn address<'a>(config: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|a| !a.is_empty() && *a != "none")
 }
 
+/// Whether Incus reads the value as true.
+fn is_true(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        ["true", "1", "yes", "on"]
+            .iter()
+            .any(|t| v.eq_ignore_ascii_case(t))
+    })
+}
+
+/// Whether Incus reads the value as false; unset is neither.
+fn is_false(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        ["false", "0", "no", "off"]
+            .iter()
+            .any(|f| v.eq_ignore_ascii_case(f))
+    })
+}
+
 fn ip_settings(config: &Value, family: &str) -> IpSettings {
     let value = |key: &str| config[format!("{family}.{key}")].as_str();
     IpSettings {
         address: address(config, &format!("{family}.address")).map(str::to_owned),
-        nat: value("nat") == Some("true"),
-        dhcp: value("dhcp") != Some("false"),
+        nat: is_true(value("nat")),
+        dhcp: !is_false(value("dhcp")),
         ranges: value("dhcp.ranges")
             .filter(|r| !r.is_empty())
             .map(str::to_owned),
@@ -140,4 +173,403 @@ pub async fn list(
     let mut all: Vec<Network> = records.filter_map(network).collect();
     all.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Json(all))
+}
+
+/// The IPv4 or IPv6 settings of a bridge to create or change.
+#[derive(Deserialize, ToSchema)]
+pub struct IpRequest {
+    /// `auto` (a new subnet that Incus picks), `none`, or the bridge's address
+    /// with the prefix length. With `none` the other fields count for nothing.
+    address: String,
+    nat: bool,
+    dhcp: bool,
+    /// DHCP ranges `FIRST-LAST`, with `,` between them, inside the subnet of an
+    /// own address; none is the whole subnet.
+    #[schema(nullable = false)]
+    ranges: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CreateNetwork {
+    /// 2 to 15 of letters, digits, `.`, `_` and `-`, starting with a letter.
+    name: String,
+    #[schema(nullable = false)]
+    description: Option<String>,
+    ipv4: IpRequest,
+    ipv6: IpRequest,
+}
+
+/// What is left out stays.
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateNetwork {
+    #[schema(nullable = false)]
+    description: Option<String>,
+    #[schema(nullable = false)]
+    ipv4: Option<IpRequest>,
+    #[schema(nullable = false)]
+    ipv6: Option<IpRequest>,
+}
+
+/// A name for a new bridge: it becomes the name of its interface.
+fn valid_bridge_name(name: &str) -> bool {
+    (2..=15).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Family {
+    V4,
+    V6,
+}
+
+impl Family {
+    fn key(self) -> &'static str {
+        match self {
+            Family::V4 => "ipv4",
+            Family::V6 => "ipv6",
+        }
+    }
+
+    /// The address as a number, if it is of this family.
+    fn number(self, address: &str) -> Option<u128> {
+        match (self, address.parse().ok()?) {
+            (Family::V4, IpAddr::V4(a)) => Some(u32::from(a).into()),
+            (Family::V6, IpAddr::V6(a)) => Some(a.into()),
+            _ => None,
+        }
+    }
+
+    /// The bits of a host within the subnet of `address/prefix`, and the
+    /// address. An IPv4 address can't be the subnet's own; for IPv6, Incus
+    /// takes that and makes the host part itself.
+    fn subnet(self, cidr: &str) -> Option<(u128, u128)> {
+        let (address, prefix) = cidr.split_once('/')?;
+        let address = self.number(address)?;
+        let bits: u32 = match self {
+            Family::V4 => 32,
+            Family::V6 => 128,
+        };
+        let host_bits = bits.checked_sub(prefix.parse().ok()?)?;
+        let mask = 1u128.checked_shl(host_bits).map_or(u128::MAX, |m| m - 1);
+        (self == Family::V6 || address & mask != 0).then_some((mask, address))
+    }
+}
+
+/// Whether what `ip` asks for can be. The message names the field.
+fn check(family: Family, ip: &IpRequest) -> Result<(), ApiError> {
+    let key = family.key();
+    if ip.address == "none" {
+        return Ok(());
+    }
+    let subnet = family.subnet(&ip.address);
+    if subnet.is_none() && ip.address != "auto" {
+        let example = match family {
+            Family::V4 => "192.0.2.1/24",
+            Family::V6 => "2001:db8::1/64",
+        };
+        return Err(ApiError::bad_request(format!(
+            "{key}.address: 'auto', 'none' or an address of this family with its prefix length, \
+             such as {example}"
+        )));
+    }
+    let Some(ranges) = ip.ranges.as_deref().filter(|r| !r.is_empty()) else {
+        return Ok(());
+    };
+    let Some((mask, address)) = subnet else {
+        return Err(ApiError::bad_request(format!(
+            "{key}.ranges: only with an own address"
+        )));
+    };
+    let inside = |end: &str| family.number(end).filter(|n| n | mask == address | mask);
+    let good = ranges.split(',').all(|range| {
+        // Incus trims around the ',', not around the '-'.
+        range.trim().split_once('-').is_some_and(|(first, last)| {
+            inside(first).zip(inside(last)).is_some_and(|(a, b)| a <= b)
+        })
+    });
+    if !good {
+        return Err(ApiError::bad_request(format!(
+            "{key}.ranges: FIRST-LAST inside the subnet, more than one with ','"
+        )));
+    }
+    Ok(())
+}
+
+/// The config keys that `ip` sets, as Incus takes them; `""` is no value.
+fn settings(family: Family, ip: &IpRequest) -> Vec<(String, String)> {
+    let key = family.key();
+    let off = ip.address == "none";
+    let ranges = ip.ranges.clone().filter(|_| !off).unwrap_or_default();
+    let mut all = vec![("address", ip.address.clone()), ("dhcp.ranges", ranges)];
+    if !off {
+        all.push(("nat", ip.nat.to_string()));
+        all.push(("dhcp", ip.dhcp.to_string()));
+    }
+    all.into_iter()
+        .map(|(name, value)| (format!("{key}.{name}"), value))
+        .collect()
+}
+
+/// Whether `config` already has `value` at `key`, by what Incus does with an
+/// unset one. `auto` is never there: Incus then picks a new subnet.
+fn has(config: &Value, key: &str, value: &str) -> bool {
+    let now = config[key].as_str();
+    match key.split_once('.').map_or(key, |(_, name)| name) {
+        "address" => value != "auto" && value == address(config, key).unwrap_or("none"),
+        "nat" => is_true(now) == (value == "true"),
+        "dhcp" => !is_false(now) == (value == "true"),
+        _ => now.unwrap_or_default() == value,
+    }
+}
+
+/// IPv6 ranges only count with stateful DHCP, so writing them turns it on.
+fn make_stateful(new: &mut Map<String, Value>, now: &Value) {
+    let ranges = new.get("ipv6.dhcp.ranges").and_then(Value::as_str);
+    if ranges.is_some_and(|r| !r.is_empty()) && !is_true(now["ipv6.dhcp.stateful"].as_str()) {
+        new.insert("ipv6.dhcp.stateful".into(), "true".into());
+    }
+}
+
+/// Who uses the network, as a sentence; `None` if nothing does.
+fn in_use(network: &Value) -> Option<String> {
+    let (instances, profiles) = storage::users(&network["used_by"]);
+    let others = network["used_by"].as_array().into_iter().flatten();
+    // Other networks, for example: they block a delete as well.
+    let others = others
+        .filter_map(Value::as_str)
+        .filter(|url| storage::users(&json!([url])) == Default::default())
+        .map(|url| format!("`{url}`"));
+    let users: Vec<String> = instances
+        .iter()
+        .map(|name| format!("the instance `{name}`"))
+        .chain(profiles.iter().map(|name| format!("the profile `{name}`")))
+        .chain(others)
+        .collect();
+    (!users.is_empty()).then(|| format!("it is used by {}", users.join(" and ")))
+}
+
+fn network_path(name: &str) -> String {
+    format!("/1.0/networks/{}", segment(name))
+}
+
+/// The network `name`, which Incus manages.
+async fn managed(registry: &Registry, host: &str, name: &str) -> Result<Value, ApiError> {
+    let record = incus::get(registry, host, &network_path(name))
+        .await
+        .map_err(storage::missing("no such network"))?;
+    if record["managed"] != true {
+        return Err(ApiError::conflict("Incus doesn't manage this network"));
+    }
+    Ok(record)
+}
+
+/// A write to a network that is there.
+pub enum Change {
+    /// The body of the `PATCH`.
+    Update(Value),
+    Delete,
+}
+
+/// Do `change` to the network `name`. A delete looks again right before whether
+/// something has taken the network meanwhile.
+pub async fn apply(state: &AppState, host: &str, name: &str, change: Change) -> Result<(), String> {
+    let registry = &state.registry;
+    let (method, body) = match change {
+        Change::Update(body) => ("PATCH", Some(body)),
+        Change::Delete => {
+            let record = managed(registry, host, name)
+                .await
+                .map_err(|e| e.message.into_owned())?;
+            if let Some(why) = in_use(&record) {
+                return Err(why);
+            }
+            ("DELETE", None)
+        }
+    };
+    incus::call(registry, host, method, &network_path(name), body)
+        .await
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
+/// [`apply`] as a job of `kind`; without a change the job only succeeds.
+fn change_job(
+    state: &AppState,
+    user: AuthUser,
+    kind: &str,
+    host: String,
+    name: String,
+    change: Option<Change>,
+) -> Accepted {
+    let job = NewJob::new(kind, &host).target(&name);
+    let app = state.clone();
+    target::spawn_host_job(state, &Caller::Person(user), job, async move {
+        match change {
+            Some(change) => apply(&app, &host, &name, change).await,
+            None => Ok(()),
+        }
+    })
+}
+
+/// `POST /api/v1/hosts/{host}/networks` → `202 {job_id}`: a new bridge.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hosts/{host}/networks",
+    operation_id = "createNetwork",
+    summary = "Create a bridge",
+    tag = "networks",
+    security(("bearer" = []), ("cookie" = [])),
+    params(("host" = String, Path, description = "Host id")),
+    request_body = CreateNetwork,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad body; the message names the field", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`)", body = ErrorResponse),
+    ),
+)]
+pub async fn create(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(host): Path<String>,
+    request: Result<Json<CreateNetwork>, JsonRejection>,
+) -> Result<Accepted, ApiError> {
+    let req = storage::volumes::body(request)?;
+    if !valid_bridge_name(&req.name) {
+        return Err(ApiError::bad_request(
+            "name: 2 to 15 letters, digits, '.', '_' or '-', starting with a letter",
+        ));
+    }
+    check(Family::V4, &req.ipv4)?;
+    check(Family::V6, &req.ipv6)?;
+    target::check_host(&state, &host).await?;
+    let mut config: Map<String, Value> = settings(Family::V4, &req.ipv4)
+        .into_iter()
+        .chain(settings(Family::V6, &req.ipv6))
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(key, value)| (key, value.into()))
+        .collect();
+    make_stateful(&mut config, &Value::Null);
+    let new = json!({
+        "name": req.name, "type": "bridge",
+        "description": req.description.unwrap_or_default(), "config": config,
+    });
+    let registry = state.registry.clone();
+    let job = NewJob::new("network.create", &host).target(&req.name);
+    let caller = Caller::Person(user);
+    Ok(target::spawn_host_job(&state, &caller, job, async move {
+        incus::call(&registry, &host, "POST", "/1.0/networks", Some(new))
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }))
+}
+
+/// `PATCH /api/v1/hosts/{host}/networks/{name}` → `202 {job_id}`. Only what
+/// differs from the host's settings is sent; with no difference the job succeeds
+/// and Incus gets nothing.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/hosts/{host}/networks/{name}",
+    operation_id = "updateNetwork",
+    summary = "Change a bridge",
+    tag = "networks",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Network name"),
+    ),
+    request_body = UpdateNetwork,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad body; the message names the field", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host or network", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or the network is unmanaged or no bridge (`conflict`)", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn update(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((host, name)): Path<(String, String)>,
+    request: Result<Json<UpdateNetwork>, JsonRejection>,
+) -> Result<Accepted, ApiError> {
+    let req = storage::volumes::body(request)?;
+    let families = [(Family::V4, req.ipv4), (Family::V6, req.ipv6)];
+    for (family, ip) in &families {
+        if let Some(ip) = ip {
+            check(*family, ip)?;
+        }
+    }
+    target::check_host(&state, &host).await?;
+    let record = managed(&state.registry, &host, &name).await?;
+    if record["type"] != "bridge" {
+        return Err(ApiError::conflict("only a bridge can be changed here"));
+    }
+    let now = &record["config"];
+    let mut config: Map<String, Value> = families
+        .iter()
+        .filter_map(|(family, ip)| Some(settings(*family, ip.as_ref()?)))
+        .flatten()
+        .filter(|(key, value)| !has(now, key, value))
+        .map(|(key, value)| (key, value.into()))
+        .collect();
+    make_stateful(&mut config, now);
+    let old = record["description"].as_str().unwrap_or_default();
+    let description = req.description.as_deref().unwrap_or(old);
+    // Incus would clear a description that the request leaves out.
+    let change = (description != old || !config.is_empty())
+        .then(|| Change::Update(json!({"description": description, "config": config})));
+    let kind = "network.update";
+    Ok(change_job(&state, user, kind, host, name, change))
+}
+
+/// `DELETE /api/v1/hosts/{host}/networks/{name}` → `202 {job_id}`. Only a
+/// managed network that nothing uses.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/hosts/{host}/networks/{name}",
+    operation_id = "deleteNetwork",
+    summary = "Delete a network that nothing uses",
+    tag = "networks",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Network name"),
+    ),
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host or network", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or the network is unmanaged or in use (`conflict`, naming the user)", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn remove(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((host, name)): Path<(String, String)>,
+) -> Result<Accepted, ApiError> {
+    target::check_host(&state, &host).await?;
+    let record = managed(&state.registry, &host, &name).await?;
+    if let Some(why) = in_use(&record) {
+        return Err(ApiError::conflict(why));
+    }
+    let change = Some(Change::Delete);
+    Ok(change_job(
+        &state,
+        user,
+        "network.delete",
+        host,
+        name,
+        change,
+    ))
 }
