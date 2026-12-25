@@ -9,7 +9,7 @@ class ShellsClient {
 
   final Dio _transport;
 
-  /// Shell or console of an instance (WebSocket)
+  /// Shell, console or screen of an instance (WebSocket)
   Future<void> instanceShell({
     Map<String, Object?> extra = const {
       "openapi.security": [

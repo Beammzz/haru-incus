@@ -148,9 +148,13 @@ class ShellConnection {
     final name = target.name;
     // Closing either ends nothing in the instance.
     final console = target.console || target.screen;
-    openShells.add(console: console, name: name);
+    final screen = target.screen;
+    openShells.add(console: console, screen: screen, name: name);
     opened.done
-        .then((_) => openShells.remove(console: console, name: name))
+        .then(
+          (_) =>
+              openShells.remove(console: console, screen: screen, name: name),
+        )
         .ignore();
     return opened;
   }

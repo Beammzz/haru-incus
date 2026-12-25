@@ -134,6 +134,7 @@ fn ticket(key: &[u8]) -> anyhow::Result<[u8; TICKET]> {
     mask(seed, data);
     mask(data, seed);
     let [padded, modulus] = [&padded[..], modulus].map(BigUint::from_bytes_be);
+    ensure!(modulus.bits() > 0, "a public key of zero");
     let encrypted = padded.modpow(&65537u32.into(), &modulus).to_bytes_be();
     let mut ticket = [0; TICKET];
     ticket[TICKET - encrypted.len()..].copy_from_slice(&encrypted);
@@ -486,5 +487,14 @@ pub(crate) mod tests {
                 let _ = draw(&mut picture(), display::DRAW_COPY, &body);
             }
         }
+    }
+
+    #[test]
+    fn a_public_key_of_zero_is_refused() {
+        let mut key = vec![0; 25];
+        key.extend([2, 0x81, 0x81, 0]);
+        key.extend([0; TICKET]);
+        key.extend([2, 3, 1, 0, 1]);
+        assert!(ticket(&key).is_err());
     }
 }

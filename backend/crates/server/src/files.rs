@@ -40,6 +40,9 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(45);
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// A transfer ends if neither side gets on for this long.
 const STALLED: Duration = Duration::from_secs(60);
+/// For the last step of an upload: the agent has all of the file put on the
+/// disk, for which it waits up to 100 seconds.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(115);
 /// Bytes of an upload that the agent hasn't written yet. Its queue ends the
 /// stream at 1 MiB.
 const MAX_UNWRITTEN: usize = 512 << 10;
@@ -502,7 +505,7 @@ async fn send_upload(stream: &AgentStream, body: &mut Pieces, size: u64) -> Resu
         answers.wait(stream).await?;
     }
     // It gets its name.
-    match timeout(STALLED, stream.next()).await {
+    match timeout(FINISH_TIMEOUT, stream.next()).await {
         Err(_) => Err(ApiError::HOST_TIMEOUT),
         Ok(StreamEvent::Closed { error: None, .. }) => Ok(()),
         Ok(StreamEvent::Closed {
@@ -596,6 +599,8 @@ fn refused(err: RpcError) -> ApiError {
         (status = 409, description = "`not_a_folder`, `not_running`, `agent_unavailable` (a VM without \
             Incus's agent), `agent_too_old`, `not_configured` or `host_offline`", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`)", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn list_instance(
@@ -630,6 +635,8 @@ async fn list_instance(
         (status = 404, description = "No such host, instance or file", body = ErrorResponse),
         (status = 409, description = "`not_empty`, or as for the list", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`); a part may be gone", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn remove_instance(
@@ -664,6 +671,8 @@ async fn remove_instance(
         (status = 404, description = "No such host, instance or folder around it", body = ErrorResponse),
         (status = 409, description = "`file_exists`, or as for the list", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`)", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn create_folder_instance(
@@ -697,6 +706,8 @@ async fn create_folder_instance(
         (status = 404, description = "No such host, instance or file", body = ErrorResponse),
         (status = 409, description = "`file_exists`, or as for the list", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`), such as a move to another disk", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn move_instance(
@@ -731,6 +742,8 @@ async fn move_instance(
         (status = 404, description = "No such host, instance or file", body = ErrorResponse),
         (status = 409, description = "`not_a_file`, or as for the list", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`)", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn download_instance(
@@ -766,8 +779,11 @@ async fn download_instance(
         (status = 403, description = "As for the list", body = ErrorResponse),
         (status = 404, description = "No such host, instance or folder", body = ErrorResponse),
         (status = 409, description = "`file_exists`, `not_a_file`, or as for the list", body = ErrorResponse),
+        (status = 408, description = "The upload stopped for a minute", body = ErrorResponse),
         (status = 411, description = "No Content-Length", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`)", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn upload_instance(
@@ -801,6 +817,8 @@ async fn upload_instance(
         (status = 409, description = "`not_a_folder`, `agent_too_old`, `not_configured` or \
             `host_offline`", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`)", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn list_host(
@@ -830,6 +848,8 @@ async fn list_host(
         (status = 404, description = "No such host or file", body = ErrorResponse),
         (status = 409, description = "`not_empty`, or as for the list", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`); a part may be gone", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn remove_host(
@@ -861,6 +881,8 @@ async fn remove_host(
         (status = 404, description = "No such host or folder around it", body = ErrorResponse),
         (status = 409, description = "`file_exists`, or as for the list", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`)", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn create_folder_host(
@@ -891,6 +913,8 @@ async fn create_folder_host(
         (status = 404, description = "No such host or file", body = ErrorResponse),
         (status = 409, description = "`file_exists`, or as for the list", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`), such as a move to another disk", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn move_host(
@@ -921,6 +945,8 @@ async fn move_host(
         (status = 404, description = "No such host or file", body = ErrorResponse),
         (status = 409, description = "`not_a_file`, or as for the list", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`)", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn download_host(
@@ -952,8 +978,11 @@ async fn download_host(
         (status = 403, description = "As for the list", body = ErrorResponse),
         (status = 404, description = "No such host or folder", body = ErrorResponse),
         (status = 409, description = "`file_exists`, `not_a_file`, or as for the list", body = ErrorResponse),
+        (status = 408, description = "The upload stopped for a minute", body = ErrorResponse),
         (status = 411, description = "No Content-Length", body = ErrorResponse),
         (status = 502, description = "It failed there (`files_failed`)", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
     ),
 )]
 async fn upload_host(

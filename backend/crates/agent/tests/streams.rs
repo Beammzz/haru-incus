@@ -230,6 +230,14 @@ async fn every_refusal_has_its_code() {
             incus.refuse(status, text);
             id = open["stream_id"].as_u64().unwrap() as u32;
             hub.send(open).await;
+            // Incus's text for this one tells of an option of its API.
+            let text = match code {
+                "console_busy" => {
+                    "The console is open elsewhere; in a VM that can also be its screen. \
+                     Taking over closes it there."
+                }
+                _ => text,
+            };
             assert_eq!(hub.next_stream().await, failed(id, code, text));
         }
     }

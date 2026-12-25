@@ -116,7 +116,7 @@ fn default_rows() -> u16 {
     get,
     path = "/api/v1/hosts/{host}/instances/{name}/shell",
     operation_id = "instanceShell",
-    summary = "Shell or console of an instance (WebSocket)",
+    summary = "Shell, console or screen of an instance (WebSocket)",
     tag = "shells",
     security(("bearer" = []), ("cookie" = [])),
     params(
@@ -129,7 +129,8 @@ fn default_rows() -> u16 {
             terminal's bytes, both ways (at most 64 KiB from the app). Text messages are JSON. The hub \
             sends `{\"type\":\"opened\"}` first and at the end `{\"type\":\"exit\",\"code\":0}` (`null` \
             without a code) or `{\"type\":\"error\",\"code\":\"...\",\"message\":\"...\"}`, then Close \
-            `1000`. The app sends `{\"type\":\"resize\",\"cols\":80,\"rows\":24}`."),
+            `1000`. The app sends `{\"type\":\"resize\",\"cols\":80,\"rows\":24}`. With `kind=screen` the binary messages \
+            are those of `docs/specs/spec-screen.md`, and there is no `resize`."),
         (status = 400, description = "Not a WebSocket upgrade, or a bad query", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "Cookie without the right Origin, or API key without shell permission", body = ErrorResponse),

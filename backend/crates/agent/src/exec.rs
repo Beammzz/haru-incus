@@ -294,6 +294,12 @@ pub(crate) fn refusal(status: u16, reply: &Value) -> RpcError {
         500 if text.contains("Force is required to take it over") => "console_busy",
         _ => "incus_error",
     };
+    if code == "console_busy" {
+        // Incus has one place for both.
+        let text = "The console is open elsewhere; in a VM that can also be its screen. Taking over \
+                    closes it there.";
+        return err(code, text);
+    }
     err(code, text)
 }
 

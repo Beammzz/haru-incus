@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:incusui/core/api.dart';
+import 'package:incusui/features/files/providers/files_providers.dart';
 import 'package:incusui/features/terminal/providers/open_shells.dart';
 import 'package:incusui/router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -306,6 +307,29 @@ void main() {
     expect(_key('entry:hostname'), findsOne);
   });
 
+  // Looking at the disk of a stopped instance mounts it first.
+  testWidgets('the_app_waits_longer_than_the_hub', (tester) async {
+    final hub = _hub()
+      ..reply('POST', '$_files/folder', _done)
+      ..reply('POST', '$_files/move', _done);
+    await _open(tester, hub);
+    final files = _container(tester)
+        .read(hubFilesProvider((hostId: 'h-a', instance: 'web1')));
+    await tester.runAsync(() async {
+      await files.createFolder('/new');
+      await files.move('/new', '/old');
+      await files.read('/notes.txt', limit: 100);
+    });
+    for (final (method, path) in [
+      ('POST', '$_files/folder'),
+      ('POST', '$_files/move'),
+      ('GET', _content),
+    ]) {
+      final wait = hub.sent(method, path).single.options.receiveTimeout!;
+      expect(wait, greaterThan(const Duration(seconds: 45)), reason: path);
+    }
+  });
+
   group('editor', () {
     testWidgets('a_file_is_changed_and_saved', (tester) async {
       final unload = <bool>[];
@@ -369,6 +393,38 @@ void main() {
       await _tap(tester, _key('back'));
       await _tap(tester, _key('confirm'));
       expect(_key('entry:notes.txt'), findsOne);
+    });
+
+    // The browser's Back goes from one file to the other without a question.
+    testWidgets('changes_wait_while_another_file_is_open', (tester) async {
+      final unload = <bool>[];
+      await _open(tester, _hub(), at: _editNotes, unload: unload);
+      await tester.enterText(_key('file-text'), 'mine');
+      await tester.pump();
+      _router(tester).go(_editNotes.replaceFirst('notes.txt', 'other.txt'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      if (_key('confirm').evaluate().isNotEmpty) {
+        fail('it asks: then this test has to say Leave');
+      }
+      expect(find.text('one\ntwo\n'), findsOne);
+      expect(unload, [true, false]);
+      _router(tester).go(_editNotes);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('mine'), findsOne);
+      expect(tester.widget<FilledButton>(_key('save')).onPressed, isNotNull);
+      expect(unload, [true, false, true]);
+    });
+
+    testWidgets('changes_that_were_given_up_are_gone', (tester) async {
+      await _open(tester, _hub(), at: _editNotes);
+      await tester.enterText(_key('file-text'), 'mine');
+      await tester.pump();
+      await _tap(tester, _key('back'));
+      await _tap(tester, _key('confirm'));
+      await _tap(tester, _key('entry:notes.txt'));
+      expect(find.text('one\ntwo\n'), findsOne);
     });
 
     testWidgets('a_failed_save_keeps_the_text', (tester) async {

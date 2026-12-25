@@ -302,7 +302,8 @@ impl Streams {
             }
             if open.len() >= MAX_STREAMS {
                 drop(open);
-                let message = format!("{MAX_STREAMS} shells and consoles are already open");
+                let message =
+                    format!("{MAX_STREAMS} shells, screens and file transfers are already open");
                 return self.refuse(id, "busy", message);
             }
             let entry = Entry {

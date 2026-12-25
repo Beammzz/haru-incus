@@ -46,8 +46,8 @@ const KEY: u8 = 1;
 const POINTER: u8 = 2;
 const WHEEL: u8 = 3;
 const FRAME_SHOWN: u8 = 4;
-/// The longest message from the app: a pointer's.
-const MAX_INPUT: usize = 6;
+/// Longer than any message from the app, also those of a later version.
+const MAX_INPUT: usize = 64;
 
 /// What is on the screen, and which parts the app hasn't got.
 #[derive(Default)]
@@ -58,6 +58,8 @@ pub struct Picture {
     pixels: Vec<u8>,
     /// Changed tiles, row by row.
     changed: Vec<bool>,
+    /// Those of them that are still to be sent in this frame.
+    sending: Vec<bool>,
     /// The app doesn't know the size.
     resized: bool,
 }
@@ -97,6 +99,8 @@ impl Picture {
         (self.width, self.height) = (width.into(), height.into());
         self.pixels = vec![0; self.width * self.height * 3];
         self.changed = vec![false; self.columns() * self.height.div_ceil(TILE)];
+        // The rest of a frame of the old size isn't sent.
+        self.sending = self.changed.clone();
         self.resized = true;
     }
 
@@ -139,30 +143,35 @@ impl Picture {
         }
     }
 
-    /// The new size, once.
-    fn take_size(&mut self) -> Option<(u16, u16)> {
+    /// What has changed until now is this frame. Gives the new size, once.
+    fn start_frame(&mut self) -> Option<(u16, u16)> {
+        self.sending = self.changed.clone();
         std::mem::take(&mut self.resized).then_some((self.width as u16, self.height as u16))
     }
 
-    /// A rectangle of changed tiles, which count as sent now: a run in the
-    /// first row that has one, and the same run in the rows below it.
+    /// A rectangle of the frame's tiles, which count as sent now: a run in the
+    /// first row that has one, and the same run in the rows below it. `None` at
+    /// the frame's end, even if more has changed since its start.
     fn take_part(&mut self) -> Option<Part> {
         let columns = self.columns();
-        let first = self.changed.iter().position(|changed| *changed)?;
+        let first = self.sending.iter().position(|changed| *changed)?;
         let (row, left) = (first / columns, first % columns);
         let is_run = |tiles: &[bool]| tiles.iter().all(|changed| *changed);
         let mut right = left + 1;
-        while right < columns && self.changed[row * columns + right] {
+        while right < columns && self.sending[row * columns + right] {
             right += 1;
         }
         let mut end = row + 1;
-        while (end + 1) * columns <= self.changed.len()
-            && is_run(&self.changed[end * columns + left..end * columns + right])
+        while (end + 1) * columns <= self.sending.len()
+            && is_run(&self.sending[end * columns + left..end * columns + right])
         {
             end += 1;
         }
         for row in row..end {
-            self.changed[row * columns + left..row * columns + right].fill(false);
+            let tiles = row * columns + left..row * columns + right;
+            self.sending[tiles.clone()].fill(false);
+            // Its newest pixels go out, so what changed since the start is in.
+            self.changed[tiles].fill(false);
         }
         let (x, y) = (left * TILE, row * TILE);
         let width = (right * TILE).min(self.width) - x;
@@ -268,7 +277,11 @@ impl Pointer {
                     self.button(inputs::TO_RELEASE, button),
                 ])
             }
-            _ => anyhow::bail!("an unknown message ({kind})"),
+            // The app is updated before the agents, so it may know more.
+            _ => {
+                tracing::debug!("message {kind} from the app is not known");
+                Ok(Vec::new())
+            }
         }
     }
 
@@ -359,10 +372,16 @@ async fn through_incus(incus: &Incus, args: &Args, io: &mut StreamIo) -> Result<
         let control = incus.websocket(&operation.control).await.map_err(failed)?;
         Ok::<_, RpcError>((operation, control))
     };
+    let mut start = std::pin::pin!(start);
     let (operation, mut control) = tokio::select! {
         biased;
-        () = io.output.closed() => return Ok(()),
-        started = start => started?,
+        () = io.output.closed() => {
+            // Incus waits for the control socket without a limit, and calls the
+            // console busy until that is closed.
+            let _ = timeout(START_TIMEOUT, start).await;
+            return Ok(());
+        }
+        started = &mut start => started?,
     };
     let (socket, path) = (incus.socket().to_owned(), operation.data);
     let dial: Dial = Box::new(move || {
@@ -374,9 +393,15 @@ async fn through_incus(incus: &Incus, args: &Args, io: &mut StreamIo) -> Result<
             tokio::spawn(async move {
                 while pump(&mut socket, &mut theirs).await.is_some() {}
                 // Said goodbye to, so that what was sent last still arrives.
+                // Incus answers once it has passed that on, but hangs up only
+                // after the control socket is closed.
                 let _ = timeout(END_TIMEOUT, async {
                     let _ = socket.close(None).await;
-                    while let Some(Ok(_)) = socket.next().await {}
+                    while let Some(Ok(message)) = socket.next().await {
+                        if message.is_close() {
+                            break;
+                        }
+                    }
                 })
                 .await;
             });
@@ -477,6 +502,37 @@ impl Channel {
     }
 }
 
+/// What the main channel says about the pointer.
+struct Mouse<'a> {
+    main: &'a Writer,
+    absolute: &'a AtomicBool,
+}
+
+impl Mouse<'_> {
+    /// The modes there are, and the one that is used. The absolute one is only
+    /// used after it was asked for, and is lost when the guest restarts.
+    async fn modes(&self, supported: u32, current: u32) -> anyhow::Result<()> {
+        let absolute = current == main::MOUSE_CLIENT;
+        self.absolute.store(absolute, Ordering::Relaxed);
+        if !absolute && supported & main::MOUSE_CLIENT != 0 {
+            let mode = main::MOUSE_CLIENT as u16;
+            let ask = spice::message(main::TO_MOUSE_MODE_REQUEST, &mode.to_le_bytes());
+            self.main.send(ask).await?;
+        }
+        Ok(())
+    }
+
+    /// Look at a message of the main channel.
+    async fn message(&self, kind: u16, body: &[u8]) -> anyhow::Result<()> {
+        if kind != main::MOUSE_MODE {
+            return Ok(());
+        }
+        let mut r = Reader::new(body);
+        let supported = r.u16()?.into();
+        self.modes(supported, r.u16()?.into()).await
+    }
+}
+
 /// The picture, and a call for whoever sends it.
 #[derive(Default)]
 struct Shown {
@@ -494,21 +550,35 @@ async fn run(
     ended: impl Future<Output = ()>,
 ) -> Result<(), RpcError> {
     let failed = |e: anyhow::Error| err("incus_error", format!("the screen: {e:#}"));
+    let absolute = AtomicBool::new(false);
     let start = async {
         let mut main = Channel::link(dial().await?, 0, spice::MAIN).await?;
-        let (session, mouse) = loop {
+        let (session, supported, current) = loop {
             let (kind, body) = main.next().await?.context("it ended at once")?;
             if kind == main::INIT {
                 let mut r = Reader::new(&body);
                 let session = r.u32()?;
                 r.u32()?;
-                r.u32()?;
-                break (session, r.u32()?);
+                break (session, r.u32()?, r.u32()?);
             }
         };
         let attach = spice::message(main::TO_ATTACH_CHANNELS, &[]);
         main.write.send(attach).await?;
-        while main.next().await?.context("it ended at once")?.0 != main::CHANNELS_LIST {}
+        let write = main.write.clone();
+        let mouse = Mouse {
+            main: &write,
+            absolute: &absolute,
+        };
+        loop {
+            let (kind, body) = main.next().await?.context("it ended at once")?;
+            if kind == main::CHANNELS_LIST {
+                break;
+            }
+            mouse.message(kind, &body).await?;
+        }
+        if !absolute.load(Ordering::Relaxed) {
+            mouse.modes(supported, current).await?;
+        }
 
         let display = Channel::link(dial().await?, session, spice::DISPLAY).await?;
         // No caches: nothing that is asked for is sent as "you have it".
@@ -518,37 +588,30 @@ async fn run(
         let raw = spice::message(display::TO_PREFERRED_COMPRESSION, &raw);
         display.write.send(raw).await?;
         let inputs = Channel::link(dial().await?, session, spice::INPUTS).await?;
-        anyhow::Ok((main, mouse, display, inputs))
+        anyhow::Ok((main, display, inputs))
     };
     let started = tokio::select! {
         biased;
         () = io.output.closed() => return Ok(()),
         started = timeout(START_TIMEOUT, start) => started,
     };
-    let (mut main, mouse, mut display, mut inputs) = started
+    let (mut main, mut display, mut inputs) = started
         .map_err(|_| err("incus_error", "the screen didn't answer"))?
         .map_err(failed)?;
     if io.output.opened().await.is_err() {
         return Ok(());
     }
 
-    let absolute = AtomicBool::new(mouse == main::MOUSE_CLIENT);
     let shown = Shown::default();
     let keys = inputs.write.clone();
     let main = async {
-        if mouse != main::MOUSE_CLIENT {
-            // Refused if the VM has no tablet; `MOUSE_MODE` says if not.
-            let mode = main::MOUSE_CLIENT as u16;
-            let ask = spice::message(main::TO_MOUSE_MODE_REQUEST, &mode.to_le_bytes());
-            main.write.send(ask).await?;
-        }
+        let write = main.write.clone();
+        let mouse = Mouse {
+            main: &write,
+            absolute: &absolute,
+        };
         while let Some((kind, body)) = main.next().await? {
-            if kind == main::MOUSE_MODE {
-                let mut r = Reader::new(&body);
-                r.u16()?;
-                let mode = u32::from(r.u16()?);
-                absolute.store(mode == main::MOUSE_CLIENT, Ordering::Relaxed);
-            }
+            mouse.message(kind, &body).await?;
         }
         anyhow::Ok(())
     };
@@ -580,20 +643,18 @@ async fn run(
             // Its place comes back when the app has shown it.
             unshown.acquire().await?.forget();
             next = Instant::now() + FRAME;
-            // What changes meanwhile is in the next frame, or a later part of this one.
+            // What changes from here on is for the next frame: else a guest that
+            // always draws would never come to the end of this one.
+            let size = shown.picture.lock().unwrap().start_frame();
+            if let Some((width, height)) = size {
+                let [a, b] = width.to_be_bytes();
+                let [c, d] = height.to_be_bytes();
+                let size = to_app(TO_APP_SIZE, &[a, b, c, d]);
+                // Fails if the stream is closed, which ends all this.
+                let _ = output.data(&size).await;
+            }
             loop {
-                // The size first, and the part in one piece with it.
-                let (size, part) = {
-                    let mut picture = shown.picture.lock().unwrap();
-                    (picture.take_size(), picture.take_part())
-                };
-                if let Some((width, height)) = size {
-                    let [a, b] = width.to_be_bytes();
-                    let [c, d] = height.to_be_bytes();
-                    let size = to_app(TO_APP_SIZE, &[a, b, c, d]);
-                    // Fails if the stream is closed, which ends all this.
-                    let _ = output.data(&size).await;
-                }
+                let part = shown.picture.lock().unwrap().take_part();
                 let Some(part) = part else { break };
                 let file = tokio::task::spawn_blocking(move || part.message()).await??;
                 let _ = output.data(&file).await;
@@ -706,18 +767,33 @@ mod tests {
         let mut p = Picture::default();
         assert!(!p.has_news());
         p.resize(300, 200);
-        assert_eq!(p.take_size(), Some((300, 200)));
-        assert_eq!(p.take_size(), None);
+        assert_eq!(p.start_frame(), Some((300, 200)));
+        assert_eq!(p.start_frame(), None);
         assert_eq!(p.take_part(), None);
         // Four tiles around a corner, and the last one, which is cut.
         p.paint(rect(60, 60, 70, 70), |_, _| Some([1, 2, 3]));
         p.paint(rect(299, 199, 900, 900), |_, _| Some([1, 2, 3]));
+        assert_eq!(p.take_part(), None);
+        assert_eq!(p.start_frame(), None);
         let part = p.take_part().unwrap();
         assert_eq!(place(&part), [0, 0, 128, 128]);
         assert_eq!(&part.rgb[(60 * 128 + 60) * 3..][..3], [3, 2, 1]);
         assert_eq!(place(&p.take_part().unwrap()), [256, 192, 44, 8]);
         assert_eq!(p.take_part(), None);
         assert!(!p.has_news());
+    }
+
+    #[test]
+    fn a_new_size_ends_the_frame() {
+        let mut p = Picture::default();
+        p.resize(200, 200);
+        p.paint(rect(0, 0, 1, 1), |_, _| Some([1, 2, 3]));
+        p.start_frame();
+        p.resize(100, 100);
+        p.paint(rect(0, 0, 1, 1), |_, _| Some([1, 2, 3]));
+        assert_eq!(p.take_part(), None);
+        assert_eq!(p.start_frame(), Some((100, 100)));
+        assert_eq!(place(&p.take_part().unwrap()), [0, 0, 64, 64]);
     }
 
     #[test]
@@ -807,7 +883,7 @@ mod tests {
                 (inputs::TO_PRESS, vec![3, 4, 0]),
             ]
         );
-        assert!(p.translate(POINTER, &[1], true).is_err());
-        assert!(p.translate(9, &[], true).is_err());
+        // Of a later version.
+        assert!(p.translate(9, &[1, 2], true).unwrap().is_empty());
     }
 }

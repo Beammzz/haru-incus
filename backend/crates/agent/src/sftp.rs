@@ -3,9 +3,11 @@
 //! the host.
 
 use std::io;
+use std::time::Duration;
 
 use protocol::RpcError;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::timeout;
 
 use crate::incus::err;
 
@@ -13,6 +15,17 @@ use crate::incus::err;
 pub const BLOCK: usize = 32 << 10;
 /// Larger packets than any server sends for our requests.
 const MAX_PACKET: usize = 1 << 20;
+
+// In a VM the guest's root says what the file server answers, so nothing it
+// sends may be as long as it likes, or never come.
+
+/// The longest name and link target in bytes: more than Linux has.
+const MAX_NAME: usize = 1024;
+const MAX_TARGET: usize = 4096;
+/// For the answer to one request.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(35);
+/// For all of a large file to get to a slow disk. The hub waits a bit longer.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(100);
 
 /// As many as Linux follows.
 const MAX_LINKS: usize = 40;
@@ -174,12 +187,25 @@ fn put(packet: &mut Vec<u8>, bytes: &[u8]) {
     packet.extend_from_slice(bytes);
 }
 
+/// The rest of an answer, if it has the type `want`.
+fn wanted(want: u8, answer: Option<(u8, Vec<u8>)>) -> Result<Vec<u8>> {
+    match answer {
+        Some((got, reply)) if got == want => Ok(reply),
+        _ => Err(Error::Broken("an unexpected answer".to_owned())),
+    }
+}
+
 impl Sftp {
-    pub async fn start(io: impl Io + 'static) -> Result<Sftp> {
-        let mut sftp = Sftp {
+    /// Without the greeting.
+    pub(crate) fn on(io: impl Io + 'static) -> Sftp {
+        Sftp {
             io: Box::new(io),
             next_id: 1,
-        };
+        }
+    }
+
+    pub async fn start(io: impl Io + 'static) -> Result<Sftp> {
+        let mut sftp = Self::on(io);
         sftp.send(INIT, &3u32.to_be_bytes()).await?;
         let (kind, _) = sftp.receive().await?;
         if kind != VERSION {
@@ -212,12 +238,27 @@ impl Sftp {
     /// Send a request and give the reply without its id. A status other than
     /// OK is an error; `None` is the end of a file or folder.
     async fn ask(&mut self, kind: u8, parts: &[u8]) -> Result<Option<(u8, Vec<u8>)>> {
+        self.ask_within(ANSWER_TIMEOUT, kind, parts).await
+    }
+
+    /// [`Self::ask`]. The connection is of no use after a timeout.
+    async fn ask_within(
+        &mut self,
+        limit: Duration,
+        kind: u8,
+        parts: &[u8],
+    ) -> Result<Option<(u8, Vec<u8>)>> {
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
         let mut body = id.to_be_bytes().to_vec();
         body.extend_from_slice(parts);
-        self.send(kind, &body).await?;
-        let (kind, mut reply) = self.receive().await?;
+        let answer = timeout(limit, async {
+            self.send(kind, &body).await?;
+            self.receive().await
+        });
+        let (kind, mut reply) = answer
+            .await
+            .map_err(|_| Error::Broken("it didn't answer in time".to_owned()))??;
         if reply.len() < 4 || reply[..4] != id.to_be_bytes() {
             return Err(Error::Broken("an answer to nothing".to_owned()));
         }
@@ -237,8 +278,8 @@ impl Sftp {
                 Err(Error::Failed(match text.as_str() {
                     "" => format!("the file server answered with error {code}"),
                     // All that OpenSSH says about most errors.
-                    "Failure" => "the file server refused it: the disk may be full or \
-                                  read-only"
+                    "Failure" => "the file server refused it without a reason: the disk may \
+                                  be full or read-only, or it leads to another disk"
                         .to_owned(),
                     _ => text,
                 }))
@@ -247,10 +288,7 @@ impl Sftp {
     }
 
     async fn expect(&mut self, want: u8, kind: u8, parts: &[u8]) -> Result<Vec<u8>> {
-        match self.ask(kind, parts).await? {
-            Some((got, reply)) if got == want => Ok(reply),
-            _ => Err(Error::Broken("an unexpected answer".to_owned())),
-        }
+        wanted(want, self.ask(kind, parts).await?)
     }
 
     async fn path(&mut self, want: u8, kind: u8, path: &[u8]) -> Result<Vec<u8>> {
@@ -284,7 +322,11 @@ impl Sftp {
         if reply.u32()? != 1 {
             return Err(Error::Broken("not one name".to_owned()));
         }
-        Ok(reply.bytes()?.to_vec())
+        let target = reply.bytes()?;
+        if target.len() > MAX_TARGET {
+            return Err(Error::Failed("a link that is too long".to_owned()));
+        }
+        Ok(target.to_vec())
     }
 
     /// `path` without links. REALPATH won't do: Incus's server leaves them in.
@@ -367,7 +409,8 @@ impl Sftp {
         let mut parts = Vec::new();
         put(&mut parts, b"fsync@openssh.com");
         put(&mut parts, &handle.0);
-        self.expect(STATUS, EXTENDED, &parts).await.map(drop)
+        let answer = self.ask_within(SYNC_TIMEOUT, EXTENDED, &parts).await?;
+        wanted(STATUS, answer).map(drop)
     }
 
     pub async fn open_folder(&mut self, path: &[u8]) -> Result<Handle> {
@@ -389,7 +432,12 @@ impl Sftp {
         let mut reply = Reader(&reply);
         let mut entries = Vec::new();
         for _ in 0..reply.u32()? {
-            let name = reply.bytes()?.to_vec();
+            let name = reply.bytes()?;
+            if name.len() > MAX_NAME {
+                let text = format!("a name of {} bytes", name.len());
+                return Err(Error::Broken(text));
+            }
+            let name = name.to_vec();
             reply.bytes()?;
             let attrs = reply.attrs()?;
             // A name with a `/` would be a path to somewhere else.
