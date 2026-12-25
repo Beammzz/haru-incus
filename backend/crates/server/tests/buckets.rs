@@ -18,6 +18,9 @@ use common::incus::{Call, Env, LINK_LOST, env, incus, sync};
 const PHOTOS: &str = "/pools/local%20pool/buckets/photos";
 const ADDRESS: &str = "core.storage_buckets_address";
 const S3_IS_OFF: &str = "S3 is off: turn it on again under Storage";
+/// Where S3 is between off and the address it is to have.
+const LOOPBACK: &str = "127.0.0.1:0";
+const MAY_BE_OFF: &str = ", and S3 may be off: look under Storage";
 
 fn error(status: u16, text: &str) -> (u16, Value) {
     (
@@ -37,11 +40,24 @@ struct World {
     bridges: Vec<(&'static str, Value)>,
     /// The pool of `photos`.
     pool: &'static str,
-    /// The writes to answer with an error, or by dropping the link: the first one
-    /// that is `<method> <path>` and has the text in its body.
-    faults: Vec<(&'static str, &'static str, u16)>,
+    faults: Vec<Fault>,
     /// S3 was at an address that no bridge had.
     was_broken: bool,
+    /// A start from off was refused, so Incus listens on every address (at its
+    /// own port, 9000), until its setting changes.
+    is_open: bool,
+}
+
+/// A call to answer with an error, or by dropping the link: the first one that is
+/// `<method> <path>` and has the text in its body.
+struct Fault {
+    call: &'static str,
+    body: &'static str,
+    status: u16,
+    /// How many such calls are answered as usual before.
+    after: usize,
+    /// Incus does it all the same.
+    done: bool,
 }
 
 fn bridge(ipv4: &str) -> Value {
@@ -56,6 +72,7 @@ impl Fake {
             pool: "local pool",
             faults: Vec::new(),
             was_broken: false,
+            is_open: false,
         })))
     }
 
@@ -65,7 +82,17 @@ impl Fake {
     }
 
     fn fails(self, call: &'static str, body: &'static str, status: u16) -> Fake {
-        self.0.lock().unwrap().faults.push((call, body, status));
+        self.fault(Fault {
+            call,
+            body,
+            status,
+            after: 0,
+            done: false,
+        })
+    }
+
+    fn fault(self, fault: Fault) -> Fake {
+        self.0.lock().unwrap().faults.push(fault);
         self
     }
 
@@ -78,6 +105,10 @@ impl Fake {
         self.0.lock().unwrap().address.clone()
     }
 
+    fn is_open(&self) -> bool {
+        self.0.lock().unwrap().is_open
+    }
+
     fn was_broken(&self) -> bool {
         self.0.lock().unwrap().was_broken
     }
@@ -87,9 +118,20 @@ impl World {
     fn answer(&mut self, call: &Call) -> (u16, Value) {
         let line = format!("{} {}", call.method, call.path);
         let sent = call.body.to_string();
-        let fault = |(on, body, _): &(&str, &str, u16)| *on == line && sent.contains(body);
-        if let Some(i) = self.faults.iter().position(fault) {
-            let (_, _, status) = self.faults.remove(i);
+        let mut faults = self.faults.iter_mut();
+        let mut failed = None;
+        if let Some(i) = faults.position(|f| f.call == line && sent.contains(f.body)) {
+            match self.faults[i].after {
+                0 => failed = Some(self.faults.remove(i)),
+                _ => self.faults[i].after -= 1,
+            }
+        }
+        if let Some(Fault { status, done, .. }) = failed {
+            if done {
+                self.perform(call);
+            } else if line == "PATCH /1.0" && self.address.is_empty() {
+                self.is_open = true;
+            }
             return error(status, &format!("refused: {sent}"));
         }
         let reply = self.perform(call);
@@ -101,7 +143,7 @@ impl World {
                 host == ip || host == format!("[{ip}]")
             })
         });
-        if !is_there && !host.is_empty() {
+        if !is_there && !["", LOOPBACK].contains(&host) {
             self.was_broken = true;
         }
         reply
@@ -120,7 +162,9 @@ impl World {
                 "environment": {"certificate": "PEM", "server_name": "host-1"},
             })),
             ("PATCH", []) => {
-                self.address = call.body["config"][ADDRESS].as_str().unwrap().into();
+                let address = call.body["config"][ADDRESS].as_str().unwrap();
+                self.is_open &= address == self.address;
+                self.address = address.into();
                 sync(json!({}))
             }
             ("GET", ["networks"]) => {
@@ -587,7 +631,10 @@ async fn bridge_mode_takes_its_address() {
         assert_eq!(fake.address(), "192.0.2.1:8555");
     }
     // The second time it was there.
-    assert_eq!(order(&env), [r#"S3 "192.0.2.1:8555""#]);
+    assert_eq!(
+        order(&env),
+        [r#"S3 "127.0.0.1:0""#, r#"S3 "192.0.2.1:8555""#]
+    );
 }
 
 #[tokio::test]
@@ -598,7 +645,15 @@ async fn off_and_everywhere() {
     succeeded(&ended(&env, reply).await, "s3.set");
     let reply = put_s3(&env, json!({"mode": "off"})).await;
     succeeded(&ended(&env, reply).await, "s3.set");
-    assert_eq!(order(&env), [r#"S3 """#, r#"S3 ":8555""#, r#"S3 """#]);
+    assert_eq!(
+        order(&env),
+        [
+            r#"S3 """#,
+            r#"S3 "127.0.0.1:0""#,
+            r#"S3 ":8555""#,
+            r#"S3 """#
+        ]
+    );
 }
 
 #[tokio::test]
@@ -701,7 +756,8 @@ async fn a_failed_start_leaves_s3_off() {
         let message = job["message"].as_str().unwrap();
         assert!(message.ends_with(S3_IS_OFF), "{message}");
         assert_eq!(fake.address(), "");
-        let mut want = vec![r#"S3 "192.0.2.1:8555""#];
+        assert!(!fake.is_open());
+        let mut want = vec![r#"S3 "127.0.0.1:0""#, r#"S3 "192.0.2.1:8555""#, r#"S3 """#];
         if !before.is_empty() {
             want.insert(0, r#"S3 """#);
         }
@@ -716,10 +772,32 @@ async fn no_answer_to_the_start() {
     let reply = put_s3(&env, json!({"mode": "bridge"})).await;
     let job = ended(&env, reply).await;
     let message = job["message"].as_str().unwrap();
-    assert!(
-        message.ends_with(", and S3 may be off: look under Storage"),
-        "{message}"
-    );
+    assert!(message.ends_with(MAY_BE_OFF), "{message}");
+    // Nor does it get another chance to close it.
+    assert!(!fake.is_open());
+}
+
+/// Each step of a start that fails: what the job says, and where S3 is.
+#[tokio::test]
+async fn a_failed_step_of_the_start() {
+    let open = ", and S3 may be open on every address until Incus restarts";
+    for (step, status, says) in [
+        (LOOPBACK, 500, open),
+        (LOOPBACK, LINK_LOST, MAY_BE_OFF),
+        ("", 500, MAY_BE_OFF),
+    ] {
+        let fake = Fake::at("").fails("PATCH /1.0", "192.0.2.1:8555", 500);
+        let fake = match step {
+            "" => fake.fails("PATCH /1.0", r#":"""#, status),
+            step => fake.fails("PATCH /1.0", step, status),
+        };
+        let env = fake.env().await;
+        let reply = put_s3(&env, json!({"mode": "bridge"})).await;
+        let job = ended(&env, reply).await;
+        let message = job["message"].as_str().unwrap();
+        assert!(message.ends_with(says), "{step} {status}: {message}");
+        assert_eq!(fake.address(), if step.is_empty() { LOOPBACK } else { "" });
+    }
 }
 
 // A change of the bridge that S3 listens on.
@@ -738,7 +816,15 @@ async fn an_edit_moves_s3() {
         let env = fake.env().await;
         let reply = readdress(&env, address).await;
         succeeded(&ended(&env, reply).await, "network.update");
-        assert_eq!(order(&env), [r#"S3 """#, PATCH, &format!("S3 {new:?}")]);
+        assert_eq!(
+            order(&env),
+            [
+                r#"S3 """#,
+                PATCH,
+                r#"S3 "127.0.0.1:0""#,
+                &format!("S3 {new:?}")
+            ]
+        );
         assert_eq!(fake.address(), new);
         assert!(!fake.was_broken());
     }
@@ -758,7 +844,13 @@ async fn an_edit_moves_s3_on_ipv6() {
     let reply = env.hub.patch(&path, json!({"ipv6": ipv6})).await;
     succeeded(&ended(&env, reply).await, "network.update");
     // Its port stays.
-    let want = [PATCH, r#"S3 """#, PATCH, r#"S3 "[2001:db8:1::1]:9000""#];
+    let want = [
+        PATCH,
+        r#"S3 """#,
+        PATCH,
+        r#"S3 "127.0.0.1:0""#,
+        r#"S3 "[2001:db8:1::1]:9000""#,
+    ];
     assert_eq!(order(&env), want);
 }
 
@@ -827,23 +919,138 @@ async fn a_failed_last_step_leaves_s3_off() {
         "{message}"
     );
     assert_eq!(fake.address(), "");
-    assert!(!fake.was_broken());
+    assert!(!fake.was_broken() && !fake.is_open());
 }
 
 #[tokio::test]
 async fn a_failed_first_step_changes_nothing() {
-    for status in [500, LINK_LOST] {
-        let fake = Fake::at("192.0.2.1:8555").fails("PATCH /1.0", "", status);
+    let fake = Fake::at("192.0.2.1:8555").fails("PATCH /1.0", "", 500);
+    let env = fake.env().await;
+    let reply = readdress(&env, "198.51.100.1/24").await;
+    let job = ended(&env, reply).await;
+    let message = job["message"].as_str().unwrap();
+    let why = "S3 has to be turned off first, which failed, so nothing was changed: ";
+    assert!(message.starts_with(why), "{message}");
+    assert_eq!(order(&env), [r#"S3 """#]);
+    assert_eq!(fake.address(), "192.0.2.1:8555");
+    assert!(!fake.was_broken());
+}
+
+/// Without an answer, Incus may have turned S3 off or not.
+#[tokio::test]
+async fn no_answer_to_the_first_step() {
+    for done in [true, false] {
+        let lost = || {
+            Fake::at("192.0.2.1:8555").fault(Fault {
+                call: "PATCH /1.0",
+                body: "",
+                status: LINK_LOST,
+                after: 0,
+                done,
+            })
+        };
+        let left = if done { "" } else { "192.0.2.1:8555" };
+
+        let fake = lost();
         let env = fake.env().await;
         let reply = readdress(&env, "198.51.100.1/24").await;
         let job = ended(&env, reply).await;
+        assert_eq!(job["state"], "failure");
         let message = job["message"].as_str().unwrap();
-        let why = "S3 has to be turned off first, which failed, so nothing was changed: ";
-        assert!(message.starts_with(why), "{message}");
+        assert!(
+            message.starts_with("The network wasn't changed: ") && message.ends_with(MAY_BE_OFF),
+            "{message}"
+        );
         assert_eq!(order(&env), [r#"S3 """#]);
-        assert_eq!(fake.address(), "192.0.2.1:8555");
+        assert_eq!(fake.address(), left);
+
+        for mode in ["everywhere", "off"] {
+            let fake = lost();
+            let env = fake.env().await;
+            let reply = put_s3(&env, json!({"mode": mode})).await;
+            let job = ended(&env, reply).await;
+            let message = job["message"].as_str().unwrap();
+            assert!(message.ends_with(MAY_BE_OFF), "{mode}: {message}");
+            assert_eq!(order(&env), [r#"S3 """#]);
+            assert_eq!(fake.address(), left);
+        }
+    }
+}
+
+/// The bridge has its new address, but the hub couldn't read which.
+#[tokio::test]
+async fn a_failed_read_of_the_new_address() {
+    for status in [500, LINK_LOST] {
+        let fake = Fake::at("192.0.2.1:8555").fault(Fault {
+            call: "GET /1.0/networks/br0",
+            body: "",
+            status,
+            // One before the `202`, one in the job before the change.
+            after: 2,
+            done: false,
+        });
+        let env = fake.env().await;
+        let reply = readdress(&env, "auto").await;
+        let job = ended(&env, reply).await;
+        assert_eq!(job["state"], "failure");
+        let message = job["message"].as_str().unwrap();
+        assert!(
+            message.ends_with(&format!(", and {S3_IS_OFF}")),
+            "{message}"
+        );
+        assert_eq!(order(&env), [r#"S3 """#, PATCH]);
+        assert_eq!(fake.address(), "");
         assert!(!fake.was_broken());
     }
+}
+
+/// Incus makes the host part itself, so the bridge isn't at the address in its
+/// config.
+#[tokio::test]
+async fn an_ipv6_without_a_host_part() {
+    let fake = Fake::at("[2001:db8::1]:8555");
+    let env = fake.env().await;
+    let ipv6 = json!({"address": "2001:db8:1::/64", "nat": false, "dhcp": true});
+    let path = url(&env, "/networks/br0");
+    let reply = env.hub.patch(&path, json!({"ipv6": ipv6})).await;
+    let job = ended(&env, reply).await;
+    assert_eq!(job["state"], "failure");
+    let message = job["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("The network was changed, ") && message.ends_with(S3_IS_OFF),
+        "{message}"
+    );
+    assert_eq!(order(&env), [r#"S3 """#, PATCH]);
+    assert_eq!(fake.address(), "");
+}
+
+/// Set by hand, past the hub: S3 at it would be everywhere, without a code.
+#[tokio::test]
+async fn a_bridge_at_the_unspecified_address() {
+    let env = Fake::new("", vec![("br0", bridge("0.0.0.0/24"))])
+        .env()
+        .await;
+    let reply = put_s3(&env, json!({"mode": "bridge", "network": "br0"})).await;
+    let why = "network: `br0` is not a managed bridge with an IPv4 address";
+    refused(reply, StatusCode::BAD_REQUEST, why);
+    assert!(writes(&env).is_empty());
+}
+
+/// Incus lists a new bridge before it has set it up, and takes it away again if
+/// that fails: `s3.set` must not find it in between.
+#[tokio::test]
+async fn a_new_bridge_waits_for_its_turn() {
+    let env = Fake::at("").env().await;
+    let lock = env.hub.state.locks.host_wide(&env.host);
+    let turn = lock.lock().await;
+    let ip = |address: &str| json!({"address": address, "nat": true, "dhcp": true});
+    let new = json!({"name": "br9", "ipv4": ip("203.0.113.1/24"), "ipv6": ip("none")});
+    let reply = env.hub.post(&url(&env, "/networks"), new).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(writes(&env).is_empty());
+    drop(turn);
+    succeeded(&ended(&env, reply).await, "network.create");
+    assert_eq!(order(&env), ["POST /1.0/networks"]);
 }
 
 #[tokio::test]

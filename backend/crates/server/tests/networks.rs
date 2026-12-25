@@ -319,7 +319,7 @@ async fn bad_addresses() {
             if family == "ipv4" {
                 ", up to /30 and not the subnet's first or last, such as 192.0.2.1/24"
             } else {
-                ", such as 2001:db8::1/64"
+                ", not '::', such as 2001:db8::1/64"
             }
         )
     };
@@ -340,9 +340,12 @@ async fn bad_addresses() {
         let reply = patch(&env, "incusbr0", json!({"ipv4": ipv4})).await;
         refused(reply, StatusCode::BAD_REQUEST, &address("ipv4"));
     }
-    let ipv6 = json!({"address": "192.0.2.1/24", "nat": false, "dhcp": true});
-    let reply = patch(&env, "incusbr0", json!({"ipv6": ipv6})).await;
-    refused(reply, StatusCode::BAD_REQUEST, &address("ipv6"));
+    // `::` stands for every address.
+    for bad in ["192.0.2.1/24", "::/64", "::/0", "0::0/128"] {
+        let ipv6 = json!({"address": bad, "nat": false, "dhcp": true});
+        let reply = patch(&env, "incusbr0", json!({"ipv6": ipv6})).await;
+        refused(reply, StatusCode::BAD_REQUEST, &address("ipv6"));
+    }
 
     for bad in [
         "192.0.3.10-192.0.3.20",

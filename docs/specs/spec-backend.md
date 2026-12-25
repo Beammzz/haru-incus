@@ -226,13 +226,13 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `volumes`: custom volumes and ISOs, no snapshots: `{pool, name, kind: filesystem|block|iso, size, instances, profiles}`.
   - `buckets`: `{pool, name, size, keys, url}`. `keys` is a count; the hub lists the keys without `recursion`, so no secret reaches it.
   - `s3`: `{mode, address, network, certificate, server_name}` from `core.storage_buckets_address`. `mode` is `off` (none), `everywhere` (no host part, `0.0.0.0`, `[::]`),
-    `bridge` (the address of a managed bridge) or `broken` (anything else). No port means `8555`.
+    `bridge` (the address of a managed bridge) or `broken` (anything else). No port means `9000`, Incus's own default.
   - A bucket's `url` uses the bridge's address, or `server_name` when everywhere; null when off or broken.
 - `GET /api/v1/hosts/{host}/networks` → `[{name, kind, managed, description, ipv4, ipv6, other, instances, profiles}]`, without `loopback`.
   - `ipv4` and `ipv6`: `{address, nat, dhcp, ranges}`; `address` is null for `none` or unset. Unset `nat` is false and unset `dhcp` true. `other` is every other config key.
 - Network writes are jobs (`network.create|update|delete`), `target` the network. They take no instance's lock.
   - `POST /hosts/{host}/networks {name, description?, ipv4, ipv6}` makes a `bridge`. A new name is 2 to 15 of letters, digits, `.`, `_`, `-`, starting with a letter.
-  - `ipv4`, `ipv6`: `{address, nat, dhcp, ranges?}`. `address` is `auto`, `none` or `<address>/<prefix>` of that family; an IPv4 one can't be the subnet's own or its broadcast address, nor above `/30`. `ranges` (`FIRST-LAST,...`) only with an own address, inside its subnet (`400`).
+  - `ipv4`, `ipv6`: `{address, nat, dhcp, ranges?}`. `address` is `auto`, `none` or `<address>/<prefix>` of that family; an IPv4 one can't be the subnet's own or its broadcast address, nor above `/30`, an IPv6 one not `::`. `ranges` (`FIRST-LAST,...`) only with an own address, inside its subnet (`400`).
     What the host already has isn't checked again, so an address or a range set by hand doesn't block other edits; a range is, once its address changes.
   - `PATCH /hosts/{host}/networks/{name} {description?, ipv4?, ipv6?}`, only for a managed bridge (else `409`). Only keys that differ from the host's are sent, with an unset one counted as Incus does; a family left out is left alone.
   - `auto` is always sent: Incus picks a new subnet. To keep the address, send the address.
@@ -240,7 +240,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - With `none` only the address is sent and the ranges removed; `nat` and `dhcp` are ignored.
   - With no difference the job succeeds and Incus gets no request. The description is sent with every `PATCH`, as Incus would clear it.
   - `DELETE` of the same path, only for a managed network: `409 conflict` naming whatever uses it (instances, profiles, anything else), checked before the `202` and again right before the delete.
-  - Where S3 listens follows a change here, see below. Only one job of a host at a time changes networks, sets S3 or makes a bucket (`Locks::host_wide`).
+  - Where S3 listens follows a change here, see below. Only one job of a host at a time creates, changes or deletes networks, sets S3 or makes a bucket (`Locks::host_wide`).
 - Buckets of the default project. Writes are jobs (`bucket.create|resize|delete`), `target` the bucket.
   - `POST /hosts/{host}/buckets {pool, name, size_mib?}`. A name is 3 to 63 of `a-z`, digits, `.`, `-`, starting with a letter or digit.
     `409 conflict` when any pool of the host has a bucket of that name, as S3 clients find it by its name alone; checked before the `202` and again in the job. Incus makes a first key, `admin`.
@@ -250,9 +250,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - The hub makes the secret, so that it can take it out of an error of Incus that quotes the request. An error to a read of keys is passed on without Incus's text.
 - `PUT /hosts/{host}/s3 {mode: off|bridge|everywhere, network?}` → job `s3.set`, without a `target`. Port `8555`.
   - `bridge`: the IPv4 of a managed bridge, read in the job. `400` when `network` isn't one, or is left out and there isn't exactly one. `everywhere` (`:8555`) needs a fresh TOTP. No other address can be given.
-  - Incus doesn't start when it can't open the address. So `networks::apply`, when a change takes away the bridge's address that S3 has (IPv4 or IPv6), turns S3 off, does the change, reads the bridge and turns S3 on at the new address, on the same port. Without a new address it stays off.
-  - If turning off fails, nothing else is done. After a later failure S3 is off and the job says so. If the reply to turning it on is lost, the job says "may be off": then it is off or right.
-  - An address is always changed over off: Incus that can't open a new address goes back to the one before, which may be gone. From off it stays off and closed (VM test, Incus 7.0.2).
+  - Incus doesn't start when it can't open the address. So `networks::apply`, when a change takes away the bridge's address that S3 has (IPv4 or IPv6), turns S3 off, does the change, reads the bridge and turns S3 on at the new address, on the same port. Without a new address it stays off, also with an IPv6 without a host part, as Incus makes that part itself (then the job fails and says so).
+  - If turning off fails, nothing else is done. If the reply to that is lost, the job says that S3 "may be off". After a later failure S3 is off and the job says so. If the reply to turning it on is lost, the job says "may be off": then it is off, right or at `127.0.0.1` (next bullets).
+  - An address is always changed over off, then `127.0.0.1:0` (any free port), then the new one. Incus that can't open a new address goes back to the one before, which may be gone; from off it listens on every address at port `9000`, though its setting says off (seen with Incus 7.0.2, 2026-12-25). From `127.0.0.1` it goes back there, and the hub turns it off.
+  - If the hub or the link goes away in between, S3 can stay at `127.0.0.1:0`: nobody else reaches it, and `mode` is `broken` until it is turned off.
 - A name that Incus gave is percent-encoded into a path (`incus::segment`).
 - A `404` of Incus to a storage read says what is missing ("no such volume", "no such pool", "no such bucket", "no such network").
 - Volume writes are jobs (`volume.create|rename|resize|delete|attach|detach`) of the default project. The job's `target` is the volume; for attach and detach the instance.

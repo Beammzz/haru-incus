@@ -60,8 +60,8 @@ impl Locks {
         hosts.entry(host.to_owned()).or_default().clone()
     }
 
-    /// Held by a job on `host` that sets where S3 listens, changes or deletes a
-    /// network, or makes a bucket, from its first read to its last write: S3
+    /// Held by a job on `host` that sets where S3 listens, creates, changes or
+    /// deletes a network, or makes a bucket, from its first read to its last write: S3
     /// follows the address of a bridge, and a bucket's name is free on the whole
     /// host or not at all.
     ///

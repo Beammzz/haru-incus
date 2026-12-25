@@ -193,7 +193,7 @@ async fn s3_modes() {
             true,
             "bridge",
             Some("br0"),
-            Some("https://192.0.2.1:8555/photos"),
+            Some("https://192.0.2.1:9000/photos"),
         ),
         ("192.0.2.1:8555", false, "broken", None, None),
         ("198.51.100.1:8555", true, "broken", None, None),

@@ -76,9 +76,20 @@ pub(crate) fn address<'a>(config: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|a| !a.is_empty() && *a != "none")
 }
 
-/// The bridge's own IP in the subnet at `key`.
+/// The bridge's own IP in the subnet at `key`. `None` for an IPv6 without a host
+/// part, as Incus makes that part itself, and for `0.0.0.0` and `::`, which mean
+/// every address to whoever listens there.
 pub(crate) fn own_ip(config: &Value, key: &str) -> Option<IpAddr> {
-    address(config, key)?.split('/').next()?.parse().ok()
+    let family = match key {
+        "ipv6.address" => Family::V6,
+        _ => Family::V4,
+    };
+    let cidr = address(config, key)?;
+    let (mask, number) = family.subnet(cidr)?;
+    if number == 0 || (family == Family::V6 && number & mask == 0) {
+        return None;
+    }
+    cidr.split('/').next()?.parse().ok()
 }
 
 /// Whether Incus reads the value as true.
@@ -264,10 +275,13 @@ impl Family {
     /// Whether a bridge can have the address of this [`Family::subnet`]. For
     /// IPv4 it can't be the subnet's own or its broadcast address, which leaves
     /// none above `/30`; for IPv6, Incus takes the subnet's own and makes the
-    /// host part itself.
+    /// host part itself, but `::` stands for every address.
     fn usable(self, (mask, address): (u128, u128)) -> bool {
         let host = address & mask;
-        self == Family::V6 || (host != 0 && host != mask)
+        match self {
+            Family::V4 => host != 0 && host != mask,
+            Family::V6 => address != 0,
+        }
     }
 }
 
@@ -288,7 +302,7 @@ fn check(family: Family, ip: &IpRequest, now: &Value) -> Result<(), ApiError> {
                 ", up to /30 and not the subnet's first or last",
                 "192.0.2.1/24",
             ),
-            Family::V6 => ("", "2001:db8::1/64"),
+            Family::V6 => (", not '::'", "2001:db8::1/64"),
         };
         return Err(ApiError::bad_request(format!(
             "{key}.address: 'auto', 'none' or an address of this family with its prefix length\
@@ -403,6 +417,8 @@ pub enum Change {
 /// Incus doesn't start when S3 is set to an address that is gone. So when S3 has
 /// the address that this change takes away, it is off before, and comes on again
 /// at the new one after. Whatever fails or gets lost in between leaves it off.
+/// Incus may still be at a write that got no answer in time when the lock is free
+/// again, so that an `s3.set` right after could read the address it takes away.
 pub async fn apply(state: &AppState, host: &str, name: &str, change: Change) -> Result<(), String> {
     let turn = state.locks.host_wide(host);
     let _turn = turn.lock().await;
@@ -416,9 +432,14 @@ pub async fn apply(state: &AppState, host: &str, name: &str, change: Change) -> 
     }
     let moved = moved_s3(registry, host, &record, &change).await?;
     if moved.is_some() {
-        s3::set_address(state, host, "").await.map_err(|e| {
-            format!("S3 has to be turned off first, which failed, so nothing was changed: {e}")
-        })?;
+        s3::set_address(state, host, "")
+            .await
+            .map_err(|e| match e.http {
+                Some(_) => format!(
+                    "S3 has to be turned off first, which failed, so nothing was changed: {e}"
+                ),
+                None => s3::may_be_off(&format!("The network wasn't changed: {e}")),
+            })?;
     }
     let (method, body) = match change {
         Change::Update(body) => ("PATCH", Some(body)),
@@ -436,9 +457,13 @@ pub async fn apply(state: &AppState, host: &str, name: &str, change: Change) -> 
     let record = managed(registry, host, name)
         .await
         .map_err(|e| s3::stays_off(&e.message))?;
-    let Some(ip) = own_ip(&record["config"], key) else {
+    let config = &record["config"];
+    if address(config, key).is_none() {
         return Ok(());
-    };
+    }
+    let ip = own_ip(config, key).ok_or_else(|| {
+        s3::stays_off("The network was changed, but its new address has no host part for S3")
+    })?;
     s3::turn_on(state, host, &SocketAddr::new(ip, port).to_string()).await
 }
 
@@ -540,9 +565,13 @@ pub async fn create(
         "description": req.description.unwrap_or_default(), "config": config,
     });
     let registry = state.registry.clone();
+    let turn = state.locks.host_wide(&host);
     let job = NewJob::new("network.create", &host).target(&req.name);
     let caller = Caller::Person(user);
     Ok(target::spawn_host_job(&state, &caller, job, async move {
+        // Incus lists the bridge before it is set up, and removes it if that
+        // fails: S3 must not be put on it meanwhile.
+        let _turn = turn.lock().await;
         incus::call(&registry, &host, "POST", "/1.0/networks", Some(new))
             .await
             .map(drop)

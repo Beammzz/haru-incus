@@ -389,17 +389,21 @@ in
     def s3_status():
         return request("GET", "/storage")[1]["s3"]
 
-    def s3_listeners():
-        return machine.succeed("ss -Hltn 'sport = :8555'")
+    # On any port: Incus's own one for S3 is 9000, not the hub's 8555.
+    def incus_listeners():
+        return machine.succeed("ss -Hltnp | grep incusd || true")
 
     with subtest("S3 that can't be turned on is off"):
         machine.succeed("ip addr del 192.0.2.1/24 dev incusbr0")
         ended = job("PUT", "/s3", {"mode": "bridge"})
         assert ended["state"] == "failure", ended
+        # Incus itself refused it, when it tried to listen.
+        assert "Cannot listen on http socket" in ended["message"], ended
         assert "S3 is off" in ended["message"], ended
         assert s3_status()["mode"] == "off"
-        # The setting alone doesn't show that nothing listens.
-        assert s3_listeners() == "", s3_listeners()
+        # The setting alone doesn't show that nothing listens: from off, Incus
+        # goes back to every address.
+        assert incus_listeners() == "", incus_listeners()
         machine.succeed("ip addr add 192.0.2.1/24 dev incusbr0")
 
     with subtest("an object at the bridge's address"):
@@ -408,7 +412,7 @@ in
         assert (s3["mode"], s3["address"], s3["network"]) == (
             "bridge", "192.0.2.1:8555", "incusbr0"
         ), s3
-        listening = s3_listeners()
+        listening = incus_listeners()
         assert len(listening.splitlines()) == 1 and "192.0.2.1:8555" in listening, listening
         machine.succeed(f"printf %s {shlex.quote(s3['certificate'])} > /root/incus.crt")
 
@@ -462,7 +466,7 @@ in
 
     with subtest("S3 off, and no secret in the journal"):
         succeeds("PUT", "/s3", {"mode": "off"})
-        assert s3_listeners() == "", s3_listeners()
+        assert incus_listeners() == "", incus_listeners()
         succeeds("DELETE", "/pools/default/buckets/photos")
         assert request("GET", "/storage")[1]["buckets"] == []
         secret = shlex.quote(key["secret_key"])
