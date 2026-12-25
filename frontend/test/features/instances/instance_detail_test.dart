@@ -176,6 +176,17 @@ void main() {
     expect(find.text('512.0 MiB of 1.0 GiB'), findsOneWidget);
   });
 
+  testWidgets('beside the window in use it is polled', (tester) async {
+    final hub = detailHub();
+    await pumpApp(tester, hub: hub);
+    await open(tester, 'h-a/web1');
+    // What a browser says when another window has the focus.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump(const Duration(seconds: 5));
+    expect(hub.sent('GET', web), hasLength(2));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  });
+
   testWidgets('in the background nothing is polled', (tester) async {
     final hub = detailHub();
     await pumpApp(tester, hub: hub);

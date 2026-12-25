@@ -10,6 +10,7 @@ import '../../../core/api.dart';
 import '../../../core/choice.dart';
 import '../../../core/format.dart';
 import '../../../core/section.dart';
+import '../../../core/seen.dart';
 import '../../../core/status_label.dart';
 import '../../../core/theme.dart';
 import '../../../core/tokens.dart';
@@ -50,7 +51,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     super.initState();
     _tick = Timer.periodic(_every, (_) => _read());
     // What it missed while nobody saw it.
-    _app = AppLifecycleListener(onResume: () => _read(all: true));
+    _app = AppLifecycleListener(onShow: () => _read(all: true));
   }
 
   @override
@@ -63,12 +64,14 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
 
   /// Reads again what has something new, while the page is seen.
   void _read({bool all = false}) {
-    final lifecycle = WidgetsBinding.instance.lifecycleState;
-    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+    if (!appIsSeen) return;
     _ticks++;
     bool due(Duration every) =>
         all || _ticks % (every.inSeconds ~/ _every.inSeconds) == 0;
-    final range = ref.read(dashboardViewProvider).range;
+    final range = _range(
+      ref.read(dashboardViewProvider),
+      ref.read(metricsSettingsProvider).value?.keepDays,
+    );
     ref.invalidate(hostMetricsProvider(HostMetricsRange.live));
     if (range != HostMetricsRange.live && due(range.readEvery)) {
       ref.invalidate(hostMetricsProvider(range));
@@ -76,13 +79,22 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     if (due(_instancesEvery)) ref.invalidate(instanceMetricsProvider);
   }
 
+  /// The chosen range, or the longest one of the history that is still kept.
+  static HostMetricsRange _range(DashboardView view, int? keepDays) =>
+      keepDays == null || view.range.days <= keepDays
+      ? view.range
+      : HostMetricsRange.values.lastWhere((r) => r.days <= keepDays);
+
   @override
   Widget build(BuildContext context) {
     final hostList = ref.watch(hostsProvider);
     final view = ref.watch(dashboardViewProvider);
     final live = ref.watch(hostMetricsProvider(HostMetricsRange.live));
-    final history = ref.watch(hostMetricsProvider(view.range));
     final keepDays = ref.watch(metricsSettingsProvider).value?.keepDays;
+    final range = _range(view, keepDays);
+    final history = ref.watch(hostMetricsProvider(range));
+    // After a failed read the last values are not those of now.
+    final now = live.hasError ? null : live.value;
     final edge = pageEdge(context);
 
     final all = [
@@ -117,9 +129,9 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
         MeasureBox(
           measure: measure,
           hosts: shown,
-          range: view.range,
+          range: range,
           history: history.value,
-          live: live.value,
+          live: now,
           table: view.table,
           at: _at,
         ),
@@ -134,14 +146,14 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: Space.lg,
             children: [
-              _NeedsAttention(live: live.value),
+              _NeedsAttention(live: now),
               Wrap(
                 spacing: Space.sm,
                 runSpacing: Space.sm,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   _Ranges(
-                    value: view.range,
+                    value: range,
                     keepDays: keepDays,
                     onChanged: (range) {
                       _at.value = null;
@@ -175,7 +187,8 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                   ),
                 ],
               ),
-              if (history.hasError) _LoadError(history.error!),
+              if (history.error ?? live.error case final error?)
+                _LoadError(error),
               LayoutBuilder(
                 builder: (context, box) => box.maxWidth < _twoColumns
                     ? Column(
@@ -272,7 +285,7 @@ class _Ranges extends StatelessWidget {
       showSelectedIcon: false,
       segments: [
         for (final range in HostMetricsRange.values)
-          if (range == value || range.days <= (keepDays ?? 7))
+          if (range.days <= (keepDays ?? 7))
             ButtonSegment(value: range, label: Text(range.label)),
       ],
       selected: {value},
@@ -291,12 +304,26 @@ class _NeedsAttention extends ConsumerWidget {
     final muted = TextStyle(
       color: Theme.of(context).colorScheme.onSurfaceVariant,
     );
+    final hosts = ref.watch(hostsProvider);
+    final instances = ref.watch(instancesProvider);
+    final updates = ref.watch(updatesProvider);
     final all = attentionFor(
-      hosts: ref.watch(hostsProvider).value ?? const [],
-      instances: ref.watch(instancesProvider).value ?? const [],
-      updates: ref.watch(updatesProvider).value?.hosts ?? const [],
+      hosts: hosts.value ?? const [],
+      instances: instances.value ?? const [],
+      updates: updates.value?.hosts ?? const [],
       live: live,
     );
+    final lists = <AsyncValue<Object?>>[hosts, instances, updates];
+    final failed = lists.where((l) => l.hasError).firstOrNull?.error;
+    // No all-clear for what wasn't read.
+    final unknown = failed != null
+        ? "Couldn't check everything: ${errorMessage(failed)}"
+        : lists.every((l) => l.hasValue)
+        ? null
+        : 'Checking…';
+    if (all.isEmpty && unknown != null) {
+      return Section(children: [Text(unknown, style: muted)]);
+    }
     if (all.isEmpty) {
       return const Section(
         children: [
@@ -311,6 +338,14 @@ class _NeedsAttention extends ConsumerWidget {
       title: 'Needs attention',
       rows: true,
       children: [
+        if (failed != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.lg,
+              vertical: Space.sm,
+            ),
+            child: Text(unknown!, style: muted),
+          ),
         for (final one in all)
           InkWell(
             onTap: () => context.go(one.path),
@@ -382,8 +417,9 @@ class _TopInstances extends ConsumerWidget {
     final byMemory = ref.watch(dashboardViewProvider.select((v) => v.byMemory));
     final hosts = ref.watch(hostsByIdProvider);
     final running = [
-      for (final i in usage.value ?? const <InstanceUsage>[])
-        if (hostId == null || i.hostId == hostId) i,
+      if (!usage.hasError)
+        for (final i in usage.value ?? const <InstanceUsage>[])
+          if (hostId == null || i.hostId == hostId) i,
     ];
     double amount(InstanceUsage i) =>
         (byMemory ? i.memoryUsed : i.cpu!).toDouble();
@@ -407,14 +443,14 @@ class _TopInstances extends ConsumerWidget {
             .change((v) => v.copyWith(byMemory: chosen.single)),
       ),
       children: [
-        if (top.isEmpty)
+        if (usage.error case final error?)
+          _LoadError(error)
+        else if (top.isEmpty)
           Text(
             switch (usage) {
               AsyncValue(hasValue: true) when running.isNotEmpty =>
                 'Measuring…',
               AsyncValue(hasValue: true) => 'Nothing is running.',
-              AsyncValue(:final error?) =>
-                "Couldn't load: ${errorMessage(error)}",
               _ => 'Loading…',
             },
             style: TextStyle(

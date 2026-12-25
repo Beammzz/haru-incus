@@ -73,7 +73,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   A link that stayed up at least 60 s resets the backoff to 1 s.
 - Ping every 15 s, and push `stats` (the `host.info` data, and `cpu_used`) every 15 s.
   `cpu_used` is the part (0 to 1) of all cores' time since the last push that was busy, from `/proc/stat`; waiting for the disk is idle. The first reading is taken when the link opens. It is left out if it can't be known.
-  `net_rx` and `net_tx` are the bytes since boot of all hardware interfaces (`/sys/class/net/*/device`), left out if there are none. The hub marks the host `offline` 30 s after the last message
+  `net_rx` and `net_tx` are the bytes since boot of all hardware interfaces (`/sys/class/net/*/device`), left out if there are none, and once when the set of interfaces changes: one that comes back from an instance would look like traffic. The hub marks the host `offline` 30 s after the last message
   (checked every second; the silent link is then dropped) or at once when the link drops.
   The agent drops the link if nothing (not even a pong) came from the hub for 45 s, or if one send to the hub is stuck for 45 s.
 - The hub pings every 15 s too, so a healthy link never trips the agent's 45 s limit; a send to the agent stuck for 30 s drops the link.

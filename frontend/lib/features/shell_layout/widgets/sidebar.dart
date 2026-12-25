@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -34,8 +36,8 @@ class Sidebar extends ConsumerWidget {
   /// With more hosts than this, each is a single line.
   static const _roomForBars = 4;
 
-  /// Below this height even the pages scroll: a phone on its side with its
-  /// keyboard open.
+  /// Below this height, with text of the usual size, even the pages scroll: a
+  /// phone on its side with its keyboard open.
   static const _roomForPages = 320.0;
 
   @override
@@ -163,7 +165,8 @@ class Sidebar extends ConsumerWidget {
           padding: const EdgeInsets.symmetric(vertical: Space.md),
           child: LayoutBuilder(
             builder: (context, box) {
-              if (box.maxHeight < _roomForPages) {
+              final text = MediaQuery.textScalerOf(context).scale(1);
+              if (box.maxHeight < _roomForPages * max(1, text)) {
                 return ListView(
                   padding: sides,
                   children: [...pages, ...lists, ...foot],

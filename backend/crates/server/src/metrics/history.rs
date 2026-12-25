@@ -166,9 +166,9 @@ const FINE: &str = "SELECT (at - ?2) / ?3 AS step, \
     FROM host_samples WHERE host_id = ?1 AND at >= ?2 AND at < ?4 GROUP BY 1";
 
 const COARSE: &str = "SELECT (at - ?2) / ?3 AS step, \
-    SUM(cpu) AS cpu, COUNT(cpu) AS cpu_n, MAX(cpu_max) AS cpu_max, \
-    SUM(memory) AS memory, COUNT(memory) AS memory_n, MAX(memory_max) AS memory_max, \
-    SUM(net_rx) AS net_rx, SUM(net_tx) AS net_tx, COUNT(net_rx) AS net_n, \
+    SUM(cpu * cpu_n) AS cpu, SUM(cpu_n) AS cpu_n, MAX(cpu_max) AS cpu_max, \
+    SUM(memory * memory_n) AS memory, SUM(memory_n) AS memory_n, MAX(memory_max) AS memory_max, \
+    SUM(net_rx * net_n) AS net_rx, SUM(net_tx * net_n) AS net_tx, SUM(net_n) AS net_n, \
     MAX(net_max) AS net_max \
     FROM host_samples_5m WHERE host_id = ?1 AND at >= ?2 AND at < ?4 GROUP BY 1";
 
@@ -323,9 +323,11 @@ pub(super) async fn write(db: &SqlitePool, samples: &[Sample]) -> sqlx::Result<(
     for (host_id, at) in touched {
         sqlx::query(
             "INSERT OR REPLACE INTO host_samples_5m \
-             (host_id, at, cpu, cpu_max, memory, memory_max, net_rx, net_tx, net_max) \
-             SELECT host_id, ?2, AVG(cpu), MAX(cpu), AVG(memory), MAX(memory), \
-                    AVG(net_rx), AVG(net_tx), MAX(net_rx + net_tx) \
+             (host_id, at, cpu, cpu_n, cpu_max, memory, memory_n, memory_max, \
+              net_rx, net_tx, net_n, net_max) \
+             SELECT host_id, ?2, AVG(cpu), COUNT(cpu), MAX(cpu), \
+                    AVG(memory), COUNT(memory), MAX(memory), \
+                    AVG(net_rx), AVG(net_tx), COUNT(net_rx), MAX(net_rx + net_tx) \
              FROM host_samples WHERE host_id = ?1 AND at >= ?2 AND at < ?3 GROUP BY host_id",
         )
         .bind(host_id)

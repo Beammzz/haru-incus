@@ -204,6 +204,42 @@ async fn five_minutes_written_in_parts_are_right() {
     assert_eq!(list(&week, 0, "cpu_max")[83], Some(0.8));
 }
 
+/// A sample counts the same in memory, in 5 minutes that have just begun, and
+/// in full ones.
+#[tokio::test]
+async fn long_ranges_weigh_every_sample_the_same() {
+    let hub = Hub::new().await;
+    let a = hub.host("a", None).await;
+    metrics::settings::change(&hub.state.db, Some(90), None)
+        .await
+        .unwrap();
+    push(&hub, &a, 4 * 59, steady(0.1));
+    flush(&hub).await;
+    push(&hub, &a, 4, steady(1.0));
+    let mean = (236.0 * 0.1 + 4.0) / 240.0;
+    for _ in 0..2 {
+        for range in ["7d", "30d", "90d"] {
+            let all = history(&hub, range).await;
+            let last = list(&all, 0, "cpu").last().unwrap().unwrap();
+            assert!((last - mean).abs() < 1e-4, "{range}: {last}, not {mean}");
+            let net = list(&all, 0, "net_rx").last().unwrap().unwrap();
+            assert!((net - 1000.0).abs() < 1.0, "{range}: {net}");
+        }
+        flush(&hub).await;
+    }
+}
+
+#[tokio::test]
+async fn samples_are_written_on_stop() {
+    let hub = Hub::new().await;
+    let a = hub.host("a", None).await;
+    push(&hub, &a, 3, steady(0.1));
+    let serving = std::future::pending::<Result<(), ()>>();
+    let done = metrics::serve_until(&hub.state, serving, async { Ok(()) }).await;
+    assert_eq!(done, Ok(()));
+    assert_eq!(count(&hub, "host_samples").await, 3);
+}
+
 #[tokio::test]
 async fn a_late_push_is_no_hole_in_live() {
     let hub = Hub::new().await;

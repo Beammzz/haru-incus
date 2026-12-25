@@ -277,12 +277,50 @@ void main() {
       expect(choices.values[_pins], _pinWeb1);
     });
 
+    testWidgets('stays while a restarted hub reads its host again', (
+      tester,
+    ) async {
+      await start(tester);
+      await list(tester, []);
+      // One event per instance, and web1 isn't the first.
+      events.emit({
+        'type': 'instance.updated',
+        'instance': instance('h-a', 'alpha', 'db1'),
+      });
+      await tester.pumpAndSettle();
+      expect(choices.values[_pins], _pinWeb1);
+      events.emit({
+        'type': 'instance.updated',
+        'instance': instance('h-a', 'alpha', 'web1'),
+      });
+      await tester.pumpAndSettle();
+      expect(_key('pin-h-a/web1'), findsOne);
+    });
+
+    testWidgets('goes when its instance is removed', (tester) async {
+      await start(tester);
+      events.emit({
+        'type': 'instance.removed',
+        'host_id': 'h-a',
+        'name': 'web1',
+      });
+      await tester.pumpAndSettle();
+      expect(choices.values[_pins], '[]');
+    });
+
     testWidgets('goes with its host', (tester) async {
       await start(tester);
       hub.reply('GET', '/api/v1/hosts', FakeReply(200, <Object>[]));
       await list(tester, []);
       expect(choices.values[_pins], '[]');
     });
+  });
+
+  testWidgets('large_text_fits_on_a_low_screen', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.9;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await pumpApp(tester, hub: signedInHub(), size: const Size(900, 360));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('says_when_the_hub_is_lost', (tester) async {

@@ -146,14 +146,8 @@ async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
         )?;
         Ok(())
     };
-    let done = tokio::select! {
-        done = serving => done,
-        asked = stop_asked() => asked.context("listening for signals"),
-    };
-    if let Err(e) = state.metrics.flush(&state.db).await {
-        tracing::warn!("writing metrics failed: {e}");
-    }
-    done
+    let stop = async { stop_asked().await.context("listening for signals") };
+    metrics::serve_until(&state, serving, stop).await
 }
 
 /// Wait until the service manager, or Ctrl-C, asks the hub to stop.

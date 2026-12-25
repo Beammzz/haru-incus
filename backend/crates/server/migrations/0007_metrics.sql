@@ -14,15 +14,19 @@ CREATE TABLE host_samples (
 
 -- Averages and highest values of 5 minutes, for `metrics_settings.keep_days`.
 -- `at` is the start of the 5 minutes; `net_max` is of both ways together.
+-- `*_n` is how many samples an average is of.
 CREATE TABLE host_samples_5m (
     host_id    TEXT    NOT NULL REFERENCES hosts (id) ON DELETE CASCADE,
     at         INTEGER NOT NULL,
     cpu        REAL,
+    cpu_n      INTEGER NOT NULL,
     cpu_max    REAL,
     memory     REAL,
+    memory_n   INTEGER NOT NULL,
     memory_max REAL,
     net_rx     REAL,
     net_tx     REAL,
+    net_n      INTEGER NOT NULL,
     net_max    REAL,
     PRIMARY KEY (host_id, at)
 ) WITHOUT ROWID;

@@ -63,6 +63,8 @@ class _MeasureBoxState extends State<MeasureBox> {
 
   String _now(HostSummary host) => !host.isOnline
       ? host.statusText
+      : widget.live == null
+      ? '—'
       : _measure.format(_graph(widget.live, host)?.line.nonNulls.lastOrNull);
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {

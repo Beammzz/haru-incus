@@ -224,6 +224,98 @@ void main() {
     expect(_asked(hub, '1h'), hour + 2);
   });
 
+  testWidgets('goes_on_beside_the_window_in_use', (tester) async {
+    final hub = _hub(_two, history: []);
+    await _open(tester, hub);
+    final before = _asked(hub, 'live');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump(const Duration(seconds: 30));
+    expect(_asked(hub, 'live'), greaterThan(before));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+  });
+
+  for (final list in ['instances', 'updates', null]) {
+    testWidgets('all_clear_only_if_everything_was_read ($list)', (
+      tester,
+    ) async {
+      final hub = _hub([_two.first], history: []);
+      if (list != null) {
+        hub.reply(
+          'GET',
+          '/api/v1/$list',
+          FakeReply.error(500, 'internal', 'broken'),
+        );
+      }
+      await _open(tester, hub);
+      final ok = list == null;
+      expect(
+        find.text('Nothing needs attention'),
+        ok ? findsOne : findsNothing,
+      );
+      expect(
+        find.textContaining("Couldn't check everything"),
+        ok ? findsNothing : findsOne,
+      );
+    });
+  }
+
+  testWidgets('old_values_are_not_those_of_now', (tester) async {
+    final hub =
+        _hub(
+          [_two.first],
+          history: [
+            hostHistory('h-a', 2, cpu: [.1, .3]),
+          ],
+          live: [
+            hostHistory('h-a', 1, cpu: [.42]),
+          ],
+        )..reply(
+          'GET',
+          '/api/v1/metrics/instances',
+          const FakeReply(200, [
+            {
+              'host_id': 'h-a',
+              'name': 'web',
+              'cpu': .77,
+              'memory_used': 1,
+              'memory_total': null,
+            },
+          ]),
+        );
+    await _open(tester, hub);
+    expect(find.text('42%'), findsOne);
+    expect(find.text('77%'), findsOne);
+    final failed = FakeReply.error(500, 'internal', 'broken');
+    hub
+      ..on('GET', _path, (_) => failed)
+      ..reply('GET', '/api/v1/metrics/instances', failed);
+    await tester.pump(const Duration(seconds: 15));
+    await tester.pump(const Duration(seconds: 15));
+    await tester.pumpAndSettle();
+    expect(find.text('42%'), findsNothing);
+    expect(find.text('77%'), findsNothing);
+    expect(find.textContaining("Couldn't load usage"), findsWidgets);
+  });
+
+  testWidgets('a_range_that_is_no_longer_kept_gives_way', (tester) async {
+    final hub = _hub(_two, history: []);
+    await _open(tester, hub);
+    await tester.tap(find.text('30 d'));
+    await tester.pumpAndSettle();
+    await tester.tap(sidebarPage('Hosts'));
+    await tester.pumpAndSettle();
+    hub.reply(
+      'GET',
+      '/api/v1/settings/metrics',
+      FakeReply(200, metricsSettings(keepDays: 7)),
+    );
+    await tester.tap(sidebarPage('Dashboard'));
+    await tester.pumpAndSettle();
+    expect(find.text('30 d'), findsNothing);
+    expect(_asked(hub, '7d'), 1);
+  });
+
   testWidgets('the_table_has_the_numbers', (tester) async {
     final hub = _hub(
       [_two.first],

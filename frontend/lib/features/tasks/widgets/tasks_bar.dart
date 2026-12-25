@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -91,7 +93,13 @@ class _TasksBarState extends ConsumerState<TasksBar> {
           if (open) ...[
             const Divider(),
             SizedBox(
-              height: wide ? _listHeight : _listHeightPhone,
+              height: wide
+                  ? _listHeight
+                  // Not all of a phone on its side.
+                  : min(
+                      _listHeightPhone,
+                      MediaQuery.sizeOf(context).height / 3,
+                    ),
               child: _List(tasks: tasks, wide: wide),
             ),
           ],

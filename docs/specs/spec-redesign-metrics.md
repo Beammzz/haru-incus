@@ -97,13 +97,13 @@ How Prometheus signs in:
     +--------------------+ +--------------------+
 
 - Sidebar: under Hosts. Phone: in the centre of the bottom bar, everything in one column. The app still opens on Instances.
-- **Needs attention:** instances with an error, offline hosts, failed updates, memory or disk from 85%, a needed reboot, updates. CPU only after 5 minutes at 85% or more, so that a peak doesn't flicker there. Each opens its page. Else "Nothing needs attention".
+- **Needs attention:** instances with an error, offline hosts, failed updates, memory or disk from 85%, a needed reboot, updates. The all-clear shows only when hosts, instances and updates were all read. CPU only after 5 minutes at 85% or more, so that a peak doesn't flicker there. Each opens its page. Else "Nothing needs attention".
 - **Graphs:** one small graph per host in each box, all with the same scale: 0 to 100%, or a round number above the highest network value. The line is the average; from 24 h on, a pale area reaches up to the highest value, as an average of two hours hides every peak.
 - Pointing, dragging or the arrow keys show the values at one time in all graphs at once. "Table" shows now, average and highest per host instead, also for screen readers.
 - With more than four hosts, the four busiest show, by name, and "Show all n hosts".
 - **Live** is the last 5 minutes and is read again every 15 s, while the page is seen. It is full at once, unlike in the mockup, as the hub has these minutes; a point every 15 s instead of 5 s, as agents send no more often.
 - Other ranges are read again every step, at most once a minute, and only while the page is seen. Top instances: every 30 s, the six highest by CPU or memory.
-- An offline host's graph ends where it went offline. Its value says "Offline".
+- An offline host's graph ends where it went offline. Its value says "Offline". After a failed read the values of now are "—", with the reason.
 - The range, the host and Graphs or Table stay while the app is open.
 - The graphs are drawn by the app itself (`CustomPainter`), without a new package.
 

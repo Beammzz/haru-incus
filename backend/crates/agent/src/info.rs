@@ -1,7 +1,8 @@
 //! Host facts: `host.info`, the periodic stats and the `hello` fields. Every
 //! path is read under `root` (`/` in production) so tests can use fixtures.
 
-use std::ffi::CString;
+use std::collections::BTreeSet;
+use std::ffi::{CString, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -75,29 +76,42 @@ fn parse_cpu(stat: &str) -> Option<CpuTimes> {
     })
 }
 
-/// Bytes received and sent since boot on the network hardware under `root`.
-/// `None` if there is none. Bridges, `veth*` and VPNs aren't hardware: what
-/// goes over them goes over it too, or stays inside the host.
-pub fn net_bytes(root: &Path) -> Option<(u64, u64)> {
-    let mut sum = None;
-    for entry in std::fs::read_dir(root.join("sys/class/net"))
-        .ok()?
-        .flatten()
-    {
-        let dir = entry.path();
-        if !dir.join("device").exists() {
-            continue;
+/// Bytes received and sent since boot on the network hardware.
+#[derive(Default)]
+pub struct NetBytes {
+    /// The interfaces of the last reading.
+    seen: Option<BTreeSet<OsString>>,
+}
+
+impl NetBytes {
+    /// The sums of the interfaces under `root`. Bridges, `veth*` and VPNs aren't
+    /// hardware: what goes over them goes over it too, or stays inside the host.
+    /// `None` if there is none, and once when they aren't those of the last
+    /// reading: one that comes back from an instance brings all it ever counted,
+    /// which would look like the traffic of a moment.
+    pub fn read(&mut self, root: &Path) -> Option<(u64, u64)> {
+        let mut names = BTreeSet::new();
+        let mut sum = (0, 0);
+        let interfaces = std::fs::read_dir(root.join("sys/class/net")).ok();
+        for entry in interfaces.into_iter().flatten().flatten() {
+            let dir = entry.path();
+            if !dir.join("device").exists() {
+                continue;
+            }
+            let count = |name: &str| -> Option<u64> {
+                let text = std::fs::read_to_string(dir.join("statistics").join(name)).ok()?;
+                text.trim().parse().ok()
+            };
+            if let (Some(rx), Some(tx)) = (count("rx_bytes"), count("tx_bytes")) {
+                names.insert(entry.file_name());
+                sum = (sum.0 + rx, sum.1 + tx);
+            }
         }
-        let count = |name: &str| -> Option<u64> {
-            let text = std::fs::read_to_string(dir.join("statistics").join(name)).ok()?;
-            text.trim().parse().ok()
-        };
-        if let (Some(rx), Some(tx)) = (count("rx_bytes"), count("tx_bytes")) {
-            let (a, b) = sum.unwrap_or((0, 0));
-            sum = Some((a + rx, b + tx));
-        }
+        let none = names.is_empty();
+        let same = self.seen.as_ref().is_none_or(|seen| *seen == names);
+        self.seen = Some(names);
+        (same && !none).then_some(sum)
     }
-    sum
 }
 
 /// The kernel's hostname, or `unknown`.
@@ -220,7 +234,7 @@ mod tests {
     fn net_bytes_are_those_of_the_hardware() {
         let dir = std::env::temp_dir().join(format!("incus-ui-agent-net-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(net_bytes(&dir), None);
+        assert_eq!(NetBytes::default().read(&dir), None);
         let add = |name: &str, hardware: bool, rx: &str, tx: &str| {
             let one = dir.join("sys/class/net").join(name);
             std::fs::create_dir_all(one.join("statistics")).unwrap();
@@ -231,11 +245,19 @@ mod tests {
             std::fs::write(one.join("statistics/tx_bytes"), tx).unwrap();
         };
         add("incusbr0", false, "100\n", "100\n");
-        assert_eq!(net_bytes(&dir), None);
+        assert_eq!(NetBytes::default().read(&dir), None);
         add("enp1s0", true, "5000\n", "300\n");
         add("wlan0", true, "7\n", "1\n");
         add("broken", true, "x\n", "9\n");
-        assert_eq!(net_bytes(&dir), Some((5007, 301)));
+        assert_eq!(NetBytes::default().read(&dir), Some((5007, 301)));
+
+        let mut net = NetBytes::default();
+        assert_eq!(net.read(&dir), Some((5007, 301)));
+        assert_eq!(net.read(&dir), Some((5007, 301)));
+        // One comes back from an instance, with all it ever counted.
+        add("enp2s0", true, "900000\n", "0\n");
+        assert_eq!(net.read(&dir), None);
+        assert_eq!(net.read(&dir), Some((905_007, 301)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

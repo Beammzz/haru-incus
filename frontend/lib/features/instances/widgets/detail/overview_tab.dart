@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../api/incus_ui_api.dart' show InstanceDetail;
 import '../../../../core/format.dart';
 import '../../../../core/section.dart';
+import '../../../../core/seen.dart';
 import '../../../../core/theme.dart';
 import '../../../../core/tokens.dart';
 import '../../../../core/usage_bar.dart';
@@ -58,8 +59,7 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
   }
 
   void _tick() {
-    final lifecycle = WidgetsBinding.instance.lifecycleState;
-    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+    if (!appIsSeen) return;
     final detail = widget.state.detail;
     // After a failed read: try again.
     if (widget.online &&

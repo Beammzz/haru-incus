@@ -46,6 +46,11 @@ pub fn read(
         else {
             continue;
         };
+        let memory_used = state["memory"]["usage"].as_u64().unwrap_or(0);
+        // A VM without its agent says nothing of itself; whatever runs has used some.
+        if cpu_ns == 0 && memory_used == 0 {
+            continue;
+        }
         let started = record["last_used_at"].as_str().unwrap_or_default();
         let allowed = state["cpu"]["allocated_time"]
             .as_f64()
@@ -69,7 +74,7 @@ pub fn read(
         let one = InstanceNow {
             cpu,
             cpu_ns,
-            memory_used: state["memory"]["usage"].as_u64().unwrap_or(0),
+            memory_used,
             memory_total: state["memory"]["total"].as_u64().filter(|n| *n > 0),
             net: network::nic_bytes(record),
             started: started.to_owned(),
@@ -142,6 +147,14 @@ mod tests {
             (90, 9000, "b"),
         ];
         assert_eq!(shares(&readings), [None, None, None, Some(0.1)]);
+    }
+
+    #[test]
+    fn one_that_says_nothing_is_not_idle() {
+        // A VM without its agent.
+        let state = json!({"status": "Running", "cpu": {"usage": 0}, "memory": {"usage": 0}});
+        let records = json!([{"name": "vm", "state": state}]);
+        assert!(read(&HashMap::new(), &records, at(0)).is_empty());
     }
 
     #[test]

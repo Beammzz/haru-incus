@@ -295,83 +295,114 @@ class _CreatePageState extends ConsumerState<CreatePage> {
       onPopInvokedWithResult: (popped, _) {
         if (!popped) context.go('/instances');
       },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const PageHeader(title: 'Create'),
-          Expanded(
-            child: SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(side, Space.sm, side, Space.xl),
-              child: Align(
-                alignment: Alignment.topLeft,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: maxWidth),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _modeField(theme, options?.value),
-                      gap,
-                      if (hosts.error case final error?)
-                        LoadFailed(
-                          "Couldn't load hosts",
-                          error,
-                          retryKey: 'retry-hosts',
-                          onRetry: () => ref.invalidate(hostsProvider),
-                        ),
-                      if (isWide(context))
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          spacing: Space.md,
-                          children: [
-                            Expanded(child: _hostField(all, errors['host'])),
-                            Expanded(child: _nameField(errors['name'])),
-                          ],
-                        )
-                      else ...[
-                        _hostField(all, errors['host']),
-                        gap,
-                        _nameField(errors['name']),
-                      ],
-                      gap,
-                      if (oci)
-                        OciFields(
-                          form: _form,
-                          registries: registries,
-                          options: options,
-                          errors: errors,
-                          onChanged: _changed,
-                        )
-                      else
-                        LinuxFields(
-                          form: _linux,
-                          mode: _mode,
-                          hostId: hostId,
-                          images: images,
-                          options: options,
-                          errors: errors,
-                          onChanged: _changed,
-                          onSnippetBusy: (busy) {
-                            if (mounted) setState(() => _snippetBusy = busy);
-                          },
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          _bar(
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final bar = _bar(
             theme,
             errors,
             maxWidth: maxWidth,
             onCreate: _busy || _snippetBusy || !ready ? null : _create,
-          ),
-        ],
+          );
+          final low = box.maxHeight < _roomForBar;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const PageHeader(title: 'Create'),
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          side,
+                          Space.sm,
+                          side,
+                          Space.xl,
+                        ),
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: maxWidth),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _modeField(theme, options?.value),
+                                gap,
+                                if (hosts.error case final error?)
+                                  LoadFailed(
+                                    "Couldn't load hosts",
+                                    error,
+                                    retryKey: 'retry-hosts',
+                                    onRetry: () =>
+                                        ref.invalidate(hostsProvider),
+                                  ),
+                                if (isWide(context))
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    spacing: Space.md,
+                                    children: [
+                                      Expanded(
+                                        child: _hostField(all, errors['host']),
+                                      ),
+                                      Expanded(
+                                        child: _nameField(errors['name']),
+                                      ),
+                                    ],
+                                  )
+                                else ...[
+                                  _hostField(all, errors['host']),
+                                  gap,
+                                  _nameField(errors['name']),
+                                ],
+                                gap,
+                                if (oci)
+                                  OciFields(
+                                    form: _form,
+                                    registries: registries,
+                                    options: options,
+                                    errors: errors,
+                                    onChanged: _changed,
+                                  )
+                                else
+                                  LinuxFields(
+                                    form: _linux,
+                                    mode: _mode,
+                                    hostId: hostId,
+                                    images: images,
+                                    options: options,
+                                    errors: errors,
+                                    onChanged: _changed,
+                                    onSnippetBusy: (busy) {
+                                      if (mounted) {
+                                        setState(() => _snippetBusy = busy);
+                                      }
+                                    },
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (low) bar,
+                    ],
+                  ),
+                ),
+              ),
+              if (!low) bar,
+            ],
+          );
+        },
       ),
     );
   }
 
-  /// Always in sight: how it is going, and the buttons.
+  /// Below this height, such as over a phone's keyboard, the buttons scroll with
+  /// the form.
+  static const _roomForBar = 320.0;
+
+  /// In sight unless the page is low: how it is going, and the buttons.
   Widget _bar(
     ThemeData theme,
     Map<String, String> errors, {

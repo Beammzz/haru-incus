@@ -664,4 +664,27 @@ void main() {
       expect(field('create'), findsOneWidget);
     });
   }
+
+  testWidgets('the form has room above a keyboard on a low screen', (
+    tester,
+  ) async {
+    await pumpApp(tester, hub: signedInHub(), size: const Size(740, 360));
+    GoRouter.of(tester.element(find.byType(Scaffold).first)).go('/create');
+    await tester.pumpAndSettle();
+    final name = find.byKey(const ValueKey('name'));
+    await tester.ensureVisible(name);
+    await tester.pumpAndSettle();
+    await tester.tap(name);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // The field keeps the focus, and what is typed shows.
+    tester.testTextInput.enterText('web2');
+    await tester.pumpAndSettle();
+    expect(find.text('web2').hitTestable(), findsOne);
+    await tester.ensureVisible(find.byKey(const ValueKey('submit')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('submit')).hitTestable(), findsOne);
+  });
 }

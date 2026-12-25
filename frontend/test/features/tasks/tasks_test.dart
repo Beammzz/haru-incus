@@ -80,7 +80,7 @@ Future<FakeEvents> _open(
     size: size,
     choices: MemoryDeviceStore({'open:hosts': 'no', 'open:pins': 'no'}),
   );
-  if (size == narrow) {
+  if (size.width < 840) {
     await tester.tap(find.byKey(const ValueKey('tasks')));
     await tester.pumpAndSettle();
   }
@@ -304,6 +304,38 @@ void main() {
         .go('/hosts/h-a/instances/web1?tab=terminal');
     await tester.pumpAndSettle();
     expect(find.byType(TasksBar), findsNothing);
+  });
+
+  testWidgets('on_a_low_phone_it_leaves_some_of_the_page', (tester) async {
+    await _open(
+      tester,
+      _hub([for (var i = 0; i < 9; i++) _task('$i')]),
+      size: const Size(740, 360),
+    );
+    expect(tester.takeException(), isNull);
+    expect(tester.getTopLeft(find.byType(TasksBar)).dy, greaterThan(80));
+  });
+
+  testWidgets('a_removed_host_keeps_its_name', (tester) async {
+    final hub = _hub([
+      _task('t1', kind: 'host.reboot', target: null, state: 'running'),
+    ]);
+    final events = await _open(tester, hub);
+    events.emit({
+      'type': 'job.updated',
+      'job': {
+        'id': 't1',
+        'kind': 'host.reboot',
+        'host_id': 'h-a',
+        'state': 'success',
+        'started_at': 1000,
+      },
+    });
+    await tester.pumpAndSettle();
+    events.emit({'type': 'host.removed', 'host_id': 'h-a'});
+    await tester.pumpAndSettle();
+    expect(_in('t1', 'alpha'), findsWidgets);
+    expect(_in('t1', 'h-a'), findsNothing);
   });
 
   testWidgets('without_tasks_a_phone_has_no_line', (tester) async {

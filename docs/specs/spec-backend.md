@@ -126,7 +126,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Metrics
 - `server/src/metrics/`: what hosts and instances use, over time ([spec-redesign-metrics](spec-redesign-metrics.md)). It works from the agents' `stats` and the instance cache, and asks Incus for nothing.
 - Samples wait in memory and are written every minute, and on `SIGTERM` or `SIGINT`: `serve` then writes them and exits with 0. A crash loses up to a minute.
-- `host_samples` has 15-second rows for 24 hours, `host_samples_5m` averages and highest values for 7, 30 or 90 days. The 5-minute rows are made again from the others at each write.
+- `host_samples` has 15-second rows for 24 hours, `host_samples_5m` averages with their number of samples, and highest values, for 7, 30 or 90 days. The 5-minute rows are made again from the others at each write.
 - A rate needs two readings 5 to 60 s apart. A counter that went back, a restart or a longer gap gives null, never a guess.
 - `GET /metrics` for Prometheus is outside `/api/v1` and `openapi.json`, has a token of its own (stored as a SHA-256) and is `404` while off: [guide-prometheus](../guides/guide-prometheus.md).
 

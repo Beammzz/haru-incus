@@ -5,6 +5,23 @@ import '../../instances/data/instance_view.dart';
 import '../../updates/data/update_view.dart';
 
 extension TaskView on Task {
+  /// This with [name] for its host if it has none: events don't say it, and the
+  /// host may be gone when it is shown.
+  Task _named(String? name) => hostName.isNotEmpty || name == null
+      ? this
+      : Task(
+          id: id,
+          kind: kind,
+          action: action,
+          hostId: hostId,
+          hostName: name,
+          target: target,
+          state: state,
+          message: message,
+          startedAt: startedAt,
+          finishedAt: finishedAt,
+        );
+
   bool get isAboutHost => kind.startsWith('host.');
 
   /// "Start", "Update incus-ui", …
@@ -75,7 +92,7 @@ List<Task> mergeTasks(Iterable<Task> old, Iterable<Task> next) {
   for (final task in next) {
     final known = byId[task.id];
     if (known == null || _rank(task.state) >= _rank(known.state)) {
-      byId[task.id] = task;
+      byId[task.id] = task._named(known?.hostName);
     }
   }
   return byId.values.toList()..sort((a, b) {

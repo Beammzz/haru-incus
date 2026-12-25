@@ -196,6 +196,22 @@ fn rates(before: (u64, u64), after: (u64, u64), gone: Duration) -> Option<(f64, 
     Some((rx as f64 / secs, tx as f64 / secs))
 }
 
+/// Run `serving` until it ends or `stop` does, then write what is only in memory.
+pub async fn serve_until<E>(
+    state: &AppState,
+    serving: impl Future<Output = Result<(), E>>,
+    stop: impl Future<Output = Result<(), E>>,
+) -> Result<(), E> {
+    let done = tokio::select! {
+        done = serving => done,
+        done = stop => done,
+    };
+    if let Err(e) = state.metrics.flush(&state.db).await {
+        tracing::warn!("writing metrics failed: {e}");
+    }
+    done
+}
+
 /// Start the worker that collects, writes and deletes samples.
 pub fn spawn(state: AppState) -> JoinHandle<()> {
     // Subscribe before the task runs, so nothing in between is missed.

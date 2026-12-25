@@ -3,8 +3,10 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../api/incus_ui_api.dart' show HostSummary, InstanceSummary;
+import '../../../api/incus_ui_api.dart'
+    show AppEventInstanceRemoved, HostSummary, InstanceSummary;
 import '../../../core/device_store.dart';
+import '../../../core/events.dart';
 import '../../../core/session.dart';
 import '../../hosts/data/host_view.dart';
 import '../../hosts/providers/hosts_provider.dart';
@@ -24,6 +26,12 @@ class PinsController extends Notifier<List<InstanceRef>> {
     ref
       ..listen(instancesProvider, (_, _) => _dropGone())
       ..listen(hostsProvider, (_, _) => _dropGone());
+    final events = ref.watch(appEventsProvider).listen((event) {
+      if (event case AppEventInstanceRemoved(:final hostId, :final name)) {
+        _dropRemoved((hostId: hostId, name: name));
+      }
+    });
+    ref.onDispose(events.cancel);
     _loaded = _load();
     return const [];
   }
@@ -65,7 +73,21 @@ class PinsController extends Notifier<List<InstanceRef>> {
     ref.read(deviceStoreProvider).write(_key, text).ignore();
   }
 
-  /// Forget the pins of instances that are gone for good.
+  void _dropRemoved(InstanceRef gone) {
+    final others = ref.read(instancesProvider).value ?? const [];
+    if (!state.contains(gone) || others.any((i) => _standsIn(i, gone))) return;
+    _keep([
+      for (final pin in state)
+        if (pin != gone) pin,
+    ]);
+  }
+
+  /// Whether an update or roll back has [pin] under the name of [i].
+  static bool _standsIn(InstanceSummary i, InstanceRef pin) =>
+      i.hostId == pin.hostId &&
+      (i.previousOf == pin.name || i.newFor == pin.name);
+
+  /// Forget the pins of what is not in the hub's lists any more.
   void _dropGone() {
     final hosts = ref.read(hostsProvider);
     final instances = ref.read(instancesProvider);
@@ -75,21 +97,16 @@ class PinsController extends Notifier<List<InstanceRef>> {
         instances.isLoading) {
       return;
     }
+    final asRead = ref.read(instancesProvider.notifier).isAsRead;
     final online = {for (final h in hosts.value) h.id: h.isOnline};
     bool gone(InstanceRef pin) {
       if (!online.containsKey(pin.hostId)) return true;
       final there = instances.value.where((i) => i.hostId == pin.hostId);
       // No instances at all: the hub may not have read them yet.
-      return online[pin.hostId]! &&
+      return asRead &&
+          online[pin.hostId]! &&
           there.isNotEmpty &&
-          !there.any(
-            (i) =>
-                i.stale ||
-                i.name == pin.name ||
-                // An update or roll back has it under another name.
-                i.previousOf == pin.name ||
-                i.newFor == pin.name,
-          );
+          !there.any((i) => i.stale || i.name == pin.name || _standsIn(i, pin));
     }
 
     final left = [

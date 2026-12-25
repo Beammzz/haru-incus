@@ -127,9 +127,14 @@ async fn reset_login_replaces_password_and_secret_and_signs_out() {
             .is_some()
     );
 
+    server::metrics::settings::change(&pool, None, Some(true))
+        .await
+        .unwrap();
     reset_login(&pool, "another long one", NEW_SECRET)
         .await
         .unwrap();
+    let metrics = server::metrics::settings::load(&pool).await.unwrap();
+    assert!(!metrics.export);
     assert_eq!(session::lookup(&pool, &token, at(T)).await.unwrap(), None);
     let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ?")
         .bind(id)

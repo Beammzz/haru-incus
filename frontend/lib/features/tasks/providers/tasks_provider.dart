@@ -6,6 +6,7 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/events.dart';
 import '../../../core/session.dart';
+import '../../hosts/providers/hosts_provider.dart';
 import '../data/task_view.dart';
 
 class TasksState {
@@ -67,16 +68,19 @@ class TasksController extends AsyncNotifier<TasksState?> {
     switch (event) {
       case AppEventJobUpdated(:final job):
         if (job.byKey ?? false) return;
-        _put(_ofJob(job));
+        _put(_ofJob(job, _hostName(job.hostId)));
       case AppEventUpdateRun(:final run):
         if (run.byKey ?? false) return;
-        _put(_ofRun(run));
+        _put(_ofRun(run, _hostName(run.hostId)));
       case AppEventResync():
         unawaited(_catchUp());
       default:
         break;
     }
   }
+
+  /// An event has only the id. Empty if the hosts aren't read yet.
+  String _hostName(String id) => ref.read(hostsByIdProvider)[id]?.name ?? '';
 
   void _put(Task task) {
     _since.add(task);
@@ -148,13 +152,12 @@ class TasksController extends AsyncNotifier<TasksState?> {
   }
 }
 
-/// The hub's name of a host isn't in an event: [Task.hostName] is empty then.
-Task _ofJob(Job job) => Task(
+Task _ofJob(Job job, String hostName) => Task(
   id: job.id,
   kind: job.kind,
   action: job.action,
   hostId: job.hostId,
-  hostName: '',
+  hostName: hostName,
   target: job.target,
   state: switch (job.state) {
     JobState.running => TaskState.running,
@@ -166,12 +169,12 @@ Task _ofJob(Job job) => Task(
   finishedAt: job.finishedAt,
 );
 
-Task _ofRun(UpdateRunSummary run) => Task(
+Task _ofRun(UpdateRunSummary run, String hostName) => Task(
   id: run.id,
   kind: run.kind == UpdateRunKind.rollback ? 'host.rollback' : 'host.update',
   action: run.scope?.toJson(),
   hostId: run.hostId,
-  hostName: '',
+  hostName: hostName,
   state: switch (run.state) {
     UpdateRunState.running || UpdateRunState.verifying => TaskState.running,
     UpdateRunState.succeeded => TaskState.success,
