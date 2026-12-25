@@ -159,13 +159,13 @@ class _Pools extends StatelessWidget {
             spacing: Space.xs,
             children: [
               Text('${host.name} · ${pool.name}', style: codeStyle),
-              _fill(pool),
+              _fill(pool, '${host.name} · ${pool.name}'),
             ],
           ),
     ],
   );
 
-  static Widget _fill(Pool pool) {
+  static Widget _fill(Pool pool, String of) {
     final used = pool.used;
     final total = pool.total;
     final known = used != null && total != null && total > 0;
@@ -173,6 +173,7 @@ class _Pools extends StatelessWidget {
       label: pool.driver,
       value: known ? '${formatBytes(used)} of ${formatBytes(total)}' : '—',
       part: known ? used / total : null,
+      barLabel: of,
     );
   }
 }

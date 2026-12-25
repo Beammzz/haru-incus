@@ -228,10 +228,10 @@ void main() {
       inRow(tester, 'pool:h-a/default', '10.0 GiB of 100.0 GiB'),
       findsOne,
     );
-    expect(
+    final bar = tester.widget<UsageBar>(
       find.descendant(of: pool, matching: find.byType(UsageBar)),
-      findsOne,
     );
+    expect(bar.label, 'alpha · default');
     expect(inRow(tester, 'pool:h-a/slow', '—'), findsOne);
     expect(
       find.descendant(
@@ -301,6 +301,102 @@ void main() {
     await job('instance.action', 'success');
     expect(_reads(hub, _c), reads);
     expect(_reads(hub, _a), 1);
+  });
+
+  testWidgets('who_uses_what_follows_the_instances', (tester) async {
+    final hub = _hub();
+    final events = await _open(tester, hub);
+    Future<void> send(Map<String, Object?> event) async {
+      events.emit(event);
+      await tester.pumpAndSettle();
+    }
+
+    await send({'type': 'instance.changed', 'host_id': 'h-c', 'name': 'web1'});
+    expect((_reads(hub, _a), _reads(hub, _c)), (1, 2));
+    await send({'type': 'instance.removed', 'host_id': 'h-c', 'name': 'web1'});
+    expect((_reads(hub, _a), _reads(hub, _c)), (1, 3));
+    // Its state and its usage say nothing about who uses what.
+    await send({
+      'type': 'instance.updated',
+      'instance': instance('h-c', 'gamma', 'web1', status: 'Stopped'),
+    });
+    await send({'type': 'host.stats', 'host_id': 'h-c', 'data': hostInfo()});
+    expect((_reads(hub, _a), _reads(hub, _c)), (1, 3));
+  });
+
+  testWidgets('a_burst_of_events_reads_at_most_twice', (tester) async {
+    final hub = _hub();
+    final events = await _open(tester, hub);
+    final reply = Completer<void>();
+    var call = 0;
+    hub
+      ..on(
+        'GET',
+        _c,
+        (_) => FakeReply(
+          200,
+          hostStorage(volumes: [storedVolume('read${++call}')]),
+        ),
+      )
+      ..hold('GET', _c, reply.future);
+    for (var i = 0; i < 5; i++) {
+      events.emit({'type': 'storage.changed', 'host_id': 'h-c'});
+      await deliver(tester);
+    }
+    expect(_reads(hub, _c), 2);
+    // The rows stay while it reads.
+    expect(_row('volume:h-c/default/media'), findsOne);
+    reply.complete();
+    await tester.pumpAndSettle();
+    expect(_reads(hub, _c), 3);
+    expect(_row('volume:h-c/default/read2'), findsOne);
+  });
+
+  testWidgets('a_change_during_the_first_read_is_read_after_it', (
+    tester,
+  ) async {
+    final reply = Completer<void>();
+    final events = FakeEvents();
+    final hub = _hub()..hold('GET', _c, reply.future);
+    await pumpApp(tester, hub: hub, events: events);
+    _go(tester, '/storage');
+    await tester.pump();
+    for (var i = 0; i < 3; i++) {
+      events.emit({'type': 'storage.changed', 'host_id': 'h-c'});
+      await deliver(tester);
+    }
+    expect(_reads(hub, _c), 1);
+    reply.complete();
+    await tester.pumpAndSettle();
+    expect(_reads(hub, _c), 2);
+    expect(_row('volume:h-c/default/media'), findsOne);
+  });
+
+  testWidgets('a_failed_read_keeps_the_rows_and_says_why', (tester) async {
+    final hub = _hub();
+    final events = await _open(tester, hub);
+    hub.reply('GET', _c, FakeReply.error(502, 'incus_error', 'boom'));
+    events.emit({'type': 'storage.changed', 'host_id': 'h-c'});
+    await tester.pumpAndSettle();
+    expect(find.text("Couldn't load gamma: boom"), findsOne);
+    expect(_row('volume:h-c/default/media'), findsOne);
+  });
+
+  testWidgets('an_unknown_host_in_the_url_is_all_hosts', (tester) async {
+    await _open(tester, _hub(), path: '/storage?host=nope');
+    expect(_row('volume:h-a/default/data'), findsOne);
+    expect(_row('volume:h-c/default/media'), findsOne);
+    expect(find.text('Not shown: beta is offline'), findsOne);
+  });
+
+  testWidgets('an_offline_host_in_the_url_is_only_named', (tester) async {
+    final hub = _hub();
+    await _open(tester, hub, path: '/storage?host=h-b');
+    expect(find.text('Not shown: beta is offline'), findsOne);
+    expect(_row('volume:h-a/default/data'), findsNothing);
+    expect(find.text('No volumes yet.'), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(hub.requests.where((r) => r.path.endsWith('/storage')), isEmpty);
   });
 
   testWidgets('empty_lists_say_so', (tester) async {
@@ -406,6 +502,14 @@ void main() {
         for (final tab in ['volumes', 'isos', 'buckets']) {
           _go(tester, '/storage?tab=$tab');
           await tester.pumpAndSettle();
+          final long = tab == 'buckets'
+              ? 'bucket:h-a/$name/$name'
+              : 'volume:h-a/${tab == 'isos' ? 'iso' : name}/$name';
+          expect(
+            find.byKey(ValueKey(long), skipOffstage: false),
+            findsWidgets,
+            reason: tab,
+          );
           expect(tester.takeException(), isNull, reason: tab);
         }
       },

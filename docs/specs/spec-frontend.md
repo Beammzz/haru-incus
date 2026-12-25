@@ -100,7 +100,9 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - Tab and host filter are in the URL. A table from 840 px, else a card per row (`shell_layout/widgets/host_list_page.dart`, for both pages).
 - Each online host is read by itself (`storageProvider`, `networksProvider`): a slow or failing one never holds up the others. A failed one says "Couldn't load <host>: …" with "Try again" over the rows.
   Hosts that aren't online aren't asked and are named: "Not shown: phone-2 is offline". "No volumes yet." only once every host asked has answered.
-- A host is read again on `storage.changed` or `networks.changed`, on `resync` and when it comes online.
+- A host is read again on `storage.changed` or `networks.changed`, on `resync`, when it comes online, and when one of its instances changes or goes
+  (`instance.changed`, `instance.removed`: who uses what; not on `instance.updated` or `host.stats`).
+- One read per host at a time; events during it make one more. The rows stay meanwhile, and after a failed one (`lib/core/host_read.dart`).
   Storage also when a job `s3.set`, `network.update`, `network.delete`, `volume.attach` or `volume.detach` of the host ends, as these raise no `storage.changed`.
 - On a phone both mark Hosts in the bottom bar. Back, and the arrow, lead to the picked host's page, or to the Hosts page.
 

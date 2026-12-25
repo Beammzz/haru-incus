@@ -2,8 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
-import '../../../core/events.dart';
-import '../../../core/session.dart';
+import '../../../core/host_read.dart';
 
 /// The Networks page, of [host] or of all hosts.
 String networksPath({String? host}) => Uri(
@@ -11,32 +10,17 @@ String networksPath({String? host}) => Uri(
   queryParameters: host == null ? null : {'host': host},
 ).toString();
 
-/// The networks of one host, read again when they change or the host comes
-/// back.
-class NetworksController extends AsyncNotifier<List<Network>> {
-  NetworksController(this.hostId);
-
-  final String hostId;
+/// The networks of one host.
+class NetworksController extends HostReadController<List<Network>> {
+  NetworksController(super.hostId);
 
   @override
-  Future<List<Network>> build() async {
-    ref.watch(sessionEpochProvider);
-    final events = ref.watch(appEventsProvider).listen(_onEvent);
-    ref.onDispose(events.cancel);
-    return ref.read(apiProvider).networks.listNetworks(host: hostId);
-  }
+  Future<List<Network>> read() =>
+      ref.read(apiProvider).networks.listNetworks(host: hostId);
 
-  void _onEvent(AppEvent event) {
-    switch (event) {
-      case AppEventNetworksChanged() when event.hostId == hostId:
-      case AppEventHostStatus(status: HostStatusOnline())
-          when event.hostId == hostId:
-      case AppEventResync():
-        ref.invalidateSelf();
-      default:
-        break;
-    }
-  }
+  @override
+  bool changes(AppEvent event) =>
+      event is AppEventNetworksChanged && event.hostId == hostId;
 }
 
 final networksProvider = AsyncNotifierProvider.autoDispose

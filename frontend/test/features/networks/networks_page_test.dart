@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -181,4 +183,72 @@ void main() {
       }),
     );
   }
+
+  testWidgets('who_uses_one_follows_the_instances', (tester) async {
+    final hub = _hub();
+    final events = await _open(tester, hub);
+    for (final (event, reads) in [
+      ({'type': 'instance.changed', 'host_id': 'h-c', 'name': 'web1'}, 2),
+      ({'type': 'instance.removed', 'host_id': 'h-c', 'name': 'web1'}, 3),
+      (
+        {
+          'type': 'instance.updated',
+          'instance': instance('h-c', 'gamma', 'web1'),
+        },
+        3,
+      ),
+    ]) {
+      events.emit(event);
+      await tester.pumpAndSettle();
+      expect(hub.sent('GET', _c), hasLength(reads), reason: '${event['type']}');
+    }
+    expect(hub.sent('GET', _a), hasLength(1));
+  });
+
+  testWidgets('a_burst_of_events_reads_at_most_twice', (tester) async {
+    final hub = _hub();
+    final events = await _open(tester, hub);
+    final reply = Completer<void>();
+    var call = 0;
+    hub
+      ..on('GET', _c, (_) => FakeReply(200, [hostNetwork('read${++call}')]))
+      ..hold('GET', _c, reply.future);
+    for (var i = 0; i < 5; i++) {
+      events.emit({'type': 'networks.changed', 'host_id': 'h-c'});
+      await deliver(tester);
+    }
+    expect(hub.sent('GET', _c), hasLength(2));
+    expect(_row('network:h-c/lab'), findsOne);
+    reply.complete();
+    await tester.pumpAndSettle();
+    expect(hub.sent('GET', _c), hasLength(3));
+    expect(_row('network:h-c/read2'), findsOne);
+  });
+
+  testWidgets('a_failed_read_keeps_the_rows_and_says_why', (tester) async {
+    final hub = _hub();
+    final events = await _open(tester, hub);
+    hub.reply('GET', _c, FakeReply.error(502, 'incus_error', 'boom'));
+    events.emit({'type': 'networks.changed', 'host_id': 'h-c'});
+    await tester.pumpAndSettle();
+    expect(find.text("Couldn't load gamma: boom"), findsOne);
+    expect(_row('network:h-c/lab'), findsOne);
+  });
+
+  testWidgets('an_unknown_or_offline_host_in_the_url', (tester) async {
+    final hub = _hub();
+    await _open(tester, hub, path: '/networks?host=nope');
+    expect(_row('network:h-a/incusbr0'), findsOne);
+    expect(_row('network:h-c/lab'), findsOne);
+    final asked = hub.requests.length;
+    _router(tester).go('/networks?host=h-b');
+    await tester.pumpAndSettle();
+    expect(find.text('Not shown: beta is offline'), findsOne);
+    expect(_row('network:h-a/incusbr0'), findsNothing);
+    expect(find.text('No networks yet.'), findsNothing);
+    expect(
+      hub.requests.skip(asked).where((r) => r.path.endsWith('/networks')),
+      isEmpty,
+    );
+  });
 }
