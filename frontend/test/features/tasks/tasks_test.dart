@@ -91,6 +91,93 @@ String _at(WidgetTester tester) =>
     GoRouter.of(tester.element(find.byType(TasksBar))).state.uri.toString();
 
 void main() {
+  for (final (kind, title) in [
+    ('volume.create', 'Create volume'),
+    ('volume.rename', 'Rename volume'),
+    ('volume.resize', 'Change volume size'),
+    ('volume.delete', 'Delete volume'),
+    ('volume.attach', 'Attach volume'),
+    ('volume.detach', 'Detach volume'),
+    ('iso.download', 'Download ISO'),
+    ('iso.import', 'Upload ISO'),
+    ('bucket.create', 'Create bucket'),
+    ('bucket.resize', 'Change bucket limit'),
+    ('bucket.delete', 'Delete bucket'),
+    ('s3.set', 'Change S3 access'),
+    ('network.create', 'Create network'),
+    ('network.update', 'Edit network'),
+    ('network.delete', 'Delete network'),
+  ]) {
+    testWidgets('a $kind task is called $title', (tester) async {
+      await _open(
+        tester,
+        _hub([
+          _task(
+            '1',
+            kind: kind,
+            action: null,
+            // Only the S3 job names nothing.
+            target: kind == 's3.set' ? null : 'thing',
+          ),
+        ]),
+      );
+      expect(_in('1', title), findsOne);
+      expect(_in('1', 'an instance'), findsNothing);
+      expect(_in('1', kind == 's3.set' ? 'alpha' : 'thing'), findsWidgets);
+    });
+  }
+
+  for (final (kind, target, path) in [
+    // Also when an instance has the same name.
+    ('volume.create', 'web1', '/storage?host=h-a'),
+    ('volume.delete', 'web1', '/storage?host=h-a'),
+    ('volume.attach', 'web1', '/hosts/h-a/instances/web1'),
+    ('volume.detach', 'web1', '/hosts/h-a/instances/web1'),
+    ('iso.download', 'web1', '/storage?tab=isos&host=h-a'),
+    ('iso.import', 'web1', '/storage?tab=isos&host=h-a'),
+    ('bucket.create', 'web1', '/storage?tab=buckets&host=h-a'),
+    ('s3.set', null, '/storage?tab=buckets&host=h-a'),
+    ('network.update', 'web1', '/networks?host=h-a'),
+  ]) {
+    testWidgets('a $kind task opens $path', (tester) async {
+      await _open(
+        tester,
+        _hub([_task('1', kind: kind, action: null, target: target)]),
+      );
+      await tester.tap(_row('1'));
+      await tester.pumpAndSettle();
+      expect(_at(tester), path);
+    });
+  }
+
+  testWidgets('progress_shows_while_it_runs', (tester) async {
+    final events = await _open(tester, _hub([]));
+    Future<void> job(String state, [Map<String, Object?>? progress]) async {
+      events.emit({
+        'type': 'job.updated',
+        'job': {
+          'id': 'j',
+          'kind': 'iso.download',
+          'host_id': 'h-a',
+          'target': 'debian.iso',
+          'state': state,
+          'progress': ?progress,
+          'started_at': 2000,
+        },
+      });
+      await tester.pumpAndSettle();
+    }
+
+    await job('running', {'done': 2254857830, 'total': 6227702579});
+    expect(_in('j', '2.1 of 5.8 GiB'), findsOne);
+    await job('running', {'done': 500 << 20, 'total': 6227702579});
+    expect(_in('j', '500.0 MiB of 5.8 GiB'), findsOne);
+    await job('running', {'done': 3 << 30});
+    expect(_in('j', '3.0 GiB'), findsOne);
+    await job('success');
+    expect(_in('j', 'GiB'), findsNothing);
+  });
+
   for (final size in [wide, narrow]) {
     testWidgets('lists_what_was_done (${size.width})', (tester) async {
       await _open(

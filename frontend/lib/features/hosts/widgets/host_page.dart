@@ -19,9 +19,12 @@ import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instances_provider.dart';
 import '../../instances/widgets/instance_status.dart';
 import '../../instances/widgets/version_note.dart';
+import '../../networks/providers/networks_provider.dart' show networksPath;
+import '../../shell_layout/data/destinations.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/route_tabs.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
+import '../../storage/data/storage_view.dart';
 import '../../terminal/data/shell_target.dart';
 import '../../terminal/widgets/terminal_bar.dart';
 import '../../terminal/widgets/terminal_pane.dart';
@@ -280,8 +283,44 @@ class _Overview extends StatelessWidget {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: Space.lg,
-              children: [instances, facts],
+              children: [instances, _Elsewhere(host), facts],
             ),
+    );
+  }
+}
+
+/// The way to what the bottom bar has no place for, with this host picked.
+class _Elsewhere extends StatelessWidget {
+  const _Elsewhere(this.host);
+
+  final HostSummary host;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget row(Destination to, String path) => InkWell(
+      key: ValueKey('to-${to.name}'),
+      onTap: () => context.go(path),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: Sizes.row),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.lg),
+          child: Row(
+            spacing: Space.md,
+            children: [
+              Icon(to.icon, size: Sizes.icon),
+              Expanded(child: Text(to.label)),
+              const Icon(Icons.chevron_right, size: Sizes.icon),
+            ],
+          ),
+        ),
+      ),
+    );
+    return Section(
+      rows: true,
+      children: [
+        row(Destination.storage, storagePath(host: host.id)),
+        row(Destination.networks, networksPath(host: host.id)),
+      ],
     );
   }
 }

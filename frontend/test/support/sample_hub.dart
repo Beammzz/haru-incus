@@ -194,6 +194,43 @@ Map<String, Object?> sampleReplies() {
       host('h-c', 'phone-1', info: _info(.88, .91, .3, gib: 8)),
     ],
     '$base/instances': _instances,
+    for (final (id, storage, networks) in [
+      (
+        'h-a',
+        hostStorage(
+          pools: [storagePool('default', driver: 'zfs', used: 88 << 30)],
+          volumes: [
+            storedVolume('data', size: 20 << 30, instances: ['web', 'db']),
+            storedVolume('debian-13.iso', kind: 'iso', size: 4 << 30),
+          ],
+          buckets: [
+            storedBucket(
+              'photos',
+              keys: 2,
+              url: 'https://192.0.2.1:8555/photos',
+            ),
+          ],
+        ),
+        [
+          hostNetwork(
+            'incusbr0',
+            ipv4: '192.0.2.1/24',
+            ipv6: '2001:db8::1/64',
+            instances: ['web', 'db'],
+            profiles: ['default'],
+          ),
+          hostNetwork('br0', managed: false),
+        ],
+      ),
+      (
+        'h-c',
+        hostStorage(pools: [storagePool('default', used: null, total: null)]),
+        [hostNetwork('incusbr0', ipv4: '198.51.100.1/24')],
+      ),
+    ]) ...{
+      '$base/hosts/$id/storage': storage,
+      '$base/hosts/$id/networks': networks,
+    },
     '$base/metrics/hosts': metricsHistory([
       _day('h-a', cpu: .23, memory: .62, net: 12e6),
       _day('h-b', cpu: .1, memory: .4, net: 2e6, gone: 8),
@@ -370,6 +407,10 @@ const samplePages = {
   'host-offline': '/hosts/h-b',
   'host-shell': '/hosts/h-a?tab=shell',
   'host-updates': '/hosts/h-a?tab=updates',
+  'storage': '/storage',
+  'storage-isos': '/storage?tab=isos',
+  'storage-buckets': '/storage?tab=buckets',
+  'networks': '/networks',
   'dashboard': '/dashboard',
   'updates': '/updates',
   'create': '/create',

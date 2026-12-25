@@ -57,6 +57,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
 | `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL. |
 | `/hosts/:h/edit`, `/hosts/:h/instances/:n/edit` | The editor of a text file (`?tab=files&path=<folder>&file=<name>`), see [Files](#files). |
+| `/storage?tab=&host=` | Volumes, ISOs and buckets of every host ([Storage and networks](#storage-and-networks)). |
+| `/networks?host=` | The networks of every host. |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
 | `/settings` | Account and sign out, how long the history of the Dashboard is kept and the export for Prometheus, app info. Leads to the [API keys](#api-keys) and [Snippets page](#snippets-page). |
 | `/settings/keys` | API keys: name, on/off switch, hosts, end date, last use. "New key" creates one and shows its token once. |
@@ -64,6 +66,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/settings/snippets` | Saved cloud-init snippets, by name. |
 | `/settings/snippets/new`, `/settings/snippets/:id` | A new or a saved snippet in the editor. |
 - Host page: opened from the name in the table or the whole card on a phone; Hosts stays highlighted, and Android's Back goes to the Hosts page.
+  On a phone its Overview has rows to Storage and Networks, with this host picked.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Instances table: a press on a column's name sorts by it, a second one turns it round. Names, addresses and images are in the monospace font. The main IPv4 address shows (without one, the first that isn't internal), the rest as "+n" with a tooltip; internal ones aren't counted. A search for another address shows that one, with its interface.
   Phone rows have no buttons, so none is pressed while scrolling. When nothing matches, "Clear filters" resets the search and all filters.
@@ -88,6 +91,18 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   One confirmed while another runs isn't sent; a snack bar says so.
 - Write buttons show a spinner until their job's `job.updated` arrives. Failures show the message.
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
+
+## Storage and networks
+What they are for and what comes next: [spec-storage-networks](spec-storage-networks.md). `lib/features/storage/`, `lib/features/networks/`; so far lists only.
+- Columns. Volumes: name, host, pool, kind, size limit ("No limit"), used by. ISOs: name, host, pool, size ("—" if Incus says none), used by. Buckets: name, host, pool, size limit, keys, address ("—" while S3 gives none).
+  Networks: name, host, type, IPv4, IPv6, managed, used by. The addresses of an unmanaged network are "—": Incus doesn't say how it is set up.
+- Over the volumes, each pool with its driver, a bar and "used of total"; "—" and no bar when Incus can't say.
+- Tab and host filter are in the URL. A table from 840 px, else a card per row (`shell_layout/widgets/host_list_page.dart`, for both pages).
+- Each online host is read by itself (`storageProvider`, `networksProvider`): a slow or failing one never holds up the others. A failed one says "Couldn't load <host>: …" with "Try again" over the rows.
+  Hosts that aren't online aren't asked and are named: "Not shown: phone-2 is offline". "No volumes yet." only once every host asked has answered.
+- A host is read again on `storage.changed` or `networks.changed`, on `resync` and when it comes online.
+  Storage also when a job `s3.set`, `network.update`, `network.delete`, `volume.attach` or `volume.detach` of the host ends, as these raise no `storage.changed`.
+- On a phone both mark Hosts in the bottom bar. Back, and the arrow, lead to the picked host's page, or to the Hosts page.
 
 ## Create page
 - Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide (1080 px with cloud-init).
@@ -189,12 +204,13 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation with Dashboard in the centre, rows of two lines instead of tables.
-- Sidebar (204 px): the pages with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
+- Sidebar (204 px): the pages (Storage and Networks under Hosts, not in the bottom bar) with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
   - A host shows how many instances run and its CPU (the last 15 s), memory and disk, from `host_info` and live from `host.stats`; from 85% the bar is amber. Offline: the last contact and no bars. With five hosts or more each is one line with its highest value.
   - Pins are kept on the device (web `localStorage`, Android's app storage) for each server, by host id and name. A pin goes when its instance is removed, or when a list read from the hub (not one built from events) no longer has it on an online host; it stays while the host is offline or sends no instances yet, and while an update or roll back has the instance under another name.
 - Tasks: a bar below every page with what people did, from `GET /tasks` and live from `job.updated` and `update.run` ([spec-redesign](spec-redesign.md#tasks)). What an API key started isn't there.
   - Open, a wide screen lists time, what, on what, host, state and result; folded, the latest one. That choice is kept on the device. On a phone it is a line with the latest, which opens to a list; none while there are no tasks.
-  - A row opens the instance, the host, or the host's Updates tab; none if it is gone. An ended task never goes back to running because of a list read earlier. After a gap longer than the first page, the list starts afresh.
+  - A row opens the instance, the host, or the host's Updates tab; a volume, ISO, bucket, S3 or network task opens its list with the host picked (attach and detach: the instance). None if it is gone.
+  - A running task of a job with `progress` shows it: "2.1 of 5.8 GiB". An ended task never goes back to running because of a list read earlier. After a gap longer than the first page, the list starts afresh.
   - Not shown: beside a full-screen terminal, on a wide screen lower than 480 px, and with a hub that has no `/tasks`.
 - Detail tabs become a scrollable tab bar on phones.
 - An open Terminal or Shell tab has the whole screen on phones, also on their side: see [Terminal](#terminal).

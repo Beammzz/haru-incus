@@ -90,6 +90,11 @@ class ShellLayout extends ConsumerWidget {
             child: Icon(data),
           )
         : Icon(data);
+    final bar = [
+      for (final d in Destination.values)
+        if (d.onPhone) d,
+    ];
+    final here = Destination.of(location);
     return Scaffold(
       body: SafeArea(bottom: false, child: body),
       bottomNavigationBar: Column(
@@ -97,11 +102,11 @@ class ShellLayout extends ConsumerWidget {
         children: [
           const TasksBar(wide: false),
           NavigationBar(
-            selectedIndex: Destination.of(location).index,
-            onDestinationSelected: (index) =>
-                context.go(Destination.values[index].path),
+            // What the bar lacks is reached from a host's page.
+            selectedIndex: bar.indexOf(here.onPhone ? here : Destination.hosts),
+            onDestinationSelected: (index) => context.go(bar[index].path),
             destinations: [
-              for (final d in Destination.values)
+              for (final d in bar)
                 NavigationDestination(
                   icon: icon(d, d.icon),
                   selectedIcon: icon(d, d.selectedIcon),

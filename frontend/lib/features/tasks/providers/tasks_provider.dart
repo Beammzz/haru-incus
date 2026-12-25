@@ -164,7 +164,8 @@ Task _ofJob(Job job, String hostName) => Task(
     JobState.success => TaskState.success,
     JobState.failure => TaskState.failure,
   },
-  message: job.message,
+  // A running job has no message: how far it is goes there.
+  message: job.message ?? formatProgress(job.progress),
   startedAt: job.startedAt ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
   finishedAt: job.finishedAt,
 );

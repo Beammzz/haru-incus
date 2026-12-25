@@ -1,6 +1,7 @@
 import 'dart:ui' show Size;
 
-import 'package:flutter/foundation.dart' show ValueKey;
+import 'package:flutter/rendering.dart' show Offset, RenderBox;
+import 'package:flutter/widgets.dart' show Text, ValueKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:incusui/app.dart';
@@ -530,6 +531,19 @@ Map<String, Object?> hostGeneration(
 Finder sidebarPage(String label) =>
     find.byKey(ValueKey('nav-${label.toLowerCase()}'));
 
+/// [text] in the row of the list that has the key [id]: its card, or its line
+/// of the table.
+Finder inRow(WidgetTester tester, String id, String text) {
+  final row = tester.getRect(find.byKey(ValueKey(id)));
+  return find.byElementPredicate((element) {
+    final widget = element.widget;
+    if (widget is! Text || widget.data != text) return false;
+    final box = element.renderObject! as RenderBox;
+    final y = box.localToGlobal(box.size.center(Offset.zero)).dy;
+    return y >= row.top && y <= row.bottom;
+  });
+}
+
 /// Which main page the sidebar marks as open, from the top.
 int sidebarSelected(WidgetTester tester) {
   final marked = [
@@ -539,4 +553,89 @@ int sidebarSelected(WidgetTester tester) {
         d.index,
   ];
   return marked.single;
+}
+
+Map<String, Object?> storagePool(
+  String name, {
+  String driver = 'btrfs',
+  int? used = 10 << 30,
+  int? total = 100 << 30,
+}) => {
+  'name': name,
+  'driver': driver,
+  'buckets': true,
+  'used': used,
+  'total': total,
+};
+
+Map<String, Object?> storedVolume(
+  String name, {
+  String pool = 'default',
+  String kind = 'filesystem',
+  int? size,
+  List<String> instances = const [],
+  List<String> profiles = const [],
+}) => {
+  'name': name,
+  'pool': pool,
+  'kind': kind,
+  'size': size,
+  'instances': instances,
+  'profiles': profiles,
+};
+
+Map<String, Object?> storedBucket(
+  String name, {
+  String pool = 'default',
+  int? size,
+  int keys = 0,
+  String? url,
+}) => {'name': name, 'pool': pool, 'size': size, 'keys': keys, 'url': url};
+
+/// `GET .../storage`, with S3 off.
+Map<String, Object?> hostStorage({
+  List<Map<String, Object?>> pools = const [],
+  List<Map<String, Object?>> volumes = const [],
+  List<Map<String, Object?>> buckets = const [],
+}) => {
+  'pools': pools,
+  'volumes': volumes,
+  'buckets': buckets,
+  's3': {
+    'mode': 'off',
+    'address': null,
+    'certificate': null,
+    'network': null,
+    'server_name': 'host',
+  },
+};
+
+/// A row of `GET .../networks`.
+Map<String, Object?> hostNetwork(
+  String name, {
+  String kind = 'bridge',
+  bool managed = true,
+  String? ipv4,
+  String? ipv6,
+  List<String> instances = const [],
+  List<String> profiles = const [],
+}) {
+  Map<String, Object?> ip(String? address) => {
+    'address': address,
+    // A network that isn't managed says so too.
+    'dhcp': true,
+    'nat': address != null,
+    'ranges': null,
+  };
+  return {
+    'name': name,
+    'kind': kind,
+    'managed': managed,
+    'description': '',
+    'ipv4': ip(ipv4),
+    'ipv6': ip(ipv6),
+    'other': <String, Object?>{},
+    'instances': instances,
+    'profiles': profiles,
+  };
 }

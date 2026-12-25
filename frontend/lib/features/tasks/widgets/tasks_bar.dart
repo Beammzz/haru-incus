@@ -109,7 +109,7 @@ class _TasksBarState extends ConsumerState<TasksBar> {
   }
 }
 
-/// What it was done to: an instance, or a whole host.
+/// What it was done to: what its job names, or a whole host.
 class _Target extends ConsumerWidget {
   const _Target(this.task, {this.after});
 
@@ -126,7 +126,7 @@ class _Target extends ConsumerWidget {
         TextSpan(
           text:
               task.target ??
-              (task.isAboutHost ? _hostName(ref, task) : 'an instance'),
+              (task.namesHost ? _hostName(ref, task) : 'an instance'),
           style: codeStyle,
         ),
       ],

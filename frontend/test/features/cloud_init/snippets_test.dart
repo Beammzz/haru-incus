@@ -742,9 +742,9 @@ void main() {
     final fake = Snippets();
     int highlighted() => sidebarSelected(tester);
     await openSnippets(tester, fake.hub);
-    expect(highlighted(), 4);
+    expect(highlighted(), 6);
     await open(tester, 'web');
-    expect(highlighted(), 4);
+    expect(highlighted(), 6);
     await type(tester, 'ci-yaml', typedText);
     await browse(tester, '/settings/snippets');
     expect(find.text(leaveTitle), findsOneWidget);

@@ -23,6 +23,12 @@ String formatBytes(int bytes) {
   return '${value.toStringAsFixed(1)} ${units[unit]}';
 }
 
+/// Who has a thing: `web1, profile default`, or a dash.
+String usedBy(List<String> instances, List<String> profiles) {
+  final all = [...instances, for (final name in profiles) 'profile $name'];
+  return all.isEmpty ? '—' : all.join(', ');
+}
+
 /// `5 min`, `3 h 5 min`, `2 d 4 h`.
 String formatDuration(Duration d) {
   if (d.inMinutes < 1) return 'under a minute';
