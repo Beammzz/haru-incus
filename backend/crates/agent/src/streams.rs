@@ -469,6 +469,16 @@ pub(crate) mod tests {
         })
     }
 
+    /// Runs `kind` as a stream that sends to `tx`, until the result is dropped.
+    pub(crate) fn run<F>(tx: mpsc::Sender<Message>, kind: impl FnOnce(StreamIo) -> F) -> Streams
+    where
+        F: Future<Output = StreamEnd> + Send + 'static,
+    {
+        let streams = Streams::new(ctx(), tx);
+        streams.start(1, kind);
+        streams
+    }
+
     #[tokio::test]
     async fn a_panic_ends_the_stream_and_frees_its_slot() {
         let (tx, mut rx) = mpsc::channel(STREAM_OUTBOX);

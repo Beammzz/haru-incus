@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -172,12 +172,13 @@ What Incus does was read in its 7.0.2 source. Code: `iso.rs`.
   Incus takes that for an error, deletes its temporary file in `/var/lib/incus/isos`, and makes no volume.
 - `iso.upload` takes and answers pieces as `files.write` does. `iso.download` sends lines `{"done": n, "total": n?}`, at most one a second.
 - The last line of both is `{"operation": "/1.0/operations/…"}`: Incus has the file, and moves it into the pool in that operation. The hub waits for it.
-- A download follows at most 10 redirects, and only to `http` and `https`. Addresses of the LAN are allowed: whoever may add an ISO may do more on the host.
+- A download follows at most 10 redirects, and only to `http` and `https`. Any address is allowed, the host's own and the LAN's too: only signed-in people can ask, it is a `GET` without headers of their choice, and nothing of the body is given back.
   30 s to connect; it ends after 60 s without data, but has no limit as a whole.
   Without a size, and without the end mark of a chunked reply, it needs a SHA-256: a cut would look like the end.
+  Without a size, the free space is read again at each progress line, and less than 1 GiB ends it with `no_space`.
 - The URL can hold a token. It is in no log and no error, and goes to no other server as `Referer`.
 - TLS roots are the host's (`/etc/ssl/certs`), read at run time, also by the static binary.
-- Codes: `bad_args`, `no_space` (the file system of `/var/lib/incus` has less room than the size), `not_iso`, `wrong_sum`, `download_failed`, `incus_unavailable`, and those of [Incus exec](#incus-exec-and-console).
+- Codes: `bad_args`, `no_space` (the file system of `/var/lib/incus` has less room than the size, or than 1 GiB if that isn't known), `not_iso`, `wrong_sum`, `download_failed`, `incus_unavailable`, and those of [Incus exec](#incus-exec-and-console).
 
 ## Host shell
 - `login -f` and not a shell started by the agent itself. Compared in a NixOS VM (2026-12-22):

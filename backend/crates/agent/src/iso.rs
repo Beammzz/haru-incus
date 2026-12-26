@@ -42,7 +42,14 @@ const STALLED: Duration = if cfg!(test) {
 const REPLY_TIMEOUT: Duration = Duration::from_secs(100);
 const MAX_REDIRECTS: usize = 10;
 /// Time between two lines about the progress.
-const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+const PROGRESS_EVERY: Duration = if cfg!(test) {
+    Duration::from_millis(10)
+} else {
+    Duration::from_secs(1)
+};
+/// What a download of unknown size leaves free where Incus takes it in: that is
+/// the file system of all that Incus has under `/var/lib/incus`.
+const RESERVE: u64 = 1 << 30;
 /// Pieces and bytes on their way to Incus. A slow one slows down the sender.
 const WAITING_PIECES: usize = 2;
 const WAITING_BYTES: usize = 64 << 10;
@@ -87,13 +94,13 @@ pub async fn download(ctx: &Ctx, args: Value, io: StreamIo) -> StreamEnd {
     tokio::select! {
         biased;
         () = io.output.closed() => StreamEnd::default(),
-        done = fetch(ctx, args, &io.output) => ended(done),
+        done = fetch(&ctx.incus, args, &io.output, || free(&ctx.incus)) => ended(done),
     }
 }
 
 async fn receive(ctx: &Ctx, args: Value, io: &mut StreamIo) -> Result<()> {
     let args: UploadArgs = parse(args)?;
-    check_room(&ctx.incus, args.size)?;
+    check_room(free(&ctx.incus), args.size)?;
     let mut import = Import::start(&ctx.incus, &args.pool, &args.name).await?;
     // Nobody to tell if it is closed: `upload` ends then.
     let _ = io.output.opened().await;
@@ -114,7 +121,13 @@ async fn receive(ctx: &Ctx, args: Value, io: &mut StreamIo) -> Result<()> {
     Ok(())
 }
 
-async fn fetch(ctx: &Ctx, args: Value, output: &Output) -> Result<()> {
+/// `free` tells the bytes there are for the file, as [`free`] does.
+async fn fetch(
+    incus: &Incus,
+    args: Value,
+    output: &Output,
+    free: impl Fn() -> Option<u64>,
+) -> Result<()> {
     let args: DownloadArgs = parse(args)?;
     let url = Url::parse(&args.url)
         .ok()
@@ -124,7 +137,7 @@ async fn fetch(ctx: &Ctx, args: Value, output: &Output) -> Result<()> {
     let mut response = get(url).await?;
     let total = response.content_length();
     match total {
-        Some(size) => check_room(&ctx.incus, size)?,
+        Some(size) => check_room(free(), size)?,
         None => {
             // Else the end of the connection is that of the file, and a cut
             // looks the same.
@@ -135,12 +148,15 @@ async fn fetch(ctx: &Ctx, args: Value, output: &Output) -> Result<()> {
             }
         }
     }
-    let mut import = Import::start(&ctx.incus, &args.pool, &args.name).await?;
+    let mut import = Import::start(incus, &args.pool, &args.name).await?;
     let mut arrived = Arrived::new(total, args.sha256);
     let mut next_line = Instant::now();
     loop {
         if next_line <= Instant::now() {
             next_line = Instant::now() + PROGRESS_EVERY;
+            if total.is_none() {
+                check_reserve(free())?;
+            }
             let mut line = json!({"done": arrived.bytes});
             if let Some(total) = total {
                 line["total"] = total.into();
@@ -180,8 +196,9 @@ fn is_chunked(headers: &HeaderMap) -> bool {
         .is_some_and(|coding| coding.trim().eq_ignore_ascii_case("chunked"))
 }
 
-/// The answer for `url`, once its head is there. Addresses of the LAN are
-/// fine: whoever may add an ISO may do more on this host.
+/// The answer for `url`, once its head is there. It may be any address that the
+/// host reaches, its own and the LAN's too: only signed-in people can ask, for a
+/// `GET` without headers of their choice, and nothing of the body is given back.
 async fn get(url: Url) -> Result<Response> {
     let redirects = redirect::Policy::custom(|attempt| {
         if is_web(attempt.url()) {
@@ -220,23 +237,34 @@ fn failed(what: &str, e: reqwest::Error) -> RpcError {
     err("download_failed", format!("{what}: {cause}"))
 }
 
-/// Incus writes the file into its own folder first. It has to fit there.
-fn check_room(incus: &Incus, size: u64) -> Result<()> {
-    let folder = incus.socket().parent();
+/// The bytes free where Incus writes the file first: its own folder.
+fn free(incus: &Incus) -> Option<u64> {
+    let (total, used) = disk(incus.socket().parent()?).ok()?;
+    Some(total.saturating_sub(used))
+}
+
+/// The file has to fit there.
+fn check_room(free: Option<u64>, size: u64) -> Result<()> {
     // Not known: Incus will say it.
-    let Some(Ok((total, used))) = folder.map(disk) else {
+    let Some(free) = free.filter(|free| *free < size) else {
         return Ok(());
     };
-    let free = total.saturating_sub(used);
-    if size <= free {
-        return Ok(());
-    }
     let mib = |bytes: u64| bytes >> 20;
     let why = format!(
         "the host has only {} MiB free where Incus takes in the ISO, which has {} MiB",
         mib(free),
         mib(size)
     );
+    Err(err("no_space", why))
+}
+
+/// For a file of unknown size, which could fill the disk.
+fn check_reserve(free: Option<u64>) -> Result<()> {
+    if free.is_none_or(|free| free >= RESERVE) {
+        return Ok(());
+    }
+    let why = "the server doesn't say how big the file is, and the host has less than 1 GiB \
+               free where Incus takes in the ISO";
     Err(err("no_space", why))
 }
 
@@ -430,10 +458,97 @@ fn early(reply: Result<String>) -> RpcError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, UnixListener};
+    use tokio::sync::oneshot;
+    use tokio_tungstenite::tungstenite::Message;
 
     use super::*;
+    use crate::streams::tests::run;
+
+    /// Downloads from a server that says `head` and then sends an ISO in chunks
+    /// for ever, with `free` bytes on the disk by the number of times it was
+    /// asked. Gives that number, the number of lines and how it ended.
+    async fn downloaded(
+        name: &str,
+        head: &'static str,
+        free: impl Fn(usize) -> u64 + Send + Sync + 'static,
+    ) -> (usize, usize, StreamEnd) {
+        let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", web.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = web.accept().await.unwrap();
+            stream.read_u8().await.unwrap();
+            let mut piece = vec![0; 0x9000];
+            piece[FORMAT_AT..FORMAT_END].copy_from_slice(b"CD001");
+            let _ = stream.write_all(head.as_bytes()).await;
+            loop {
+                let _ = stream.write_all(b"9000\r\n").await;
+                let _ = stream.write_all(&piece).await;
+                if stream.write_all(b"\r\n").await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("incus-ui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("unix.socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+        });
+
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let (tx, mut rx) = mpsc::channel(1000);
+        let (end, ended_with) = oneshot::channel();
+        let _streams = run(tx, |io| async move {
+            let args = json!({"pool": "default", "name": "win", "url": url});
+            let free = || Some(free(count.fetch_add(1, Ordering::SeqCst) + 1));
+            let done = fetch(&Incus::new(socket), args, &io.output, free).await;
+            let _ = end.send(ended(done));
+            StreamEnd::default()
+        });
+        let end = timeout(Duration::from_secs(5), ended_with).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut lines = 0;
+        while let Ok(message) = rx.try_recv() {
+            lines += usize::from(matches!(message, Message::Binary(_)));
+        }
+        let end = end.expect("it still downloads").unwrap();
+        (asked.load(Ordering::SeqCst), lines, end)
+    }
+
+    const CHUNKED: &str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+    #[tokio::test]
+    async fn a_download_of_unknown_size_leaves_a_reserve() {
+        let free = |asked| if asked < 4 { RESERVE } else { RESERVE - 1 };
+        let (asked, lines, end) = downloaded("reserve", CHUNKED, free).await;
+        let error = end.error.unwrap();
+        assert_eq!(error.code, "no_space", "{}", error.message);
+        // Once for each line, and none after the last look.
+        assert_eq!((asked, lines), (4, 3));
+    }
+
+    /// It is checked once, and may take what is there.
+    #[tokio::test]
+    async fn a_known_size_needs_no_reserve() {
+        const SIZED: &str = "HTTP/1.1 200 OK\r\nContent-Length: 90000\r\n\r\n";
+        let (asked, _, end) = downloaded("sized", SIZED, |_| 90_000).await;
+        // The bytes of the server aren't an ISO at that place.
+        assert_eq!((asked, end.error.unwrap().code.as_str()), (1, "not_iso"));
+        let (asked, lines, end) = downloaded("small", SIZED, |_| 89_999).await;
+        let code = end.error.unwrap().code;
+        assert_eq!((asked, lines, code.as_str()), (1, 0, "no_space"));
+    }
 
     #[test]
     fn an_iso_says_so_in_its_first_descriptor() {

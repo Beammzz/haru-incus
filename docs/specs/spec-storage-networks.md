@@ -58,8 +58,9 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - An ISO is a custom volume of the content type `iso`: read-only, for VMs only, usable by several at once.
 - Add on a host that can run VMs (today only `homelab`), with a pool and a name:
   - **From a link:** the host downloads it (`http` or `https`), with an optional SHA-256. A wrong sum leaves nothing behind. Progress is shown; it goes on when the app is closed.
+    The link may lead to any `http` or `https` address the host reaches, its own and the LAN's too, without a fresh code: only signed-in people can give one, it is a `GET` without headers of their choice, and nothing of the body is returned.
   - **Upload:** from the browser or phone, through the hub. At the proxy's measured 2.9 MB/s, 6 GB takes about 35 min, and the form says so. It has to stay open, and leaving or stopping it asks first.
-- Incus first writes the file to `/var/lib/incus/isos`, then into the pool, so it needs the space twice for a moment. An upload is refused before the start if there is too little space; a download fails as soon as its size is known.
+- Incus first writes the file to `/var/lib/incus/isos`, then into the pool, so it needs the space twice for a moment. An upload is refused before the start if there is too little space; a download fails as soon as its size is known, or, when the server doesn't say it, once less than 1 GiB is free.
 - **Create → Virtual machine → "From an ISO"** beside the image list: ISO, CPU, memory, disk (required), profile, network, Secure Boot (on by default). No cloud-init, as the installer ignores it.
   - "Windows" sets `image.os` and adds a TPM, which Windows 11 asks for. Windows has no drivers for Incus's disk: attach the virtio driver ISO as a second one, or use a repacked ISO. The form says so.
   - Windows Setup can't read Incus's default bus either, so a Windows VM gets every ISO with `io.bus: usb`: its own and one attached later.
