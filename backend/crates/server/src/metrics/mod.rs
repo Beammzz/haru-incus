@@ -22,8 +22,9 @@ use crate::agents::registry::HubEvent;
 use crate::app::AppState;
 use crate::auth::session::unix;
 use crate::hosts::status::HostStatus;
+use crate::projects::Project;
 use history::Sample;
-use instances::InstanceNow;
+use instances::{InstanceNow, Running};
 
 /// How often samples are written: seldom, as the hub may run from a phone's flash.
 pub const WRITE_EVERY: Duration = Duration::from_secs(60);
@@ -60,8 +61,8 @@ struct Inner {
     hosts: HashMap<String, HostNow>,
     /// Not written yet, oldest first.
     pending: Vec<Sample>,
-    /// Running instances by host and name.
-    instances: HashMap<String, HashMap<String, InstanceNow>>,
+    /// By host.
+    instances: HashMap<String, Running>,
     /// When Prometheus last read `/metrics`.
     last_read: Option<i64>,
 }
@@ -149,17 +150,17 @@ impl Metrics {
         self.inner.lock().unwrap().instances.remove(host_id);
     }
 
-    /// The running instances of `host_id`, by name.
-    pub fn instances(&self, host_id: &str) -> Vec<(String, InstanceNow)> {
+    /// The running instances of `host_id`, by name, then project.
+    pub fn instances(&self, host_id: &str) -> Vec<(Project, String, InstanceNow)> {
         let inner = self.inner.lock().unwrap();
         let mut all: Vec<_> = inner
             .instances
             .get(host_id)
             .into_iter()
             .flatten()
-            .map(|(name, now)| (name.clone(), now.clone()))
+            .map(|((project, name), now)| (project.clone(), name.clone(), now.clone()))
             .collect();
-        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
         all
     }
 

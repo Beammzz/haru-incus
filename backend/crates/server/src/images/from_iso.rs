@@ -13,6 +13,7 @@ use crate::incus;
 use crate::instances::target::{self, ActionResponse};
 use crate::keys::extract::Caller;
 use crate::oci::options::vm_support;
+use crate::projects::Project;
 use crate::storage::volume_path;
 
 /// A virtual machine that installs from an ISO of the host.
@@ -102,9 +103,15 @@ impl CreateIso {
     }
 }
 
-/// Whether the host has the ISO.
-async fn check_iso(state: &AppState, host: &str, pool: &str, name: &str) -> Result<(), ApiError> {
-    let path = volume_path(pool, name);
+/// Whether the project has the ISO.
+async fn check_iso(
+    state: &AppState,
+    host: &str,
+    project: &Project,
+    pool: &str,
+    name: &str,
+) -> Result<(), ApiError> {
+    let path = project.path(&volume_path(pool, name));
     let volume = match incus::get(&state.registry, host, &path).await {
         Ok(volume) => volume,
         Err(e) if e.http == Some(404) => {
@@ -123,6 +130,7 @@ pub async fn create(
     state: &AppState,
     caller: &Caller,
     host: &str,
+    project: &Project,
     req: CreateIso,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     // First, so that a key learns nothing about the host's ISOs.
@@ -131,11 +139,11 @@ pub async fn create(
     }
     req.check().map_err(ApiError::bad_request)?;
     target::check_host(state, host).await?;
-    check_iso(state, host, &req.pool, &req.iso).await?;
+    check_iso(state, host, project, &req.pool, &req.iso).await?;
     if let Err(why) = vm_support(&state.registry, host).await? {
         return Err(ApiError::bad_request(format!("kind: {why}")));
     }
-    let profile = create::profile_named(state, host, &req.profile).await?;
+    let profile = create::profile_named(state, host, project, &req.profile).await?;
     let root = create::root_disk(&profile)
         .ok_or_else(|| ApiError::bad_request("disk_gib: the profile has no root disk"))?;
     if let Some(name) = req.taken(&profile) {
@@ -144,5 +152,13 @@ pub async fn create(
         )));
     }
     let body = req.body(root, create::nic_key(&profile));
-    create::spawn(state, caller, host, req.name.clone(), &profile, body)
+    create::spawn(
+        state,
+        caller,
+        host,
+        project,
+        req.name.clone(),
+        &profile,
+        body,
+    )
 }

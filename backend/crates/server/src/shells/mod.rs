@@ -36,6 +36,7 @@ use crate::instances::model::Kind;
 use crate::instances::{read, target};
 use crate::keys::access::{Area, Level};
 use crate::keys::extract::{Allow, Caller, HostShell, Shell};
+use crate::projects::Project;
 use crate::shells::relay::{Ended, Limits, MAX_CLIENT_MESSAGE, SIZES, refuse, relay};
 
 /// How long a shell is kept for a client that is silent, pongs included, or
@@ -421,7 +422,9 @@ async fn check(state: &AppState, wanted: &Wanted) -> Result<Option<String>, ApiE
         let (state, host, of) = (state.clone(), wanted.host.clone(), wanted.of.clone());
         async move {
             match of {
-                Of::Instance { name, .. } => target::check(&state, &host, &name).await,
+                Of::Instance { name, .. } => {
+                    target::check(&state, &host, &Project::default(), &name).await
+                }
                 Of::Host { .. } => target::check_host(&state, &host).await,
             }
         }
@@ -439,12 +442,13 @@ async fn check(state: &AppState, wanted: &Wanted) -> Result<Option<String>, ApiE
         Of::Instance { name, .. },
     ) = (&wanted.who, &wanted.of)
     {
-        let needs_host = match read::one(&state.registry, &wanted.host, name).await {
-            Ok(record) => {
-                gives_host_access(&record["expanded_config"], &record["expanded_devices"])
-            }
-            Err(_) => true,
-        };
+        let needs_host =
+            match read::one(&state.registry, &wanted.host, &Project::default(), name).await {
+                Ok(record) => {
+                    gives_host_access(&record["expanded_config"], &record["expanded_devices"])
+                }
+                Err(_) => true,
+            };
         if needs_host {
             let Some(grant) = check.peek().await? else {
                 return Ok(None);

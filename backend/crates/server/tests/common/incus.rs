@@ -135,7 +135,7 @@ impl Fake {
     }
 }
 
-pub const LIST: &str = "/1.0/instances?recursion=2";
+pub const LIST: &str = "/1.0/instances?recursion=2&all-projects=true";
 
 pub fn sync(metadata: Value) -> (u16, Value) {
     (
@@ -325,8 +325,32 @@ impl Default for FakeIncus {
 
 type Effect = Box<dyn FnOnce(&mut World) -> Result<(), String> + Send>;
 
+/// How the fake keeps the instance `name` of `project`: as `name`, or as
+/// `media_name`. Incus allows `_` in neither.
+pub fn kept_as(project: &str, name: &str) -> String {
+    match project {
+        "default" => name.to_owned(),
+        _ => format!("{project}_{name}"),
+    }
+}
+
+/// The project and the name of what is [`kept_as`] `key`.
+fn split(key: &str) -> (&str, &str) {
+    key.split_once('_').unwrap_or(("default", key))
+}
+
+/// The `project` that the path asks for.
+fn project_of(path: &str) -> &str {
+    let (_, query) = path.split_once('?').unwrap_or((path, ""));
+    let mut fields = query.split('&');
+    fields
+        .find_map(|field| field.strip_prefix("project="))
+        .unwrap_or("default")
+}
+
 #[derive(Default)]
 struct World {
+    /// By [`kept_as`].
     instances: BTreeMap<String, Value>,
     /// Cached images, as `GET /1.0/images` lists them.
     images: Vec<Value>,
@@ -414,7 +438,7 @@ impl FakeIncus {
         config["volatile.eth0.hwaddr"] = world.mac().into();
         config["volatile.uuid"] = world.uuid().into();
         let instance = json!({
-            "name": name, "description": "my site", "type": "container", "status": "Running",
+            "name": split(name).1, "description": "my site", "type": "container", "status": "Running",
             "ephemeral": false, "profiles": ["default"], "config": config,
             "devices": {
                 "port-tcp-8080": {"type": "proxy", "listen": "tcp:0.0.0.0:8080", "connect": "tcp:127.0.0.1:80"},
@@ -661,17 +685,29 @@ impl World {
 
     fn perform(&mut self, call: &Call) -> (u16, Value) {
         let (path, _) = call.path.split_once('?').unwrap_or((&call.path, ""));
-        let parts: Vec<&str> = path.split('/').skip(2).collect();
+        let project = project_of(&call.path);
+        let mut parts: Vec<&str> = path.split('/').skip(2).collect();
+        let key = |name: &str| kept_as(project, name);
+        let instance = match parts.as_slice() {
+            ["instances", name, ..] => key(name),
+            _ => String::new(),
+        };
+        if !instance.is_empty() {
+            parts[1] = &instance;
+        }
         let body = call.body.clone();
         match (call.method.as_str(), parts.as_slice()) {
             ("GET", ["operations"]) => {
-                let running = |(id, name, _): &(String, String, Effect)| {
+                let running = |(id, key, _): &(String, String, Effect)| {
+                    let name = split(key).1;
                     json!({
                         "id": id, "class": "task", "status": "Running", "status_code": 103,
                         "resources": {"instances": [format!("/1.0/instances/{name}")]},
                     })
                 };
-                let running: Vec<Value> = self.held.iter().map(running).collect();
+                let held = self.held.iter();
+                let held = held.filter(|(_, key, _)| split(key).0 == project);
+                let running: Vec<Value> = held.map(running).collect();
                 sync(json!({"running": running}))
             }
             ("GET", ["operations", id, "wait"]) => match self.operations.get(*id) {
@@ -689,7 +725,7 @@ impl World {
                 sync(json!({}))
             }
             ("POST", ["instances"]) => {
-                let name = body["name"].as_str().unwrap().to_owned();
+                let name = key(body["name"].as_str().unwrap());
                 self.start_operation("create", &name.clone(), move |w| w.create(&name, body))
             }
             (_, ["instances", name, ..]) if !self.instances.contains_key(*name) => {
@@ -710,7 +746,7 @@ impl World {
                 sync(json!({}))
             }
             ("POST", ["instances", name]) => {
-                let (from, to) = (name.to_string(), body["name"].as_str().unwrap().to_owned());
+                let (from, to) = (name.to_string(), key(body["name"].as_str().unwrap()));
                 self.start_operation("rename", name, move |w| w.rename(&from, &to))
             }
             ("PUT", ["instances", name, "state"]) => {
@@ -729,6 +765,11 @@ impl World {
                 let snap = body["restore"].as_str().unwrap().to_owned();
                 let name = name.to_string();
                 self.start_operation("restore", &name.clone(), move |w| w.restore(&name, &snap))
+            }
+            ("GET", ["instances", name, "snapshots"]) => {
+                let snapshots = self.instances[*name]["snapshots"].as_array().unwrap();
+                let records = snapshots.iter().map(|snap| json!({"name": snap}));
+                sync(records.collect())
             }
             ("POST", ["instances", name, "snapshots"]) => {
                 let snap = match body["name"].as_str().unwrap() {
@@ -943,6 +984,7 @@ impl World {
     fn record(&self, name: &str) -> Value {
         let mut record = self.instances[name].clone();
         record["status"] = self.status(name);
+        record["project"] = split(name).0.into();
         let mut config = json!({"environment.SHARED": PROFILE_SECRET});
         merge(&mut config, &record["config"]);
         record["expanded_config"] = config;
@@ -991,7 +1033,7 @@ impl World {
         config["volatile.eth0.hwaddr"] = self.mac().into();
         config["volatile.uuid"] = self.uuid().into();
         let instance = json!({
-            "name": name, "description": body["description"], "type": "container",
+            "name": split(name).1, "description": body["description"], "type": "container",
             "status": "Stopped", "ephemeral": false, "profiles": body["profiles"],
             "config": config, "devices": body["devices"], "snapshots": [],
         });
@@ -1005,7 +1047,7 @@ impl World {
         }
         self.free(to)?;
         let mut instance = self.instances.remove(from).unwrap();
-        instance["name"] = to.into();
+        instance["name"] = split(to).1.into();
         if self.is_in_unlocked_cleanup(from) {
             // Its cleanup goes on at paths that are no longer its own.
             instance["status"] = "Error".into();

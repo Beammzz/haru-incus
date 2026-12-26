@@ -24,6 +24,7 @@ use crate::oci::steps::{
     in_the_way, is_disposable, is_kept_for, is_same, is_version, missing, uuid,
 };
 use crate::oci::swap::swap_from;
+use crate::projects::{InProject, Project, ProjectQuery};
 
 #[derive(Serialize, ToSchema)]
 pub struct UpdateCheck {
@@ -46,8 +47,13 @@ struct Source {
 }
 
 /// Read the instance, which must be one made by the hub.
-async fn read(state: &AppState, host: &str, name: &str) -> Result<(Value, Source), ApiError> {
-    let path = format!("/1.0/instances/{name}");
+async fn read(
+    state: &AppState,
+    host: &str,
+    project: &Project,
+    name: &str,
+) -> Result<(Value, Source), ApiError> {
+    let path = project.path(&format!("/1.0/instances/{name}"));
     let record = incus::get(&state.registry, host, &path).await?;
     let image = ImageRef::parse(config_value(&record, IMAGE)).ok_or(ApiError::NOT_UPDATABLE)?;
     let server = oci::registry_url(state, &image.registry)
@@ -68,6 +74,7 @@ async fn read(state: &AppState, host: &str, name: &str) -> Result<(Value, Source
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     responses(
         (status = 200, description = "The digests", body = UpdateCheck),
@@ -83,9 +90,10 @@ pub async fn check(
     State(state): State<AppState>,
     _caller: Allow<ReadInstances>,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
 ) -> Result<impl IntoResponse, ApiError> {
-    target::check(&state, &host, &name).await?;
-    let (record, source) = read(&state, &host, &name).await?;
+    target::check(&state, &host, &project, &name).await?;
+    let (record, source) = read(&state, &host, &project, &name).await?;
     let latest = state.oci.digest(&source.url, &source.image).await?;
     let running = record["config"][DIGEST].as_str();
     let check = UpdateCheck {
@@ -287,6 +295,7 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     responses(
         (status = 202, description = "Started", body = ActionResponse),
@@ -302,14 +311,16 @@ pub async fn update(
     State(state): State<AppState>,
     caller: Allow<WriteInstances>,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
-    target::check(&state, &host, &name).await?;
+    target::check(&state, &host, &project, &name).await?;
     // First: during a swap there may be no instance of this name to read.
-    let claim = state.locks.claim_update(&host, &name)?;
-    let (_, source) = read(&state, &host, &name).await?;
-    let target = Target::new(state.clone(), host.clone());
+    let claim = state.locks.claim_update(&host, &project.key(&name))?;
+    let (_, source) = read(&state, &host, &project, &name).await?;
+    let target = Target::new(state.clone(), host.clone(), project.clone());
     let job = NewJob::new("instance.update", &host)
         .target(&name)
+        .project(&project)
         .by(&caller);
     let job_id = state.jobs.spawn(job, run(target, name, source, claim));
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))

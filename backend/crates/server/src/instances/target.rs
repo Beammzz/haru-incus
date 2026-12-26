@@ -15,6 +15,7 @@ use crate::hosts::status::HostStatus;
 use crate::incus;
 use crate::jobs::{NewJob, ProgressTx};
 use crate::keys::extract::Caller;
+use crate::projects::Project;
 
 #[derive(Serialize, ToSchema)]
 pub struct ActionResponse {
@@ -42,10 +43,16 @@ pub fn valid_new_name(name: &str) -> bool {
 
 /// The instance name is valid and its host is known and online. Gives the
 /// host's name. Never waits on the host.
-pub async fn check(state: &AppState, host: &str, name: &str) -> Result<String, ApiError> {
+pub async fn check(
+    state: &AppState,
+    host: &str,
+    project: &Project,
+    name: &str,
+) -> Result<String, ApiError> {
     if !valid_instance_name(name) {
         return Err(ApiError::BAD_INSTANCE_NAME);
     }
+    let _ = project;
     check_host(state, host).await
 }
 
@@ -63,21 +70,23 @@ pub async fn check_host(state: &AppState, host: &str) -> Result<String, ApiError
     Ok(host_name)
 }
 
-/// Run `write`, which changes the instance `name`, as `job`. `409 conflict`
+/// Run `write`, which changes the instance `name` of `project`, as `job`. `409 conflict`
 /// while an update or rollback needs that name for itself.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_write(
     state: &AppState,
     caller: &Caller,
     job: NewJob,
     host: &str,
+    project: &Project,
     name: &str,
     write: impl Future<Output = Result<(), String>> + Send + 'static,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
-    let guard = state.locks.write(host, name)?;
+    let guard = state.locks.write(host, &project.key(name))?;
     Ok(spawn_host_job(
         state,
         caller,
-        job.target(name),
+        job.target(name).project(project),
         async move {
             let _guard = guard;
             write.await
@@ -118,6 +127,7 @@ pub fn spawn_request(
     caller: &Caller,
     kind: &str,
     host: &str,
+    project: &Project,
     name: &str,
     method: &'static str,
     path: String,
@@ -125,8 +135,9 @@ pub fn spawn_request(
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     let registry = state.registry.clone();
     let host_id = host.to_owned();
+    let path = project.path(&path);
     let job = NewJob::new(kind, host);
-    spawn_write(state, caller, job, host, name, async move {
+    spawn_write(state, caller, job, host, project, name, async move {
         incus::call(&registry, &host_id, method, &path, body)
             .await
             .map(drop)

@@ -76,6 +76,7 @@ fn instance(name: &str, status: &str) -> InstanceSummary {
     InstanceSummary {
         host_id: "h1".into(),
         host_name: "web-1".into(),
+        project: "default".into(),
         name: name.into(),
         kind: Kind::Container,
         status: status.into(),
@@ -265,7 +266,7 @@ async fn instance_changed_is_pushed() {
     );
     assert_eq!(
         next(&mut ws).await,
-        json!({"type": "instance.changed", "host_id": id, "name": "web"})
+        json!({"type": "instance.changed", "host_id": id, "project": "default", "name": "web"})
     );
 }
 
@@ -319,7 +320,7 @@ async fn instance_changes_are_pushed() {
     assert_eq!(next(&mut ws).await["instance"]["name"], "c");
     assert_eq!(
         next(&mut ws).await,
-        json!({"type": "instance.removed", "host_id": "h1", "name": "b"})
+        json!({"type": "instance.removed", "host_id": "h1", "project": "default", "name": "b"})
     );
 
     // An unchanged refresh says nothing (the marker comes next).
@@ -368,15 +369,15 @@ async fn instance_changes_are_pushed() {
     gone.sort_by_key(|m| m["name"].as_str().unwrap().to_owned());
     assert_eq!(
         gone[0],
-        json!({"type": "instance.removed", "host_id": "h1", "name": "a"})
+        json!({"type": "instance.removed", "host_id": "h1", "project": "default", "name": "a"})
     );
     assert_eq!(
         gone[1],
-        json!({"type": "instance.removed", "host_id": "h1", "name": "c"})
+        json!({"type": "instance.removed", "host_id": "h1", "project": "default", "name": "c"})
     );
     assert_eq!(
         gone[2],
-        json!({"type": "instance.removed", "host_id": "h1", "name": "d"})
+        json!({"type": "instance.removed", "host_id": "h1", "project": "default", "name": "d"})
     );
 }
 

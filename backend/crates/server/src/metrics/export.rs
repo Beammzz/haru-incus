@@ -138,8 +138,12 @@ async fn text(state: &AppState) -> Result<String, ApiError> {
                 family.add(&labels, value);
             }
         }
-        for (name, now) in state.metrics.instances(&id) {
-            let labels = format!("{labels},instance=\"{}\"", escaped(&name));
+        for (project, name, now) in state.metrics.instances(&id) {
+            let mut labels = format!("{labels},instance=\"{}\"", escaped(&name));
+            // Not for `default`, so that its series from before go on.
+            if let Some(project) = project.told() {
+                let _ = write!(labels, ",project=\"{}\"", escaped(&project));
+            }
             instance[0].add(&labels, Some(now.cpu_ns as f64 / 1e9));
             instance[1].add(&labels, Some(now.memory_used));
             instance[2].add(&labels, now.net.map(|n| n.0));

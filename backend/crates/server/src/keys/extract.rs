@@ -6,7 +6,8 @@
 //! 1. The key exists, is enabled, and is not expired (`401 unauthorized`).
 //! 2. The `{host}` path parameter, when present, is in the key's host scope
 //!    (`404 not_found`, identical to an unknown host).
-//! 3. The key has `P::AREA` at `P::LEVEL` or higher (`403 key_forbidden`).
+//! 3. The request names no project but `default` (`403 key_forbidden`).
+//! 4. The key has `P::AREA` at `P::LEVEL` or higher (`403 key_forbidden`).
 
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -22,6 +23,7 @@ use crate::error::ApiError;
 use crate::keys::access::{Area, KeyGrant, Level};
 use crate::keys::activity::{self, KeyUse};
 use crate::keys::store::{self, TOKEN_PREFIX};
+use crate::projects;
 
 /// Who is making this request: a signed-in person, or a live API key.
 #[derive(Debug, Clone)]
@@ -36,6 +38,15 @@ impl Caller {
         match self {
             Self::Person(_) => true,
             Self::Key(grant) => grant.sees(host),
+        }
+    }
+
+    /// Whether this caller may see the instances of `project` on `host`. A
+    /// person sees those of every project.
+    pub fn sees_instance(&self, host: &str, project: &str) -> bool {
+        match self {
+            Self::Person(_) => true,
+            Self::Key(grant) => grant.sees_instance(host, project),
         }
     }
 
@@ -201,6 +212,18 @@ impl<P: Permission + Send + Sync> FromRequestParts<AppState> for Allow<P> {
                         }
                     }
                 }
+            }
+            if projects::leaves_default(parts) {
+                activity::mark(
+                    &parts.extensions,
+                    KeyUse {
+                        id,
+                        area: Some(P::AREA),
+                        refused: true,
+                    },
+                );
+                return Err(ApiError::KEY_FORBIDDEN
+                    .with_message("API keys may only use the project `default`"));
             }
             if !grant.may(P::AREA, P::LEVEL, unix(state.clock.now())) {
                 activity::mark(

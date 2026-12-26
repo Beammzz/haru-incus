@@ -755,6 +755,7 @@ async fn lists_show_only_the_keys_hosts() {
         vec![InstanceSummary {
             host_id: "host-a".into(),
             host_name: "phone-1".into(),
+            project: "default".into(),
             name: "web-a".into(),
             kind: Kind::Container,
             status: "Running".into(),
@@ -771,6 +772,7 @@ async fn lists_show_only_the_keys_hosts() {
         vec![InstanceSummary {
             host_id: "host-b".into(),
             host_name: "phone-2".into(),
+            project: "default".into(),
             name: "web-b".into(),
             kind: Kind::Container,
             status: "Running".into(),

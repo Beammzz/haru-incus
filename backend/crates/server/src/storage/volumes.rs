@@ -22,6 +22,7 @@ use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
 use crate::oci::create::mount_path;
+use crate::projects::{InProject, Project, ProjectQuery};
 
 pub(super) type Accepted = (StatusCode, Json<ActionResponse>);
 
@@ -388,6 +389,7 @@ async fn pair(
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     request_body = AttachVolume,
     responses(
@@ -404,6 +406,7 @@ pub async fn attach(
     State(state): State<AppState>,
     user: AuthUser,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
     request: Result<Json<AttachVolume>, JsonRejection>,
 ) -> Result<Accepted, ApiError> {
     let req = body(request)?;
@@ -415,9 +418,9 @@ pub async fn attach(
             "path: not an absolute path below '/' without '..'",
         ));
     }
-    target::check(&state, &host, &name).await?;
-    let instance_path = format!("/1.0/instances/{name}");
-    let source = volume_path(&req.pool, &req.volume);
+    target::check(&state, &host, &project, &name).await?;
+    let instance_path = project.path(&format!("/1.0/instances/{name}"));
+    let source = project.path(&volume_path(&req.pool, &req.volume));
     let (instance, volume) = pair(&state.registry, &host, &instance_path, &source).await?;
     if let Some(why) = refusal(&instance, &volume, req.path.as_deref()) {
         return Err(ApiError::bad_request(why));
@@ -449,7 +452,15 @@ pub async fn attach(
             .map_err(|e| e.to_string())
     };
     let new = NewJob::new("volume.attach", &host);
-    target::spawn_write(&state, &Caller::Person(user), new, &host, &name, job)
+    target::spawn_write(
+        &state,
+        &Caller::Person(user),
+        new,
+        &host,
+        &project,
+        &name,
+        job,
+    )
 }
 
 /// What the VM's `image.os` says, its own or a profile's.
@@ -471,6 +482,7 @@ fn is_volume(device: &Value) -> bool {
 pub(crate) async fn profiles_of(
     registry: &Registry,
     host: &str,
+    project: &Project,
     instance: &Value,
     mut devices: Vec<String>,
 ) -> Result<HashMap<String, String>, ApiError> {
@@ -480,7 +492,7 @@ pub(crate) async fn profiles_of(
         if devices.is_empty() {
             break;
         }
-        let path = format!("/1.0/profiles/{}", segment(profile));
+        let path = project.path(&format!("/1.0/profiles/{}", segment(profile)));
         let record = incus::get(registry, host, &path)
             .await
             .map_err(missing("no such profile"))?;
@@ -502,11 +514,12 @@ pub(crate) async fn detach(
     state: &AppState,
     caller: &Caller,
     host: &str,
+    project: &Project,
     name: &str,
     device: &str,
 ) -> Result<Accepted, ApiError> {
-    target::check(state, host, name).await?;
-    let path = format!("/1.0/instances/{name}");
+    target::check(state, host, project, name).await?;
+    let path = project.path(&format!("/1.0/instances/{name}"));
     let read = incus::get_tagged(&state.registry, host, &path).await?;
     let instance = read.value;
     let found = instance["expanded_devices"]
@@ -517,7 +530,7 @@ pub(crate) async fn detach(
     }
     if instance["devices"].get(device).is_none() {
         let asked = vec![device.to_owned()];
-        let mut from = profiles_of(&state.registry, host, &instance, asked).await?;
+        let mut from = profiles_of(&state.registry, host, project, &instance, asked).await?;
         return Err(ApiError::bad_request(match from.remove(device) {
             Some(profile) => format!("it comes from the profile `{profile}`"),
             None => "it comes from a profile".into(),
@@ -549,7 +562,7 @@ pub(crate) async fn detach(
             })
     };
     let new = NewJob::new("volume.detach", host);
-    target::spawn_write(state, caller, new, host, name, job)
+    target::spawn_write(state, caller, new, host, project, name, job)
 }
 
 /// `DELETE /api/v1/hosts/{host}/instances/{name}/volumes/{device}` →
@@ -565,6 +578,7 @@ pub(crate) async fn detach(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
         ("device" = String, Path, description = "Device name"),
+        ProjectQuery,
     ),
     responses(
         (status = 202, description = "Started", body = ActionResponse),
@@ -580,6 +594,8 @@ pub async fn detach_volume(
     State(state): State<AppState>,
     user: AuthUser,
     Path((host, name, device)): Path<(String, String, String)>,
+    InProject(project): InProject,
 ) -> Result<Accepted, ApiError> {
-    detach(&state, &Caller::Person(user), &host, &name, &device).await
+    let caller = Caller::Person(user);
+    detach(&state, &caller, &host, &project, &name, &device).await
 }

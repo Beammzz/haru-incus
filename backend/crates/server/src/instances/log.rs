@@ -13,6 +13,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::incus;
 use crate::instances::target;
 use crate::keys::extract::{Allow, ReadLogs};
+use crate::projects::{InProject, ProjectQuery};
 
 /// Only the end of a longer log is sent.
 const MAX_LOG: usize = 256 * 1024;
@@ -46,6 +47,7 @@ fn tail(text: &str, max: usize) -> &str {
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     responses(
         (status = 200, description = "The end of the log", body = InstanceLog),
@@ -60,9 +62,10 @@ pub async fn log(
     State(state): State<AppState>,
     _caller: Allow<ReadLogs>,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
 ) -> Result<impl IntoResponse, ApiError> {
-    target::check(&state, &host, &name).await?;
-    let path = format!("/1.0/instances/{name}/console");
+    target::check(&state, &host, &project, &name).await?;
+    let path = project.path(&format!("/1.0/instances/{name}/console"));
     let full = incus::get_text(&state.registry, &host, &path).await?;
     let text = tail(&full, MAX_LOG);
     Ok((

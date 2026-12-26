@@ -97,15 +97,17 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   (the latest `stats` push, or null; no live call). Unknown id: `404 not_found`.
 - `DELETE /api/v1/hosts/{id}` (fresh TOTP, normal CSRF rules) → `204`: deletes the host row, its tokens and pinned cert,
   closes the agent link (waiting calls and open shells fail with `host_offline`) and broadcasts `host.removed`. Unknown id: `404 not_found`.
-- Incus project: always `default` in v1.
+- **Incus projects** ([spec-projects](spec-projects.md)): every endpoint below `/hosts/{host}/instances`, and `/hosts/{host}/options`, takes `?project=`; without it `default`.
+  - `projects::Project` adds itself to Incus's paths (nothing for `default`). A job's `Target` holds one, so all its steps stay in it. Locks go by `Project::key` (`web`, `media/web`).
+  - A bad name (empty, over 63 characters, `/`, control characters, given twice) is `400 bad_request`. An API key with any other than `default` is `403 key_forbidden`.
 
 ## Instance cache
-- Per host, from `incus.request GET /1.0/instances?recursion=2`. Refreshed when the agent connects (host status `online`),
+- Per host, from `incus.request GET /1.0/instances?recursion=2&all-projects=true`. Refreshed when the agent connects (host status `online`),
   on lifecycle events (any `lifecycle` `IncusEvent` of the host) and every 30 s (all online hosts). One refresh per host runs at a time;
   requests that arrive meanwhile collapse into a single further run, so an event burst is a few requests, not one per event.
-- That reply has every snapshot and cloud-init text, and an agent passes on at most 4 MiB. When it says `too_large`, the hub reads the names (`GET /1.0/instances`), then each instance and its `/state`.
-- `GET /api/v1/instances?host=` → `[InstanceSummary]` by host name, then instance name; `host` is optional (a host id); an unknown host gives `[]`.
-  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], networks: [{nic, address, role}], image, previous_of, new_for, stale}`.
+- That reply has every snapshot and cloud-init text, and an agent passes on at most 4 MiB. When it says `too_large`, the hub reads the names (`GET /1.0/instances?all-projects=true`), then each instance and its `/state`.
+- `GET /api/v1/instances?host=` → `[InstanceSummary]` by host name, instance name, then project; `host` is optional (a host id); an unknown host gives `[]`.
+  `InstanceSummary`: `{host_id, host_name, project, name, kind: container|vm|oci, status, ipv4: [..], networks: [{nic, address, role}], image, previous_of, new_for, stale}`.
   - `status`: Incus's `status` string as is (`Running`, `Stopped`, ...).
   - `ipv4`: global-scope `inet` addresses in `state.network` of every NIC but `lo`; empty when the instance has no state (stopped).
   - `networks`: the same addresses with their interface and `role` (`instances::network`), the first that fits: on an Incus NIC (its MAC is that of a `nic` device in the expanded config, or its name if Incus knows no MAC) `main` for the first one of the first NIC by device name, else `nic`; `internal` for `docker0`, `br-*`, `veth*`; `vpn` for a point-to-point interface; else `other`.
@@ -172,9 +174,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   | `host.removed` | `host_id` | the host was deleted |
   | `host.stats` | `host_id`, `data` (the agent's `stats`: `host.info` data and `cpu_used`) | the agent pushed stats |
   | `instance.updated` | `instance` (an `InstanceSummary`) | an instance is new or changed, including `stale` flipping |
-  | `instance.changed` | `host_id`, `name` | Incus raised a lifecycle event for the instance or one of its snapshots (project `default`, not the `*-retrieved` reads): read its open page again |
-  | `instance.removed` | `host_id`, `name` | an instance vanished, or its host was deleted |
-  | `storage.changed` | `host_id` | Incus raised a `storage-*` lifecycle event (volume, bucket, key or pool; project `default`, not `*-retrieved`): read the host's storage again |
+  | `instance.changed` | `host_id`, `project`, `name` | Incus raised a lifecycle event for the instance or one of its snapshots (not the `*-retrieved` reads): read its open page again |
+  | `instance.removed` | `host_id`, `project`, `name` | an instance vanished, or its host was deleted |
+  | `storage.changed` | `host_id` | Incus raised a `storage-*` lifecycle event (volume, bucket, key or pool; of any project, not `*-retrieved`): read the host's storage again |
   | `networks.changed` | `host_id` | the same for a `network-*` event: read the host's networks again |
   | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`), got on (`progress`, at most once a second) or ended (`success`, `failure`) |
   | `resync` | none | this client was too slow and missed events, or its API key's permissions changed: read the lists again |
@@ -206,6 +208,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `{id, kind, host_id, action?, target?, state: running|success|failure, message?, started_at, finished_at?, by_key?, progress?}`; unknown or expired is `404 not_found`.
 - A failed or cancelled operation, an Incus error reply, a lost link or a panic is a `failure` whose `message` is Incus's text (or the error's).
 - `progress` is `{done, total?}` in bytes, only while the job runs and only for `iso.download`. It isn't in the history.
+- A job on an instance has its `target` and, outside of `default`, its `project`; tasks have them too.
 - Jobs live in memory; a finished job is kept for 1 h on the hub clock (running ones until they end).
 - **History** (`tasks.rs`, migration 6): the jobs people start are also in the table `jobs`, the newest 10,000. It keeps the host's name and has no foreign key, so a removed host's jobs stay.
   - `GET /tasks` is that table and the update and rollback runs ([spec-updates](spec-updates.md)) as one list, newest first, in pages. The runs of a removed host are gone with it.
@@ -467,7 +470,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `GET .../{name}/oci/update-check` → `{image, running_digest, latest_digest, update_available}` (`Cache-Control: no-store`), asked live. `running_digest` is null
   if it isn't recorded. Without a `user.incusui.image` from a known registry: `409 not_updatable`; the same for an update.
 - `POST .../{name}/oci/update` → `202 {job_id}`.
-- Locks (`oci/lock.rs`), in memory, by host and name; a refusal is `409 conflict` and takes nothing:
+- Locks (`oci/lock.rs`), in memory, by host, project and name; a refusal is `409 conflict` and takes nothing:
   - An update or rollback of `<name>` has `<name>`, `<name>-old` and `<name>-new` until its job ends. Another one that needs any of them: "an update or rollback of it is running".
   - Other writes are refused with the same text on `<name>-old` and `<name>-new` from the start; on `<name>` from the start of a rollback, but in an update only once the download is done:
     it can take many minutes, and the container can be stopped meanwhile.

@@ -35,6 +35,7 @@ use crate::instances::{read, target};
 use crate::keys::access::Area;
 use crate::keys::extract::{Allow, Caller, HostShell, Shell};
 use crate::keys::limits::SocketSlot;
+use crate::projects::Project;
 
 /// Looking at the disk of a stopped instance mounts it first.
 const RPC_TIMEOUT: Duration = Duration::from_secs(45);
@@ -177,11 +178,11 @@ impl Files {
         caller: Caller,
         (host, name): (String, String),
     ) -> Result<Files, ApiError> {
-        target::check(&state, &host, &name).await?;
+        target::check(&state, &host, &Project::default(), &name).await?;
         // Root in such an instance is root on the host. As for its shell, the
         // answer is yes if it can't be read.
         let opens_host = caller.key().is_some()
-            && match read::one(&state.registry, &host, &name).await {
+            && match read::one(&state.registry, &host, &Project::default(), &name).await {
                 Ok(record) => {
                     gives_host_access(&record["expanded_config"], &record["expanded_devices"])
                 }

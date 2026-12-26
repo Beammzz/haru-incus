@@ -160,6 +160,7 @@ async fn events_follow_a_change() {
         .changes
         .send(AppEvent::InstanceRemoved {
             host_id: host_b.clone(),
+            project: "default".into(),
             name: "other".into(),
         })
         .unwrap();
@@ -167,12 +168,13 @@ async fn events_follow_a_change() {
         .changes
         .send(AppEvent::InstanceRemoved {
             host_id: host_a.clone(),
+            project: "default".into(),
             name: "web".into(),
         })
         .unwrap();
     assert_eq!(
         next_json(&mut ws).await,
-        json!({"type": "instance.removed", "host_id": host_a, "name": "web"})
+        json!({"type": "instance.removed", "host_id": host_a, "project": "default", "name": "web"})
     );
 
     // Turn off `instances` -> client gets `resync`, then no more `instance.*`.
@@ -192,6 +194,7 @@ async fn events_follow_a_change() {
         .changes
         .send(AppEvent::InstanceRemoved {
             host_id: host_a.clone(),
+            project: "default".into(),
             name: "hidden".into(),
         })
         .unwrap();
@@ -223,12 +226,13 @@ async fn events_follow_a_change() {
         .changes
         .send(AppEvent::InstanceRemoved {
             host_id: host_a.clone(),
+            project: "default".into(),
             name: "back".into(),
         })
         .unwrap();
     assert_eq!(
         next_json(&mut ws).await,
-        json!({"type": "instance.removed", "host_id": host_a, "name": "back"})
+        json!({"type": "instance.removed", "host_id": host_a, "project": "default", "name": "back"})
     );
 }
 

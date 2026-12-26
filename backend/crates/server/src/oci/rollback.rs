@@ -20,6 +20,7 @@ use crate::oci::swap::{
     MACS, RUNNING, macs, make, rename_version, set_config, swap_from, unmarked, without,
 };
 use crate::oci::update::{clean_up, delete_new, hide_secrets, refusal};
+use crate::projects::{InProject, ProjectQuery};
 
 /// What is at `<name>`, `<name>-old` and `<name>-new`.
 type Found = [Option<Value>; 3];
@@ -264,6 +265,7 @@ async fn clean_up_new(target: &Target, [name, ..]: [&str; 3], found: &Found) {
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     responses(
         (status = 202, description = "Started", body = ActionResponse),
@@ -278,12 +280,14 @@ pub async fn rollback(
     State(state): State<AppState>,
     caller: Allow<WriteInstances>,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
-    target::check(&state, &host, &name).await?;
-    let claim = state.locks.claim_rollback(&host, &name)?;
-    let target = Target::new(state.clone(), host.clone());
+    target::check(&state, &host, &project, &name).await?;
+    let claim = state.locks.claim_rollback(&host, &project.key(&name))?;
+    let target = Target::new(state.clone(), host.clone(), project.clone());
     let job = NewJob::new("instance.rollback", &host)
         .target(&name)
+        .project(&project)
         .by(&caller);
     let job_id = state.jobs.spawn(job, run(target, name, claim));
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))

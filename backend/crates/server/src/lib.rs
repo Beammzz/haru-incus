@@ -28,6 +28,7 @@ pub mod networks;
 pub mod oci;
 pub mod openapi;
 pub mod packages;
+pub mod projects;
 pub mod shells;
 pub mod storage;
 pub mod tasks;

@@ -19,6 +19,7 @@ use crate::keys::extract::{Allow, ReadInstances, WriteInstances};
 use crate::oci::steps::{IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value};
 use crate::oci::update::hide_secrets;
 use crate::oci::{create, options, rollback, update};
+use crate::projects::{InProject, ProjectQuery};
 
 /// How long Incus may take to stop or restart an instance cleanly.
 const STATE_TIMEOUT_SECS: i64 = 60;
@@ -71,7 +72,8 @@ struct ListQuery {
 }
 
 /// `GET /api/v1/instances?host=` → `[InstanceSummary]` from the cache, by host
-/// name then instance name. `host` (an id) limits it to one host; an unknown
+/// name then instance name, of every project; an API key gets those of
+/// `default`. `host` (an id) limits it to one host; an unknown
 /// one gives an empty list. A host that is offline keeps its entries, marked
 /// `stale`.
 #[utoipa::path(
@@ -93,7 +95,7 @@ async fn list(
     Query(query): Query<ListQuery>,
 ) -> Json<Vec<InstanceSummary>> {
     let mut items = state.instances.list(query.host.as_deref());
-    items.retain(|item| caller.sees(&item.host_id));
+    items.retain(|item| caller.sees_instance(&item.host_id, &item.project));
     Json(items)
 }
 
@@ -191,6 +193,7 @@ async fn act(mut target: Target, name: String, action: Action, body: Value) -> R
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     request_body = ActionRequest,
     responses(
@@ -206,12 +209,13 @@ async fn action(
     State(state): State<AppState>,
     caller: Allow<WriteInstances>,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
     body: Result<Json<ActionRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     let Ok(Json(req)) = body else {
         return Err(ApiError::BAD_ACTION);
     };
-    target::check(&state, &host, &name).await?;
+    target::check(&state, &host, &project, &name).await?;
 
     // `force` only means something for stopping.
     let incus_body = json!({
@@ -219,8 +223,8 @@ async fn action(
         "force": req.force && req.action != Action::Start,
         "timeout": STATE_TIMEOUT_SECS,
     });
-    let target = Target::new(state.clone(), host.clone());
+    let target = Target::new(state.clone(), host.clone(), project.clone());
     let write = act(target, name.clone(), req.action, incus_body);
     let job = NewJob::new("instance.action", &host).action(req.action.name());
-    target::spawn_write(&state, &caller, job, &host, &name, write)
+    target::spawn_write(&state, &caller, job, &host, &project, &name, write)
 }

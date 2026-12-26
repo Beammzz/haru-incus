@@ -7,6 +7,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use server::oci::steps::Target;
+use server::projects::Project;
 
 use super::incus::{Env, FakeIncus, HookTiming, env};
 use super::registry::FakeRegistry;
@@ -133,7 +134,11 @@ impl Test {
     }
 
     pub fn target(&self) -> Target {
-        Target::new(self.env.hub.state.clone(), self.env.host.clone())
+        self.target_in(Project::default())
+    }
+
+    pub fn target_in(&self, project: Project) -> Target {
+        Target::new(self.env.hub.state.clone(), self.env.host.clone(), project)
     }
 
     /// The writes sent, as `METHOD path[ detail]`.

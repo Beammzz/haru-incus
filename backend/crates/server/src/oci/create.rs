@@ -28,6 +28,7 @@ use crate::keys::extract::{Allow, WriteInstances};
 use crate::oci;
 use crate::oci::image::ImageRef;
 use crate::oci::steps::Target;
+use crate::projects::{InProject, ProjectQuery};
 
 /// A new instance: what it is made from.
 #[derive(Deserialize, ToSchema)]
@@ -361,7 +362,7 @@ async fn run(
     summary = "Create an instance",
     tag = "instances",
     security(("bearer" = []), ("cookie" = [])),
-    params(("host" = String, Path, description = "Host id")),
+    params(("host" = String, Path, description = "Host id"), ProjectQuery),
     request_body = CreateInstance,
     responses(
         (status = 202, description = "Started", body = ActionResponse),
@@ -377,6 +378,7 @@ pub async fn create(
     State(state): State<AppState>,
     caller: Allow<WriteInstances>,
     Path(host): Path<String>,
+    InProject(project): InProject,
     body: Result<Json<CreateInstance>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     // The rejection says which field it is.
@@ -384,10 +386,10 @@ pub async fn create(
     let req = match req {
         CreateInstance::Oci(req) => req,
         CreateInstance::Image(req) => {
-            return images::create::create(&state, &caller, &host, req).await;
+            return images::create::create(&state, &caller, &host, &project, req).await;
         }
         CreateInstance::Iso(req) => {
-            return images::from_iso::create(&state, &caller, &host, req).await;
+            return images::from_iso::create(&state, &caller, &host, &project, req).await;
         }
     };
     let image = req.check().map_err(ApiError::bad_request)?;
@@ -399,14 +401,19 @@ pub async fn create(
         caller.host_access(&host, unix(state.clock.now()))?;
     }
     target::check_host(&state, &host).await?;
-    let profile = incus::get(&state.registry, &host, "/1.0/profiles/default").await?;
+    let profile = incus::get(
+        &state.registry,
+        &host,
+        &project.path("/1.0/profiles/default"),
+    )
+    .await?;
     if images::create::gives_host_access(&profile["config"], &profile["devices"]) {
         caller.host_access(&host, unix(state.clock.now()))?;
     }
 
-    let target = Target::new(state.clone(), host.clone());
+    let target = Target::new(state.clone(), host.clone(), project.clone());
     let name = req.name.clone();
     let job = run(target, req, image, server, url, profile);
     let new = NewJob::new("instance.create", &host);
-    target::spawn_write(&state, &caller, new, &host, &name, job)
+    target::spawn_write(&state, &caller, new, &host, &project, &name, job)
 }

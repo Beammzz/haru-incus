@@ -3,7 +3,7 @@ id: guide-prometheus
 type: guide
 status: active
 tags: [backend, deploy]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: How to let Prometheus read the use of every host and instance from the hub, and what each metric means.
 ---
 
@@ -40,6 +40,7 @@ The Dashboard keeps its own history and needs none of this. Prometheus is for lo
 | `incusui_instance_memory_bytes` | `host`, `instance` | used |
 | `incusui_instance_network_receive_bytes_total`, `…_transmit_bytes_total` | `host`, `instance` | since it started, its Incus NICs |
 
+- An instance outside of the Incus project `default` also has the label `project`.
 - An offline host has only `incusui_host_up 0`; its other numbers and its instances are missing, not old.
 - Queries: `rate(incusui_instance_cpu_seconds_total[5m])` is cores in use; `incusui_host_memory_bytes / incusui_host_memory_total_bytes` the part of memory.
 - Alert for a host that is gone: `incusui_host_up == 0`, with `for: 5m`.

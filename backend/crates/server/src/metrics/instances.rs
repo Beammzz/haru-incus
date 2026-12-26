@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 
 use crate::instances::network;
+use crate::projects::Project;
 
 /// Two readings closer than this give no CPU share: the list is also read on
 /// events, and a share of a moment jumps.
@@ -30,12 +31,11 @@ pub struct InstanceNow {
     base: (SystemTime, u64),
 }
 
-/// The running ones among `records`, by name. `before` is the last result.
-pub fn read(
-    before: &HashMap<String, InstanceNow>,
-    records: &Value,
-    now: SystemTime,
-) -> HashMap<String, InstanceNow> {
+/// The running instances of a host.
+pub type Running = HashMap<(Project, String), InstanceNow>;
+
+/// The running ones among `records`. `before` is the last result.
+pub fn read(before: &Running, records: &Value, now: SystemTime) -> Running {
     let mut all = HashMap::new();
     for record in records.as_array().into_iter().flatten() {
         let state = &record["state"];
@@ -46,6 +46,7 @@ pub fn read(
         else {
             continue;
         };
+        let id = (Project::of(record), name.to_owned());
         let memory_used = state["memory"]["usage"].as_u64().unwrap_or(0);
         // A VM without its agent says nothing of itself; whatever runs has used some.
         if cpu_ns == 0 && memory_used == 0 {
@@ -57,7 +58,7 @@ pub fn read(
             .filter(|ns| *ns > 0.0)
             .unwrap_or(ONE_CPU);
         let same_run = before
-            .get(name)
+            .get(&id)
             .filter(|b| b.started == started && b.cpu_ns <= cpu_ns);
         let (cpu, base) = match same_run {
             None => (None, (now, cpu_ns)),
@@ -80,7 +81,7 @@ pub fn read(
             started: started.to_owned(),
             base,
         };
-        all.insert(name.to_owned(), one);
+        all.insert(id, one);
     }
     all
 }
@@ -113,7 +114,7 @@ mod tests {
             .iter()
             .map(|(secs, cpu_ms, started)| {
                 last = read(&last, &web(*cpu_ms, started), at(*secs));
-                last["web"].cpu
+                last[&(Project::default(), "web".to_owned())].cpu
             })
             .collect()
     }

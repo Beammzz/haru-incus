@@ -50,6 +50,7 @@ async fn setup_with(change: impl FnOnce(&mut AppState)) -> Setup {
     let instance = |name: &str, kind| InstanceSummary {
         host_id: host.clone(),
         host_name: "homelab".into(),
+        project: "default".into(),
         name: name.into(),
         kind,
         status: "Running".into(),

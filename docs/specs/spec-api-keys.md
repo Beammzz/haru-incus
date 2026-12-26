@@ -3,7 +3,7 @@ id: spec-api-keys
 type: spec
 status: active
 tags: [backend, frontend, agent, auth, shell, events]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: API keys for scripts and AI agents, with none/read/write per area and per host, changeable while in use.
 ---
 
@@ -62,14 +62,14 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
   - `api_key_hosts (key_id, host_id)`, both with `ON DELETE CASCADE`. `api_key_activity (id, key_id, first_at, last_at, count, method, path, status, area, ip)`.
   - A hub rolled back to 1.0.4 ignores the tables: keys don't work there, and do again after the next update.
 - **Closed unless opened.** `AuthUser` and `FreshAuthUser` refuse every key (`403 key_forbidden`), so an endpoint nobody thought of stays shut.
-  An endpoint for keys takes `Allow<P>` instead, where the type `P` names area and level. It accepts a person as before; from a key it checks, in this order: exists, on, not expired (`401 unauthorized`), the `{host}` of the path (`404`), the area (`403 key_forbidden`, "this key may not: Containers and VMs, write").
+  An endpoint for keys takes `Allow<P>` instead, where the type `P` names area and level. It accepts a person as before; from a key it checks, in this order: exists, on, not expired (`401 unauthorized`), the `{host}` of the path (`404`), a `?project=` other than `default` (`403`, for every key and endpoint), the area (`403 key_forbidden`, "this key may not: Containers and VMs, write").
   It gives the handler a `Caller`, with which lists are filtered and `host_shell` is asked for.
 - Read from the database on each request, never cached: a change counts from the next request.
 - What isn't on a path:
-  - `GET /hosts`, `/instances`, `/updates`: only the key's hosts; a rollout only with "all hosts". `POST /updates/check` without `host_id`: only the key's hosts.
-  - `GET /updates/runs/{id}` and `/jobs/{id}`: by the host in them, else `404`. A `host.reboot` job needs `updates` read, `instance.*` and `snapshot.*` jobs `instances` read, any other kind (volumes, ISOs, buckets, S3, networks) is for people only (`403`). A key can always read a job it started itself, else `delete` alone couldn't follow its own.
+  - `GET /hosts`, `/instances`, `/updates`: only the key's hosts, and only instances of the Incus project `default` (so too `/metrics/instances`); a rollout only with "all hosts". `POST /updates/check` without `host_id`: only the key's hosts.
+  - `GET /updates/runs/{id}` and `/jobs/{id}`: by the host in them, else `404`; so is a job on an instance outside of the project `default`. A `host.reboot` job needs `updates` read, `instance.*` and `snapshot.*` jobs `instances` read, any other kind (volumes, ISOs, buckets, S3, networks) is for people only (`403`). A key can always read a job it started itself, else `delete` alone couldn't follow its own.
   - The detail without `settings`: `config` and `devices` are empty and `settings_hidden` is `true`.
-- `GET /events`: each event is checked against the key as it is then. `host.*` needs `hosts`; `instance.*` `instances`; `job.updated` as for `GET /jobs/{id}`; `update.*` `updates`. `storage.changed` and `networks.changed` never reach a key. `resync` always passes. With no area at all: `403`.
+- `GET /events`: each event is checked against the key as it is then. `host.*` needs `hosts`; `instance.*` `instances`; `job.updated` as for `GET /jobs/{id}`; `update.*` `updates`. Those about an instance outside of the project `default` never reach a key, and neither do `storage.changed` and `networks.changed`. `resync` always passes. With no area at all: `403`.
 - **Open sockets:** a change to a key is announced inside the hub like a logout is (`ended_sessions`), and the check every 5 s is the fallback. An events socket gets a `resync` and goes on with the new rights.
   A shell ends at once (`1008`, `access ended`) if its area, host or hour is gone.
 - **Limits:** 120 requests a minute per key, then `429 rate_limited`; 4 open sockets per key.

@@ -1909,6 +1909,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -2025,6 +2034,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2145,6 +2163,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2241,6 +2268,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3213,6 +3249,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3312,6 +3357,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3408,6 +3462,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3517,6 +3580,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3754,6 +3826,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3851,6 +3932,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3972,6 +4062,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4080,6 +4179,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4176,6 +4284,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -4304,6 +4421,15 @@
             "in": "path",
             "description": "Device name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -5052,6 +5178,15 @@
             "in": "path",
             "description": "Host id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -8837,6 +8972,9 @@
               "name": {
                 "type": "string"
               },
+              "project": {
+                "type": "string"
+              },
               "type": {
                 "type": "string",
                 "enum": [
@@ -8859,6 +8997,9 @@
                 "type": "string"
               },
               "name": {
+                "type": "string"
+              },
+              "project": {
                 "type": "string"
               },
               "type": {
@@ -10720,6 +10861,10 @@
             ],
             "description": "Set on the version of a container that an update kept: the container's name."
           },
+          "project": {
+            "type": "string",
+            "description": "Its Incus project. Together with the host and the name it says which\ninstance this is."
+          },
           "stale": {
             "type": "boolean",
             "description": "The host is offline or its last refresh failed: this may be out of date."
@@ -10768,6 +10913,9 @@
             "minimum": 0
           },
           "name": {
+            "type": "string"
+          },
+          "project": {
             "type": "string"
           }
         }
@@ -10867,6 +11015,10 @@
           "progress": {
             "$ref": "#/components/schemas/Progress",
             "description": "How far it is; only with `state: running`, and not for every kind."
+          },
+          "project": {
+            "type": "string",
+            "description": "The instance's project; not there for `default`."
           },
           "started_at": {
             "type": "integer",
@@ -11923,6 +12075,10 @@
           "message": {
             "type": "string",
             "description": "Why it failed, or what is known of its end."
+          },
+          "project": {
+            "type": "string",
+            "description": "The instance's project; not there for `default`."
           },
           "started_at": {
             "type": "integer",
