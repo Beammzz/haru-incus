@@ -81,6 +81,15 @@ final _instances = [
   instance('h-b', 'nas', 'backup', image: 'Debian trixie amd64', stale: true),
 ];
 
+Map<String, Object?> _s3(String mode, String address, {String? network}) => {
+  'mode': mode,
+  'address': address,
+  'network': network,
+  'certificate':
+      '-----BEGIN CERTIFICATE-----\nexample\n-----END CERTIFICATE-----\n',
+  'server_name': 'host',
+};
+
 Map<String, Object?> _file(String name, {String kind = 'file', int? size}) => {
   'name': name,
   'kind': kind,
@@ -197,20 +206,30 @@ Map<String, Object?> sampleReplies() {
     for (final (id, storage, networks) in [
       (
         'h-a',
-        hostStorage(
-          pools: [storagePool('default', driver: 'zfs', used: 88 << 30)],
-          volumes: [
-            storedVolume('data', size: 20 << 30, instances: ['web', 'db']),
-            storedVolume('debian-13.iso', kind: 'iso', size: 4 << 30),
-          ],
-          buckets: [
-            storedBucket(
-              'photos',
-              keys: 2,
-              url: 'https://192.0.2.1:8555/photos',
-            ),
-          ],
-        ),
+        {
+          ...hostStorage(
+            pools: [storagePool('default', driver: 'zfs', used: 88 * _gib)],
+            volumes: [
+              storedVolume('data', size: 20 * _gib, instances: ['web', 'db']),
+              storedVolume('windows-data', kind: 'block', size: 64 * _gib),
+              storedVolume(
+                'debian-13.iso',
+                kind: 'iso',
+                size: 4 * _gib,
+                instances: ['desktop'],
+              ),
+            ],
+            buckets: [
+              storedBucket(
+                'photos',
+                size: 50 * _gib,
+                keys: 2,
+                url: 'https://192.0.2.1:8555/photos',
+              ),
+            ],
+          ),
+          's3': _s3('bridge', '192.0.2.1:8555', network: 'incusbr0'),
+        },
         [
           hostNetwork(
             'incusbr0',
@@ -219,12 +238,18 @@ Map<String, Object?> sampleReplies() {
             instances: ['web', 'db'],
             profiles: ['default'],
           ),
+          hostNetwork('lab', ipv4: '203.0.113.1/24'),
           hostNetwork('br0', managed: false),
         ],
       ),
       (
         'h-c',
-        hostStorage(pools: [storagePool('default', used: null, total: null)]),
+        {
+          ...hostStorage(
+            pools: [storagePool('default', used: null, total: null)],
+          ),
+          's3': _s3('broken', '198.51.100.77:8555'),
+        },
         [hostNetwork('incusbr0', ipv4: '198.51.100.1/24')],
       ),
     ]) ...{
@@ -343,8 +368,32 @@ Map<String, Object?> sampleReplies() {
         message: 'the build failed',
       ),
     },
+    '$base/hosts/h-a/pools/default/buckets/photos/keys': [
+      {'name': 'admin', 'role': 'admin', 'access_key': 'EXAMPLEADMINKEY00001'},
+      {
+        'name': 'backup',
+        'role': 'read-only',
+        'access_key': 'EXAMPLEREADKEY000002',
+      },
+    ],
+    '$base/hosts/h-c/options': {
+      'pools': ['default'],
+      'volumes': <Object>[],
+      'vms': false,
+      'profiles': ['default'],
+      'networks': ['incusbr0'],
+    },
     '$base/tasks': {
       'tasks': [
+        _task(
+          't-5',
+          'iso.download',
+          'homelab',
+          'ubuntu-26.04.iso',
+          state: 'running',
+          message: '1.2 GiB of 5.8 GiB',
+          ago: 20,
+        ),
         _task(
           't-4',
           'instance.action',
