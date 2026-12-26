@@ -8,6 +8,7 @@ import '../../../core/app_messenger.dart';
 import '../../../core/confirm.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/section.dart';
+import '../../../core/status_label.dart';
 import '../../../core/tokens.dart';
 import '../../networks/providers/networks_provider.dart';
 import '../../updates/widgets/start_from_dialog.dart' show Problem;
@@ -110,10 +111,18 @@ class _S3CardState extends ConsumerState<_S3Card> {
           S3Mode.everywhere => Text(
             "$_toAll: whatever the host's firewall lets in, at port $port.",
           ),
-          _ => Text(
-            'No managed bridge has the address $address. Incus may not start '
-            'again with this address.',
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          _ => Row(
+            spacing: Space.sm,
+            children: [
+              const StatusMark(StatusTone.error),
+              Expanded(
+                child: Text(
+                  'No managed bridge has the address $address. Incus may not '
+                  'start again with this address.',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            ],
           ),
         },
         if (firewall != null) ...[

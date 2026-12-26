@@ -154,6 +154,23 @@ void main() {
     expect(tester.getSize(address).width, greaterThanOrEqualTo(320));
   });
 
+  // Else the menu at the end of a row is out of view on a small window.
+  testWidgets('other_cells_leave_room_for_the_menu', (tester) async {
+    final name = 'n' * 63;
+    final hub = _hub()
+      ..reply(
+        'GET',
+        _a,
+        FakeReply(200, hostStorage(volumes: [storedVolume(name)])),
+      );
+    await _open(tester, hub);
+    final cell = find.descendant(
+      of: find.byType(DataTable),
+      matching: find.text(name),
+    );
+    expect(tester.getSize(cell).width, 220);
+  });
+
   testWidgets('the_host_filter_is_in_the_url', (tester) async {
     await _open(tester, _hub());
     await tester.tap(find.byKey(const ValueKey('filter-host')));

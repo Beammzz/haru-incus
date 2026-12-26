@@ -17,12 +17,12 @@ import 'new_volume_dialog.dart';
 import 's3_card.dart' show copyText;
 
 const bucketColumns = [
-  (title: 'Name', mono: true),
-  (title: 'Host', mono: false),
-  (title: 'Pool', mono: true),
-  (title: 'Size limit', mono: false),
-  (title: 'Keys', mono: false),
-  (title: 'Address', mono: true),
+  ListedColumn('Name', mono: true),
+  ListedColumn('Host'),
+  ListedColumn('Pool', mono: true),
+  ListedColumn('Size limit'),
+  ListedColumn('Keys'),
+  ListedColumn('Address', mono: true, width: 320),
 ];
 
 /// The buckets, in the order of their rows.

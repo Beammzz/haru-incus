@@ -19,12 +19,12 @@ import 'edit_volume_dialogs.dart';
 import 'isos_tab.dart' show ejectIso;
 
 const volumeColumns = [
-  (title: 'Name', mono: true),
-  (title: 'Host', mono: false),
-  (title: 'Pool', mono: true),
-  (title: 'Kind', mono: false),
-  (title: 'Size limit', mono: false),
-  (title: 'Used by', mono: true),
+  ListedColumn('Name', mono: true),
+  ListedColumn('Host'),
+  ListedColumn('Pool', mono: true),
+  ListedColumn('Kind'),
+  ListedColumn('Size limit'),
+  ListedColumn('Used by', mono: true),
 ];
 
 /// The filesystem and block volumes, in the order of their rows.

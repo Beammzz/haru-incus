@@ -16,11 +16,11 @@ import '../providers/iso_jobs.dart';
 import '../providers/volume_actions.dart';
 
 const isoColumns = [
-  (title: 'Name', mono: true),
-  (title: 'Host', mono: false),
-  (title: 'Pool', mono: true),
-  (title: 'Size', mono: false),
-  (title: 'Used by', mono: true),
+  ListedColumn('Name', mono: true),
+  ListedColumn('Host'),
+  ListedColumn('Pool', mono: true),
+  ListedColumn('Size'),
+  ListedColumn('Used by', mono: true),
 ];
 
 /// The ISOs, in the order of their rows.

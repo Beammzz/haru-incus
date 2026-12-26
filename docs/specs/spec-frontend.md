@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -129,7 +129,7 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - An ISO's menu: Attach (to a VM that doesn't have it), Rename, Delete, and "Eject from <VM>" for each that has it, under the device's own name.
   One that a profile gives can't be ejected, and says so. If Incus refuses while the VM runs, its message is shown, then "Stop <VM> first." (the Overview card too); not when the hub is why the job failed, as with a lost link.
   "Eject from" is off while its job runs. If a profile gives the VM the ISO as well, a snack bar says that it still has it.
-- A job's failure said in a snack bar stays until closed, as the hub's message can end with S3 being off. A later snack bar takes its place, and a sign-out or a new session clears it (`core/app_messenger.dart`);
+- A job's failure said in a snack bar stays until closed, as the hub's message can end with S3 being off. A failure clears at once whatever message is showing, a later snack bar takes the failure's place, and a sign-out or a new session clears it (`core/app_messenger.dart`);
   a failure that comes after the session ended isn't said at all. A failed `s3.set` or `network.*` task is not cut to one line on a phone.
 - Buckets (Buckets tab): "Create bucket" (host, a pool that can have buckets, name, size limit). Menu: Keys, Copy address (off while S3 gives none), Change limit (saved unchanged, nothing is sent), Delete (asks to type the name).
 - Keys dialog: the list is read when it opens, then only what is done there changes it. Each key has its role and access key, with Copy, "Show secret" and Delete (asks).

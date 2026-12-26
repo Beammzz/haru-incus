@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:incusui/core/status_label.dart';
 import 'package:incusui/features/auth/providers/auth_controller.dart';
 import 'package:incusui/features/storage/data/storage_view.dart';
 import 'package:material_ui/material_ui.dart';
@@ -373,6 +374,17 @@ void main() {
     expect(
       tester.widget<Text>(warning).style?.color,
       Theme.of(tester.element(warning)).colorScheme.error,
+    );
+    // Not by its colour alone.
+    final mark = find.byWidgetPredicate(
+      (w) => w is StatusMark && w.tone == StatusTone.error,
+    );
+    expect(
+      find.descendant(
+        of: find.ancestor(of: warning, matching: find.byType(Row)).first,
+        matching: mark,
+      ),
+      findsOne,
     );
     expect(_key('s3-change:h-a'), findsNothing);
     await _tap(tester, _key('s3-off:h-a'));

@@ -12,13 +12,13 @@ import '../../storage/providers/volume_actions.dart';
 import 'network_dialog.dart';
 
 const networkColumns = [
-  (title: 'Name', mono: true),
-  (title: 'Host', mono: false),
-  (title: 'Type', mono: false),
-  (title: 'IPv4', mono: true),
-  (title: 'IPv6', mono: true),
-  (title: 'Managed', mono: false),
-  (title: 'Used by', mono: true),
+  ListedColumn('Name', mono: true),
+  ListedColumn('Host'),
+  ListedColumn('Type'),
+  ListedColumn('IPv4', mono: true),
+  ListedColumn('IPv6', mono: true),
+  ListedColumn('Managed'),
+  ListedColumn('Used by', mono: true),
 ];
 
 List<ListedRow> networkRows(List<(HostSummary, Network)> networks) => [

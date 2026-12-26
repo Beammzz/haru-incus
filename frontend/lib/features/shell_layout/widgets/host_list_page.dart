@@ -240,7 +240,15 @@ PopupMenuItem<VoidCallback> rowAction(
 );
 
 /// A column of [ListedRows].
-typedef ListedColumn = ({String title, bool mono});
+class ListedColumn {
+  const ListedColumn(this.title, {this.mono = false, this.width = 220});
+
+  final String title;
+  final bool mono;
+
+  /// The most that a cell takes in the table.
+  final double width;
+}
 
 /// One thing: [cells] in the order of the columns, the first its name. [id]
 /// is its key.
@@ -292,6 +300,7 @@ class ListedRows extends StatelessWidget {
                         DataCell(
                           _Cell(
                             cell,
+                            width: columns[i].width,
                             key: i == 0 ? ValueKey(row.id) : null,
                             style: !columns[i].mono
                                 ? null
@@ -344,13 +353,11 @@ class ListedRows extends StatelessWidget {
 
 /// On one line and not too wide; the whole text as a tooltip if it may be cut.
 class _Cell extends StatelessWidget {
-  const _Cell(this.text, {super.key, this.style});
+  const _Cell(this.text, {super.key, required this.width, this.style});
 
   final String text;
+  final double width;
   final TextStyle? style;
-
-  /// Room for a bucket's address.
-  static const _width = 320.0;
 
   /// So many letters fit for sure.
   static const _fits = 20;
@@ -358,7 +365,7 @@ class _Cell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cell = ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: _width),
+      constraints: BoxConstraints(maxWidth: width),
       child: Text(
         text,
         maxLines: 1,
