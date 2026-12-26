@@ -249,7 +249,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `PATCH /hosts/{host}/pools/{pool}/buckets/{name} {size_mib}` (0 is no limit); `DELETE` of the same path, with all in it.
 - Keys of a bucket, under its path, answer at once:
   - `GET .../keys` → `[{name, role: read-only|admin, access_key}]`. `POST .../keys {name, role}` → `201 {name, role, access_key, secret_key}` and `GET .../keys/{key}/secret` → `{secret_key}`, both with a fresh TOTP and `no-store`. `DELETE .../keys/{key}` → `204`.
-  - The hub makes the secret, so that it can take it out of an error of Incus that quotes the request. An error to a read of keys is passed on without Incus's text.
+  - The hub makes the secret, so that it can take it out of an error of Incus that quotes the request. Both keys are hex: Incus refuses one that doesn't start with a letter or a digit. An error to a read of keys is passed on without Incus's text.
 - `PUT /hosts/{host}/s3 {mode: off|bridge|everywhere, network?}` → job `s3.set`, without a `target`. Port `8555`.
   - `bridge`: the IPv4 of a managed bridge, read in the job. `400` when `network` isn't one, or is left out and there isn't exactly one. `everywhere` (`:8555`) needs a fresh TOTP. No other address can be given.
   - Incus doesn't start when it can't open the address. So `networks::apply`, when a change takes away the bridge's address that S3 has (IPv4 or IPv6), turns S3 off, does the change, reads the bridge and turns S3 on at the new address, on the same port. Without a new address it stays off, also with an IPv6 without a host part, as Incus makes that part itself (then the job fails and says so).

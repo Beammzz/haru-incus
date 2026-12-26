@@ -16,7 +16,6 @@ use super::volumes::{Accepted, BAD_NAME, body, request_job, size};
 use super::{
     bucket_path, has_no_buckets, missing, pool_path, records, valid_bucket_name, valid_volume_name,
 };
-use crate::agents::enroll::random_b64;
 use crate::agents::registry::Registry;
 use crate::app::AppState;
 use crate::auth::extract::{AuthUser, FreshAuthUser};
@@ -329,11 +328,15 @@ pub async fn list_keys(
     Ok(Json(keys))
 }
 
-/// An access key and a secret key, as long as those Incus makes.
+/// An access key and a secret key, as long as those Incus makes; the secret has
+/// 160 random bits. In hex, as Incus refuses either if it starts with anything
+/// but a letter or a digit, which base64 does now and then.
 fn new_credentials() -> anyhow::Result<(String, String)> {
-    let mut access = [0u8; 10];
-    getrandom::fill(&mut access).map_err(|e| anyhow::anyhow!("system randomness: {e}"))?;
-    Ok((hex::encode_upper(access), random_b64(30)?))
+    let (mut access, mut secret) = ([0u8; 10], [0u8; 20]);
+    for bytes in [&mut access[..], &mut secret[..]] {
+        getrandom::fill(bytes).map_err(|e| anyhow::anyhow!("system randomness: {e}"))?;
+    }
+    Ok((hex::encode_upper(access), hex::encode(secret)))
 }
 
 /// An answer with a secret in it.
@@ -479,4 +482,28 @@ pub async fn remove_key(
         .await
         .map_err(missing("no such key"))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Incus's `^[A-Za-z0-9][A-Za-z0-9+/=._-]*$` (`ValidateBucketKey`).
+    fn incus_takes(value: &str) -> bool {
+        value.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+/=._-".contains(c))
+    }
+
+    /// Many, as one that is refused only now and then has to show every time.
+    #[test]
+    fn incus_takes_every_key() {
+        for _ in 0..5000 {
+            let (access, secret) = new_credentials().unwrap();
+            assert!(incus_takes(&access), "access key {access}");
+            assert!(incus_takes(&secret), "secret key {secret}");
+            assert_eq!((access.len(), secret.len()), (20, 40));
+        }
+    }
 }
