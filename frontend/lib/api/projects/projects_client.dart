@@ -8,12 +8,77 @@ import '../storage/models/action_response.dart' as models show ActionResponse;
 import 'models/create_project.dart' as models show CreateProject;
 import 'models/move_to_project.dart' as models show MoveToProject;
 import 'models/project_info.dart' as models show ProjectInfo;
+import 'models/project_limits.dart' as models show ProjectLimits;
+import 'models/set_instance_limits.dart' as models show SetInstanceLimits;
+import 'models/set_project_limits.dart' as models show SetProjectLimits;
 import 'models/update_project.dart' as models show UpdateProject;
 
 class ProjectsClient {
   ProjectsClient(this._transport);
 
   final Dio _transport;
+
+  /// Set the memory and CPU limits of an instance
+  Future<models.ActionResponse> setInstanceLimits({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Instance name
+    required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+    required models.SetInstanceLimits body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(name))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "PATCH",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/instances/" +
+          Uri.encodeComponent(name) +
+          "/limits",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      data: convert.jsonEncode(body),
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
+  }
 
   /// Move a stopped instance to another Incus project
   ///
@@ -258,6 +323,110 @@ class ProjectsClient {
           Uri.encodeComponent(host) +
           "/projects/" +
           Uri.encodeComponent(project),
+      options: _options,
+      data: convert.jsonEncode(body),
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
+  }
+
+  /// The limits of an Incus project and its instances
+  Future<models.ProjectLimits> getProjectLimits({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Project name
+    required String project,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(project))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "GET",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/json"},
+      validateStatus: (status) => status != null && (status == 200),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/projects/" +
+          Uri.encodeComponent(project) +
+          "/limits",
+      options: _options,
+      cancelToken: cancelToken,
+    );
+    return models.ProjectLimits.fromJson(response.data as Map<String, Object?>);
+  }
+
+  /// Set the limits of an Incus project and its instances
+  ///
+  /// Incus adds up the limits given to the instances, not what they use. With a limit for the project, each instance needs its own.
+  Future<models.ActionResponse> setProjectLimits({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Project name
+    required String project,
+    required models.SetProjectLimits body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(project))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "PUT",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/projects/" +
+          Uri.encodeComponent(project) +
+          "/limits",
       options: _options,
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 
-use super::{DEFAULT, Project, project_path};
+use super::{DEFAULT, Project, limits, project_path};
 use crate::agents::registry::Registry;
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
@@ -137,6 +137,8 @@ async fn info(registry: &Registry, host: &str, record: Value) -> Result<ProjectI
     )?;
     let resources = &state["resources"];
     let own = |feature: &&str| record["config"][*feature] == "true";
+    let mut memory = budget(&resources["memory"]);
+    memory.limit = memory.limit.map(limits::as_asked);
     let count = |all: &[String]| u32::try_from(all.len()).unwrap_or(u32::MAX);
     Ok(ProjectInfo {
         separate: name != DEFAULT && FEATURES.iter().any(own),
@@ -144,7 +146,7 @@ async fn info(registry: &Registry, host: &str, record: Value) -> Result<ProjectI
         description: text("description"),
         instances: count(&contents.instances),
         others: count(&contents.others),
-        memory: budget(&resources["memory"]),
+        memory,
         cpus: budget(&resources["cpu"]),
         disk: budget(&resources["disk"]),
     })

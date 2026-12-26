@@ -231,6 +231,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `memory`, `cpus`, `disk`: `{limit, given}` from Incus's `/1.0/projects/{name}/state`, in bytes and CPUs. `given` adds up the limits of its instances, not what they use.
 - `POST` of it: `{name, description?, separate}`. Shared: `features.images|profiles|storage.volumes|storage.buckets` are `"false"`. Separate: `"true"`, then the `default` profile is copied in; if that fails the project is deleted again.
 - `PATCH .../{project} {description}`. `DELETE`: `400` for `default`, `409` naming what is in it; images that Incus only cached are deleted first.
+- Limits (`projects/limits.rs`). `GET .../projects/{project}/limits` → `{memory_mib, cpus, disk_gib, kept_cpus, other_disk_mib, instances: [{name, vm, memory_mib, cpus, disk_gib}]}`, own or from a profile. Kept and unfinished versions aren't in the list.
+  - `PUT` the same path: the caps (null takes one away) and the `instances` to change (0 takes memory or CPUs away). `PATCH .../instances/{name}/limits?project= {memory_mib, cpus}` for one.
+  - All of it is checked before the `202`: each instance needs a limit for what is capped, the sum must fit, a VM's disk can't get smaller. `400` with names and numbers.
+  - Jobs `project.limits` and `instance.limits`: park the kept versions, limits that go down or are new, the caps, limits that go up or away. No undo: a failure says what was changed before it.
+  - A job of a project holds the write locks of all its instances with their `-old` and `-new`, so it is `409` while one is updated.
 - `POST /hosts/{host}/instances/{name}/move?project= {to}`: `409` if it runs, is or has an unfinished version, or the target has a `<name>` or `<name>-old`. The locks of a rollback, in both projects.
   - The kept version goes first, then the instance; if that fails, the first goes back. A lost link is waited out, then where the instance is says what is left to do. A move cut short in between can be asked for again.
 
@@ -304,6 +309,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/storage` | pools, volumes, ISOs, buckets and S3 ([Storage and networks](#storage-and-networks)). Not for API keys |
 | GET, POST | `/hosts/{host}/projects` | the host's Incus projects / create one ([Projects](#projects)). Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/projects/{project}` | change / delete one. Not for API keys |
+| GET, PUT | `/hosts/{host}/projects/{project}/limits` | the limits of a project and its instances. Not for API keys |
+| PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/move` | move an instance to another project. Not for API keys |
 | GET, POST | `/hosts/{host}/networks` | the host's networks / create a bridge. Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/networks/{name}` | change a bridge / delete a network ([Storage and networks](#storage-and-networks)). Not for API keys |

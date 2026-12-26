@@ -257,6 +257,16 @@ async fn blank_entrypoint_is_none() {
 }
 
 #[tokio::test]
+async fn limits_are_those_given() {
+    let (env, _registry) = setup(Script::default()).await;
+    let body = with(json!({"cpus": 2, "memory_mib": 1024}));
+    assert_eq!(create(&env, body).await["state"], "success");
+    let config = &body_of(&env, "POST", "/1.0/instances")[0]["config"];
+    assert_eq!(config["limits.cpu"], "2");
+    assert_eq!(config["limits.memory"], "1024MiB");
+}
+
+#[tokio::test]
 async fn new_volume_belongs_to_the_image_user() {
     let script = Script {
         config: json!({"oci.uid": "472", "oci.gid": "0"}),
@@ -495,6 +505,8 @@ async fn bad_requests_are_400() {
             "entrypoint",
         ),
         (json!({"entrypoint": "sh\r"}), "entrypoint"),
+        (json!({"cpus": 0}), "cpus: 1 to 256"),
+        (json!({"memory_mib": 63}), "memory_mib: 64 to 1048576"),
         (json!({"entrypoint": "sh\u{0}"}), "entrypoint"),
         (host_path("/srv\n/x"), "volumes[0].source"),
         (host_path("/srv\t"), "volumes[0].source"),

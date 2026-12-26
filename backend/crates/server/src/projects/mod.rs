@@ -1,6 +1,7 @@
 //! Incus projects: which one a request is about.
 
 pub mod api;
+pub mod limits;
 pub mod moving;
 
 use axum::Router;
@@ -19,11 +20,13 @@ use crate::incus::segment;
 pub const DEFAULT: &str = "default";
 
 pub fn routes() -> Router<AppState> {
-    api::routes().merge(moving::routes())
+    api::routes()
+        .merge(limits::routes())
+        .merge(moving::routes())
 }
 
 /// The Incus path of a project.
-fn project_path(name: &str) -> String {
+pub(crate) fn project_path(name: &str) -> String {
     format!("/1.0/projects/{}", segment(name))
 }
 

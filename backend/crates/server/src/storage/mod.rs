@@ -122,7 +122,7 @@ pub fn valid_bucket_name(name: &str) -> bool {
         && name.chars().all(|c| start(c) || matches!(c, '.' | '-'))
 }
 
-fn pool_path(pool: &str) -> String {
+pub(crate) fn pool_path(pool: &str) -> String {
     format!("/1.0/storage-pools/{}", segment(pool))
 }
 
@@ -158,7 +158,7 @@ pub fn users(used_by: &Value) -> (Vec<String>, Vec<String>) {
 }
 
 /// The bytes of an Incus size such as `10GiB`, `5GB` or `1000`.
-fn bytes(size: &Value) -> Option<u64> {
+pub(crate) fn bytes(size: &Value) -> Option<u64> {
     let size = size.as_str()?;
     let digits = size.find(|c: char| !c.is_ascii_digit());
     let (number, unit) = size.split_at(digits.unwrap_or(size.len()));
@@ -185,7 +185,7 @@ fn bytes(size: &Value) -> Option<u64> {
 }
 
 /// The records of a list reply.
-fn records(list: &Value) -> impl Iterator<Item = (&str, &Value)> {
+pub(crate) fn records(list: &Value) -> impl Iterator<Item = (&str, &Value)> {
     list.as_array()
         .into_iter()
         .flatten()

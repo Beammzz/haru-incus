@@ -112,7 +112,7 @@ impl CreateImage {
 }
 
 /// The limits of a new instance, those that are given.
-pub(super) fn check_limits(
+pub(crate) fn check_limits(
     cpus: Option<u16>,
     memory_mib: Option<u32>,
     disk_gib: Option<u32>,
@@ -130,7 +130,7 @@ pub(super) fn check_limits(
 }
 
 /// The config that sets the limits; without one the profile decides.
-pub(super) fn limit_config(cpus: Option<u16>, memory_mib: Option<u32>) -> Map<String, Value> {
+pub(crate) fn limit_config(cpus: Option<u16>, memory_mib: Option<u32>) -> Map<String, Value> {
     let mut config = Map::new();
     if let Some(cpus) = cpus {
         config.insert("limits.cpu".into(), cpus.to_string().into());

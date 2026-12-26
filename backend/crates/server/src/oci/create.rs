@@ -79,6 +79,12 @@ pub struct CreateOci {
     /// Replaces the image's entrypoint; blank counts as none.
     #[schema(nullable = false)]
     entrypoint: Option<String>,
+    /// 1 to 256. Without it the profile decides, as for the memory.
+    #[schema(nullable = false)]
+    cpus: Option<u16>,
+    /// 64 to 1048576.
+    #[schema(nullable = false)]
+    memory_mib: Option<u32>,
 }
 
 #[derive(Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Hash)]
@@ -160,6 +166,7 @@ impl CreateOci {
         if !target::valid_new_name(&self.name) {
             return Err(target::BAD_NEW_NAME.into());
         }
+        images::create::check_limits(self.cpus, self.memory_mib, None)?;
         // A tag that is always good tells a bad image from a bad tag.
         if ImageRef::new(&self.registry, &self.image, "latest").is_none() {
             return Err("image: not a repository name".into());
@@ -225,11 +232,12 @@ impl CreateOci {
     }
 
     fn config(&self) -> Map<String, Value> {
-        let mut config: Map<String, Value> = self
-            .env
-            .iter()
-            .map(|e| (format!("environment.{}", e.key), e.value.as_str().into()))
-            .collect();
+        let mut config = images::create::limit_config(self.cpus, self.memory_mib);
+        config.extend(
+            self.env
+                .iter()
+                .map(|e| (format!("environment.{}", e.key), e.value.as_str().into())),
+        );
         if let Some(entrypoint) = self.entrypoint.as_deref().filter(|e| !e.trim().is_empty()) {
             config.insert("oci.entrypoint".into(), entrypoint.into());
         }

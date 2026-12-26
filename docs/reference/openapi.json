@@ -3278,6 +3278,134 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/instances/{name}/limits": {
+      "patch": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Set the memory and CPU limits of an instance",
+        "operationId": "setInstanceLimits",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetInstanceLimits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body, or it doesn't fit in the limit of its project; the message says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is from before projects (`agent_too_old`), or it is a version kept or left by an update, or one runs (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances/{name}/log": {
       "get": {
         "tags": [
@@ -6969,6 +7097,223 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/projects/{project}/limits": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "The limits of an Incus project and its instances",
+        "operationId": "getProjectLimits",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Project name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectLimits"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API keys may not use it (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Set the limits of an Incus project and its instances",
+        "description": "Incus adds up the limits given to the instances, not what they use. With a limit for the project, each instance needs its own.",
+        "operationId": "setProjectLimits",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Project name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetProjectLimits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body, an instance without a limit, or more given than there is; the message says which",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is from before projects (`agent_too_old`), or an update or rollback runs in the project (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/reboot": {
       "post": {
         "tags": [
@@ -9938,6 +10283,45 @@
           }
         }
       },
+      "ChangeInstance": {
+        "type": "object",
+        "description": "New limits of an instance of the project; what is left out stays.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "1 to 256; 0 takes it away.",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "1 to 65536. A VM's can't get smaller.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "64 to 1048576; 0 takes it away.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "CheckUpdatesRequest": {
         "type": "object",
         "properties": {
@@ -10264,6 +10648,12 @@
           "volumes"
         ],
         "properties": {
+          "cpus": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 256. Without it the profile decides, as for the memory.",
+            "minimum": 0
+          },
           "entrypoint": {
             "type": "string",
             "description": "Replaces the image's entrypoint; blank counts as none."
@@ -10277,6 +10667,12 @@
           "image": {
             "type": "string",
             "description": "The repository, such as `nginx` or `owner/app`."
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "64 to 1048576.",
+            "minimum": 0
           },
           "name": {
             "type": "string",
@@ -11445,6 +11841,51 @@
           }
         }
       },
+      "InstanceLimits": {
+        "type": "object",
+        "description": "The limits an instance has, of its own or from a profile. Null is none, or\none that isn't a plain number.",
+        "required": [
+          "name",
+          "vm",
+          "memory_mib",
+          "cpus",
+          "disk_gib"
+        ],
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The size of its root disk.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "vm": {
+            "type": "boolean",
+            "description": "Whether it is a virtual machine, whose disk can't get smaller."
+          }
+        }
+      },
       "InstanceLog": {
         "type": "object",
         "required": [
@@ -12407,6 +12848,63 @@
           }
         }
       },
+      "ProjectLimits": {
+        "type": "object",
+        "description": "The limits of a project and of what is in it. Null is none.",
+        "required": [
+          "memory_mib",
+          "cpus",
+          "disk_gib",
+          "kept_cpus",
+          "other_disk_mib",
+          "instances"
+        ],
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstanceLimits"
+            },
+            "description": "Without versions kept or left by an update."
+          },
+          "kept_cpus": {
+            "type": "integer",
+            "format": "int64",
+            "description": "CPUs that versions kept by an update take from a cap, one each. Another\none is needed while an update runs.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "other_disk_mib": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What else counts for a cap on the disk: the project's own volumes, the\ndisks of kept versions, and the state of VMs.",
+            "minimum": 0
+          }
+        }
+      },
       "ReadLevel": {
         "type": "string",
         "description": "Access level for a read-only area.",
@@ -12638,6 +13136,72 @@
           "server_name": {
             "type": "string",
             "description": "The host's name in that certificate."
+          }
+        }
+      },
+      "SetInstanceLimits": {
+        "type": "object",
+        "description": "New limits of an instance; what is left out stays.",
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "1 to 256; 0 takes it away.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "64 to 1048576; 0 takes it away.",
+            "minimum": 0
+          }
+        }
+      },
+      "SetProjectLimits": {
+        "type": "object",
+        "required": [
+          "instances"
+        ],
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "1 to 4096.",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "1 to 1048576.",
+            "minimum": 0
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangeInstance"
+            },
+            "description": "The instances to change; the others stay as they are."
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "64 to 16777216; none takes the cap away, as for the other two.",
+            "minimum": 0
           }
         }
       },
