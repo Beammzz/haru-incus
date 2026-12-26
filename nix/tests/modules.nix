@@ -404,6 +404,14 @@ in
         # The setting alone doesn't show that nothing listens: from off, Incus
         # goes back to every address.
         assert incus_listeners() == "", incus_listeners()
+
+        # By hand it does just that, and "off" still closes it.
+        machine.fail("incus config set core.storage_buckets_address=192.0.2.1:8555")
+        assert s3_status()["mode"] == "off"
+        assert ":9000 " in incus_listeners(), incus_listeners()
+        succeeds("PUT", "/s3", {"mode": "off"})
+        assert s3_status()["mode"] == "off"
+        assert incus_listeners() == "", incus_listeners()
         machine.succeed("ip addr add 192.0.2.1/24 dev incusbr0")
 
     with subtest("an object at the bridge's address"):

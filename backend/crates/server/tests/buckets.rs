@@ -21,6 +21,8 @@ const S3_IS_OFF: &str = "S3 is off: turn it on again under Storage";
 /// Where S3 is between off and the address it is to have.
 const LOOPBACK: &str = "127.0.0.1:0";
 const MAY_BE_OFF: &str = ", and S3 may be off: look under Storage";
+const MAY_BE_OPEN: &str =
+    ", and S3 may be open on every address: turn it on and off again under Storage";
 
 fn error(status: u16, text: &str) -> (u16, Value) {
     (
@@ -780,10 +782,9 @@ async fn no_answer_to_the_start() {
 /// Each step of a start that fails: what the job says, and where S3 is.
 #[tokio::test]
 async fn a_failed_step_of_the_start() {
-    let open = ", and S3 may be open on every address until Incus restarts";
     for (step, status, says) in [
-        (LOOPBACK, 500, open),
-        (LOOPBACK, LINK_LOST, MAY_BE_OFF),
+        (LOOPBACK, 500, MAY_BE_OPEN),
+        (LOOPBACK, LINK_LOST, MAY_BE_OPEN),
         ("", 500, MAY_BE_OFF),
     ] {
         let fake = Fake::at("").fails("PATCH /1.0", "192.0.2.1:8555", 500);
@@ -798,6 +799,57 @@ async fn a_failed_step_of_the_start() {
         assert!(message.ends_with(says), "{step} {status}: {message}");
         assert_eq!(fake.address(), if step.is_empty() { LOOPBACK } else { "" });
     }
+}
+
+/// S3 is off, but Incus listens on every address: someone set one by hand that it
+/// couldn't open.
+fn stray() -> Fake {
+    let fake = Fake::at("");
+    fake.0.lock().unwrap().is_open = true;
+    fake
+}
+
+#[tokio::test]
+async fn off_closes_what_the_setting_doesnt_show() {
+    let fake = stray();
+    let env = fake.env().await;
+    let reply = put_s3(&env, json!({"mode": "off"})).await;
+    succeeded(&ended(&env, reply).await, "s3.set");
+    assert_eq!(order(&env), [r#"S3 "127.0.0.1:0""#, r#"S3 """#]);
+    assert_eq!(fake.address(), "");
+    assert!(!fake.is_open());
+}
+
+/// Each step of that which fails: what the job says, and where S3 is.
+#[tokio::test]
+async fn a_failed_step_of_off() {
+    for status in [500, LINK_LOST] {
+        let fake = stray().fails("PATCH /1.0", LOOPBACK, status);
+        let env = fake.env().await;
+        let reply = put_s3(&env, json!({"mode": "off"})).await;
+        let job = ended(&env, reply).await;
+        assert_eq!(job["state"], "failure");
+        let message = job["message"].as_str().unwrap();
+        assert!(message.ends_with(MAY_BE_OPEN), "{status}: {message}");
+        assert_eq!(order(&env), [r#"S3 "127.0.0.1:0""#]);
+        assert!(fake.is_open());
+
+        let fake = stray().fails("PATCH /1.0", r#":"""#, status);
+        let env = fake.env().await;
+        let reply = put_s3(&env, json!({"mode": "off"})).await;
+        let job = ended(&env, reply).await;
+        assert_eq!(job["state"], "failure");
+        let message = job["message"].as_str().unwrap();
+        assert!(message.ends_with(MAY_BE_OFF), "{status}: {message}");
+        assert_eq!(fake.address(), LOOPBACK);
+        assert!(!fake.is_open());
+    }
+    // Nothing is written if the setting can't be read.
+    let fake = stray().fails("GET /1.0", "", 500);
+    let env = fake.env().await;
+    let reply = put_s3(&env, json!({"mode": "off"})).await;
+    assert_eq!(ended(&env, reply).await["state"], "failure");
+    assert!(writes(&env).is_empty());
 }
 
 // A change of the bridge that S3 listens on.

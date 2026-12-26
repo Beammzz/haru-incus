@@ -167,21 +167,43 @@ pub(crate) fn may_be_off(why: &str) -> String {
     format!("{why}, and S3 may be off: look under Storage")
 }
 
-/// [`set_address`] from off, where S3 is again if Incus can't open the address.
+/// From off to [`LOOPBACK`], after which nobody else gets in, whatever fails.
 ///
-/// Incus then goes back to the address it listened at before. If that was none,
-/// it takes it for every address, at port 9000, though its setting says off (seen
-/// with 7.0.2). So S3 is at [`LOOPBACK`] first: whatever fails or gets lost after
-/// that, nobody else gets in.
-pub(crate) async fn turn_on(state: &AppState, host: &str, address: &str) -> Result<(), String> {
-    if let Err(e) = set_address(state, host, LOOPBACK).await {
-        if e.http.is_none() {
-            return Err(may_be_off(&e.message));
-        }
-        return Err(format!(
-            "{e}, and S3 may be open on every address until Incus restarts"
-        ));
+/// Incus that can't open a new address goes back to the one before. If that was
+/// none, it takes it for every address, at port 9000, though its setting says off
+/// (seen with 7.0.2). So "off" can be open: from a refusal of this step, or of an
+/// address that someone set by hand. Only a change of the setting closes that.
+async fn to_loopback(state: &AppState, host: &str) -> Result<(), String> {
+    set_address(state, host, LOOPBACK).await.map_err(|e| {
+        format!("{e}, and S3 may be open on every address: turn it on and off again under Storage")
+    })
+}
+
+/// Take away the address that S3 has.
+async fn clear(state: &AppState, host: &str) -> Result<(), String> {
+    let done = set_address(state, host, "").await;
+    done.map_err(|e| match e.http {
+        Some(_) => e.message,
+        None => may_be_off(&e.message),
+    })
+}
+
+/// Turn S3 off, also when it is open though its setting says off: to set that
+/// again changes nothing in Incus, so it goes over [`LOOPBACK`].
+async fn turn_off(state: &AppState, host: &str) -> Result<(), String> {
+    let server = incus::get(&state.registry, host, "/1.0").await;
+    if address(&server.map_err(|e| e.to_string())?).is_some() {
+        return clear(state, host).await;
     }
+    to_loopback(state, host).await?;
+    let done = set_address(state, host, "").await;
+    done.map_err(|e| may_be_off(&e.message))
+}
+
+/// [`set_address`] from off, where S3 is again if Incus can't open the address:
+/// it then goes back to [`LOOPBACK`], and is turned off.
+pub(crate) async fn turn_on(state: &AppState, host: &str, address: &str) -> Result<(), String> {
+    to_loopback(state, host).await?;
     let Err(e) = set_address(state, host, address).await else {
         return Ok(());
     };
@@ -245,12 +267,8 @@ async fn run(state: &AppState, host: &str, req: SetS3) -> Result<(), String> {
     let _turn = turn.lock().await;
     let read = |path| incus::get(&state.registry, host, path);
     let text = |e: IncusError| e.to_string();
-    let not_off = |e: IncusError| match e.http {
-        Some(_) => e.message,
-        None => may_be_off(&e.message),
-    };
     let address = match req.mode {
-        NewS3Mode::Off => return set_address(state, host, "").await.map_err(not_off),
+        NewS3Mode::Off => return turn_off(state, host).await,
         // Read now: before, it could still have changed.
         NewS3Mode::Bridge => {
             let networks = read(NETWORKS).await.map_err(text)?;
@@ -264,7 +282,7 @@ async fn run(state: &AppState, host: &str, req: SetS3) -> Result<(), String> {
         Some(now) if now == address => return Ok(()),
         // If Incus can't open the new one, it goes back to the old one, which
         // may be gone.
-        Some(_) => set_address(state, host, "").await.map_err(not_off)?,
+        Some(_) => clear(state, host).await?,
         None => {}
     }
     turn_on(state, host, &address).await

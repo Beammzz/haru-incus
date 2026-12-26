@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -253,8 +253,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `PUT /hosts/{host}/s3 {mode: off|bridge|everywhere, network?}` → job `s3.set`, without a `target`. Port `8555`.
   - `bridge`: the IPv4 of a managed bridge, read in the job. `400` when `network` isn't one, or is left out and there isn't exactly one. `everywhere` (`:8555`) needs a fresh TOTP. No other address can be given.
   - Incus doesn't start when it can't open the address. So `networks::apply`, when a change takes away the bridge's address that S3 has (IPv4 or IPv6), turns S3 off, does the change, reads the bridge and turns S3 on at the new address, on the same port. Without a new address it stays off, also with an IPv6 without a host part, as Incus makes that part itself (then the job fails and says so).
-  - If turning off fails, nothing else is done. If the reply to that is lost, the job says that S3 "may be off". After a later failure S3 is off and the job says so. If the reply to turning it on is lost, the job says "may be off": then it is off, right or at `127.0.0.1` (next bullets).
+  - If turning off fails, nothing else is done. If the reply to that is lost, the job says that S3 "may be off". After a later failure S3 is off and the job says so. If the reply to the new address is lost, the job says "may be off": then it is off, right or at `127.0.0.1` (next bullets).
   - An address is always changed over off, then `127.0.0.1:0` (any free port), then the new one. Incus that can't open a new address goes back to the one before, which may be gone; from off it listens on every address at port `9000`, though its setting says off (seen with Incus 7.0.2, 2026-12-25). From `127.0.0.1` it goes back there, and the hub turns it off.
+  - So S3 can be open while its setting is empty, after `incus config set` with an address that can't be opened. The hub can't see that. An empty setting set to empty is no change to Incus and closes nothing, so `off` reads the setting first: if it is empty, it sets `127.0.0.1:0`, then empty; else only empty.
+  - If `127.0.0.1:0` itself is refused, or its reply is lost, the job says that S3 "may be open on every address: turn it on and off again under Storage".
   - If the hub or the link goes away in between, S3 can stay at `127.0.0.1:0`: nobody else reaches it, and `mode` is `broken` until it is turned off.
 - A name that Incus gave is percent-encoded into a path (`incus::segment`).
 - A `404` of Incus to a storage read says what is missing ("no such volume", "no such pool", "no such bucket", "no such network").

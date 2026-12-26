@@ -81,6 +81,7 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - Set by hand, any address that means all of them counts as the third, and one that no managed bridge has as broken. An address without a port is at `9000`, Incus's default.
 - **The hub changes the address over off, then `127.0.0.1:0` (any free port), then the new one.** Incus that can't open a new address goes back to the one before.
   When that was none, it listens on every address at port `9000` while its setting says off (seen with 7.0.2, 2026-12-25). From `127.0.0.1` it goes back there, and the hub turns S3 off.
+- An address set by hand that Incus can't open can leave S3 open that way, while the app says off. "Off" through the hub closes it: from an empty setting it goes over `127.0.0.1:0` too. In the app, turn S3 on and off again.
 
 - **Why the hub guards it:** when Incus can't open this address at its start, it stops with an error, and all of the host's instances can't be managed. So:
   - The bridge address is only taken from a managed bridge that has it right now. The hub never writes a LAN or NetBird address, which can change or come up late.
