@@ -1,13 +1,15 @@
 ---
 id: plan-storage-networks
 type: plan
-status: active
+status: done
 tags: [plan, backend, agent, frontend, incus-api, network, storage]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: Build plan for volumes, ISOs, S3 buckets and networks: hub endpoints, two agent streams, two pages, VM from an ISO.
 ---
 
 # Storage and networks: Implementation Plan
+
+Built. The test on real hosts (Task 11, step 5) is open until Harumi says go.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
