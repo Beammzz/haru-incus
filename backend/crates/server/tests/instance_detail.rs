@@ -315,5 +315,6 @@ async fn detail_without_a_readable_profile_still_answers() {
     .await;
     let (status, d) = env.hub.get(&path(&env, "App-CT")).await;
     assert_eq!(status, StatusCode::OK, "{d}");
-    assert_eq!(d["devices"][0]["profile"], Value::Null);
+    // Left out, as an older hub does: the app takes both the same way.
+    assert!(d["devices"][0].get("profile").is_none(), "{d}");
 }

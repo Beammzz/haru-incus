@@ -292,7 +292,6 @@ Map<String, Object?> sampleReplies() {
         devices: [
           {
             'name': 'eth0',
-            'profile': null,
             'props': [
               {'key': 'type', 'value': 'nic'},
               {'key': 'network', 'value': 'incusbr0'},

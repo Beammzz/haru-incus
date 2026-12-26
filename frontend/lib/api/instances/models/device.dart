@@ -6,32 +6,29 @@ class Device {
   const Device({
     required this.name,
 
-    /// The profile it comes from; null for the instance's own.
-    required this.profile,
+    /// The profile it comes from; left out for the instance's own, and by hubs
+    /// that don't tell it.
+    this.profile,
     required this.props,
     this.additionalProperties = const {},
   });
 
-  factory Device.fromJson(Map<String, Object?> json) {
-    if (!json.containsKey("profile")) {
-      throw ArgumentError("Missing required property: profile");
-    }
-    return Device(
-      name: json["name"] as String,
-      profile: json["profile"] as String?,
-      props: (json["props"] as List<Object?>)
-          .map((item) => ConfigEntry.fromJson(item as Map<String, Object?>))
-          .toList(),
-      additionalProperties: {
-        for (final entry in json.entries)
-          if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
-      },
-    );
-  }
+  factory Device.fromJson(Map<String, Object?> json) => Device(
+    name: json["name"] as String,
+    profile: json.containsKey("profile") ? json["profile"] as String : null,
+    props: (json["props"] as List<Object?>)
+        .map((item) => ConfigEntry.fromJson(item as Map<String, Object?>))
+        .toList(),
+    additionalProperties: {
+      for (final entry in json.entries)
+        if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+    },
+  );
 
   final String name;
 
-  /// The profile it comes from; null for the instance's own.
+  /// The profile it comes from; left out for the instance's own, and by hubs
+  /// that don't tell it.
   final String? profile;
 
   final List<ConfigEntry> props;
@@ -44,7 +41,7 @@ class Device {
     for (final entry in additionalProperties.entries)
       if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
     "name": this.name,
-    "profile": this.profile,
+    if (this.profile != null) "profile": this.profile,
     "props": this.props.map((item) => item.toJson()).toList(),
   };
 }

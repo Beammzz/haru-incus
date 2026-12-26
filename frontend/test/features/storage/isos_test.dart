@@ -23,7 +23,7 @@ const _accepted = FakeReply(202, {'job_id': 'j1'});
 
 Map<String, Object?> _disk(String name, String source, {String? profile}) => {
   'name': name,
-  'profile': profile,
+  'profile': ?profile,
   'props': [
     {'key': 'type', 'value': 'disk'},
     {'key': 'pool', 'value': 'default'},

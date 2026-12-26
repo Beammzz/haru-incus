@@ -25,7 +25,7 @@ Map<String, Object?> _disk(
   String? profile,
 }) => {
   'name': name,
-  'profile': profile,
+  'profile': ?profile,
   'props': [
     for (final MapEntry(:key, :value) in {
       'type': 'disk',

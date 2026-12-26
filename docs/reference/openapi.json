@@ -9609,7 +9609,6 @@
         "type": "object",
         "required": [
           "name",
-          "profile",
           "props"
         ],
         "properties": {
@@ -9617,11 +9616,8 @@
             "type": "string"
           },
           "profile": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The profile it comes from; null for the instance's own."
+            "type": "string",
+            "description": "The profile it comes from; left out for the instance's own, and by hubs\nthat don't tell it."
           },
           "props": {
             "type": "array",

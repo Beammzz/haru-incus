@@ -98,8 +98,10 @@ pub struct ConfigEntry {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Device {
     pub name: String,
-    /// The profile it comes from; null for the instance's own.
-    #[schema(required = true)]
+    /// The profile it comes from; left out for the instance's own, and by hubs
+    /// that don't tell it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub profile: Option<String>,
     pub props: Vec<ConfigEntry>,
 }
