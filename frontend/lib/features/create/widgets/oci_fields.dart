@@ -138,7 +138,7 @@ class _OciFieldsState extends ConsumerState<OciFields> {
             "Couldn't read the host's volumes",
             error,
             retryKey: 'retry-options',
-            onRetry: () => ref.invalidate(hostOptionsProvider(form.hostId!)),
+            onRetry: () => ref.invalidate(hostOptionsProvider(form.where!)),
           ),
         VolumeFields(
           rows: form.volumes,

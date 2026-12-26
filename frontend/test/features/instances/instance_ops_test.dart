@@ -11,7 +11,7 @@ import 'package:incusui/features/instances/providers/instance_actions.dart';
 import '../../support/fake_hub.dart';
 import '../../support/harness.dart';
 
-const web = (hostId: 'h-a', name: 'web1');
+const web = (hostId: 'h-a', project: 'default', name: 'web1');
 const base = '/api/v1/hosts/h-a/instances/web1';
 
 void main() {

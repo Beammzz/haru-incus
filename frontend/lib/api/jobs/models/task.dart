@@ -24,6 +24,9 @@ class Task {
     /// Why it failed, or what is known of its end.
     this.message,
 
+    /// The instance's project; not there for `default`.
+    this.project,
+
     /// Unix seconds.
     required this.startedAt,
 
@@ -46,6 +49,7 @@ class Task {
     id: json["id"] as String,
     kind: json["kind"] as String,
     message: json.containsKey("message") ? json["message"] as String : null,
+    project: json.containsKey("project") ? json["project"] as String : null,
     startedAt: _readJsonInteger(json["started_at"]),
     state: TaskState.fromJson(json["state"]),
     target: json.containsKey("target") ? json["target"] as String : null,
@@ -77,6 +81,9 @@ class Task {
   /// Why it failed, or what is known of its end.
   final String? message;
 
+  /// The instance's project; not there for `default`.
+  final String? project;
+
   /// Unix seconds.
   final int startedAt;
 
@@ -95,6 +102,7 @@ class Task {
     "id",
     "kind",
     "message",
+    "project",
     "started_at",
     "state",
     "target",
@@ -112,6 +120,7 @@ class Task {
     "id": this.id,
     "kind": this.kind,
     if (this.message != null) "message": this.message,
+    if (this.project != null) "project": this.project,
     "started_at": this.startedAt,
     "state": this.state.toJson(),
     if (this.target != null) "target": this.target,

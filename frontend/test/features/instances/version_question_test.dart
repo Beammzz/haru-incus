@@ -97,7 +97,7 @@ void main() {
   for (final (state, others, kept, (title, text, action)) in cases) {
     test(state, () {
       final question = restoreQuestion([...others, kept], kept);
-      expect(question.target, (hostId: 'h-a', name: 'web'));
+      expect(question.target, (hostId: 'h-a', project: 'default', name: 'web'));
       expect(question.title, title);
       expect(question.text, text);
       expect(question.action, action);

@@ -169,7 +169,11 @@ void main() {
     );
 
     await jobEnds(tester, events);
-    expect(openedInstance(tester).instance, (hostId: 'h-a', name: 'app'));
+    expect(openedInstance(tester).instance, (
+      hostId: 'h-a',
+      project: 'default',
+      name: 'app',
+    ));
   });
 
   testWidgets('errors_show_under_the_fields_after_create', (tester) async {
@@ -268,7 +272,11 @@ void main() {
     await type(tester, 'name', 'other');
     await tap(tester, 'open-instance');
     await tester.pumpAndSettle();
-    expect(openedInstance(tester).instance, (hostId: 'h-a', name: 'app'));
+    expect(openedInstance(tester).instance, (
+      hostId: 'h-a',
+      project: 'default',
+      name: 'app',
+    ));
   });
 
   testWidgets('leaving_while_the_job_runs', (tester) async {

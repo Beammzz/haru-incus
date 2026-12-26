@@ -65,6 +65,15 @@ final _instances = [
     image: 'Debian trixie amd64',
   ),
   instance(
+    'h-a',
+    'homelab',
+    'jellyfin',
+    project: 'media',
+    kind: 'oci',
+    ipv4: ['192.0.2.25'],
+    image: 'docker.io/jellyfin/jellyfin (OCI)',
+  ),
+  instance(
     'h-c',
     'phone-1',
     'dns',

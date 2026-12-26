@@ -310,6 +310,9 @@ class FilesClient {
     /// Instance name
     required String name,
 
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+
     /// Absolute, without `.` or `..` in it.
     required String path,
   }) async {
@@ -333,7 +336,10 @@ class FilesClient {
           Uri.encodeComponent(name) +
           "/files",
       options: _options,
-      queryParameters: <String, Object?>{"path": path},
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+        "path": path,
+      },
       cancelToken: cancelToken,
     );
     return models.Folder.fromJson(response.data as Map<String, Object?>);
@@ -362,6 +368,9 @@ class FilesClient {
     /// Instance name
     required String name,
 
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+
     /// Absolute, without `.` or `..` in it.
     required String path,
 
@@ -389,6 +398,7 @@ class FilesClient {
           "/files",
       options: _options,
       queryParameters: <String, Object?>{
+        if (project != null) "project": project,
         "path": path,
         if (recursive != null) "recursive": recursive,
       },
@@ -419,6 +429,9 @@ class FilesClient {
     /// Instance name
     required String name,
 
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+
     /// Absolute, without `.` or `..` in it.
     required String path,
   }) async {
@@ -442,7 +455,10 @@ class FilesClient {
           Uri.encodeComponent(name) +
           "/files/content",
       options: _options,
-      queryParameters: <String, Object?>{"path": path},
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+        "path": path,
+      },
       cancelToken: cancelToken,
     );
     return await (response.data as ResponseBody).stream
@@ -472,6 +488,9 @@ class FilesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
 
     /// Absolute, without `.` or `..` in it.
     required String path,
@@ -507,6 +526,7 @@ class FilesClient {
           "/files/content",
       options: _options,
       queryParameters: <String, Object?>{
+        if (project != null) "project": project,
         "path": path,
         if (overwrite != null) "overwrite": overwrite,
       },
@@ -537,6 +557,9 @@ class FilesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
     required models.FolderRequest body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -565,6 +588,9 @@ class FilesClient {
           Uri.encodeComponent(name) +
           "/files/folder",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,
     );
@@ -590,6 +616,9 @@ class FilesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
     required models.MoveRequest body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -618,6 +647,9 @@ class FilesClient {
           Uri.encodeComponent(name) +
           "/files/move",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,
     );

@@ -10,6 +10,7 @@ class ShellTarget {
   const ShellTarget.instance(
     this.hostId,
     String this.name, {
+    this.project,
     this.console = false,
     this.screen = false,
     this.force = false,
@@ -17,6 +18,7 @@ class ShellTarget {
 
   const ShellTarget.host(this.hostId)
     : name = null,
+      project = null,
       console = false,
       screen = false,
       force = false;
@@ -25,6 +27,9 @@ class ShellTarget {
 
   /// The instance; null for the host itself.
   final String? name;
+
+  /// The instance's project; null for `default`.
+  final String? project;
   final bool console;
   final bool screen;
   final bool force;
@@ -45,6 +50,7 @@ class ShellTarget {
               ? 'console'
               : 'exec',
           'force': '$force',
+          'project': ?project,
         },
         'cols': '$cols',
         'rows': '$rows',
@@ -57,10 +63,12 @@ class ShellTarget {
       other is ShellTarget &&
       other.hostId == hostId &&
       other.name == name &&
+      other.project == project &&
       other.console == console &&
       other.screen == screen &&
       other.force == force;
 
   @override
-  int get hashCode => Object.hash(hostId, name, console, screen, force);
+  int get hashCode =>
+      Object.hash(hostId, name, project, console, screen, force);
 }

@@ -38,6 +38,9 @@ class InstancesClient {
 
     /// Host id
     required String host,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
     required models.CreateInstance body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -59,6 +62,9 @@ class InstancesClient {
     final response = await _transport.request<dynamic>(
       "/api/v1/hosts/" + Uri.encodeComponent(host) + "/instances",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,
     );
@@ -87,6 +93,9 @@ class InstancesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -107,6 +116,9 @@ class InstancesClient {
           "/instances/" +
           Uri.encodeComponent(name),
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.InstanceDetail.fromJson(
@@ -134,6 +146,9 @@ class InstancesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -154,6 +169,9 @@ class InstancesClient {
           "/instances/" +
           Uri.encodeComponent(name),
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.ActionResponse.fromJson(
@@ -181,6 +199,9 @@ class InstancesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
     required models.ActionRequest body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -209,6 +230,9 @@ class InstancesClient {
           Uri.encodeComponent(name) +
           "/actions",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,
     );
@@ -237,6 +261,9 @@ class InstancesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -258,6 +285,9 @@ class InstancesClient {
           Uri.encodeComponent(name) +
           "/log",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.InstanceLog.fromJson(response.data as Map<String, Object?>);
@@ -283,6 +313,9 @@ class InstancesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -304,6 +337,9 @@ class InstancesClient {
           Uri.encodeComponent(name) +
           "/oci/rollback",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.ActionResponse.fromJson(
@@ -331,6 +367,9 @@ class InstancesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -352,6 +391,9 @@ class InstancesClient {
           Uri.encodeComponent(name) +
           "/oci/update",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.ActionResponse.fromJson(
@@ -379,6 +421,9 @@ class InstancesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -400,6 +445,9 @@ class InstancesClient {
           Uri.encodeComponent(name) +
           "/oci/update-check",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.UpdateCheck.fromJson(response.data as Map<String, Object?>);
@@ -425,6 +473,9 @@ class InstancesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -446,6 +497,9 @@ class InstancesClient {
           Uri.encodeComponent(name) +
           "/snapshots",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return (response.data as List<Object?>)
@@ -473,6 +527,9 @@ class InstancesClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
     required models.CreateSnapshotRequest body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -501,6 +558,9 @@ class InstancesClient {
           Uri.encodeComponent(name) +
           "/snapshots",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,
     );
@@ -532,6 +592,9 @@ class InstancesClient {
 
     /// Snapshot name
     required String snap,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -557,6 +620,9 @@ class InstancesClient {
           "/snapshots/" +
           Uri.encodeComponent(snap),
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.ActionResponse.fromJson(
@@ -587,6 +653,9 @@ class InstancesClient {
 
     /// Snapshot name
     required String snap,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -613,6 +682,9 @@ class InstancesClient {
           Uri.encodeComponent(snap) +
           "/restore",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.ActionResponse.fromJson(

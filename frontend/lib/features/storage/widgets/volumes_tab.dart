@@ -106,7 +106,7 @@ class VolumeMenu extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final here = [
       for (final i in instances ?? const <InstanceSummary>[])
-        if (i.hostId == host.id && !i.stale) i,
+        if (i.hostId == host.id && i.inProject == defaultProject && !i.stale) i,
     ];
     final used = [...volume.instances, ...volume.profiles].isNotEmpty;
     final block = volume.kind == StoredKind.block;

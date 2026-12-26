@@ -71,6 +71,7 @@ Map<String, Object?> instance(
   String hostId,
   String hostName,
   String name, {
+  String? project,
   String status = 'Running',
   String kind = 'container',
   List<String> ipv4 = const [],
@@ -82,6 +83,7 @@ Map<String, Object?> instance(
 }) => {
   'host_id': hostId,
   'host_name': hostName,
+  'project': ?project,
   'name': name,
   'kind': kind,
   'status': status,

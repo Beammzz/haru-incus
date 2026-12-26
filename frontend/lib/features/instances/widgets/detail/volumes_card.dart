@@ -201,6 +201,7 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
         instance.hostId,
         (storage) => storage.detachVolume(
           host: instance.hostId,
+          project: instance.queryProject,
           name: instance.name,
           device: device.device,
         ),

@@ -67,7 +67,7 @@ class BrowserFiles implements DeviceFiles {
     to.contentEndpoint,
     Uri(
       path: to.contentEndpoint,
-      queryParameters: {'path': path, 'overwrite': '$overwrite'},
+      queryParameters: to.query({'path': path, 'overwrite': '$overwrite'}),
     ).toString(),
   );
 
@@ -151,7 +151,7 @@ class BrowserFiles implements DeviceFiles {
     final link = web.HTMLAnchorElement()
       ..href = Uri(
         path: from.contentEndpoint,
-        queryParameters: {'path': path},
+        queryParameters: from.query({'path': path}),
       ).toString()
       ..download = name;
     web.document.body!.append(link);

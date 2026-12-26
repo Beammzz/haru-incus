@@ -11,6 +11,7 @@ import '../data/instance_view.dart';
 import '../providers/instance_actions.dart';
 import 'instance_action_buttons.dart';
 import 'instance_status.dart';
+import 'project_label.dart';
 import 'version_note.dart';
 
 /// Narrow layout: the instances as rows of one box.
@@ -77,13 +78,19 @@ class InstanceRow extends ConsumerWidget {
                   spacing: Space.md,
                   children: [
                     Expanded(
-                      child: Text(
-                        instance.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: codeStyle.copyWith(
-                          fontSize: FontSizes.body,
-                          fontWeight: Weights.strong,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: NameWithProject(
+                          name: Text(
+                            instance.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: codeStyle.copyWith(
+                              fontSize: FontSizes.body,
+                              fontWeight: Weights.strong,
+                            ),
+                          ),
+                          project: instance.project,
                         ),
                       ),
                     ),

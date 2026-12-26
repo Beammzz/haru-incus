@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show UniqueKey;
 
 import '../../../api/incus_ui_api.dart';
+import '../../instances/data/instance_view.dart';
 
 /// What `/create` makes: an OCI container, or a Linux one or a VM from an image
 /// of the image server.
@@ -140,11 +141,18 @@ class CreateForm {
   });
 
   String? hostId;
+
+  /// The Incus project it is made in.
+  String project = defaultProject;
   String name;
   String? registry;
   String image;
   String tag;
   String entrypoint;
+  ProjectRef? get where => switch (hostId) {
+    null => null,
+    final id => (hostId: id, project: project),
+  };
   final env = <EnvRow>[];
   final ports = <PortRow>[];
   final volumes = <VolumeRow>[];
@@ -153,6 +161,18 @@ class CreateForm {
   void useHost(String id) {
     if (id == hostId) return;
     hostId = id;
+    project = defaultProject;
+    _dropVolumes();
+  }
+
+  /// A project can have its own volumes.
+  void useProject(String name) {
+    if (name == project) return;
+    project = name;
+    _dropVolumes();
+  }
+
+  void _dropVolumes() {
     for (final volume in volumes) {
       if (volume.kind == VolumeKind.path) continue;
       volume.pool = null;

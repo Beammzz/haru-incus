@@ -21,16 +21,18 @@ class SnapshotsController extends AsyncNotifier<List<Snapshot>> {
     return ref
         .read(apiProvider)
         .instances
-        .listSnapshots(host: instance.hostId, name: instance.name);
+        .listSnapshots(
+          host: instance.hostId,
+          project: instance.queryProject,
+          name: instance.name,
+        );
   }
 
   void _onEvent(AppEvent event) {
-    final (:hostId, :name) = instance;
     switch (event) {
-      case AppEventInstanceChanged()
-          when event.hostId == hostId && event.name == name:
+      case AppEventInstanceChanged() when event.ref == instance:
       case AppEventHostStatus(status: HostStatusOnline())
-          when event.hostId == hostId:
+          when event.hostId == instance.hostId:
       case AppEventResync():
         ref.invalidateSelf();
       default:

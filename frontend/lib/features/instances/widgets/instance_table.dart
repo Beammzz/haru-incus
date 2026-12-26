@@ -10,6 +10,7 @@ import '../data/instance_view.dart';
 import '../providers/instances_provider.dart';
 import 'instance_action_buttons.dart';
 import 'instance_status.dart';
+import 'project_label.dart';
 import 'version_note.dart';
 
 /// Wide layout: one row per instance; a press on a column's name sorts by it.
@@ -106,9 +107,12 @@ class InstanceTable extends ConsumerWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _Short(
-                    instance.name,
-                    style: codeStyle.copyWith(fontWeight: Weights.strong),
+                  NameWithProject(
+                    name: _Short(
+                      instance.name,
+                      style: codeStyle.copyWith(fontWeight: Weights.strong),
+                    ),
+                    project: instance.project,
                   ),
                   VersionNote(instance),
                 ],

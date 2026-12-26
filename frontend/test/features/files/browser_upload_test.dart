@@ -29,7 +29,7 @@ void main() {
     'an ISO': (file) => device.send(file, '/api/v1/hosts/h/pools/p/isos/a'),
     'a file': (file) => device.upload(
       file,
-      HubFiles(Dio(), (hostId: 'h', instance: null)),
+      HubFiles(Dio(), (hostId: 'h', project: null, instance: null)),
       '/tmp/a.iso',
       overwrite: false,
     ),

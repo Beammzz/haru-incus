@@ -25,6 +25,9 @@ class Job {
     /// How far it is; only with `state: running`, and not for every kind.
     this.progress,
 
+    /// The instance's project; not there for `default`.
+    this.project,
+
     /// Unix seconds.
     this.startedAt,
 
@@ -49,6 +52,7 @@ class Job {
     progress: json.containsKey("progress")
         ? Progress.fromJson(json["progress"] as Map<String, Object?>)
         : null,
+    project: json.containsKey("project") ? json["project"] as String : null,
     startedAt: json.containsKey("started_at")
         ? _readJsonInteger(json["started_at"])
         : null,
@@ -81,6 +85,9 @@ class Job {
   /// How far it is; only with `state: running`, and not for every kind.
   final Progress? progress;
 
+  /// The instance's project; not there for `default`.
+  final String? project;
+
   /// Unix seconds.
   final int? startedAt;
 
@@ -99,6 +106,7 @@ class Job {
     "kind",
     "message",
     "progress",
+    "project",
     "started_at",
     "state",
     "target",
@@ -117,6 +125,7 @@ class Job {
     "kind": this.kind,
     if (this.message != null) "message": this.message,
     if (this.progress != null) "progress": this.progress?.toJson(),
+    if (this.project != null) "project": this.project,
     if (this.startedAt != null) "started_at": this.startedAt,
     "state": this.state.toJson(),
     if (this.target != null) "target": this.target,

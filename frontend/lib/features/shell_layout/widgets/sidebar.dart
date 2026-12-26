@@ -19,6 +19,7 @@ import '../../instances/data/instance_availability.dart';
 import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instances_provider.dart';
 import '../../instances/providers/pins_provider.dart';
+import '../../instances/widgets/project_label.dart';
 import '../../updates/data/update_view.dart';
 import '../../updates/providers/updates_provider.dart';
 import '../data/destinations.dart';
@@ -26,10 +27,13 @@ import '../data/destinations.dart';
 /// The wide layout's left side: the main pages, every host with its use, and
 /// the pinned instances.
 class Sidebar extends ConsumerWidget {
-  const Sidebar({super.key, required this.location});
+  const Sidebar({super.key, required this.location, this.project});
 
   /// The path of the page that shows.
   final String location;
+
+  /// The project in the URL of an instance's page.
+  final String? project;
 
   static const width = 204.0;
 
@@ -132,7 +136,14 @@ class Sidebar extends ConsumerWidget {
             _Pin(
               pin,
               availability: availabilityOf(pin, byId),
-              selected: location == instancePath(pin.ref),
+              selected:
+                  location ==
+                      instancePath((
+                        hostId: pin.hostId,
+                        project: defaultProject,
+                        name: pin.name,
+                      )) &&
+                  pin.inProject == (project ?? defaultProject),
             ),
           if (pins.isEmpty)
             const Padding(
@@ -393,6 +404,7 @@ class _Pin extends StatelessWidget {
                   label: live ? instance.status : 'Host offline',
                 ),
                 Expanded(child: _OneLine(instance.name, mono: true)),
+                ProjectLabel(instance.project),
               ],
             ),
           ),

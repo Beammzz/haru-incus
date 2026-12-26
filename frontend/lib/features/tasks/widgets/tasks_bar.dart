@@ -12,6 +12,7 @@ import '../../../core/theme.dart';
 import '../../../core/tokens.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../../instances/providers/instances_provider.dart';
+import '../../instances/widgets/project_label.dart';
 import '../data/task_view.dart';
 import '../providers/tasks_provider.dart';
 
@@ -119,7 +120,10 @@ class _Target extends ConsumerWidget {
   final String? after;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => Text.rich(
+  Widget build(BuildContext context, WidgetRef ref) =>
+      NameWithProject(project: task.project, name: _text(context, ref));
+
+  Widget _text(BuildContext context, WidgetRef ref) => Text.rich(
     TextSpan(
       children: [
         if (after != null) TextSpan(text: '$after '),

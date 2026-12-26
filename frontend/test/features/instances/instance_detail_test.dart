@@ -448,6 +448,7 @@ void main() {
     // Started elsewhere in the app while the question was open.
     final restart = container.read(instanceActionsProvider.notifier).run((
       hostId: 'h-a',
+      project: 'default',
       name: 'web1',
     ), InstanceOp.restart);
     await tester.pump();

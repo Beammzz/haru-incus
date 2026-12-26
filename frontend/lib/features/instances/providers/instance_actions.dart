@@ -38,7 +38,11 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
     if (running) await _action(instance, InstanceOp.forceStop);
     if (running && ephemeral) return;
     await _follow(
-      _api.deleteInstance(host: instance.hostId, name: instance.name),
+      _api.deleteInstance(
+        host: instance.hostId,
+        project: instance.queryProject,
+        name: instance.name,
+      ),
     );
   });
 
@@ -47,7 +51,11 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
     instance,
     InstanceOp.update,
     () => _follow(
-      _api.updateInstance(host: instance.hostId, name: instance.name),
+      _api.updateInstance(
+        host: instance.hostId,
+        project: instance.queryProject,
+        name: instance.name,
+      ),
     ),
   );
 
@@ -57,7 +65,11 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
     instance,
     InstanceOp.rollback,
     () => _follow(
-      _api.rollbackInstance(host: instance.hostId, name: instance.name),
+      _api.rollbackInstance(
+        host: instance.hostId,
+        project: instance.queryProject,
+        name: instance.name,
+      ),
     ),
   );
 
@@ -68,6 +80,7 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
     () => _follow(
       _api.createSnapshot(
         host: instance.hostId,
+        project: instance.queryProject,
         name: instance.name,
         body: CreateSnapshotRequest(name: name),
       ),
@@ -80,6 +93,7 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
     () => _follow(
       _api.restoreSnapshot(
         host: instance.hostId,
+        project: instance.queryProject,
         name: instance.name,
         snap: snapshot,
       ),
@@ -92,6 +106,7 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
     () => _follow(
       _api.deleteSnapshot(
         host: instance.hostId,
+        project: instance.queryProject,
         name: instance.name,
         snap: snapshot,
       ),
@@ -101,6 +116,7 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
   Future<void> _action(InstanceRef instance, InstanceOp op) => _follow(
     _api.instanceAction(
       host: instance.hostId,
+      project: instance.queryProject,
       name: instance.name,
       body: ActionRequest(
         action: switch (op) {

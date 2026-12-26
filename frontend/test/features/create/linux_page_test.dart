@@ -130,7 +130,11 @@ void main() {
       'volumes': <Object>[],
     });
     await jobEnds(tester, events);
-    expect(openedInstance(tester).instance, (hostId: 'h-a', name: 'app'));
+    expect(openedInstance(tester).instance, (
+      hostId: 'h-a',
+      project: 'default',
+      name: 'app',
+    ));
   });
 
   testWidgets('container_is_sent_and_opens', (tester) async {
@@ -156,7 +160,11 @@ void main() {
     });
     expect(canCreate(tester), isFalse);
     await jobEnds(tester, events);
-    expect(openedInstance(tester).instance, (hostId: 'h-a', name: 'web1'));
+    expect(openedInstance(tester).instance, (
+      hostId: 'h-a',
+      project: 'default',
+      name: 'web1',
+    ));
   });
 
   testWidgets('a_vm_is_sent_with_everything', (tester) async {

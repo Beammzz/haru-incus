@@ -15,6 +15,7 @@ import '../../cloud_init/data/cloud_config.dart';
 import '../../hosts/data/host_view.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../../instances/data/instance_view.dart';
+import '../../instances/providers/instances_provider.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../../storage/providers/storage_provider.dart';
@@ -189,7 +190,12 @@ class _CreatePageState extends ConsumerState<CreatePage> {
       _made = null;
     });
     if (_errors().isNotEmpty) return;
-    final instance = (hostId: _form.hostId!, name: _form.name.trim());
+    final where = _form.where!;
+    final instance = (
+      hostId: where.hostId,
+      project: where.project,
+      name: _form.name.trim(),
+    );
     final fromIso = _fromIso;
     final request = oci
         ? _form.toRequest()
@@ -208,7 +214,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
         context,
         ref,
         () => creator.create(
-          instance.hostId,
+          where,
           request,
           onAccepted: () {
             if (mounted) setState(() => _accepted = true);
@@ -284,9 +290,13 @@ class _CreatePageState extends ConsumerState<CreatePage> {
           : known.first.name;
     }
     final hostId = _form.hostId;
+    final projects = {
+      if (hostId != null) ...ref.watch(projectNamesProvider(hostId)),
+      _form.project,
+    };
     final options = hostId == null
         ? null
-        : ref.watch(hostOptionsProvider(hostId));
+        : ref.watch(hostOptionsProvider(_form.where!));
     _form.usePools(options?.value?.pools ?? const []);
     if (options?.value?.vms == false && _mode == CreateMode.vm) {
       final host = all.where((h) => h.id == hostId).firstOrNull;
@@ -392,6 +402,10 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                                   _nameField(errors['name']),
                                 ],
                                 gap,
+                                if (projects.length > 1) ...[
+                                  _projectField(projects),
+                                  gap,
+                                ],
                                 if (_mode == CreateMode.vm) ...[
                                   _sourceField(),
                                   gap,
@@ -408,7 +422,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                                   LinuxFields(
                                     form: _linux,
                                     mode: _mode,
-                                    hostId: hostId,
+                                    where: _form.where,
                                     images: images,
                                     options: options,
                                     errors: errors,
@@ -631,6 +645,21 @@ class _CreatePageState extends ConsumerState<CreatePage> {
       ],
     );
   }
+
+  Widget _projectField(Set<String> projects) => DropdownButtonFormField<String>(
+    key: const ValueKey('project'),
+    initialValue: _form.project,
+    isExpanded: true,
+    decoration: fieldDecoration('Project', null),
+    items: [
+      for (final name in projects)
+        DropdownMenuItem(value: name, child: Text(name)),
+    ],
+    onChanged: (name) {
+      _form.useProject(name!);
+      _changed();
+    },
+  );
 
   /// The online hosts, and the picked one even if it has gone offline.
   Widget _hostField(List<HostSummary> hosts, String? error) =>

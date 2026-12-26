@@ -61,10 +61,9 @@ class InstanceDetailController extends Notifier<DetailState> {
   }
 
   void _onEvent(AppEvent event) {
-    final (:hostId, :name) = instance;
+    final hostId = instance.hostId;
     switch (event) {
-      case AppEventInstanceChanged()
-          when event.hostId == hostId && event.name == name:
+      case AppEventInstanceChanged() when event.ref == instance:
         refresh();
       case AppEventInstanceUpdated(instance: final updated)
           when updated.ref == instance:
@@ -73,8 +72,7 @@ class InstanceDetailController extends Notifier<DetailState> {
         if (state.gone) state = const DetailState();
         // Not worth asking a host that can't answer.
         if (!updated.stale) refresh();
-      case AppEventInstanceRemoved()
-          when event.hostId == hostId && event.name == name:
+      case AppEventInstanceRemoved() when event.ref == instance:
         _removed = true;
         state = const DetailState(gone: true);
       case AppEventHostStatus(status: HostStatusOnline())
@@ -113,7 +111,11 @@ class InstanceDetailController extends Notifier<DetailState> {
       final detail = await ref
           .read(apiProvider)
           .instances
-          .getInstance(host: instance.hostId, name: instance.name);
+          .getInstance(
+            host: instance.hostId,
+            project: instance.queryProject,
+            name: instance.name,
+          );
       if (!ref.mounted || _removed) return;
       state = DetailState(detail: detail, cpuPercent: _load(detail.running));
     } on Object catch (error) {

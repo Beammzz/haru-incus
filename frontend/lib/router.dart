@@ -13,6 +13,7 @@ import 'features/cloud_init/widgets/snippets_page.dart';
 import 'features/create/widgets/create_page.dart';
 import 'features/hosts/widgets/host_page.dart';
 import 'features/hosts/widgets/hosts_page.dart';
+import 'features/instances/data/instance_view.dart';
 import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
 import 'features/networks/widgets/networks_page.dart';
@@ -30,7 +31,7 @@ import 'features/updates/widgets/updates_page.dart';
 const _home = '/instances';
 
 /// `/login`, `/instances`, `/create`, `/hosts`, `/storage`, `/networks`, `/hosts/:h`,
-/// `/hosts/:h/instances/:n`, both with `/edit` for a file, `/dashboard`, `/updates`, `/settings`, `/settings/snippets` with
+/// `/hosts/:h/instances/:n` (`?project=` outside of `default`), both with `/edit` for a file, `/dashboard`, `/updates`, `/settings`, `/settings/snippets` with
 /// `/new` and `/:id`. Signed out, everything goes to `/login` (remembering where it was
 /// going); `/splash` while auth loads, and while the hub can't be asked.
 final routerProvider = Provider<GoRouter>((ref) {
@@ -49,6 +50,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       ShellRoute(
         builder: (context, state, child) => ShellLayout(
           location: state.matchedLocation,
+          project: state.uri.queryParameters['project'],
           terminal: _hasTerminal(state),
           child: child,
         ),
@@ -89,11 +91,12 @@ final routerProvider = Provider<GoRouter>((ref) {
             pageBuilder: (_, state) {
               final instance = (
                 hostId: state.pathParameters['h']!,
+                project: _project(state) ?? defaultProject,
                 name: state.pathParameters['n']!,
               );
               return NoTransitionPage(
                 // One page per instance; changing its tab keeps the state.
-                key: ValueKey('instance:${instance.hostId}/${instance.name}'),
+                key: ValueKey('instance:${instance.key}'),
                 child: InstanceDetailPage(
                   instance: instance,
                   tab: state.uri.queryParameters['tab'],
@@ -190,6 +193,7 @@ final _editor = GoRoute(
     final query = state.uri.queryParameters;
     final owner = (
       hostId: state.pathParameters['h']!,
+      project: _project(state),
       instance: state.pathParameters['n'],
     );
     final folder = cleanFolder(query['path']);
@@ -200,6 +204,15 @@ final _editor = GoRoute(
     );
   },
 );
+
+/// The project of an instance's page, null for `default`.
+String? _project(GoRouterState state) {
+  if (!state.pathParameters.containsKey('n')) return null;
+  return switch (state.uri.queryParameters['project']) {
+    '' || defaultProject => null,
+    final name => name,
+  };
+}
 
 /// Whether the page is at its tab with a terminal.
 bool _hasTerminal(GoRouterState state) {

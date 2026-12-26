@@ -42,7 +42,11 @@ class UpdateCheckController extends AsyncNotifier<UpdateCheck> {
     return ref
         .read(apiProvider)
         .instances
-        .checkUpdate(host: instance.hostId, name: instance.name);
+        .checkUpdate(
+          host: instance.hostId,
+          project: instance.queryProject,
+          name: instance.name,
+        );
   }
 
   void refresh() => ref.invalidateSelf();

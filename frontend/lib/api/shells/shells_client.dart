@@ -29,6 +29,9 @@ class ShellsClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
     required models.ShellKind kind,
 
     /// Take the console or screen over from whoever has it open.
@@ -60,6 +63,7 @@ class ShellsClient {
           "/shell",
       options: _options,
       queryParameters: <String, Object?>{
+        if (project != null) "project": project,
         "kind": kind.toJson(),
         if (force != null) "force": force,
         if (cols != null) "cols": cols,

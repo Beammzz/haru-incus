@@ -13,6 +13,7 @@ import '../../create/data/create_form.dart' show defaultPool;
 import '../../create/providers/create_provider.dart' show hostOptionsProvider;
 import '../../files/data/device_files.dart';
 import '../../files/widgets/transfer_dialog.dart';
+import '../../instances/data/instance_view.dart';
 import '../../updates/widgets/start_from_dialog.dart' show Problem;
 import '../data/storage_view.dart';
 import '../providers/storage_provider.dart';
@@ -202,7 +203,9 @@ class _AddIsoDialogState extends ConsumerState<AddIsoDialog> {
     final failed = <(HostSummary, Object)>[];
     var asking = false;
     for (final (host, storage) in widget.hosts) {
-      final options = ref.watch(hostOptionsProvider(host.id));
+      final options = ref.watch(
+        hostOptionsProvider((hostId: host.id, project: defaultProject)),
+      );
       if (options.value case final value?) {
         if (value.vms) offered.add((host, storage));
       } else if (options.hasError && !options.isLoading) {

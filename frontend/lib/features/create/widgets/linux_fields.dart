@@ -8,6 +8,7 @@ import '../../cloud_init/data/cloud_target.dart';
 import '../../cloud_init/widgets/cloud_init_editor.dart';
 import '../../cloud_init/widgets/snippet_menu.dart';
 import '../../hosts/providers/hosts_provider.dart';
+import '../../instances/data/instance_view.dart';
 import '../data/create_form.dart';
 import '../data/linux_form.dart';
 import '../providers/create_provider.dart';
@@ -24,7 +25,7 @@ class LinuxFields extends ConsumerWidget {
     super.key,
     required this.form,
     required this.mode,
-    required this.hostId,
+    required this.where,
     required this.images,
     required this.options,
     required this.errors,
@@ -36,7 +37,7 @@ class LinuxFields extends ConsumerWidget {
 
   final LinuxForm form;
   final CreateMode mode;
-  final String? hostId;
+  final ProjectRef? where;
   final AsyncValue<List<LinuxImage>>? images;
   final AsyncValue<HostOptions>? options;
   final Map<String, String> errors;
@@ -62,7 +63,7 @@ class LinuxFields extends ConsumerWidget {
             "Couldn't read the image list",
             error,
             retryKey: 'retry-images',
-            onRetry: () => ref.invalidate(linuxImagesProvider(hostId!)),
+            onRetry: () => ref.invalidate(linuxImagesProvider(where!.hostId)),
           ),
         if (source == null)
           ImagePicker(
@@ -70,7 +71,7 @@ class LinuxFields extends ConsumerWidget {
             images: images?.value,
             mode: mode,
             selected: form.image,
-            hint: hostId == null
+            hint: where == null
                 ? 'Pick a host first.'
                 : reading
                 ? 'Reading the image list…'
@@ -89,7 +90,7 @@ class LinuxFields extends ConsumerWidget {
             "Couldn't read the host's profiles and networks",
             error,
             retryKey: 'retry-options',
-            onRetry: () => ref.invalidate(hostOptionsProvider(hostId!)),
+            onRetry: () => ref.invalidate(hostOptionsProvider(where!)),
           ),
         _profile(),
         gap,
@@ -127,7 +128,7 @@ class LinuxFields extends ConsumerWidget {
     final image = form.image;
     if (image == null) return null;
     final hosts = ref.watch(hostsProvider).value ?? const <HostSummary>[];
-    final host = hosts.where((host) => host.id == hostId).firstOrNull;
+    final host = hosts.where((host) => host.id == where?.hostId).firstOrNull;
     return (
       os: image.os,
       release: image.release,

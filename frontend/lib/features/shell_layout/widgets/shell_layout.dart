@@ -33,11 +33,15 @@ class ShellLayout extends ConsumerWidget {
   const ShellLayout({
     super.key,
     required this.location,
+    this.project,
     this.terminal = false,
     required this.child,
   });
 
   final String location;
+
+  /// The project in the URL of an instance's page.
+  final String? project;
 
   /// Whether the page shows a terminal: see [terminalFillsScreen].
   final bool terminal;
@@ -63,7 +67,7 @@ class ShellLayout extends ConsumerWidget {
         body: SafeArea(
           child: Row(
             children: [
-              Sidebar(location: location),
+              Sidebar(location: location, project: project),
               const VerticalDivider(width: 1),
               Expanded(
                 child: LayoutBuilder(

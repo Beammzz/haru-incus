@@ -313,8 +313,9 @@ void main() {
       ..reply('POST', '$_files/folder', _done)
       ..reply('POST', '$_files/move', _done);
     await _open(tester, hub);
-    final files = _container(tester)
-        .read(hubFilesProvider((hostId: 'h-a', instance: 'web1')));
+    final files = _container(
+      tester,
+    ).read(hubFilesProvider((hostId: 'h-a', project: null, instance: 'web1')));
     await tester.runAsync(() async {
       await files.createFolder('/new');
       await files.move('/new', '/old');

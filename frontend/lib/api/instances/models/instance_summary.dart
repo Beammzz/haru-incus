@@ -26,6 +26,10 @@ class InstanceSummary {
     /// Set on the version of a container that an update kept: the container's name.
     required this.previousOf,
 
+    /// Its Incus project. Together with the host and the name it says which
+    /// instance this is.
+    this.project,
+
     /// The host is offline or its last refresh failed: this may be out of date.
     required this.stale,
 
@@ -63,6 +67,7 @@ class InstanceSummary {
           : null,
       newFor: json["new_for"] as String?,
       previousOf: json["previous_of"] as String?,
+      project: json.containsKey("project") ? json["project"] as String : null,
       stale: json["stale"] as bool,
       status: json["status"] as String,
       additionalProperties: {
@@ -96,6 +101,10 @@ class InstanceSummary {
   /// Set on the version of a container that an update kept: the container's name.
   final String? previousOf;
 
+  /// Its Incus project. Together with the host and the name it says which
+  /// instance this is.
+  final String? project;
+
   /// The host is offline or its last refresh failed: this may be out of date.
   final bool stale;
 
@@ -112,6 +121,7 @@ class InstanceSummary {
     "networks",
     "new_for",
     "previous_of",
+    "project",
     "stale",
     "status",
   };
@@ -131,6 +141,7 @@ class InstanceSummary {
       "networks": this.networks?.map((item) => item.toJson()).toList(),
     "new_for": this.newFor,
     "previous_of": this.previousOf,
+    if (this.project != null) "project": this.project,
     "stale": this.stale,
     "status": this.status,
   };

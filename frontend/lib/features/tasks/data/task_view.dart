@@ -17,6 +17,7 @@ extension TaskView on Task {
           action: action,
           hostId: hostId,
           hostName: name,
+          project: project,
           target: target,
           state: state,
           message: message,
@@ -104,7 +105,11 @@ extension TaskView on Task {
     if (list != null) return hosts.any((h) => h.id == hostId) ? list : null;
     final about = target;
     if (about == null) return null;
-    final ref = (hostId: hostId, name: about);
+    final ref = (
+      hostId: hostId,
+      project: project ?? defaultProject,
+      name: about,
+    );
     return instances.any((i) => i.ref == ref) ? instancePath(ref) : null;
   }
 }

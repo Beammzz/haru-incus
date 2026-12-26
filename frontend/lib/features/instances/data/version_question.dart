@@ -20,9 +20,11 @@ Question rollBackQuestion(InstanceRef target) => (
 /// what the hub's rollback does with what is at x (`oci/rollback.rs`).
 Question restoreQuestion(List<InstanceSummary> list, InstanceSummary kept) {
   final x = kept.previousOf!;
+  InstanceRef named(String name) =>
+      (hostId: kept.hostId, project: kept.inProject, name: name);
   InstanceSummary? at(String name) =>
-      list.where((i) => i.ref == (hostId: kept.hostId, name: name)).firstOrNull;
-  final target = (hostId: kept.hostId, name: x);
+      list.where((i) => i.ref == named(name)).firstOrNull;
+  final target = named(x);
   Question ask(String text, {String? title}) => (
     target: target,
     title: title ?? 'Restore $x?',

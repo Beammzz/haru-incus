@@ -18,6 +18,7 @@ import '../../hosts/data/host_usage.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instances_provider.dart';
+import '../../instances/widgets/project_label.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../updates/providers/updates_provider.dart';
 import '../data/attention.dart';
@@ -491,7 +492,11 @@ class _TopRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final ref = (hostId: instance.hostId, name: instance.name);
+    final ref = (
+      hostId: instance.hostId,
+      project: instance.project ?? defaultProject,
+      name: instance.name,
+    );
     return InkWell(
       key: ValueKey('top-${ref.key}'),
       borderRadius: BorderRadius.circular(Corner.sm),
@@ -509,11 +514,14 @@ class _TopRow extends StatelessWidget {
                   children: [
                     Flexible(
                       flex: 2,
-                      child: Text(
-                        instance.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: codeStyle,
+                      child: NameWithProject(
+                        name: Text(
+                          instance.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: codeStyle,
+                        ),
+                        project: instance.project,
                       ),
                     ),
                     if (host case final host?)

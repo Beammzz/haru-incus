@@ -29,6 +29,8 @@ class Tag extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: Space.xs),
         child: Text(
           text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodySmall?.copyWith(color: color),
         ),
       ),

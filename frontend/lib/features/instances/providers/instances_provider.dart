@@ -33,13 +33,13 @@ class InstancesController extends AsyncNotifier<List<InstanceSummary>> {
           for (final i in list)
             if (i.key != instance.key) i,
           instance,
-        ]..sort(_byHostThenName);
+        ]..sort(_byHostNameProject);
         _show(next);
-      case AppEventInstanceRemoved(:final hostId, :final name):
+      case AppEventInstanceRemoved():
         if (list == null) return;
         _show([
           for (final i in list)
-            if (!(i.hostId == hostId && i.name == name)) i,
+            if (i.ref != event.ref) i,
         ]);
       case AppEventHostRemoved(:final hostId):
         if (list == null) return;
@@ -67,10 +67,12 @@ class InstancesController extends AsyncNotifier<List<InstanceSummary>> {
   }
 }
 
-/// The hub's order: host name, then instance name.
-int _byHostThenName(InstanceSummary a, InstanceSummary b) {
+/// The hub's order: host name, instance name, then project.
+int _byHostNameProject(InstanceSummary a, InstanceSummary b) {
   final byHost = a.hostName.compareTo(b.hostName);
-  return byHost != 0 ? byHost : a.name.compareTo(b.name);
+  if (byHost != 0) return byHost;
+  final byName = a.name.compareTo(b.name);
+  return byName != 0 ? byName : a.inProject.compareTo(b.inProject);
 }
 
 final instancesProvider =
@@ -78,6 +80,21 @@ final instancesProvider =
       InstancesController,
       List<InstanceSummary>
     >(InstancesController.new);
+
+/// The projects of a host, or of every host for null: `default`, then the others
+/// by name.
+final projectNamesProvider = Provider.autoDispose.family<List<String>, String?>(
+  (ref, hostId) {
+    final instances = ref.watch(instancesProvider).value ?? const [];
+    final others = {
+      for (final i in instances)
+        if ((hostId == null || i.hostId == hostId) &&
+            i.inProject != defaultProject)
+          i.inProject,
+    };
+    return [defaultProject, ...others.toList()..sort()];
+  },
+);
 
 class InstanceFilterController extends Notifier<InstanceFilter> {
   @override

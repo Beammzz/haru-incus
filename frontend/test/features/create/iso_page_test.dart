@@ -111,7 +111,11 @@ void main() {
     });
     await jobEnds(tester, events);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(openedInstance(tester).instance, (hostId: 'h-a', name: 'vm1'));
+    expect(openedInstance(tester).instance, (
+      hostId: 'h-a',
+      project: 'default',
+      name: 'vm1',
+    ));
     expect(openedInstance(tester).tab, 'terminal');
     expect(find.byType(ScreenPane), findsOneWidget);
     expect(find.textContaining('Cloud-init'), findsNothing);
