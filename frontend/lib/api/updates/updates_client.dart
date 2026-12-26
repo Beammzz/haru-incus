@@ -4,7 +4,7 @@ import 'dart:convert' as convert;
 
 import 'package:dio/dio.dart' show Dio, Options, ResponseType, CancelToken;
 
-import '../instances/models/action_response.dart' as models show ActionResponse;
+import '../storage/models/action_response.dart' as models show ActionResponse;
 import 'models/check_updates_request.dart' as models show CheckUpdatesRequest;
 import 'models/host_generation.dart' as models show HostGeneration;
 import 'models/host_rollback_request.dart' as models show HostRollbackRequest;

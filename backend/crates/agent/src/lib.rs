@@ -8,6 +8,7 @@ pub mod files;
 pub mod host_shell;
 pub mod incus;
 pub mod info;
+pub mod iso;
 pub mod journal;
 pub mod link;
 pub mod process;

@@ -21,17 +21,31 @@ class FakeDevice implements DeviceFiles {
   final uploads = <String>[];
   final downloads = <String>[];
 
+  /// Where other files went.
+  final sends = <String>[];
+
+  /// Fail only after the last byte, instead of halfway.
+  bool sentAll = false;
+
   /// Transfers wait for this, when it is set, and end when cancelled.
   Future<void>? gate;
+
+  /// Once [sentAll] is, the hub's answer waits for this.
+  Future<void>? answer;
 
   /// What the next transfer fails with.
   Object? failure;
 
   Transfer _transfer(int size) => (onProgress, cancel) async {
     onProgress(size ~/ 2, size);
-    if (gate case final gate?) {
-      await Future.any([gate, cancel.whenCancel.then((error) => throw error)]);
+    Future<void> wait(Future<void>? until) async {
+      if (until == null) return;
+      await Future.any([until, cancel.whenCancel.then((error) => throw error)]);
     }
+
+    await wait(gate);
+    if (sentAll) onProgress(size, size);
+    await wait(answer);
     if (failure case final failure?) throw failure;
     onProgress(size, size);
   };
@@ -47,6 +61,12 @@ class FakeDevice implements DeviceFiles {
     required bool overwrite,
   }) {
     uploads.add(overwrite ? '$path!' : path);
+    return _transfer(file.size);
+  }
+
+  @override
+  Transfer send(DeviceFile file, String endpoint) {
+    sends.add(endpoint);
     return _transfer(file.size);
   }
 

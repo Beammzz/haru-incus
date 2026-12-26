@@ -55,6 +55,7 @@ class InstanceDetailPage extends ConsumerWidget {
     required this.instance,
     this.tab,
     this.folder,
+    this.view,
   });
 
   final InstanceRef instance;
@@ -64,6 +65,9 @@ class InstanceDetailPage extends ConsumerWidget {
 
   /// The `path` of the URL: the folder in the Files tab.
   final String? folder;
+
+  /// The `view` of the URL: `screen` starts the Terminal tab on a VM's screen.
+  final String? view;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -154,6 +158,7 @@ class InstanceDetailPage extends ConsumerWidget {
                   online: availability.online,
                   shown: tab == DetailTab.terminal,
                   onBack: toFirstTab,
+                  screenFirst: view == 'screen',
                   error: state.error,
                   onRetry: ref
                       .read(instanceDetailProvider(instance).notifier)

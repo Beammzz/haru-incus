@@ -187,7 +187,7 @@ fn memory(meminfo: &str) -> anyhow::Result<(u64, u64)> {
 }
 
 /// `(total, used)` bytes of the filesystem at `root`.
-fn disk(root: &Path) -> anyhow::Result<(u64, u64)> {
+pub(crate) fn disk(root: &Path) -> anyhow::Result<(u64, u64)> {
     let path = CString::new(root.as_os_str().as_bytes())?;
     // SAFETY: `path` is a valid C string and `st` a valid out-pointer.
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };

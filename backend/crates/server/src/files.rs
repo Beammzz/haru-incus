@@ -23,12 +23,14 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use utoipa::{IntoParams, ToSchema};
 
+use crate::agents::registry::Registry;
 use crate::agents::streams::{AgentStream, StreamEvent};
 use crate::app::AppState;
 use crate::auth::guard::{Guard, KeyGuard, SessionGuard};
 use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::images::create::gives_host_access;
+use crate::incus::INCUS_ERROR;
 use crate::instances::{read, target};
 use crate::keys::access::Area;
 use crate::keys::extract::{Allow, Caller, HostShell, Shell};
@@ -50,7 +52,7 @@ const MAX_UNWRITTEN: usize = 512 << 10;
 /// this much more, or it might not read the answer.
 const MAX_DRAIN: usize = 16 << 20;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-/// The first line of a download, with its size.
+/// The first line of a download, with its size, or what comes after an upload.
 const MAX_HEAD: usize = 256;
 
 pub fn routes() -> Router<AppState> {
@@ -282,17 +284,8 @@ impl Files {
         }
     }
 
-    /// A stream whose program has started.
     async fn stream(&self, kind: &str, args: Value) -> Result<AgentStream, ApiError> {
-        let stream = self
-            .state
-            .registry
-            .open_stream(&self.host, kind, self.args(args))
-            .map_err(refused)?;
-        match next(&stream).await? {
-            StreamEvent::Opened => Ok(stream),
-            _ => Err(ApiError::agent_error("it sent data before it had started")),
-        }
+        open(&self.state.registry, &self.host, kind, self.args(args)).await
     }
 
     async fn download(
@@ -374,24 +367,19 @@ impl Files {
         body: Body,
     ) -> Result<StatusCode, ApiError> {
         let UploadQuery { path, overwrite } = queried(query)?;
-        // The agent has to know when it has all.
-        let size: u64 = headers
-            .get(header::CONTENT_LENGTH)
-            .and_then(|size| size.to_str().ok()?.parse().ok())
-            .ok_or(ApiError {
-                status: StatusCode::LENGTH_REQUIRED,
-                code: "length_required",
-                message: "an upload needs a Content-Length".into(),
-            })?;
+        let size = content_length(headers)?;
         let (mut guard, _slot) = self.guard(headers)?;
-        let mut body = Pieces(body.into_data_stream());
+        let mut body = Pieces::new(body);
         let args = json!({"path": path, "size": size, "overwrite": overwrite});
         let sent = tokio::select! {
             biased;
             () = guard.ended() => return Err(ApiError::UNAUTHORIZED),
             sent = async {
                 let stream = self.stream("files.write", args).await?;
-                send_upload(&stream, &mut body, size).await
+                match send_upload(&stream, &mut body, size).await?.as_slice() {
+                    [] => Ok(()),
+                    _ => Err(ApiError::agent_error("it answered too often")),
+                }
             } => sent,
         };
         if sent.is_err() {
@@ -405,6 +393,32 @@ fn queried<T>(query: Queried<T>) -> Result<T, ApiError> {
     query.map(|Query(query)| query).map_err(|_| {
         ApiError::BAD_QUERY.with_message("bad query parameters: expected path=/an/absolute/path")
     })
+}
+
+/// The size of an upload: the agent has to know when it has all.
+pub(crate) fn content_length(headers: &HeaderMap) -> Result<u64, ApiError> {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|size| size.to_str().ok()?.parse().ok())
+        .ok_or(ApiError {
+            status: StatusCode::LENGTH_REQUIRED,
+            code: "length_required",
+            message: "an upload needs a Content-Length".into(),
+        })
+}
+
+/// A stream of the host's agent whose program has started.
+pub(crate) async fn open(
+    registry: &Registry,
+    host: &str,
+    kind: &str,
+    args: Value,
+) -> Result<AgentStream, ApiError> {
+    let stream = registry.open_stream(host, kind, args).map_err(refused)?;
+    match next(&stream).await? {
+        StreamEvent::Opened => Ok(stream),
+        _ => Err(ApiError::agent_error("it sent data before it had started")),
+    }
 }
 
 /// The next event of a transfer, which must come soon and isn't the end.
@@ -451,9 +465,13 @@ async fn send_rest(
 }
 
 /// The body of an upload.
-struct Pieces(axum::body::BodyDataStream);
+pub(crate) struct Pieces(axum::body::BodyDataStream);
 
 impl Pieces {
+    pub(crate) fn new(body: Body) -> Pieces {
+        Pieces(body.into_data_stream())
+    }
+
     async fn next(&mut self) -> Result<Option<Bytes>, ApiError> {
         match timeout(STALLED, self.0.next()).await {
             Ok(None) => Ok(None),
@@ -468,7 +486,9 @@ impl Pieces {
         }
     }
 
-    async fn drain(&mut self) {
+    /// Take what still comes, for a while: a client that is told of an error in
+    /// the middle might not read it otherwise.
+    pub(crate) async fn drain(&mut self) {
         let _ = timeout(DRAIN_TIMEOUT, async {
             let mut size = 0;
             while let Some(Ok(bytes)) = self.0.next().await {
@@ -483,8 +503,12 @@ impl Pieces {
 }
 
 /// Pass on the whole body, never more than the agent has room for, and wait
-/// until the file is there.
-async fn send_upload(stream: &AgentStream, body: &mut Pieces, size: u64) -> Result<(), ApiError> {
+/// until the file is there. Gives what the agent said after its last answer.
+pub(crate) async fn send_upload(
+    stream: &AgentStream,
+    body: &mut Pieces,
+    size: u64,
+) -> Result<Vec<u8>, ApiError> {
     let mut left = size;
     let mut answers = Answers::default();
     while left > 0 {
@@ -506,14 +530,26 @@ async fn send_upload(stream: &AgentStream, body: &mut Pieces, size: u64) -> Resu
         answers.wait(stream).await?;
     }
     // It gets its name.
-    match timeout(FINISH_TIMEOUT, stream.next()).await {
-        Err(_) => Err(ApiError::HOST_TIMEOUT),
-        Ok(StreamEvent::Closed { error: None, .. }) => Ok(()),
-        Ok(StreamEvent::Closed {
-            error: Some(error), ..
-        }) => Err(refused(error)),
-        Ok(_) => Err(ApiError::agent_error("it answered too often")),
-    }
+    let end = async {
+        let mut said = answers.part;
+        while said.len() <= MAX_HEAD {
+            match stream.next().await {
+                StreamEvent::Closed { error: None, .. } => return Ok(said),
+                StreamEvent::Closed {
+                    error: Some(error), ..
+                } => return Err(refused(error)),
+                StreamEvent::Opened => {}
+                StreamEvent::Data(bytes) => {
+                    stream.ack(bytes.len());
+                    said.extend(bytes);
+                }
+            }
+        }
+        Err(ApiError::agent_error("it answered too often"))
+    };
+    timeout(FINISH_TIMEOUT, end)
+        .await
+        .map_err(|_| ApiError::HOST_TIMEOUT)?
 }
 
 /// The agent answers each piece with its length, a big-endian `u32`, once it is
@@ -522,7 +558,7 @@ async fn send_upload(stream: &AgentStream, body: &mut Pieces, size: u64) -> Resu
 struct Answers {
     /// The lengths of the pieces that have no answer.
     pieces: VecDeque<usize>,
-    /// The start of an answer.
+    /// The start of an answer; after the last one what follows it.
     part: Vec<u8>,
 }
 
@@ -537,12 +573,13 @@ impl Answers {
         };
         stream.ack(bytes.len());
         self.part.extend(bytes);
-        let whole = self.part.len() / 4 * 4;
-        for answer in self.part.drain(..whole).collect::<Vec<_>>().chunks(4) {
-            let len = u32::from_be_bytes(answer.try_into().expect("4 bytes")) as usize;
-            if self.pieces.pop_front() != Some(len) {
+        while let Some((answer, rest)) = self.part.split_first_chunk::<4>()
+            && let Some(piece) = self.pieces.pop_front()
+        {
+            if u32::from_be_bytes(*answer) as usize != piece {
                 return Err(ApiError::agent_error("it wrote something else"));
             }
+            self.part = rest.to_vec();
         }
         Ok(())
     }
@@ -557,7 +594,7 @@ fn refused(err: RpcError) -> ApiError {
     };
     let conflict = |code| with(StatusCode::CONFLICT, code);
     match err.code.as_str() {
-        "bad_args" => ApiError::bad_request(err.message),
+        "bad_args" | "not_iso" | "no_space" => ApiError::bad_request(err.message),
         "not_found" => ApiError::not_found(err.message),
         "denied" => with(StatusCode::FORBIDDEN, "file_denied"),
         "exists" => conflict("file_exists"),
@@ -567,13 +604,12 @@ fn refused(err: RpcError) -> ApiError {
         "not_running" => conflict("not_running"),
         "agent_unavailable" => conflict("agent_unavailable"),
         "unsupported" => conflict("not_configured"),
-        "unknown_op" | "unknown_kind" => {
-            ApiError::AGENT_TOO_OLD.with_message("update incus-ui on this host first")
-        }
+        "unknown_op" | "unknown_kind" => ApiError::AGENT_OUTDATED,
         "host_offline" => ApiError::HOST_OFFLINE,
         "timeout" => ApiError::HOST_TIMEOUT,
         "busy" | "too_many_streams" => ApiError::HOST_BUSY,
         "files_failed" => with(StatusCode::BAD_GATEWAY, "files_failed"),
+        INCUS_ERROR => with(StatusCode::BAD_GATEWAY, INCUS_ERROR),
         _ => ApiError::agent_error(err.message),
     }
 }

@@ -100,6 +100,38 @@ async fn incus_request_forwards_method_path_body() {
 }
 
 #[tokio::test]
+async fn if_match_is_sent_and_etag_returned() {
+    let incus = FakeIncus::start(vec![]).await;
+    let mut hub = start_session(ctx(&incus.socket, &fixture_root())).await;
+    assert!(matches!(hub.next().await, AgentMsg::Hello(_)));
+    for (id, args, sent) in [
+        (
+            1,
+            json!({"method": "GET", "path": "/1.0/etag"}),
+            json!(null),
+        ),
+        (
+            2,
+            json!({"method": "PUT", "path": "/1.0/etag", "body": {}, "if_match": "\"v0\""}),
+            json!("\"v0\""),
+        ),
+    ] {
+        hub.send(json!({"type": "req", "id": id, "op": "incus.request", "args": args}))
+            .await;
+        let AgentMsg::Res {
+            ok: true,
+            data: Some(data),
+            ..
+        } = until(&mut hub, res_of(id)).await
+        else {
+            panic!("the request failed")
+        };
+        assert_eq!(data["etag"], "\"v1\"");
+        assert_eq!(data["body"]["metadata"]["if_match"], sent);
+    }
+}
+
+#[tokio::test]
 async fn host_info_reads_the_host() {
     let incus = FakeIncus::start(vec![]).await;
     let mut hub = start_session(ctx(&incus.socket, &fixture_root())).await;

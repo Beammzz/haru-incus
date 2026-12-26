@@ -21,6 +21,7 @@ use catalog::{Catalog, LinuxImage};
 
 pub mod catalog;
 pub mod create;
+pub mod from_iso;
 
 /// The public image server.
 pub const SERVER: &str = "https://images.linuxcontainers.org";

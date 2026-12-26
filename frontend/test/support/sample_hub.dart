@@ -81,6 +81,15 @@ final _instances = [
   instance('h-b', 'nas', 'backup', image: 'Debian trixie amd64', stale: true),
 ];
 
+Map<String, Object?> _s3(String mode, String address, {String? network}) => {
+  'mode': mode,
+  'address': address,
+  'network': network,
+  'certificate':
+      '-----BEGIN CERTIFICATE-----\nexample\n-----END CERTIFICATE-----\n',
+  'server_name': 'host',
+};
+
 Map<String, Object?> _file(String name, {String kind = 'file', int? size}) => {
   'name': name,
   'kind': kind,
@@ -194,6 +203,59 @@ Map<String, Object?> sampleReplies() {
       host('h-c', 'phone-1', info: _info(.88, .91, .3, gib: 8)),
     ],
     '$base/instances': _instances,
+    for (final (id, storage, networks) in [
+      (
+        'h-a',
+        {
+          ...hostStorage(
+            pools: [storagePool('default', driver: 'zfs', used: 88 * _gib)],
+            volumes: [
+              storedVolume('data', size: 20 * _gib, instances: ['web', 'db']),
+              storedVolume('windows-data', kind: 'block', size: 64 * _gib),
+              storedVolume(
+                'debian-13.iso',
+                kind: 'iso',
+                size: 4 * _gib,
+                instances: ['desktop'],
+              ),
+            ],
+            buckets: [
+              storedBucket(
+                'photos',
+                size: 50 * _gib,
+                keys: 2,
+                url: 'https://192.0.2.1:8555/photos',
+              ),
+            ],
+          ),
+          's3': _s3('bridge', '192.0.2.1:8555', network: 'incusbr0'),
+        },
+        [
+          hostNetwork(
+            'incusbr0',
+            ipv4: '192.0.2.1/24',
+            ipv6: '2001:db8::1/64',
+            instances: ['web', 'db'],
+            profiles: ['default'],
+          ),
+          hostNetwork('lab', ipv4: '203.0.113.1/24'),
+          hostNetwork('br0', managed: false),
+        ],
+      ),
+      (
+        'h-c',
+        {
+          ...hostStorage(
+            pools: [storagePool('default', used: null, total: null)],
+          ),
+          's3': _s3('broken', '198.51.100.77:8555'),
+        },
+        [hostNetwork('incusbr0', ipv4: '198.51.100.1/24')],
+      ),
+    ]) ...{
+      '$base/hosts/$id/storage': storage,
+      '$base/hosts/$id/networks': networks,
+    },
     '$base/metrics/hosts': metricsHistory([
       _day('h-a', cpu: .23, memory: .62, net: 12e6),
       _day('h-b', cpu: .1, memory: .4, net: 2e6, gone: 8),
@@ -305,8 +367,32 @@ Map<String, Object?> sampleReplies() {
         message: 'the build failed',
       ),
     },
+    '$base/hosts/h-a/pools/default/buckets/photos/keys': [
+      {'name': 'admin', 'role': 'admin', 'access_key': 'EXAMPLEADMINKEY00001'},
+      {
+        'name': 'backup',
+        'role': 'read-only',
+        'access_key': 'EXAMPLEREADKEY000002',
+      },
+    ],
+    '$base/hosts/h-c/options': {
+      'pools': ['default'],
+      'volumes': <Object>[],
+      'vms': false,
+      'profiles': ['default'],
+      'networks': ['incusbr0'],
+    },
     '$base/tasks': {
       'tasks': [
+        _task(
+          't-5',
+          'iso.download',
+          'homelab',
+          'ubuntu-26.04.iso',
+          state: 'running',
+          message: '1.2 GiB of 5.8 GiB',
+          ago: 20,
+        ),
         _task(
           't-4',
           'instance.action',
@@ -370,6 +456,10 @@ const samplePages = {
   'host-offline': '/hosts/h-b',
   'host-shell': '/hosts/h-a?tab=shell',
   'host-updates': '/hosts/h-a?tab=updates',
+  'storage': '/storage',
+  'storage-isos': '/storage?tab=isos',
+  'storage-buckets': '/storage?tab=buckets',
+  'networks': '/networks',
   'dashboard': '/dashboard',
   'updates': '/updates',
   'create': '/create',

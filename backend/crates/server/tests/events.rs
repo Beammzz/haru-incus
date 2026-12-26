@@ -261,6 +261,10 @@ async fn instance_changed_is_pushed() {
     }
     assert_eq!(
         next(&mut ws).await,
+        json!({"type": "networks.changed", "host_id": id})
+    );
+    assert_eq!(
+        next(&mut ws).await,
         json!({"type": "instance.changed", "host_id": id, "name": "web"})
     );
 }

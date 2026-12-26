@@ -62,12 +62,27 @@ class BrowserFiles implements DeviceFiles {
     HubFiles to,
     String path, {
     required bool overwrite,
-  }) => (OnProgress onProgress, CancelToken cancel) async {
-    final uri = Uri(
+  }) => _put(
+    file,
+    to.contentEndpoint,
+    Uri(
       path: to.contentEndpoint,
       queryParameters: {'path': path, 'overwrite': '$overwrite'},
-    ).toString();
-    final options = RequestOptions(path: to.contentEndpoint, method: 'PUT');
+    ).toString(),
+  );
+
+  @override
+  Transfer send(DeviceFile file, String endpoint) =>
+      _put(file, endpoint, endpoint);
+
+  /// The browser reads the file as it sends it, says its length itself and has
+  /// no time limit.
+  Transfer _put(
+    DeviceFile file,
+    String endpoint,
+    String uri,
+  ) => (OnProgress onProgress, CancelToken cancel) async {
+    final options = RequestOptions(path: endpoint, method: 'PUT');
     final done = Completer<void>();
     final request = web.XMLHttpRequest()
       ..open('PUT', uri)
@@ -77,6 +92,13 @@ class BrowserFiles implements DeviceFiles {
     void fail(DioException error) {
       if (!done.isCompleted) done.completeError(error);
     }
+
+    void cut(web.Event _) => fail(
+      DioException.connectionError(
+        requestOptions: options,
+        reason: 'The upload was cut off.',
+      ),
+    );
 
     request.upload.onprogress = ((web.ProgressEvent event) => onProgress(
       event.loaded.toInt(),
@@ -90,15 +112,13 @@ class BrowserFiles implements DeviceFiles {
         }
         fail(_refused(options, request.status, request.responseText));
       }).toJS
-      ..onerror = ((web.Event _) => fail(
-        DioException.connectionError(
-          requestOptions: options,
-          reason: 'The upload was cut off.',
-        ),
-      )).toJS;
+      ..onerror = cut.toJS
+      // The browser gave it up by itself, such as for a page in the background.
+      ..onabort = cut.toJS;
     cancel.whenCancel.then((error) {
-      request.abort();
+      // First: abort() fires `abort` at once, which would fail it as cut off.
       fail(error);
+      request.abort();
     }).ignore();
     request.send((file as _BrowserFile).file);
     await done.future;

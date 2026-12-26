@@ -316,6 +316,55 @@ void main() {
     });
   });
 
+  testWidgets('storage_and_networks_are_under_hosts', (tester) async {
+    await pumpApp(tester, hub: signedInHub());
+    double top(String label) => tester.getTopLeft(sidebarPage(label)).dy;
+    final tops = [
+      for (final label in ['Hosts', 'Storage', 'Networks', 'Dashboard'])
+        top(label),
+    ];
+    expect(tops, [...tops]..sort());
+    for (final label in ['Storage', 'Networks']) {
+      await tester.tap(sidebarPage(label));
+      await tester.pumpAndSettle();
+      final router = GoRouter.of(tester.element(find.byType(Sidebar)));
+      expect(router.state.uri.path, '/${label.toLowerCase()}');
+      expect(sidebarSelected(tester), label == 'Storage' ? 2 : 3);
+    }
+  });
+
+  testWidgets('the_bottom_bar_has_neither', (tester) async {
+    await pumpApp(tester, hub: signedInHub(), size: narrow);
+    final bar = find.byType(NavigationBar);
+    for (final label in ['Storage', 'Networks']) {
+      expect(
+        find.descendant(of: bar, matching: find.text(label)),
+        findsNothing,
+      );
+    }
+    expect(tester.widget<NavigationBar>(bar).destinations, hasLength(5));
+  });
+
+  testWidgets(
+    'every_low_window_fits',
+    (tester) async {
+      for (var height = 300.0; height <= 520; height += 10) {
+        await pumpApp(
+          tester,
+          hub: signedInHub(),
+          size: Size(900, height),
+          choices: MemoryDeviceStore(),
+        );
+        expect(tester.takeException(), isNull, reason: '$height');
+        await tester.pumpWidget(const SizedBox());
+      }
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.linux,
+      TargetPlatform.android,
+    }),
+  );
+
   testWidgets('large_text_fits_on_a_low_screen', (tester) async {
     tester.platformDispatcher.textScaleFactorTestValue = 1.9;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);

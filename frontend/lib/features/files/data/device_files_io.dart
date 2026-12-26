@@ -47,15 +47,31 @@ class AndroidFiles implements DeviceFiles {
     HubFiles to,
     String path, {
     required bool overwrite,
-  }) =>
+  }) => _put(file, to.contentEndpoint, {
+    'path': path,
+    'overwrite': overwrite,
+  }, HubFiles.writeTimeout);
+
+  @override
+  Transfer send(DeviceFile file, String endpoint) =>
+      _put(file, endpoint, null, HubFiles.isoTimeout);
+
+  /// [answer] is how long the hub may take after the last byte. Sending itself
+  /// has no limit.
+  Transfer _put(
+    DeviceFile file,
+    String endpoint,
+    Map<String, Object>? query,
+    Duration answer,
+  ) =>
       (OnProgress onProgress, CancelToken cancel) => _dio.put<dynamic>(
-        to.contentEndpoint,
-        queryParameters: {'path': path, 'overwrite': overwrite},
+        endpoint,
+        queryParameters: query,
         data: _read((file as _Document).uri),
         options: Options(
           contentType: 'application/octet-stream',
           headers: {Headers.contentLengthHeader: file.size},
-          receiveTimeout: HubFiles.writeTimeout,
+          receiveTimeout: answer,
         ),
         onSendProgress: onProgress,
         cancelToken: cancel,

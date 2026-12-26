@@ -9,6 +9,20 @@ enum Destination {
     Icons.view_list,
   ),
   hosts('Hosts', '/hosts', Icons.dns_outlined, Icons.dns),
+  storage(
+    'Storage',
+    '/storage',
+    Icons.storage_outlined,
+    Icons.storage,
+    onPhone: false,
+  ),
+  networks(
+    'Networks',
+    '/networks',
+    Icons.lan_outlined,
+    Icons.lan,
+    onPhone: false,
+  ),
   dashboard(
     'Dashboard',
     '/dashboard',
@@ -23,12 +37,21 @@ enum Destination {
   ),
   settings('Settings', '/settings', Icons.settings_outlined, Icons.settings);
 
-  const Destination(this.label, this.path, this.icon, this.selectedIcon);
+  const Destination(
+    this.label,
+    this.path,
+    this.icon,
+    this.selectedIcon, {
+    this.onPhone = true,
+  });
 
   final String label;
   final String path;
   final IconData icon;
   final IconData selectedIcon;
+
+  /// Whether the bottom bar has it. A host's page leads to the others.
+  final bool onPhone;
 
   /// The one the page at [location] belongs to.
   static Destination of(String location) {

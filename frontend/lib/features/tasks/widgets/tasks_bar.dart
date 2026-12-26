@@ -109,7 +109,7 @@ class _TasksBarState extends ConsumerState<TasksBar> {
   }
 }
 
-/// What it was done to: an instance, or a whole host.
+/// What it was done to: what its job names, or a whole host.
 class _Target extends ConsumerWidget {
   const _Target(this.task, {this.after});
 
@@ -126,7 +126,7 @@ class _Target extends ConsumerWidget {
         TextSpan(
           text:
               task.target ??
-              (task.isAboutHost ? _hostName(ref, task) : 'an instance'),
+              (task.namesHost ? _hostName(ref, task) : 'an instance'),
           style: codeStyle,
         ),
       ],
@@ -194,15 +194,18 @@ class _State extends StatelessWidget {
 }
 
 class _Grey extends StatelessWidget {
-  const _Grey(this.text);
+  const _Grey(this.text, {this.whole = false});
 
   final String text;
+
+  /// Not cut to one line.
+  final bool whole;
 
   @override
   Widget build(BuildContext context) => Text(
     text,
-    maxLines: 1,
-    overflow: TextOverflow.ellipsis,
+    maxLines: whole ? null : 1,
+    overflow: whole ? null : TextOverflow.ellipsis,
     style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
   );
 }
@@ -361,7 +364,13 @@ class _PhoneRow extends StatelessWidget {
             _State(task),
           ],
         ),
-        _Grey([task.when(), ?task.message].join('  ')),
+        _Grey(
+          [task.when(), ?task.message].join('  '),
+          // These can end with what was done to S3, which has to be read.
+          whole:
+              task.state == TaskState.failure &&
+              (task.kind == 's3.set' || task.kind.startsWith('network.')),
+        ),
       ],
     ),
   );

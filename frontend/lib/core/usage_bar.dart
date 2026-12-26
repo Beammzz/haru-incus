@@ -40,6 +40,7 @@ class UsageRow extends StatelessWidget {
     required this.label,
     required this.value,
     this.part,
+    this.barLabel,
   });
 
   final String label;
@@ -48,13 +49,16 @@ class UsageRow extends StatelessWidget {
   /// 0 to 1.
   final double? part;
 
+  /// What the bar is of, for screen readers, if [label] doesn't say.
+  final String? barLabel;
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     spacing: Space.xs,
     children: [
       Fact(label, value),
-      if (part case final part?) UsageBar(part, label: label),
+      if (part case final part?) UsageBar(part, label: barLabel ?? label),
     ],
   );
 }

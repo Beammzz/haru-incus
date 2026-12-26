@@ -108,6 +108,17 @@ int? _port(String text) {
   return port != null && port >= 1 && port <= 65535 ? port : null;
 }
 
+/// Why the hub would refuse [typed] as the path to mount a volume at.
+String? mountPathError(String typed) {
+  // As typed: trimming would drop a line break unseen.
+  if (_control.hasMatch(typed)) return _controlWhy(typed);
+  final path = typed.trim();
+  final root = path.split('/').every((part) => part == '' || part == '.');
+  return !_absolute(path) || root
+      ? "Not an absolute path below '/' without '..'."
+      : null;
+}
+
 /// Why the hub would refuse [name] for a new instance.
 String? nameError(String name) {
   final trimmed = name.trim();
@@ -248,15 +259,8 @@ class CreateForm {
           }
         }
       }
-      if (_control.hasMatch(row.path)) {
-        refuse('volumes.$i.path', _controlWhy(row.path));
-      }
-      final root = path.split('/').every((part) => part == '' || part == '.');
-      if (!_absolute(path) || root) {
-        refuse(
-          'volumes.$i.path',
-          "Not an absolute path below '/' without '..'.",
-        );
+      if (mountPathError(row.path) case final why?) {
+        refuse('volumes.$i.path', why);
       } else if (!paths.add(path)) {
         refuse('volumes.$i.path', 'Given twice.');
       }

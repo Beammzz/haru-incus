@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::incus::{INCUS_ERROR, IncusError};
+use crate::incus::{self, INCUS_ERROR, IncusError};
 
 /// The body of every error response.
 #[derive(Debug, Serialize, ToSchema)]
@@ -202,6 +202,12 @@ impl ApiError {
         "agent_too_old",
         "this host's agent is too old for updates; update it",
     );
+    /// `AGENT_TOO_OLD` for what an update of incus-ui on the host brings.
+    pub const AGENT_OUTDATED: Self = Self::new(
+        StatusCode::CONFLICT,
+        "agent_too_old",
+        "update incus-ui on this host first",
+    );
     pub const NOT_CONFIGURED: Self = Self::new(
         StatusCode::CONFLICT,
         "not_configured",
@@ -331,6 +337,7 @@ impl From<IncusError> for ApiError {
             (_, "host_offline") => Self::HOST_OFFLINE,
             (_, "timeout") => Self::HOST_TIMEOUT,
             (_, "busy") => Self::HOST_BUSY,
+            (_, incus::AGENT_TOO_OLD) => Self::AGENT_OUTDATED,
             _ => Self {
                 status: StatusCode::BAD_GATEWAY,
                 code: INCUS_ERROR,

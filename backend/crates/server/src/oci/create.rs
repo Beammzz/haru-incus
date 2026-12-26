@@ -1,5 +1,6 @@
 //! `POST /api/v1/hosts/{host}/instances`: a new instance, as a job. The one of
-//! an OCI container is here, the other is [`images::create`].
+//! an OCI container is here, the others are [`images::create`] and
+//! [`images::from_iso`].
 
 use std::collections::HashSet;
 
@@ -18,6 +19,7 @@ use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::images;
 use crate::images::create::CreateImage;
+use crate::images::from_iso::CreateIso;
 use crate::incus;
 use crate::instances::detail::ConfigEntry;
 use crate::instances::target::{self, ActionResponse};
@@ -37,6 +39,9 @@ pub enum CreateInstance {
     #[schema(title = "Image")]
     #[serde(deserialize_with = "naming_the_field")]
     Image(CreateImage),
+    #[schema(title = "Iso")]
+    #[serde(deserialize_with = "naming_the_field")]
+    Iso(CreateIso),
 }
 
 /// Inside a tagged enum, serde's errors don't say which field is wrong.
@@ -140,6 +145,13 @@ fn absolute(path: &str) -> bool {
     path.starts_with('/') && !path.split('/').any(|part| part == "..")
 }
 
+/// Whether a volume can be mounted at `path` in a container: absolute, below
+/// `/`, without `..` or control characters.
+pub(crate) fn mount_path(path: &str) -> bool {
+    let root = path.split('/').all(|part| matches!(part, "" | "."));
+    !has_control(path, false) && absolute(path) && !root
+}
+
 impl CreateOci {
     /// Everything but the registry, which needs the database. The messages
     /// never quote an env value.
@@ -199,8 +211,7 @@ impl CreateOci {
             } else if !volume.pool.as_deref().is_some_and(valid_volume_name) {
                 return Err(format!("volumes[{i}].pool: not a pool name"));
             }
-            let root = volume.path.split('/').all(|part| matches!(part, "" | "."));
-            if !absolute(&volume.path) || root {
+            if !mount_path(&volume.path) {
                 return Err(format!(
                     "volumes[{i}].path: not an absolute path below '/' without '..'"
                 ));
@@ -342,7 +353,7 @@ async fn run(
 
 /// `POST /api/v1/hosts/{host}/instances` → `202 {job_id}`. A mounted host path
 /// is as strong as a host shell, so it needs a fresh TOTP, and so does a profile
-/// that gives access to the host.
+/// that gives access to the host. API keys may not create a VM from an ISO.
 #[utoipa::path(
     post,
     path = "/api/v1/hosts/{host}/instances",
@@ -356,7 +367,7 @@ async fn run(
         (status = 202, description = "Started", body = ActionResponse),
         (status = 400, description = "Bad body; the message names the field", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
-        (status = 403, description = "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 403, description = "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), an API key with `kind: iso` (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
         (status = 409, description = "The host is not online (`host_offline`), or an update or rollback needs that name (`conflict`)", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message), or, for an image, its list can't be read (`registry_error`)", body = ErrorResponse),
@@ -374,6 +385,9 @@ pub async fn create(
         CreateInstance::Oci(req) => req,
         CreateInstance::Image(req) => {
             return images::create::create(&state, &caller, &host, req).await;
+        }
+        CreateInstance::Iso(req) => {
+            return images::from_iso::create(&state, &caller, &host, req).await;
         }
     };
     let image = req.check().map_err(ApiError::bad_request)?;

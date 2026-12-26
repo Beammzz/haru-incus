@@ -801,6 +801,116 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/buckets": {
+      "post": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Create a bucket",
+        "operationId": "createBucket",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBucket"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body, or a pool that can't have buckets; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or one of its pools has a bucket of this name (`conflict`, naming the pool)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/files": {
       "get": {
         "tags": [
@@ -1843,7 +1953,7 @@
             }
           },
           "403": {
-            "description": "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "description": "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), an API key with `kind: iso` (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -4044,6 +4154,374 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/instances/{name}/volumes": {
+      "post": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Attach a volume to an instance",
+        "operationId": "attachVolume",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachVolume"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name or body, or this instance can't have this volume",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, instance or volume",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/instances/{name}/volumes/{device}": {
+      "delete": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Detach a volume from an instance",
+        "operationId": "detachVolume",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device",
+            "in": "path",
+            "description": "Device name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, not a volume, or a device of a profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, instance or device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or an update or rollback of the instance is running (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/isos": {
+      "post": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Have a host download an ISO",
+        "description": "The job tells its progress. What isn't an ISO, or has another SHA-256, leaves nothing behind.",
+        "operationId": "downloadIso",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadIso"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body, or a host that can't run VMs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name is taken (`conflict`), the host is not online (`host_offline`) or its agent is too old (`agent_too_old`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/logs": {
       "get": {
         "tags": [
@@ -4154,6 +4632,413 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/networks": {
+      "get": {
+        "tags": [
+          "networks"
+        ],
+        "summary": "The networks of a host",
+        "operationId": "listNetworks",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "By name, without loopback",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Network"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API keys may not use it (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "networks"
+        ],
+        "summary": "Create a bridge",
+        "operationId": "createNetwork",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNetwork"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/networks/{name}": {
+      "delete": {
+        "tags": [
+          "networks"
+        ],
+        "summary": "Delete a network that nothing uses",
+        "operationId": "deleteNetwork",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Network name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or the network is unmanaged or in use (`conflict`, naming the user)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "networks"
+        ],
+        "summary": "Change a bridge",
+        "operationId": "updateNetwork",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Network name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNetwork"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or the network is unmanaged or no bridge (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/options": {
       "get": {
         "tags": [
@@ -4215,6 +5100,1102 @@
           },
           "502": {
             "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/pools/{pool}/buckets/{name}": {
+      "delete": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Delete a bucket and what is in it",
+        "operationId": "deleteBucket",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Bucket name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started; the job fails if there is no such bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Resize a bucket",
+        "operationId": "updateBucket",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Bucket name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBucket"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/pools/{pool}/buckets/{name}/keys": {
+      "get": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "The keys of a bucket",
+        "operationId": "listBucketKeys",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Bucket name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "By name, without their secrets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BucketKey"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API keys may not use it (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Create a key of a bucket",
+        "operationId": "createBucketKey",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Bucket name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBucketKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The key with its secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedBucketKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No fresh code (`reauth_required`), an API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or the bucket has a key of this name (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/pools/{pool}/buckets/{name}/keys/{key}": {
+      "delete": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Delete a key of a bucket",
+        "operationId": "deleteBucketKey",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Bucket name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "description": "Key name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Gone; clients with it are refused from now on"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, bucket or key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/pools/{pool}/buckets/{name}/keys/{key}/secret": {
+      "get": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "The secret of a bucket's key",
+        "operationId": "getBucketSecret",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Bucket name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "description": "Key name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The secret key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketSecret"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No fresh code (`reauth_required`), or an API key (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, bucket or key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/pools/{pool}/isos/{name}": {
+      "put": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Upload an ISO",
+        "description": "The answer comes once Incus has all of it; the job is its move into the pool. A part leaves nothing behind.",
+        "operationId": "uploadIso",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Name of the new ISO, as for a volume",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Incus has it and moves it into the pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, no ISO, no room for it, or a host that can't run VMs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The upload stopped for a minute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name is taken (`conflict`), the host is not online (`host_offline`) or its agent is too old (`agent_too_old`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "411": {
+            "description": "No Content-Length",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused it (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`busy`: too much is open on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/pools/{pool}/volumes/{name}": {
+      "delete": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Delete a volume that nothing uses",
+        "operationId": "deleteVolume",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Volume name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or volume",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or the volume is in use (`conflict`, naming the user)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Rename or resize a volume",
+        "operationId": "updateVolume",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Volume name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVolume"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body, or a size the volume can't get",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, or, for a size, no such volume",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4424,6 +6405,116 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/s3": {
+      "put": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Set who may reach the host's S3",
+        "operationId": "setS3",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetS3"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body, or no bridge to take or more than one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`everywhere` without a fresh code (`reauth_required`), an API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/shell": {
       "get": {
         "tags": [
@@ -4504,6 +6595,96 @@
           },
           "404": {
             "description": "Host outside API key scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/storage": {
+      "get": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Pools, volumes, ISOs, buckets and S3 of a host",
+        "operationId": "getStorage",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What the host stores",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostStorage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API keys may not use it (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4734,6 +6915,106 @@
           },
           "504": {
             "description": "The host did not answer in time (`timeout`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/volumes": {
+      "post": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Create a volume",
+        "operationId": "createVolume",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateVolume"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6590,8 +8871,48 @@
           },
           {
             "type": "object",
+            "title": "StorageChanged",
+            "description": "A volume, bucket or pool of a host changed: read its storage again.",
+            "required": [
+              "host_id",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "storage.changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "NetworksChanged",
+            "description": "A network of a host changed: read its networks again.",
+            "required": [
+              "host_id",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "networks.changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "title": "JobUpdated",
-            "description": "A job started or ended (same shape as `GET /jobs/{id}`).",
+            "description": "A job started, got on or ended (same shape as `GET /jobs/{id}`).",
             "required": [
               "job",
               "type"
@@ -6715,6 +9036,103 @@
         ],
         "description": "A message to the app."
       },
+      "AttachVolume": {
+        "type": "object",
+        "required": [
+          "pool",
+          "volume"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Where a filesystem volume is mounted; the other kinds have none."
+          },
+          "pool": {
+            "type": "string"
+          },
+          "volume": {
+            "type": "string"
+          }
+        }
+      },
+      "Bucket": {
+        "type": "object",
+        "required": [
+          "pool",
+          "name",
+          "size",
+          "keys",
+          "url"
+        ],
+        "properties": {
+          "keys": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many keys it has.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "pool": {
+            "type": "string"
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The size limit in bytes; null when there is none.",
+            "minimum": 0
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where S3 clients find it; null while S3 is off or broken."
+          }
+        }
+      },
+      "BucketKey": {
+        "type": "object",
+        "required": [
+          "name",
+          "role",
+          "access_key"
+        ],
+        "properties": {
+          "access_key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/BucketRole"
+          }
+        }
+      },
+      "BucketRole": {
+        "type": "string",
+        "description": "What a key may do.",
+        "enum": [
+          "read-only",
+          "admin"
+        ]
+      },
+      "BucketSecret": {
+        "type": "object",
+        "required": [
+          "secret_key"
+        ],
+        "properties": {
+          "secret_key": {
+            "type": "string"
+          }
+        }
+      },
       "CheckUpdatesRequest": {
         "type": "object",
         "properties": {
@@ -6739,6 +9157,44 @@
           },
           "value": {
             "type": "string"
+          }
+        }
+      },
+      "CreateBucket": {
+        "type": "object",
+        "required": [
+          "pool",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "3 to 63 of `a-z`, digits, `.` and `-`, starting with a letter or digit. No\nother bucket of the host may have it."
+          },
+          "pool": {
+            "type": "string"
+          },
+          "size_mib": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The size limit; 0 or none is no limit.",
+            "minimum": 0
+          }
+        }
+      },
+      "CreateBucketKey": {
+        "type": "object",
+        "required": [
+          "name",
+          "role"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 63 of letters, digits, `.`, `_` and `-`, with a letter or digit at\nboth ends."
+          },
+          "role": {
+            "$ref": "#/components/schemas/BucketRole"
           }
         }
       },
@@ -6840,9 +9296,91 @@
               }
             ],
             "title": "Image"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateIso"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "iso"
+                    ]
+                  }
+                }
+              }
+            ],
+            "title": "Iso"
           }
         ],
         "description": "A new instance: what it is made from."
+      },
+      "CreateIso": {
+        "type": "object",
+        "description": "A virtual machine that installs from an ISO of the host.",
+        "required": [
+          "name",
+          "pool",
+          "iso",
+          "disk_gib",
+          "profile",
+          "secure_boot",
+          "windows"
+        ],
+        "properties": {
+          "cpus": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 256. Without it the profile decides, as for the memory.",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 65536, of the profile's root disk, which starts empty.",
+            "minimum": 0
+          },
+          "iso": {
+            "type": "string",
+            "description": "The ISO's volume name."
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "64 to 1048576.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end."
+          },
+          "network": {
+            "type": "string",
+            "description": "The network of `eth0`, instead of the profile's."
+          },
+          "pool": {
+            "type": "string",
+            "description": "The pool of the ISO."
+          },
+          "profile": {
+            "type": "string",
+            "description": "A profile of the host. One that gives access to the host needs a fresh\nTOTP."
+          },
+          "secure_boot": {
+            "type": "boolean"
+          },
+          "windows": {
+            "type": "boolean",
+            "description": "Tells Incus that the system is Windows, and adds a TPM."
+          }
+        }
       },
       "CreateKey": {
         "type": "object",
@@ -6884,6 +9422,29 @@
           }
         },
         "additionalProperties": false
+      },
+      "CreateNetwork": {
+        "type": "object",
+        "required": [
+          "name",
+          "ipv4",
+          "ipv6"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "ipv4": {
+            "$ref": "#/components/schemas/IpRequest"
+          },
+          "ipv6": {
+            "$ref": "#/components/schemas/IpRequest"
+          },
+          "name": {
+            "type": "string",
+            "description": "2 to 15 of letters, digits, `.`, `_` and `-`, starting with a letter."
+          }
+        }
       },
       "CreateOci": {
         "type": "object",
@@ -6979,6 +9540,55 @@
           }
         }
       },
+      "CreateVolume": {
+        "type": "object",
+        "required": [
+          "pool",
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/NewVolumeKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 63 of letters, digits, `.`, `_` and `-`, with a letter or digit at\nboth ends."
+          },
+          "pool": {
+            "type": "string"
+          },
+          "size_mib": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The size limit. A block volume needs one; 0 or none is no limit.",
+            "minimum": 0
+          }
+        }
+      },
+      "CreatedBucketKey": {
+        "type": "object",
+        "required": [
+          "name",
+          "role",
+          "access_key",
+          "secret_key"
+        ],
+        "properties": {
+          "access_key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/BucketRole"
+          },
+          "secret_key": {
+            "type": "string"
+          }
+        }
+      },
       "CreatedKey": {
         "type": "object",
         "description": "Response body for `POST /api/v1/keys`. The `token` is shown only once.",
@@ -7004,6 +9614,10 @@
         "properties": {
           "name": {
             "type": "string"
+          },
+          "profile": {
+            "type": "string",
+            "description": "The profile it comes from; left out for the instance's own, and by hubs\nthat don't tell it."
           },
           "props": {
             "type": "array",
@@ -7038,6 +9652,31 @@
             "format": "int64",
             "description": "Bytes.",
             "minimum": 0
+          }
+        }
+      },
+      "DownloadIso": {
+        "type": "object",
+        "required": [
+          "pool",
+          "name",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 63 of letters, digits, `.`, `_` and `-`, with a letter or digit at\nboth ends."
+          },
+          "pool": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The SHA-256 it must have, in hex."
+          },
+          "url": {
+            "type": "string",
+            "description": "`http` or `https`. The host fetches it, so it can also be an address\nthat only the host reaches."
           }
         }
       },
@@ -7607,6 +10246,41 @@
         ],
         "description": "Serialised flat, tagged by `state`: `{\"state\":\"pending\"}`, `{\"state\":\"online\"}`,\n`{\"state\":\"offline\",\"last_seen\":<unix s>}`, `{\"state\":\"error\",\"message\":\"…\"}`."
       },
+      "HostStorage": {
+        "type": "object",
+        "required": [
+          "pools",
+          "volumes",
+          "buckets",
+          "s3"
+        ],
+        "properties": {
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bucket"
+            },
+            "description": "By pool then name."
+          },
+          "pools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Pool"
+            },
+            "description": "By name."
+          },
+          "s3": {
+            "$ref": "#/components/schemas/S3Status"
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Volume"
+            },
+            "description": "Custom volumes and ISOs, by pool then name."
+          }
+        }
+      },
       "HostSummary": {
         "type": "object",
         "description": "A host as listed.",
@@ -8098,6 +10772,62 @@
           }
         }
       },
+      "IpRequest": {
+        "type": "object",
+        "description": "The IPv4 or IPv6 settings of a bridge to create or change.",
+        "required": [
+          "address",
+          "nat",
+          "dhcp"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "`auto` (a new subnet that Incus picks), `none`, or the bridge's address\nwith the prefix length. With `none` the other fields count for nothing."
+          },
+          "dhcp": {
+            "type": "boolean"
+          },
+          "nat": {
+            "type": "boolean"
+          },
+          "ranges": {
+            "type": "string",
+            "description": "DHCP ranges `FIRST-LAST`, with `,` between them, inside the subnet of an\nown address; none is the whole subnet."
+          }
+        }
+      },
+      "IpSettings": {
+        "type": "object",
+        "required": [
+          "address",
+          "nat",
+          "dhcp",
+          "ranges"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The bridge's address with the prefix length; null when off or unset."
+          },
+          "dhcp": {
+            "type": "boolean"
+          },
+          "nat": {
+            "type": "boolean"
+          },
+          "ranges": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The DHCP ranges; null is the whole subnet."
+          }
+        }
+      },
       "Job": {
         "type": "object",
         "description": "A job, flat: `{id, kind, host_id, state, started_at}`, plus `message` when\nit failed.",
@@ -8133,6 +10863,10 @@
           "message": {
             "type": "string",
             "description": "Why it failed; only with `state: failure`."
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Progress",
+            "description": "How far it is; only with `state: running`, and not for every kind."
           },
           "started_at": {
             "type": "integer",
@@ -8426,6 +11160,66 @@
         },
         "additionalProperties": false
       },
+      "Network": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "managed",
+          "description",
+          "ipv4",
+          "ipv6",
+          "other",
+          "instances",
+          "profiles"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The instances on it."
+          },
+          "ipv4": {
+            "$ref": "#/components/schemas/IpSettings"
+          },
+          "ipv6": {
+            "$ref": "#/components/schemas/IpSettings"
+          },
+          "kind": {
+            "type": "string",
+            "description": "The type Incus gives it, such as `bridge` or `physical`."
+          },
+          "managed": {
+            "type": "boolean",
+            "description": "Whether Incus manages it."
+          },
+          "name": {
+            "type": "string"
+          },
+          "other": {
+            "type": "object",
+            "description": "The settings that are in neither of those.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The profiles that have it."
+          }
+        }
+      },
       "NetworkRole": {
         "type": "string",
         "description": "What an address of an instance is for.",
@@ -8435,6 +11229,15 @@
           "vpn",
           "internal",
           "other"
+        ]
+      },
+      "NewS3Mode": {
+        "type": "string",
+        "description": "Who may reach S3.",
+        "enum": [
+          "off",
+          "bridge",
+          "everywhere"
         ]
       },
       "NewSecretResponse": {
@@ -8448,6 +11251,14 @@
             "type": "string"
           }
         }
+      },
+      "NewVolumeKind": {
+        "type": "string",
+        "description": "What a new volume holds. ISOs are added as files.",
+        "enum": [
+          "filesystem",
+          "block"
+        ]
       },
       "PackageCheck": {
         "type": "object",
@@ -8608,6 +11419,46 @@
         },
         "additionalProperties": false
       },
+      "Pool": {
+        "type": "object",
+        "required": [
+          "name",
+          "driver",
+          "used",
+          "total",
+          "buckets"
+        ],
+        "properties": {
+          "buckets": {
+            "type": "boolean",
+            "description": "Whether it can hold buckets."
+          },
+          "driver": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes; null when Incus can't say.",
+            "minimum": 0
+          },
+          "used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes; null when Incus can't say.",
+            "minimum": 0
+          }
+        }
+      },
       "PortMap": {
         "type": "object",
         "description": "A port of the host that leads to one of the container.",
@@ -8638,6 +11489,26 @@
           "tcp",
           "udp"
         ]
+      },
+      "Progress": {
+        "type": "object",
+        "description": "How far a running job is, in bytes.",
+        "required": [
+          "done"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Absent if it isn't known.",
+            "minimum": 0
+          }
+        }
       },
       "ReadLevel": {
         "type": "string",
@@ -8823,6 +11694,71 @@
           }
         }
       },
+      "S3Mode": {
+        "type": "string",
+        "description": "Who the S3 address lets in.",
+        "enum": [
+          "off",
+          "bridge",
+          "everywhere",
+          "broken"
+        ]
+      },
+      "S3Status": {
+        "type": "object",
+        "required": [
+          "mode",
+          "address",
+          "network",
+          "certificate",
+          "server_name"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As Incus has it; null when off."
+          },
+          "certificate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Incus's certificate, which S3 clients have to trust."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/S3Mode"
+          },
+          "network": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The bridge that has the address, with `bridge`."
+          },
+          "server_name": {
+            "type": "string",
+            "description": "The host's name in that certificate."
+          }
+        }
+      },
+      "SetS3": {
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/NewS3Mode"
+          },
+          "network": {
+            "type": "string",
+            "description": "The bridge, with `bridge`. Not needed if only one can be it."
+          }
+        }
+      },
       "ShellKind": {
         "type": "string",
         "enum": [
@@ -8941,6 +11877,15 @@
           }
         }
       },
+      "StoredKind": {
+        "type": "string",
+        "description": "What a custom volume holds.",
+        "enum": [
+          "filesystem",
+          "block",
+          "iso"
+        ]
+      },
       "Task": {
         "type": "object",
         "required": [
@@ -9021,6 +11966,20 @@
           "failure",
           "interrupted"
         ]
+      },
+      "UpdateBucket": {
+        "type": "object",
+        "required": [
+          "size_mib"
+        ],
+        "properties": {
+          "size_mib": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The new size limit; 0 is none.",
+            "minimum": 0
+          }
+        }
       },
       "UpdateCheck": {
         "type": "object",
@@ -9125,6 +12084,21 @@
           }
         },
         "additionalProperties": false
+      },
+      "UpdateNetwork": {
+        "type": "object",
+        "description": "What is left out stays.",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "ipv4": {
+            "$ref": "#/components/schemas/IpRequest"
+          },
+          "ipv6": {
+            "$ref": "#/components/schemas/IpRequest"
+          }
+        }
       },
       "UpdatePreview": {
         "type": "object",
@@ -9378,6 +12352,22 @@
           }
         }
       },
+      "UpdateVolume": {
+        "type": "object",
+        "description": "One of the two.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The new name."
+          },
+          "size_mib": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The new size limit; 0 is none. A block volume only grows.",
+            "minimum": 0
+          }
+        }
+      },
       "UpdatesOverview": {
         "type": "object",
         "description": "Response payload for `GET /api/v1/updates`.",
@@ -9428,6 +12418,51 @@
           },
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "Volume": {
+        "type": "object",
+        "required": [
+          "pool",
+          "name",
+          "kind",
+          "size",
+          "instances",
+          "profiles"
+        ],
+        "properties": {
+          "instances": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The instances that have it."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StoredKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pool": {
+            "type": "string"
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The profiles that have it."
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The size limit in bytes; null when there is none.",
+            "minimum": 0
           }
         }
       },
@@ -9520,6 +12555,14 @@
     {
       "name": "metrics",
       "description": "Usage over time, and its export"
+    },
+    {
+      "name": "storage",
+      "description": "Volumes, ISOs and buckets of a host"
+    },
+    {
+      "name": "networks",
+      "description": "Networks of a host"
     },
     {
       "name": "packages",

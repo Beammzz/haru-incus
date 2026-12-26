@@ -27,6 +27,8 @@ pub struct Call {
     pub body: Value,
     /// Asked for as text, not JSON.
     pub text: bool,
+    /// The version a write is for; null when it isn't for one.
+    pub if_match: Value,
 }
 
 /// The status of a handler's reply that drops the link instead of answering.
@@ -35,7 +37,8 @@ pub const LINK_LOST: u16 = 0;
 pub const TOO_LARGE: u16 = 1;
 
 /// The agent end, answering every `incus.request` from `handler` (which gives
-/// the HTTP status and Incus's body) and pushing events given to it.
+/// the HTTP status and Incus's body) and pushing events given to it. An `etag`
+/// beside the body's `type` is given as the reply's, as an agent does.
 pub struct Fake {
     pub calls: Arc<Mutex<Vec<Call>>>,
     pub events: mpsc::UnboundedSender<Value>,
@@ -77,8 +80,10 @@ impl Fake {
                             path: args["path"].as_str().unwrap().to_owned(),
                             body: args["body"].clone(),
                             text: args["text"] == true,
+                            if_match: args["if_match"].clone(),
                         };
-                        let (status, body) = handler(&call);
+                        let (status, mut body) = handler(&call);
+                        let etag = body.as_object_mut().and_then(|b| b.remove("etag"));
                         // A real `wait` takes a while. Without this, a fake that
                         // says "still running" is polled 120 times in a few ms
                         // and the job gives up before a slow machine (or the
@@ -94,10 +99,14 @@ impl Fake {
                             code: "too_large".into(),
                             message: "the reply is over 4 MiB".into(),
                         });
+                        let mut data = json!({"status": status, "body": body});
+                        if let Some(etag) = etag {
+                            data["etag"] = etag;
+                        }
                         let res = AgentMsg::Res {
                             id,
                             ok: error.is_none(),
-                            data: Some(json!({"status": status, "body": body})),
+                            data: Some(data),
                             error,
                         };
                         agent.send(&res).await;

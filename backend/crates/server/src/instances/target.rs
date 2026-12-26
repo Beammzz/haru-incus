@@ -13,7 +13,7 @@ use crate::app::AppState;
 use crate::error::ApiError;
 use crate::hosts::status::HostStatus;
 use crate::incus;
-use crate::jobs::NewJob;
+use crate::jobs::{NewJob, ProgressTx};
 use crate::keys::extract::Caller;
 
 #[derive(Serialize, ToSchema)]
@@ -74,11 +74,40 @@ pub fn spawn_write(
     write: impl Future<Output = Result<(), String>> + Send + 'static,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     let guard = state.locks.write(host, name)?;
-    let job_id = state.jobs.spawn(job.target(name).by(caller), async move {
-        let _guard = guard;
-        write.await
-    });
-    Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
+    Ok(spawn_host_job(
+        state,
+        caller,
+        job.target(name),
+        async move {
+            let _guard = guard;
+            write.await
+        },
+    ))
+}
+
+/// Run `write`, which changes something of a host that is no instance, as
+/// `job`: it takes no instance's lock.
+pub fn spawn_host_job(
+    state: &AppState,
+    caller: &Caller,
+    job: NewJob,
+    write: impl Future<Output = Result<(), String>> + Send + 'static,
+) -> (StatusCode, Json<ActionResponse>) {
+    spawn_host_job_with_progress(state, caller, job, |_| write)
+}
+
+/// [`spawn_host_job`] of a `write` that tells how far it is.
+pub fn spawn_host_job_with_progress<F>(
+    state: &AppState,
+    caller: &Caller,
+    job: NewJob,
+    write: impl FnOnce(ProgressTx) -> F,
+) -> (StatusCode, Json<ActionResponse>)
+where
+    F: Future<Output = Result<(), String>> + Send + 'static,
+{
+    let job_id = state.jobs.spawn_with_progress(job.by(caller), write);
+    (StatusCode::ACCEPTED, Json(ActionResponse { job_id }))
 }
 
 /// [`spawn_write`] of one request to the host's Incus, waiting for the

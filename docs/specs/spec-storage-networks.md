@@ -3,7 +3,7 @@ id: spec-storage-networks
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, network, storage]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app, and install a VM from an ISO.
 ---
 
@@ -23,7 +23,7 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - Creating, changing or deleting pools; volume snapshots, copies, backups and moves between pools or hosts.
 - A file browser inside buckets. Buckets reachable from the internet (a job of its own).
 - ACLs, forwards, peers, zones, OVN, and changing networks that Incus doesn't manage.
-- API keys: every new endpoint refuses them (`403 key_forbidden`) until Harumi wants an area for it.
+- API keys: every new endpoint refuses them (`403 key_forbidden`) until Harumi wants an area for it. So does `kind: iso` of the existing create.
 
 ## Anti-goals (fail even if it works)
 - **Incus doesn't start any more because of a setting made here** (see S3).
@@ -35,13 +35,13 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - 2026-12-25, Harumi: this design is approved. How it is built: [plan-storage-networks](../plans/plan-storage-networks.md).
 
 ## Approaches
-- **A. Typed hub endpoints and two new pages, on top of the redesign (chosen).** Fits [decision-typed-backend-api](../decisions/decision-typed-backend-api.md). Waits for the redesign's merge.
+- **A. Typed hub endpoints and two new pages, on top of the redesign (chosen).** Fits [decision-typed-backend-api](../decisions/decision-typed-backend-api.md). Built after the redesign's merge.
 - B. Passing raw Incus calls through: less code, but ruled out by that decision.
 - C. The same from `main` now: starts sooner, but the screens would be made twice.
 
 ## Navigation
 - Wide: Storage and Networks in the sidebar under Hosts, over all hosts, with a host filter. Storage has the tabs Volumes, ISOs and Buckets.
-- Phone: the bottom bar is full with Dashboard, so a host's page links to both, filtered to that host.
+- Phone: the bottom bar is full with Dashboard, so a host's Overview has rows to both, filtered to that host.
 - An offline host is named above the list as not shown. It never holds up the others.
 - Look and words follow `DESIGN.md` of the redesign. What changes something is a job and shows in Tasks.
 
@@ -49,8 +49,8 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - Columns: name, host, pool, kind (filesystem or block), size limit, used by. Above them each pool with used and total space.
 - Only custom volumes. Those of instances and images aren't listed.
 - Create: host, pool, name, kind, size (may be empty for a filesystem).
-- Change size: a filesystem's limit up or down, a block volume only larger. Rename: refused while a running instance uses it, as Incus does.
-- Attach: a filesystem to any instance at a path, a block volume only to a VM, and to one at a time. Detach asks first. Both take the instance's write lock, so they don't cross an image update.
+- Change size: a filesystem's limit up, down or away, a block volume only larger, an ISO never. Rename: off while a running instance uses it, as Incus refuses it.
+- Attach: a filesystem to any instance at a path, a block volume only to a VM, and to one at a time. Detach asks first; a device that a profile gives can't be detached. Both take the instance's write lock, so they don't cross an image update.
 - Delete: only when nothing uses it, and asks to type the name. Used by a profile counts too.
 - Today's `GET /hosts/{host}/options` hides block and ISO volumes; it stays as it is for the OCI form.
 
@@ -58,10 +58,12 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - An ISO is a custom volume of the content type `iso`: read-only, for VMs only, usable by several at once.
 - Add on a host that can run VMs (today only `homelab`), with a pool and a name:
   - **From a link:** the host downloads it (`http` or `https`), with an optional SHA-256. A wrong sum leaves nothing behind. Progress is shown; it goes on when the app is closed.
-  - **Upload:** from the browser or phone, through the hub. At the proxy's measured 2.9 MB/s, 6 GB takes about 35 min, and the form says so. It has to stay open.
-- Incus first writes the file to `/var/lib/incus/isos`, then into the pool, so it needs the space twice for a moment. Too little space is refused before the start if the size is known.
+    The link may lead to any `http` or `https` address the host reaches, its own and the LAN's too, without a fresh code: only signed-in people can give one, it is a `GET` without headers of their choice, and nothing of the body is returned.
+  - **Upload:** from the browser or phone, through the hub. At the proxy's measured 2.9 MB/s, 6 GB takes about 35 min, and the form says so. It has to stay open, and leaving or stopping it asks first.
+- Incus first writes the file to `/var/lib/incus/isos`, then into the pool, so it needs the space twice for a moment. An upload is refused before the start if there is too little space; a download fails as soon as its size is known, or, when the server doesn't say it, once less than 1 GiB is free.
 - **Create → Virtual machine → "From an ISO"** beside the image list: ISO, CPU, memory, disk (required), profile, network, Secure Boot (on by default). No cloud-init, as the installer ignores it.
   - "Windows" sets `image.os` and adds a TPM, which Windows 11 asks for. Windows has no drivers for Incus's disk: attach the virtio driver ISO as a second one, or use a repacked ISO. The form says so.
+  - Windows Setup can't read Incus's default bus either, so a Windows VM gets every ISO with `io.bus: usb`: its own and one attached later.
   - The VM is made empty (`source.type: none`), with the ISO as a disk with `boot.priority: 10`, and started. Its screen opens for the installer.
 - **Eject** on the instance's page and in the ISO's list takes the ISO out of the VM. If Incus refuses while it runs, the message says to stop it first.
 
@@ -69,7 +71,7 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - List: name, host, pool, size limit, number of keys, address. Create, change the limit, delete (with all in it; asks to type the name).
 - Incus finds a bucket by its name alone, whatever its pool. So the hub refuses a name that another pool of the host has.
 - Keys: name, role (`read-only` by default, or `admin`), access key. Creating one, and showing a secret, needs a fresh code and is `no-store`.
-- **S3 on a host** (`core.storage_buckets_address`) has three states, shown above its buckets:
+- **S3 on a host** (`core.storage_buckets_address`) has three states that can be set, shown above its buckets:
 
   | State | Address | Who can connect |
   |---|---|---|
@@ -77,10 +79,15 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
   | This host's instances (default when turned on) | `<bridge IPv4>:8555` | instances on the bridge |
   | Also LAN and NetBird | `:8555` | whatever the firewall lets in; needs a fresh code |
 
+- Set by hand, any address that means all of them counts as the third, and one that no managed bridge has as broken. An address without a port is at `9000`, Incus's default.
+- **The hub changes the address over off, then `127.0.0.1:0` (any free port), then the new one.** Incus that can't open a new address goes back to the one before.
+  When that was none, it listens on every address at port `9000` while its setting says off (seen with 7.0.2, 2026-12-25). From `127.0.0.1` it goes back there, and the hub turns S3 off.
+- An address set by hand that Incus can't open can leave S3 open that way, while the app says off. "Off" through the hub closes it: from an empty setting it goes over `127.0.0.1:0` too. In the app, turn S3 on and off again.
+
 - **Why the hub guards it:** when Incus can't open this address at its start, it stops with an error, and all of the host's instances can't be managed. So:
   - The bridge address is only taken from a managed bridge that has it right now. The hub never writes a LAN or NetBird address, which can change or come up late.
   - Changing or deleting that bridge here turns S3 off first and on again with the new address after. A failure in between leaves S3 off, and says so.
-  - An address that no bridge has (changed by hand) gets a red warning, with "Turn off".
+  - An address that no bridge has (broken) gets a red warning, with "Turn off".
 - **Firewall:** NixOS closes the port, also towards the bridge unless that is trusted. The hub can't see or change this, so the page gives the line to copy for the host's flake, for the chosen state:
   `networking.firewall.interfaces.<bridge>.allowedTCPPorts = [ 8555 ];`, and one more per LAN or NetBird interface.
 - **Certificate:** S3 is always HTTPS, with Incus's own certificate. Clients must trust it, in every state.
@@ -103,7 +110,7 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - A transfer takes one of the host's 16 streams, as files do. A download of the agent stops when its link to the hub is lost; the job then fails.
 
 ## Order of work
-Starts when the redesign has merged; one pull request and one release for all.
+The redesign has merged; one pull request and one release for all.
 1. Volumes and the Storage page. 2. ISOs, with the agent, and VMs from an ISO. 3. Buckets and S3. 4. Networks, with the S3 guard. 5. Docs: this one, backend, agent, frontend, the v1 non-goals.
 
 ## Tests that matter
@@ -119,7 +126,7 @@ Starts when the redesign has merged; one pull request and one release for all.
 - Names of widgets and ops, how progress travels, limits on names and sizes, wording.
 
 ## Open
-- Whether S3 is already on, and each pool's driver: the hub doesn't show either yet. The docs say btrfs.
+- On the real hosts: whether S3 is already on, and each pool's driver (the docs say btrfs). The Storage page shows both; not read there yet.
 
 ## See also
 - [spec-backend](spec-backend.md), [spec-agent](spec-agent.md), [spec-files](spec-files.md), [spec-screen](spec-screen.md), [reference-hosts](../reference/reference-hosts.md)

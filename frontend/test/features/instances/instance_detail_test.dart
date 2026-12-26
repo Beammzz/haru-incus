@@ -92,6 +92,34 @@ void main() {
     });
   }
 
+  testWidgets('devices_of_an_older_hub', (tester) async {
+    // It doesn't say which profile one is from.
+    final hub = detailHub()
+      ..reply(
+        'GET',
+        web,
+        FakeReply(200, {
+          ...instanceDetail(web1),
+          'devices': [
+            {
+              'name': 'media',
+              'props': [
+                {'key': 'type', 'value': 'disk'},
+                {'key': 'source', 'value': 'media'},
+                {'key': 'pool', 'value': 'default'},
+                {'key': 'path', 'value': '/media'},
+              ],
+            },
+          ],
+        }),
+      );
+    await pumpApp(tester, hub: hub);
+    await open(tester, 'h-a/web1');
+    expect(find.text('512.0 MiB of 1.0 GiB'), findsOneWidget);
+    expect(find.textContaining('/media'), findsOneWidget);
+    expect(find.textContaining('from profile'), findsNothing);
+  });
+
   testWidgets('detail_highlights_instances_in_the_sidebar', (tester) async {
     await pumpApp(tester, hub: detailHub());
     await open(tester, 'h-a/web1');

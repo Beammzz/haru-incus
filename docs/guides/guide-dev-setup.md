@@ -3,7 +3,7 @@ id: guide-dev-setup
 type: guide
 status: active
 tags: [backend, frontend, flutter, android, apk, nix, build]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: Nix dev shell, backend tests and cross builds, the Flutter app (tests, web build, API client), the Android APK build, and the NixOS modules on a host.
 ---
 
@@ -166,6 +166,14 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   sudo incus-ui-agent enroll - --state-dir /var/lib/incus-ui-agent   # paste the token, then Ctrl-D
   sudo systemctl start incus-ui-agent
   ```
+
+### Storage and networks
+What the two pages do: [spec-storage-networks](../specs/spec-storage-networks.md). Two things are the host's flake's job:
+- S3: NixOS closes its port on every interface that isn't trusted, the bridge too. For the host's instances (one more line per LAN or NetBird interface that may use it):
+  ```nix
+  networking.firewall.interfaces.<bridge>.allowedTCPPorts = [ 8555 ];
+  ```
+- A network that `virtualisation.incus.preseed` also sets gets the flake's values back: NixOS writes them again, over what was changed in the app. Change such a network in the flake.
 
 ### Update hosts from the app
 Off by default. It lets the hub build and switch the host's NixOS configuration as root, so turn it on only where you want that

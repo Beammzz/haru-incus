@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -55,8 +55,10 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/hosts/:h?tab=` | Host detail: Overview (the host's instances; CPU, memory, disk and CPU load while it is online; the Hosts page's facts; and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
 | `/dashboard` | What needs attention, each leading to its page; CPU, memory and network of every host as graphs or a table, over 5 minutes to 90 days; the instances that use the most ([spec-redesign-metrics](spec-redesign-metrics.md#dashboard)). |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
-| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL. |
+| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL; `tab=terminal&view=screen` starts on a VM's screen. |
 | `/hosts/:h/edit`, `/hosts/:h/instances/:n/edit` | The editor of a text file (`?tab=files&path=<folder>&file=<name>`), see [Files](#files). |
+| `/storage?tab=&host=` | Volumes, ISOs and buckets of every host ([Storage and networks](#storage-and-networks)). |
+| `/networks?host=` | The networks of every host. |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
 | `/settings` | Account and sign out, how long the history of the Dashboard is kept and the export for Prometheus, app info. Leads to the [API keys](#api-keys) and [Snippets page](#snippets-page). |
 | `/settings/keys` | API keys: name, on/off switch, hosts, end date, last use. "New key" creates one and shows its token once. |
@@ -64,6 +66,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/settings/snippets` | Saved cloud-init snippets, by name. |
 | `/settings/snippets/new`, `/settings/snippets/:id` | A new or a saved snippet in the editor. |
 - Host page: opened from the name in the table or the whole card on a phone; Hosts stays highlighted, and Android's Back goes to the Hosts page.
+  On a phone its Overview has rows to Storage and Networks, with this host picked.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Instances table: a press on a column's name sorts by it, a second one turns it round. Names, addresses and images are in the monospace font. The main IPv4 address shows (without one, the first that isn't internal), the rest as "+n" with a tooltip; internal ones aren't counted. A search for another address shows that one, with its interface.
   Phone rows have no buttons, so none is pressed while scrolling. When nothing matches, "Clear filters" resets the search and all filters.
@@ -89,6 +92,65 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - Write buttons show a spinner until their job's `job.updated` arrives. Failures show the message.
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
 
+## Storage and networks
+What they are for and what comes next: [spec-storage-networks](spec-storage-networks.md). `lib/features/storage/`, `lib/features/networks/`. No new provider outlives a page.
+- Columns. Volumes: name, host, pool, kind, size limit ("No limit"), used by. ISOs: name, host, pool, size ("—" if Incus says none), used by. Buckets: name, host, pool, size limit, keys, address ("—" while S3 gives none).
+  Networks: name, host, type, IPv4, IPv6, managed, used by. The addresses of an unmanaged network are "—": Incus doesn't say how it is set up.
+- Over the volumes, each pool with its driver, a bar and "used of total"; "—" and no bar when Incus can't say.
+- Tab and host filter are in the URL. A table from 840 px, else a card per row (`shell_layout/widgets/host_list_page.dart`, for both pages).
+- Each online host is read by itself (`storageProvider`, `networksProvider`): a slow or failing one never holds up the others. A failed one says "Couldn't load <host>: …" with "Try again" over the rows.
+  Hosts that aren't online aren't asked and are named: "Not shown: phone-2 is offline". "No volumes yet." only once every host asked has answered.
+- A host is read again on `storage.changed` or `networks.changed`, on `resync`, when it comes online, and when one of its instances changes or goes
+  (`instance.changed`, `instance.removed`: who uses what; not on `instance.updated` or `host.stats`).
+- One read per host at a time; events during it make one more. The rows stay meanwhile, and after a failed one (`lib/core/host_read.dart`).
+  Networks also when a `network.*` job of the host ends, in case the event is lost.
+  Storage also when a job `s3.set`, `network.update`, `network.delete`, `volume.attach` or `volume.detach` of the host ends, as these raise no `storage.changed`,
+  and when an `iso.download` or `iso.import` ends, in case the event is lost.
+- "Create volume" (Volumes tab): host, pool (`default`, else the first), name, Filesystem or Block, size in MiB or GiB. A block volume needs a size; a filesystem's empty one is no limit.
+  Offered only once an online host has answered with a pool.
+- Each volume has a menu. What can't work is off and says why:
+  - Attach: a filesystem to any instance of the host at a path, a block volume only to a VM and only while nothing uses it.
+  - Change size: a filesystem's limit up, down or away, a block volume only up. Saved unchanged, nothing is sent.
+    Sizes go over 2^31 bytes: no bit shifts on them, the web cuts those to 32 bits.
+  - Rename: off while a running instance uses it.
+  - Delete: off while an instance or profile uses it; asks to type the name.
+- An instance's Overview has a card Volumes (only if it has any): name, pool and path (or the kind), and Detach (for an ISO: Eject), which asks. One that a profile has says "from profile <name>" instead.
+  Which it is comes from the device's `profile` in the hub's detail. Detach is off on an offline host; if the device changed while the question was open, nothing is sent.
+- Create, change and attach dialogs stay open, with what was typed and the fields off, until their job succeeds. Once the hub has taken it they can be closed; a failure then shows in a snack bar, as one of Delete and Detach does.
+- "Add ISO" (ISOs tab): From a link or Upload, then host, pool and name. Only online hosts that can run VMs are offered (`vms` of the host's options).
+  - From a link: an `http` or `https` address and an optional SHA-256 (64 hex digits). The dialog stays as the others do.
+  - Upload: the file gives the name (without `.iso`, made a valid volume name), which can be changed. "About 35 min for 6 GB from outside your network" follows the file's size, at 2.9 MB/s.
+    A file larger than the pool's free space, and a name the pool has, are refused in the form.
+- An upload shows the transfer dialog of Files. Cancel, Back and closing or reloading the browser's tab ask first (`askBeforeUploadLostProvider`), and the screen stays on.
+  A cut one says "The upload stopped. Nothing was kept." If it broke after the whole file was sent, it says to look in the list instead, as the host may have it. With all of it sent, the question says that the host may still keep it, and Stop says to look in the list too.
+  The hub's own refusals are shown as they are. No time limit while sending; after the last byte, Android waits 5 minutes for the answer.
+- Over the ISOs, "Being added": the running `iso.download` and `iso.import` tasks with their progress, so also after closing the dialog or a reload.
+  A success goes; a failure seen there says why until dismissed, also after leaving the tab, but not past the session.
+- An ISO's menu: Attach (to a VM that doesn't have it), Rename, Delete, and "Eject from <VM>" for each that has it, under the device's own name.
+  One that a profile gives can't be ejected, and says so. If Incus refuses while the VM runs, its message is shown, then "Stop <VM> first." (the Overview card too); not when the hub is why the job failed, as with a lost link.
+  "Eject from" is off while its job runs. If a profile gives the VM the ISO as well, a snack bar says that it still has it.
+- A job's failure said in a snack bar stays until closed, as the hub's message can end with S3 being off. A failure clears at once whatever message is showing, a later snack bar takes the failure's place, and a sign-out or a new session clears it (`core/app_messenger.dart`);
+  a failure that comes after the session ended isn't said at all. A failed `s3.set` or `network.*` task is not cut to one line on a phone.
+- Buckets (Buckets tab): "Create bucket" (host, a pool that can have buckets, name, size limit). Menu: Keys, Copy address (off while S3 gives none), Change limit (saved unchanged, nothing is sent), Delete (asks to type the name).
+- Keys dialog: the list is read when it opens, then only what is done there changes it. Each key has its role and access key, with Copy, "Show secret" and Delete (asks).
+  - While a create or delete is under way the dialog can't be closed (Close, Back, a tap beside it). A create or delete that got no clear refusal reads the list again, as it may have been done.
+  - Creating a key and showing a secret ask for a code if the hub wants one. A new key's secret is shown at once. A failed create keeps the typed name.
+  - A secret is only in the dialog's state: gone when it closes or the session ends. An answer that can't be read is never quoted in the error.
+- Over the buckets, a card "S3 on <host>" for each host that answered (`storage/widgets/s3_card.dart`): its state, "Turn on", "Change" or "Turn off".
+  - After the question, Turn off and Change are off until the job ends. With LAN and NetBird, the card says so while the networks for the bridges' lines are being read or couldn't be.
+  - A broken address is said in the error colour, "Incus may not start again with this address", with only "Turn off". Turn off asks; if S3 changed meanwhile, nothing is sent.
+  - The dialog offers "This host's instances" (default when turning on) and "Also LAN and NetBird" (asks for a code). With no managed bridge with an IPv4 the first isn't offered, and it says why; with several the bridge is picked.
+  - The host's flake line for the firewall, with the port of the address there is: for the bridge; for LAN and NetBird one per bridge and a commented one for the other interfaces. A name that is no plain Nix identifier is quoted.
+  - "Copy certificate" (the PEM as it is) and the `/etc/hosts` line: the bridge's address and the host's name, or `<the host's address>` for LAN and NetBird.
+- Networks: "Create network", and Edit and Delete in the menu of a managed one (Edit only for a bridge). An unmanaged one says "Not managed by Incus" instead.
+  - IPv4 and IPv6 are each "Automatic (a new subnet)", "Own address" or "Off", with NAT, DHCP and its ranges. An edit starts from "Own address" with what the bridge has, as `auto` makes Incus take a new subnet.
+  - Only what was changed is sent: the description, and a family as a whole; nothing changed sends nothing. If that changed on the host while the form was open, it says so and sends nothing.
+  - The form checks only plain mistakes in what was typed; the hub decides.
+  - Before Save it names the instances and profiles that use the bridge and that they can lose their connection, and lists the other settings, which it doesn't change.
+  - With S3 on this bridge, a new address says "S3 moves to the new address"; none, or an IPv6 one without a host part, says that S3 is turned off. Another prefix alone says nothing. While S3's state isn't read, it says that.
+  - Delete is off while an instance or profile uses it; asks to type the name, and says if S3 is on it, or that S3's state couldn't be read.
+- On a phone both mark Hosts in the bottom bar. Back, and the arrow, lead to the picked host's page, or to the Hosts page.
+
 ## Create page
 - Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide (1080 px with cloud-init).
   Cancel, Create, the progress and what went wrong are in a bar that stays at the bottom.
@@ -110,6 +172,14 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - A host path asks for a fresh 6-digit code first and says why (`lib/core/reauth.dart`); Cancel creates nothing. A wrong code clears the field and focuses it again.
 - While the job runs, Create is disabled. "Downloading and creating…" shows once the hub has taken the create (`202`), only a bar before that. Success opens the instance; a failure shows its message and keeps the form.
   "created, but it didn't start" also offers to open the instance. Leaving the page doesn't stop the job; if it then fails, a snack bar says so.
+
+### VM from an ISO
+- Under Virtual machine, "Image | ISO" (Image first). ISO shows, in place of the image list and cloud-init: the host's ISOs, Secure Boot (on) and Windows (off).
+  Limits, profile and network are the Linux form's and stay; a request has only the fields of its own kind (`create/data/iso_form.dart`).
+- An ISO and a disk size are required. Another host keeps the picked ISO only if it has one of that name in that pool. Create waits for the ISOs and the host's options.
+- Windows says that it has no driver for the VM's disk, and offers "Add the driver ISO" (the Add ISO dialog, name `virtio-win`); it is attached to the VM afterwards, under Storage, ISOs.
+  A host without an ISO offers "Add an ISO".
+- Success opens the VM's screen (Terminal tab), where the installer is.
 
 ### Linux form
 - What it is for and how it goes on: [spec-create-linux](spec-create-linux.md).
@@ -189,12 +259,13 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation with Dashboard in the centre, rows of two lines instead of tables.
-- Sidebar (204 px): the pages with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
+- Sidebar (204 px): the pages (Storage and Networks under Hosts, not in the bottom bar) with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
   - A host shows how many instances run and its CPU (the last 15 s), memory and disk, from `host_info` and live from `host.stats`; from 85% the bar is amber. Offline: the last contact and no bars. With five hosts or more each is one line with its highest value.
   - Pins are kept on the device (web `localStorage`, Android's app storage) for each server, by host id and name. A pin goes when its instance is removed, or when a list read from the hub (not one built from events) no longer has it on an online host; it stays while the host is offline or sends no instances yet, and while an update or roll back has the instance under another name.
 - Tasks: a bar below every page with what people did, from `GET /tasks` and live from `job.updated` and `update.run` ([spec-redesign](spec-redesign.md#tasks)). What an API key started isn't there.
   - Open, a wide screen lists time, what, on what, host, state and result; folded, the latest one. That choice is kept on the device. On a phone it is a line with the latest, which opens to a list; none while there are no tasks.
-  - A row opens the instance, the host, or the host's Updates tab; none if it is gone. An ended task never goes back to running because of a list read earlier. After a gap longer than the first page, the list starts afresh.
+  - A row opens the instance, the host, or the host's Updates tab; a volume, ISO, bucket, S3 or network task opens its list with the host picked (attach and detach: the instance). None if it is gone.
+  - A running task of a job with `progress` shows it: "2.1 of 5.8 GiB". An ended task never goes back to running because of a list read earlier. After a gap longer than the first page, the list starts afresh.
   - Not shown: beside a full-screen terminal, on a wide screen lower than 480 px, and with a hub that has no `/tasks`.
 - Detail tabs become a scrollable tab bar on phones.
 - An open Terminal or Shell tab has the whole screen on phones, also on their side: see [Terminal](#terminal).
@@ -206,6 +277,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 - The editor is a page of its own above the instance's or host's page, which stays below with its shell. Leaving with changes asks, and the browser asks too.
   When the session ends, the text is kept in memory for after the next sign-in.
 - Transfers are the platform's own (`device_files_web.dart`, `device_files_io.dart` with `DocumentsChannel.kt`): the browser never has a file in memory, Android sends it in pieces of 256 KiB.
+  ISO uploads use the same (`DeviceFiles.send`, [Storage and networks](#storage-and-networks)).
   A dialog shows how far it is and can cancel.
 
 ## Screen

@@ -135,7 +135,7 @@ pub async fn write(ctx: &Arc<Ctx>, args: Value, io: StreamIo) -> StreamEnd {
     ended(receive_file(ctx, args, io).await)
 }
 
-fn ended(result: Result<()>) -> StreamEnd {
+pub(crate) fn ended(result: Result<()>) -> StreamEnd {
     result.map_or_else(StreamEnd::from, |()| StreamEnd::default())
 }
 

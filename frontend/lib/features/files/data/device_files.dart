@@ -27,6 +27,10 @@ abstract interface class DeviceFiles {
     required bool overwrite,
   });
 
+  /// Sends [file] as the body of a `PUT` to [endpoint], a path of the hub,
+  /// which may be large and take long.
+  Transfer send(DeviceFile file, String endpoint);
+
   /// Saves [path] of [from] as [name], after asking where if that is for the
   /// app to do. Null when there is nothing left to wait for: the browser does
   /// it, or nowhere was chosen.

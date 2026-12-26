@@ -19,7 +19,7 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::link::{Ctx, text};
-use crate::{exec, files, host_shell, screen};
+use crate::{exec, files, host_shell, iso, screen};
 
 /// Frames of all streams waiting to go to the hub.
 pub const STREAM_OUTBOX: usize = 64;
@@ -280,6 +280,10 @@ impl Streams {
             }),
             "files.read" => self.start(id, |io| async move { files::read(&ctx, args, io).await }),
             "files.write" => self.start(id, |io| async move { files::write(&ctx, args, io).await }),
+            "iso.upload" => self.start(id, |io| async move { iso::upload(&ctx, args, io).await }),
+            "iso.download" => {
+                self.start(id, |io| async move { iso::download(&ctx, args, io).await })
+            }
             _ => self.refuse(id, "unknown_kind", format!("unknown stream kind {kind:?}")),
         }
     }
@@ -463,6 +467,16 @@ pub(crate) mod tests {
             is_hub_host: false,
             updates: crate::updates::Updates::new(),
         })
+    }
+
+    /// Runs `kind` as a stream that sends to `tx`, until the result is dropped.
+    pub(crate) fn run<F>(tx: mpsc::Sender<Message>, kind: impl FnOnce(StreamIo) -> F) -> Streams
+    where
+        F: Future<Output = StreamEnd> + Send + 'static,
+    {
+        let streams = Streams::new(ctx(), tx);
+        streams.start(1, kind);
+        streams
     }
 
     #[tokio::test]

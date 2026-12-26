@@ -13,7 +13,9 @@ import 'app_event_instance_changed_type.dart';
 import 'app_event_instance_removed_type.dart';
 import 'app_event_instance_updated_type.dart';
 import 'app_event_job_updated_type.dart';
+import 'app_event_networks_changed_type.dart';
 import 'app_event_resync_type.dart';
+import 'app_event_storage_changed_type.dart';
 import 'app_event_update_log_type.dart';
 import 'app_event_update_rollout_type.dart';
 import 'app_event_update_run_type.dart';
@@ -257,7 +259,75 @@ class AppEventInstanceRemoved implements AppEvent {
   };
 }
 
-/// A job started or ended (same shape as `GET /jobs/{id}`).
+/// A volume, bucket or pool of a host changed: read its storage again.
+class AppEventStorageChanged implements AppEvent {
+  const AppEventStorageChanged({
+    required this.hostId,
+    required this.type,
+    this.additionalProperties = const {},
+  });
+
+  factory AppEventStorageChanged.fromJson(Map<String, Object?> json) =>
+      AppEventStorageChanged(
+        hostId: json["host_id"] as String,
+        type: AppEventStorageChangedType.fromJson(json["type"]),
+        additionalProperties: {
+          for (final entry in json.entries)
+            if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+        },
+      );
+
+  final String hostId;
+
+  final AppEventStorageChangedType type;
+
+  static const _knownKeys = <String>{"host_id", "type"};
+
+  final Map<String, Object?> additionalProperties;
+
+  Map<String, Object?> toJson() => {
+    for (final entry in additionalProperties.entries)
+      if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+    "host_id": this.hostId,
+    "type": this.type.toJson(),
+  };
+}
+
+/// A network of a host changed: read its networks again.
+class AppEventNetworksChanged implements AppEvent {
+  const AppEventNetworksChanged({
+    required this.hostId,
+    required this.type,
+    this.additionalProperties = const {},
+  });
+
+  factory AppEventNetworksChanged.fromJson(Map<String, Object?> json) =>
+      AppEventNetworksChanged(
+        hostId: json["host_id"] as String,
+        type: AppEventNetworksChangedType.fromJson(json["type"]),
+        additionalProperties: {
+          for (final entry in json.entries)
+            if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+        },
+      );
+
+  final String hostId;
+
+  final AppEventNetworksChangedType type;
+
+  static const _knownKeys = <String>{"host_id", "type"};
+
+  final Map<String, Object?> additionalProperties;
+
+  Map<String, Object?> toJson() => {
+    for (final entry in additionalProperties.entries)
+      if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+    "host_id": this.hostId,
+    "type": this.type.toJson(),
+  };
+}
+
+/// A job started, got on or ended (same shape as `GET /jobs/{id}`).
 class AppEventJobUpdated implements AppEvent {
   const AppEventJobUpdated({
     /// A job, flat: `{id, kind, host_id, state, started_at}`, plus `message` when
@@ -485,12 +555,14 @@ sealed class AppEvent {
       if (_matches23(json)) "InstanceUpdated",
       if (_matches46(json)) "InstanceChanged",
       if (_matches50(json)) "InstanceRemoved",
-      if (_matches54(json)) "JobUpdated",
-      if (_matches69(json)) "UpdateStatus",
-      if (_matches72(json)) "UpdateRun",
-      if (_matches93(json)) "UpdateLog",
-      if (_matches98(json)) "UpdateRollout",
-      if (_matches113(json)) "Resync",
+      if (_matches54(json)) "StorageChanged",
+      if (_matches57(json)) "NetworksChanged",
+      if (_matches60(json)) "JobUpdated",
+      if (_matches79(json)) "UpdateStatus",
+      if (_matches82(json)) "UpdateRun",
+      if (_matches103(json)) "UpdateLog",
+      if (_matches108(json)) "UpdateRollout",
+      if (_matches123(json)) "Resync",
     ];
     if (matches.length != 1) {
       throw FormatException(
@@ -514,6 +586,12 @@ sealed class AppEvent {
     }
     if (matches.single == "InstanceRemoved") {
       return AppEventInstanceRemoved.fromJson(json as Map<String, Object?>);
+    }
+    if (matches.single == "StorageChanged") {
+      return AppEventStorageChanged.fromJson(json as Map<String, Object?>);
+    }
+    if (matches.single == "NetworksChanged") {
+      return AppEventNetworksChanged.fromJson(json as Map<String, Object?>);
     }
     if (matches.single == "JobUpdated") {
       return AppEventJobUpdated.fromJson(json as Map<String, Object?>);
@@ -781,96 +859,146 @@ bool _matches53(Object? value) =>
     (const <Object?>["instance.removed"].contains(value)) &&
     ((value is String));
 bool _matches54(Object? value) =>
-    (value is! Map<String, Object?> || value.containsKey("job")) &&
+    (value is! Map<String, Object?> || value.containsKey("host_id")) &&
     (value is! Map<String, Object?> || value.containsKey("type")) &&
     (value is! Map<String, Object?> ||
-        !value.containsKey("job") ||
-        _matches55(value["job"])) &&
+        !value.containsKey("host_id") ||
+        _matches55(value["host_id"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("type") ||
         _matches56(value["type"])) &&
     ((value is Map<String, Object?>));
-bool _matches55(Object? value) => (_matches57(value));
+bool _matches55(Object? value) => ((value is String));
+bool _matches56(Object? value) =>
+    (const <Object?>["storage.changed"].contains(value)) && ((value is String));
 bool _matches57(Object? value) =>
+    (value is! Map<String, Object?> || value.containsKey("host_id")) &&
+    (value is! Map<String, Object?> || value.containsKey("type")) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("host_id") ||
+        _matches58(value["host_id"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("type") ||
+        _matches59(value["type"])) &&
+    ((value is Map<String, Object?>));
+bool _matches58(Object? value) => ((value is String));
+bool _matches59(Object? value) =>
+    (const <Object?>["networks.changed"].contains(value)) &&
+    ((value is String));
+bool _matches60(Object? value) =>
+    (value is! Map<String, Object?> || value.containsKey("job")) &&
+    (value is! Map<String, Object?> || value.containsKey("type")) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("job") ||
+        _matches61(value["job"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("type") ||
+        _matches62(value["type"])) &&
+    ((value is Map<String, Object?>));
+bool _matches61(Object? value) => (_matches63(value));
+bool _matches63(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("id")) &&
     (value is! Map<String, Object?> || value.containsKey("kind")) &&
     (value is! Map<String, Object?> || value.containsKey("host_id")) &&
     (value is! Map<String, Object?> || value.containsKey("state")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("action") ||
-        _matches58(value["action"])) &&
+        _matches64(value["action"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("by_key") ||
-        _matches59(value["by_key"])) &&
+        _matches65(value["by_key"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("finished_at") ||
-        _matches60(value["finished_at"])) &&
+        _matches66(value["finished_at"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("host_id") ||
-        _matches61(value["host_id"])) &&
+        _matches67(value["host_id"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("id") ||
-        _matches62(value["id"])) &&
+        _matches68(value["id"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("kind") ||
-        _matches63(value["kind"])) &&
+        _matches69(value["kind"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("message") ||
-        _matches64(value["message"])) &&
+        _matches70(value["message"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("progress") ||
+        _matches71(value["progress"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("started_at") ||
-        _matches65(value["started_at"])) &&
+        _matches72(value["started_at"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("state") ||
-        _matches66(value["state"])) &&
+        _matches73(value["state"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("target") ||
-        _matches67(value["target"])) &&
+        _matches74(value["target"])) &&
     ((value is Map<String, Object?>));
-bool _matches58(Object? value) => ((value is String));
-bool _matches59(Object? value) => ((value is bool));
-bool _matches60(Object? value) =>
-    ((value is num &&
-    (value is int || (value.isFinite && value == value.truncateToDouble()))));
-bool _matches61(Object? value) => ((value is String));
-bool _matches62(Object? value) => ((value is String));
-bool _matches63(Object? value) => ((value is String));
 bool _matches64(Object? value) => ((value is String));
-bool _matches65(Object? value) =>
+bool _matches65(Object? value) => ((value is bool));
+bool _matches66(Object? value) =>
     ((value is num &&
     (value is int || (value.isFinite && value == value.truncateToDouble()))));
-bool _matches66(Object? value) => (_matches68(value));
-bool _matches68(Object? value) =>
+bool _matches67(Object? value) => ((value is String));
+bool _matches68(Object? value) => ((value is String));
+bool _matches69(Object? value) => ((value is String));
+bool _matches70(Object? value) => ((value is String));
+bool _matches71(Object? value) => (_matches75(value));
+bool _matches75(Object? value) =>
+    (value is! Map<String, Object?> || value.containsKey("done")) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("done") ||
+        _matches77(value["done"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("total") ||
+        _matches78(value["total"])) &&
+    ((value is Map<String, Object?>));
+bool _matches77(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches78(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches72(Object? value) =>
+    ((value is num &&
+    (value is int || (value.isFinite && value == value.truncateToDouble()))));
+bool _matches73(Object? value) => (_matches76(value));
+bool _matches76(Object? value) =>
     (const <Object?>["running", "success", "failure"].contains(value)) &&
     ((value is String));
-bool _matches67(Object? value) => ((value is String));
-bool _matches56(Object? value) =>
+bool _matches74(Object? value) => ((value is String));
+bool _matches62(Object? value) =>
     (const <Object?>["job.updated"].contains(value)) && ((value is String));
-bool _matches69(Object? value) =>
+bool _matches79(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("host_id")) &&
     (value is! Map<String, Object?> || value.containsKey("type")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("host_id") ||
-        _matches70(value["host_id"])) &&
+        _matches80(value["host_id"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("type") ||
-        _matches71(value["type"])) &&
+        _matches81(value["type"])) &&
     ((value is Map<String, Object?>));
-bool _matches70(Object? value) => ((value is String));
-bool _matches71(Object? value) =>
+bool _matches80(Object? value) => ((value is String));
+bool _matches81(Object? value) =>
     (const <Object?>["update.status"].contains(value)) && ((value is String));
-bool _matches72(Object? value) =>
+bool _matches82(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("run")) &&
     (value is! Map<String, Object?> || value.containsKey("type")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("run") ||
-        _matches73(value["run"])) &&
+        _matches83(value["run"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("type") ||
-        _matches74(value["type"])) &&
+        _matches84(value["type"])) &&
     ((value is Map<String, Object?>));
-bool _matches73(Object? value) => (_matches75(value));
-bool _matches75(Object? value) =>
+bool _matches83(Object? value) => (_matches85(value));
+bool _matches85(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("id")) &&
     (value is! Map<String, Object?> || value.containsKey("host_id")) &&
     (value is! Map<String, Object?> || value.containsKey("rollout_id")) &&
@@ -884,67 +1012,67 @@ bool _matches75(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("finished_at")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("by_key") ||
-        _matches76(value["by_key"])) &&
+        _matches86(value["by_key"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("finished_at") ||
-        _matches77(value["finished_at"])) &&
+        _matches87(value["finished_at"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("host_id") ||
-        _matches78(value["host_id"])) &&
+        _matches88(value["host_id"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("id") ||
-        _matches79(value["id"])) &&
+        _matches89(value["id"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("kind") ||
-        _matches80(value["kind"])) &&
+        _matches90(value["kind"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("message") ||
-        _matches81(value["message"])) &&
+        _matches91(value["message"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("previous_system") ||
-        _matches82(value["previous_system"])) &&
+        _matches92(value["previous_system"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("rollout_id") ||
-        _matches83(value["rollout_id"])) &&
+        _matches93(value["rollout_id"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("scope") ||
-        _matches84(value["scope"])) &&
+        _matches94(value["scope"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("started_at") ||
-        _matches85(value["started_at"])) &&
+        _matches95(value["started_at"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("state") ||
-        _matches86(value["state"])) &&
+        _matches96(value["state"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("target_system") ||
-        _matches87(value["target_system"])) &&
+        _matches97(value["target_system"])) &&
     ((value is Map<String, Object?>));
-bool _matches76(Object? value) => ((value is bool));
-bool _matches77(Object? value) =>
+bool _matches86(Object? value) => ((value is bool));
+bool _matches87(Object? value) =>
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))) ||
     (value == null));
-bool _matches78(Object? value) => ((value is String));
-bool _matches79(Object? value) => ((value is String));
-bool _matches80(Object? value) => (_matches88(value));
-bool _matches88(Object? value) =>
+bool _matches88(Object? value) => ((value is String));
+bool _matches89(Object? value) => ((value is String));
+bool _matches90(Object? value) => (_matches98(value));
+bool _matches98(Object? value) =>
     (const <Object?>["update", "rollback"].contains(value)) &&
     ((value is String));
-bool _matches81(Object? value) => ((value is String) || (value == null));
-bool _matches82(Object? value) => ((value is String) || (value == null));
-bool _matches83(Object? value) => ((value is String) || (value == null));
-bool _matches84(Object? value) =>
-    ([if (_matches89(value)) 1, if (_matches90(value)) 1].length == 1);
-bool _matches89(Object? value) => (_matches92(value));
-bool _matches92(Object? value) =>
+bool _matches91(Object? value) => ((value is String) || (value == null));
+bool _matches92(Object? value) => ((value is String) || (value == null));
+bool _matches93(Object? value) => ((value is String) || (value == null));
+bool _matches94(Object? value) =>
+    ([if (_matches99(value)) 1, if (_matches100(value)) 1].length == 1);
+bool _matches99(Object? value) => (_matches102(value));
+bool _matches102(Object? value) =>
     (const <Object?>["incus_ui", "all"].contains(value)) && ((value is String));
-bool _matches90(Object? value) => ((value == null));
-bool _matches85(Object? value) =>
+bool _matches100(Object? value) => ((value == null));
+bool _matches95(Object? value) =>
     ((value is num &&
     (value is int || (value.isFinite && value == value.truncateToDouble()))));
-bool _matches86(Object? value) => (_matches91(value));
-bool _matches91(Object? value) =>
+bool _matches96(Object? value) => (_matches101(value));
+bool _matches101(Object? value) =>
     (const <Object?>[
       "running",
       "verifying",
@@ -952,44 +1080,44 @@ bool _matches91(Object? value) =>
       "failed",
     ].contains(value)) &&
     ((value is String));
-bool _matches87(Object? value) => ((value is String) || (value == null));
-bool _matches74(Object? value) =>
+bool _matches97(Object? value) => ((value is String) || (value == null));
+bool _matches84(Object? value) =>
     (const <Object?>["update.run"].contains(value)) && ((value is String));
-bool _matches93(Object? value) =>
+bool _matches103(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("run_id")) &&
     (value is! Map<String, Object?> || value.containsKey("host_id")) &&
     (value is! Map<String, Object?> || value.containsKey("chunk")) &&
     (value is! Map<String, Object?> || value.containsKey("type")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("chunk") ||
-        _matches94(value["chunk"])) &&
+        _matches104(value["chunk"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("host_id") ||
-        _matches95(value["host_id"])) &&
+        _matches105(value["host_id"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("run_id") ||
-        _matches96(value["run_id"])) &&
+        _matches106(value["run_id"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("type") ||
-        _matches97(value["type"])) &&
+        _matches107(value["type"])) &&
     ((value is Map<String, Object?>));
-bool _matches94(Object? value) => ((value is String));
-bool _matches95(Object? value) => ((value is String));
-bool _matches96(Object? value) => ((value is String));
-bool _matches97(Object? value) =>
+bool _matches104(Object? value) => ((value is String));
+bool _matches105(Object? value) => ((value is String));
+bool _matches106(Object? value) => ((value is String));
+bool _matches107(Object? value) =>
     (const <Object?>["update.log"].contains(value)) && ((value is String));
-bool _matches98(Object? value) =>
+bool _matches108(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("rollout")) &&
     (value is! Map<String, Object?> || value.containsKey("type")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("rollout") ||
-        _matches99(value["rollout"])) &&
+        _matches109(value["rollout"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("type") ||
-        _matches100(value["type"])) &&
+        _matches110(value["type"])) &&
     ((value is Map<String, Object?>));
-bool _matches99(Object? value) => (_matches101(value));
-bool _matches101(Object? value) =>
+bool _matches109(Object? value) => (_matches111(value));
+bool _matches111(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("id")) &&
     (value is! Map<String, Object?> || value.containsKey("scope")) &&
     (value is! Map<String, Object?> || value.containsKey("state")) &&
@@ -1000,64 +1128,64 @@ bool _matches101(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("finished_at")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("by_key") ||
-        _matches102(value["by_key"])) &&
+        _matches112(value["by_key"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("current_index") ||
-        _matches103(value["current_index"])) &&
+        _matches113(value["current_index"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("finished_at") ||
-        _matches104(value["finished_at"])) &&
+        _matches114(value["finished_at"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("host_ids") ||
-        _matches105(value["host_ids"])) &&
+        _matches115(value["host_ids"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("id") ||
-        _matches106(value["id"])) &&
+        _matches116(value["id"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("message") ||
-        _matches107(value["message"])) &&
+        _matches117(value["message"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("scope") ||
-        _matches108(value["scope"])) &&
+        _matches118(value["scope"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("started_at") ||
-        _matches109(value["started_at"])) &&
+        _matches119(value["started_at"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("state") ||
-        _matches110(value["state"])) &&
+        _matches120(value["state"])) &&
     ((value is Map<String, Object?>));
-bool _matches102(Object? value) => ((value is bool));
-bool _matches103(Object? value) =>
+bool _matches112(Object? value) => ((value is bool));
+bool _matches113(Object? value) =>
     (value is! num || (value >= 0)) &&
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))));
-bool _matches104(Object? value) =>
+bool _matches114(Object? value) =>
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))) ||
     (value == null));
-bool _matches105(Object? value) =>
-    (value is! List<Object?> || value.skip(0).every(_matches111)) &&
+bool _matches115(Object? value) =>
+    (value is! List<Object?> || value.skip(0).every(_matches121)) &&
     ((value is List<Object?>));
-bool _matches111(Object? value) => ((value is String));
-bool _matches106(Object? value) => ((value is String));
-bool _matches107(Object? value) => ((value is String) || (value == null));
-bool _matches108(Object? value) => (_matches92(value));
-bool _matches109(Object? value) =>
+bool _matches121(Object? value) => ((value is String));
+bool _matches116(Object? value) => ((value is String));
+bool _matches117(Object? value) => ((value is String) || (value == null));
+bool _matches118(Object? value) => (_matches102(value));
+bool _matches119(Object? value) =>
     ((value is num &&
     (value is int || (value.isFinite && value == value.truncateToDouble()))));
-bool _matches110(Object? value) => (_matches112(value));
-bool _matches112(Object? value) =>
+bool _matches120(Object? value) => (_matches122(value));
+bool _matches122(Object? value) =>
     (const <Object?>["running", "succeeded", "failed"].contains(value)) &&
     ((value is String));
-bool _matches100(Object? value) =>
+bool _matches110(Object? value) =>
     (const <Object?>["update.rollout"].contains(value)) && ((value is String));
-bool _matches113(Object? value) =>
+bool _matches123(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("type")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("type") ||
-        _matches114(value["type"])) &&
+        _matches124(value["type"])) &&
     ((value is Map<String, Object?>));
-bool _matches114(Object? value) =>
+bool _matches124(Object? value) =>
     (const <Object?>["resync"].contains(value)) && ((value is String));

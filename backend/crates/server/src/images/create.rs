@@ -62,15 +62,7 @@ impl CreateImage {
         if !target::valid_new_name(&self.name) {
             return Err(target::BAD_NEW_NAME.into());
         }
-        for (field, value, min, max) in [
-            ("cpus", self.cpus.map(u32::from), 1, 256),
-            ("memory_mib", self.memory_mib, 64, 1_048_576),
-            ("disk_gib", self.disk_gib, 1, 65_536),
-        ] {
-            if value.is_some_and(|value| !(min..=max).contains(&value)) {
-                return Err(format!("{field}: {min} to {max}"));
-            }
-        }
+        check_limits(self.cpus, self.memory_mib, self.disk_gib)?;
         if let Some(text) = &self.user_data {
             cloud_init::check(text).map_err(|e| format!("user_data: {e}"))?;
         }
@@ -80,26 +72,17 @@ impl CreateImage {
     /// The body of Incus's create. `root` is the name and device of the
     /// profile's root disk; `nic` is the device key of its `eth0` NIC.
     fn body(&self, root: Option<(&String, &Value)>, nic: &str, image: &Product) -> Value {
-        let mut config = Map::new();
-        if let Some(cpus) = self.cpus {
-            config.insert("limits.cpu".into(), cpus.to_string().into());
-        }
-        if let Some(mib) = self.memory_mib {
-            config.insert("limits.memory".into(), format!("{mib}MiB").into());
-        }
+        let mut config = limit_config(self.cpus, self.memory_mib);
         if let Some(text) = &self.user_data {
             config.insert("cloud-init.user-data".into(), text.as_str().into());
         }
         let mut devices = Map::new();
         // Now and not later: the disk of a VM can't shrink.
         if let (Some(gib), Some((name, root))) = (self.disk_gib, root) {
-            let mut disk = root.clone();
-            disk["size"] = format!("{gib}GiB").into();
-            devices.insert(name.clone(), disk);
+            devices.insert(name.clone(), sized(root, gib));
         }
         if let Some(network) = &self.network {
-            let device = json!({"type": "nic", "name": "eth0", "network": network});
-            devices.insert(nic.into(), device);
+            devices.insert(nic.into(), eth0(network));
         }
         if self.kind == ImageType::Vm {
             if image.requirements.get("secureboot").map(String::as_str) == Some("false") {
@@ -127,15 +110,72 @@ impl CreateImage {
     }
 }
 
-/// The devices of a profile that are disks.
-fn disks(profile: &Value) -> impl Iterator<Item = (&String, &Value)> {
-    let devices = profile["devices"].as_object().into_iter().flatten();
-    devices.filter(|(_, device)| device["type"] == "disk")
+/// The limits of a new instance, those that are given.
+pub(super) fn check_limits(
+    cpus: Option<u16>,
+    memory_mib: Option<u32>,
+    disk_gib: Option<u32>,
+) -> Result<(), String> {
+    for (field, value, min, max) in [
+        ("cpus", cpus.map(u32::from), 1, 256),
+        ("memory_mib", memory_mib, 64, 1_048_576),
+        ("disk_gib", disk_gib, 1, 65_536),
+    ] {
+        if value.is_some_and(|value| !(min..=max).contains(&value)) {
+            return Err(format!("{field}: {min} to {max}"));
+        }
+    }
+    Ok(())
+}
+
+/// The config that sets the limits; without one the profile decides.
+pub(super) fn limit_config(cpus: Option<u16>, memory_mib: Option<u32>) -> Map<String, Value> {
+    let mut config = Map::new();
+    if let Some(cpus) = cpus {
+        config.insert("limits.cpu".into(), cpus.to_string().into());
+    }
+    if let Some(mib) = memory_mib {
+        config.insert("limits.memory".into(), format!("{mib}MiB").into());
+    }
+    config
+}
+
+/// The profile's root disk with the size of the new instance's.
+pub(super) fn sized(root: &Value, gib: u32) -> Value {
+    let mut disk = root.clone();
+    disk["size"] = format!("{gib}GiB").into();
+    disk
+}
+
+/// `eth0` on `network`.
+pub(super) fn eth0(network: &str) -> Value {
+    json!({"type": "nic", "name": "eth0", "network": network})
+}
+
+/// The host's profile of that name, from the list, so the name never gets into
+/// a path.
+pub(super) async fn profile_named(
+    state: &AppState,
+    host: &str,
+    name: &str,
+) -> Result<Value, ApiError> {
+    let profiles = incus::get(&state.registry, host, "/1.0/profiles?recursion=1").await?;
+    let mut profiles = profiles.as_array().into_iter().flatten();
+    let profile = profiles.find(|profile| profile["name"] == *name);
+    profile
+        .cloned()
+        .ok_or_else(|| ApiError::bad_request("profile: not on this host"))
+}
+
+/// The name and device of the profile's root disk.
+pub(super) fn root_disk(profile: &Value) -> Option<(&String, &Value)> {
+    let mut devices = profile["devices"].as_object().into_iter().flatten();
+    devices.find(|(_, device)| device["type"] == "disk" && device["path"] == "/")
 }
 
 /// The key of the profile's `eth0` NIC, so overriding its network replaces
 /// that device instead of adding a second one.
-fn nic_key(profile: &Value) -> &str {
+pub(super) fn nic_key(profile: &Value) -> &str {
     let devices = profile["devices"].as_object().into_iter().flatten();
     devices
         .filter(|(_, device)| device["type"] == "nic")
@@ -202,6 +242,30 @@ async fn run(target: Target, name: String, body: Value) -> Result<(), String> {
     target.first_start(&name).await
 }
 
+/// Start the `instance.create` job that sends `body`. A profile that gives
+/// access to the host needs a fresh code, and its config stays out of errors.
+pub(super) fn spawn(
+    state: &AppState,
+    caller: &Caller,
+    host: &str,
+    name: String,
+    profile: &Value,
+    body: Value,
+) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
+    if gives_host_access(&profile["config"], &profile["devices"]) {
+        caller.host_access(host, unix(state.clock.now()))?;
+    }
+    let mut target = Target::new(state.clone(), host.to_owned());
+    for config in [&profile["config"], &body["config"]] {
+        if let Some(config) = config.as_object() {
+            target.hide_secrets(config);
+        }
+    }
+    let job = run(target, name.clone(), body);
+    let new = NewJob::new("instance.create", host);
+    target::spawn_write(state, caller, new, host, &name, job)
+}
+
 /// `POST /api/v1/hosts/{host}/instances` with `kind: image`.
 pub async fn create(
     state: &AppState,
@@ -229,30 +293,13 @@ pub async fn create(
     if is_vm && let Err(why) = vm_support(&state.registry, host).await? {
         return Err(ApiError::bad_request(format!("type: {why}")));
     }
-    // From the list, so the name never gets into a path.
-    let profiles = incus::get(&state.registry, host, "/1.0/profiles?recursion=1").await?;
-    let mut profiles = profiles.as_array().into_iter().flatten();
-    let profile = profiles
-        .find(|profile| profile["name"] == *req.profile)
-        .ok_or_else(|| ApiError::bad_request("profile: not on this host"))?;
-    let root = disks(profile).find(|(_, disk)| disk["path"] == "/");
+    let profile = profile_named(state, host, &req.profile).await?;
+    let root = root_disk(&profile);
     if req.disk_gib.is_some() && root.is_none() {
         return Err(ApiError::bad_request(
             "disk_gib: the profile has no root disk",
         ));
     }
-    if gives_host_access(&profile["config"], &profile["devices"]) {
-        caller.host_access(host, unix(state.clock.now()))?;
-    }
-
-    let body = req.body(root, nic_key(profile), image);
-    let mut target = Target::new(state.clone(), host.to_owned());
-    for config in [&profile["config"], &body["config"]] {
-        if let Some(config) = config.as_object() {
-            target.hide_secrets(config);
-        }
-    }
-    let job = run(target, req.name.clone(), body);
-    let new = NewJob::new("instance.create", host);
-    target::spawn_write(state, caller, new, host, &req.name, job)
+    let body = req.body(root, nic_key(&profile), image);
+    spawn(state, caller, host, req.name.clone(), &profile, body)
 }

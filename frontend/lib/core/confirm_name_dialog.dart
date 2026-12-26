@@ -39,6 +39,8 @@ class _ConfirmNameDialogState extends State<ConfirmNameDialog> {
     void confirm() => Navigator.pop(context, true);
     return AlertDialog(
       title: Text('${widget.action} ${widget.name}?'),
+      // A long name and the keyboard else push the field off a phone.
+      scrollable: true,
       content: SizedBox(
         width: Widths.dialog,
         child: Column(

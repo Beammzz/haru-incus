@@ -5,12 +5,17 @@ import 'config_entry.dart';
 class Device {
   const Device({
     required this.name,
+
+    /// The profile it comes from; left out for the instance's own, and by hubs
+    /// that don't tell it.
+    this.profile,
     required this.props,
     this.additionalProperties = const {},
   });
 
   factory Device.fromJson(Map<String, Object?> json) => Device(
     name: json["name"] as String,
+    profile: json.containsKey("profile") ? json["profile"] as String : null,
     props: (json["props"] as List<Object?>)
         .map((item) => ConfigEntry.fromJson(item as Map<String, Object?>))
         .toList(),
@@ -22,9 +27,13 @@ class Device {
 
   final String name;
 
+  /// The profile it comes from; left out for the instance's own, and by hubs
+  /// that don't tell it.
+  final String? profile;
+
   final List<ConfigEntry> props;
 
-  static const _knownKeys = <String>{"name", "props"};
+  static const _knownKeys = <String>{"name", "profile", "props"};
 
   final Map<String, Object?> additionalProperties;
 
@@ -32,6 +41,7 @@ class Device {
     for (final entry in additionalProperties.entries)
       if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
     "name": this.name,
+    if (this.profile != null) "profile": this.profile,
     "props": this.props.map((item) => item.toJson()).toList(),
   };
 }

@@ -25,7 +25,7 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 | Area (`permissions` key) | Levels | Allows |
 |---|---|---|
 | Hosts and status (`hosts`) | none, read | host list, versions, load, last seen |
-| Containers and VMs (`instances`) | none, read, write | read: list, state, snapshots, images, image update check. Write: create, start, stop, restart, make a snapshot, update an image, roll it back |
+| Containers and VMs (`instances`) | none, read, write | read: list, state, snapshots, images, image update check. Write: create (not a VM from an ISO), start, stop, restart, make a snapshot, update an image, roll it back |
 | Container settings (`settings`) | none, read | `config` and `devices` in the detail. They can hold passwords |
 | Container logs (`logs`) | none, read | the console log |
 | System logs (`system_logs`) | none, read | the journal of the hub and the agents |
@@ -36,6 +36,7 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 | Host shell and files (`host_shell`) | off, on (!) for 1 h | root shell on a host, its files, and what is as strong as one (below) |
 
 - Write includes read. `settings` adds to the detail, so it needs `instances` read as well; every other area works on its own. Everything starts at none or off. An area the hub doesn't know, or that is missing in the stored key, is none.
+- A VM from an ISO (`POST /hosts/{host}/instances` with `kind: iso`) is for people only: a key gets `403 key_forbidden`, whatever it has. `kind: oci` and `image` stay as they are.
 - Never, whatever a key has: sign-in and session endpoints, keys, adding or removing hosts, `/diag`. So `hosts` has no write level.
 - **Hosts:** the key's list, or "all hosts", which includes ones added later. None at first. On any other host, and in every list and event, it is as if the host didn't exist (`404 not_found`).
   Snippets and `/packages` belong to no host. "Update all" (`/updates/rollout`) needs "all hosts".
@@ -66,9 +67,9 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 - Read from the database on each request, never cached: a change counts from the next request.
 - What isn't on a path:
   - `GET /hosts`, `/instances`, `/updates`: only the key's hosts; a rollout only with "all hosts". `POST /updates/check` without `host_id`: only the key's hosts.
-  - `GET /updates/runs/{id}` and `/jobs/{id}`: by the host in them, else `404`. A `host.reboot` job needs `updates` read, the others `instances` read. A key can always read a job it started itself, else `delete` alone couldn't follow its own.
+  - `GET /updates/runs/{id}` and `/jobs/{id}`: by the host in them, else `404`. A `host.reboot` job needs `updates` read, `instance.*` and `snapshot.*` jobs `instances` read, any other kind (volumes, ISOs, buckets, S3, networks) is for people only (`403`). A key can always read a job it started itself, else `delete` alone couldn't follow its own.
   - The detail without `settings`: `config` and `devices` are empty and `settings_hidden` is `true`.
-- `GET /events`: each event is checked against the key as it is then. `host.*` needs `hosts`; `instance.*` and `job.updated` `instances` (the reboot job `updates`); `update.*` `updates`. `resync` always passes. With no area at all: `403`.
+- `GET /events`: each event is checked against the key as it is then. `host.*` needs `hosts`; `instance.*` `instances`; `job.updated` as for `GET /jobs/{id}`; `update.*` `updates`. `storage.changed` and `networks.changed` never reach a key. `resync` always passes. With no area at all: `403`.
 - **Open sockets:** a change to a key is announced inside the hub like a logout is (`ended_sessions`), and the check every 5 s is the fallback. An events socket gets a `resync` and goes on with the new rights.
   A shell ends at once (`1008`, `access ended`) if its area, host or hour is gone.
 - **Limits:** 120 requests a minute per key, then `429 rate_limited`; 4 open sockets per key.

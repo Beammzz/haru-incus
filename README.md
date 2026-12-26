@@ -19,6 +19,8 @@ so the hosts need no open port for it. The app (Flutter) runs in the browser, on
   VMs only on hosts that can run them.
 - Sets up such an instance with cloud-init, on images that have it: form fields and YAML that edit the same text, a list to add more settings from,
   and snippets saved on the hub (readable there, so no passwords in them). Package names are looked up for Debian, Ubuntu and Alpine.
+- Manages the volumes, ISOs, S3 buckets and networks of every host, and installs a VM from an ISO. S3 and preseeded networks need a look at the host's flake
+  ([docs/guides/guide-dev-setup.md](docs/guides/guide-dev-setup.md#storage-and-networks)).
 - Creates containers from OCI images on `docker.io` and `ghcr.io`, with environment variables, ports, volumes and an entrypoint.
 - Updates such a container when its tag has a newer image: the new version is made beside the old one and swapped in, down for some seconds.
   Volumes, address and settings stay. If the new version doesn't stay up, the old one comes back; a good one can be rolled back later.

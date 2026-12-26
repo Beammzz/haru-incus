@@ -253,3 +253,68 @@ async fn log_unknown_instance_is_404() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"]["message"], "no such instance or snapshot");
 }
+
+#[tokio::test]
+async fn detail_says_which_profile_a_device_is_from() {
+    let env = env(incus(|call| {
+        let disk = |source: &str| json!({"type": "disk", "pool": "p", "source": source});
+        match call.path.as_str() {
+            "/1.0/instances/App-CT?recursion=1" => {
+                let mut record = record("App-CT");
+                record["profiles"] = json!(["default", "my lan"]);
+                record["devices"] = json!({"own": disk("a"), "over": disk("b")});
+                record["expanded_devices"] = json!({
+                    "own": disk("a"), "over": disk("b"), "root": disk("r"),
+                    "both": disk("c"), "lan": disk("d"),
+                });
+                sync(record)
+            }
+            "/1.0/profiles/default" => sync(json!({"devices": {
+                "over": disk("x"), "root": disk("r"), "both": disk("x"),
+            }})),
+            "/1.0/profiles/my%20lan" => sync(json!({"devices": {
+                "both": disk("c"), "lan": disk("d"),
+            }})),
+            _ => error(404, "not found"),
+        }
+    }))
+    .await;
+    let (status, d) = env.hub.get(&path(&env, "App-CT")).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    let from: Vec<_> = d["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|device| (device["name"].as_str().unwrap(), device["profile"].as_str()))
+        .collect();
+    assert_eq!(
+        from,
+        [
+            // Two profiles have it: the last one wins, as in Incus.
+            ("both", Some("my lan")),
+            ("lan", Some("my lan")),
+            // The instance's own takes the place of the profile's.
+            ("over", None),
+            ("own", None),
+            ("root", Some("default")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn detail_without_a_readable_profile_still_answers() {
+    let env = env(incus(|call| match call.path.as_str() {
+        "/1.0/instances/App-CT?recursion=1" => {
+            let mut record = record("App-CT");
+            record["devices"] = json!({});
+            record["expanded_devices"] = json!({"root": {"type": "disk"}});
+            sync(record)
+        }
+        _ => error(500, "no"),
+    }))
+    .await;
+    let (status, d) = env.hub.get(&path(&env, "App-CT")).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    // Left out, as an older hub does: the app takes both the same way.
+    assert!(d["devices"][0].get("profile").is_none(), "{d}");
+}
