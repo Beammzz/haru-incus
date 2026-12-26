@@ -378,20 +378,47 @@ async fn an_instance_gets_its_own_limits() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-/// Its new version would be made without knowing of the cap.
+/// While it downloads, the new version would be made without knowing of the
+/// cap. In the swap, the container itself has the mark of a kept version.
 #[tokio::test]
 async fn not_while_an_update_runs() {
-    let mut t = media().await;
-    t.incus.hold_next("create:");
-    let url = format!("{}?project=media", t.url("arr", "update"));
-    let (_, update) = t.env.hub.post(&url, json!({})).await;
-    common::hub::wait_until(|| t.incus.is_holding()).await;
-    let body = json!({"instances": [{"name": "jelly", "cpus": 1}]});
-    let (status, reply) = send(&t, Method::PUT, &project_url(&t, "media"), body).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
-    t.incus.release();
-    let job = t.finished(update["job_id"].as_str().unwrap()).await;
+    for held in ["create:", "stop:"] {
+        let mut t = media().await;
+        t.incus.hold_next(held);
+        let url = format!("{}?project=media", t.url("arr", "update"));
+        let (_, update) = t.env.hub.post(&url, json!({})).await;
+        common::hub::wait_until(|| t.incus.is_holding()).await;
+        let body = json!({"instances": [{"name": "jelly", "cpus": 1}]});
+        let (status, reply) = send(&t, Method::PUT, &project_url(&t, "media"), body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{held} {reply}");
+        t.incus.release();
+        let job = t.finished(update["job_id"].as_str().unwrap()).await;
+        assert_eq!(job["state"], "success", "{job}");
+    }
+}
+
+/// The locks of the others aren't its to take.
+#[tokio::test]
+async fn limits_of_one_touch_no_other() {
+    let mut t = capped().await;
+    t.incus.add_oci("media_arr-old", OLDEST);
+    t.incus.edit("media_arr-old", |old| {
+        old["status"] = "Stopped".into();
+        old["config"]["user.incusui.previous_of"] = "arr".into();
+        old["config"]["limits.memory"] = "1MiB".into();
+    });
+    let before = t.writes().len();
+    let url = format!(
+        "/api/v1/hosts/{}/instances/jelly/limits?project=media",
+        t.env.host
+    );
+    let reply = send(&t, Method::PATCH, &url, json!({"memory_mib": 1024})).await;
+    let job = ended(&mut t, reply, "instance.limits").await;
     assert_eq!(job["state"], "success", "{job}");
+    assert_eq!(
+        t.writes()[before..],
+        ["PATCH /1.0/instances/jelly?project=media"]
+    );
 }
 
 #[tokio::test]

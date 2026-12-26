@@ -27,7 +27,7 @@ summary: Build plan for Incus projects: identity by project, a Projects page wit
 - No `project` in a request, reply, event or hello means `default` (or an agent that can't), so older and newer apps, hubs and agents go on together. New fields are `#[schema(required = false)]`.
 - New endpoints take `AuthUser` and are `Rule::Never` in `tests/keys_table.rs`. `PROTOCOL_VERSION` stays.
 - Paths for `default` stay as they are (no `project=default`).
-- Values: parked `limits.memory` `1MiB` and `limits.cpu` `1`; mark `user.incusui.limits`; new project names 1 to 40 of `[A-Za-z0-9.-]` with a letter or digit at both ends.
+- Values: parked `limits.memory` `1` (a byte; `1MiB` left no room in a full cap) and `limits.cpu` `1`; mark `user.incusui.limits`; new project names 1 to 40 of `[A-Za-z0-9.-]` with a letter or digit at both ends.
 - No pull request, merge, release or real host until Harumi says so. Behaviour and its doc change in the same commit.
 
 ## Review Focus

@@ -212,6 +212,16 @@ impl Found {
         })
     }
 
+    /// The names that an update may work on: also a container that has the mark
+    /// of a kept version, as in the middle of a swap.
+    fn containers(&self) -> HashSet<&str> {
+        let marks = self.versions.iter().flat_map(|version| {
+            [PREVIOUS_OF, NEW_FOR].map(|mark| config_value(&version.record, mark))
+        });
+        let names = self.instances.iter().map(|i| i.name.as_str());
+        names.chain(marks.filter(|name| !name.is_empty())).collect()
+    }
+
     /// Bytes of disk that a cap counts besides the disks of the instances;
     /// what has no size counts as nothing.
     fn other_disk(&self) -> u64 {
@@ -522,9 +532,16 @@ impl Found {
     }
 }
 
-/// Make the plan. There is no undo: each step leaves a state that is allowed,
-/// and the message says how far it came.
-async fn run(target: Target, found: Found, caps: Amounts, plan: Plan) -> Result<(), String> {
+/// Make the plan; `parks` the kept versions first, which needs their locks. There
+/// is no undo: each step leaves a state that is allowed, and the message says how
+/// far it came.
+async fn run(
+    target: Target,
+    found: Found,
+    caps: Amounts,
+    plan: Plan,
+    parks: bool,
+) -> Result<(), String> {
     // One at a time on a host: another one's numbers would be out of date.
     let host_wide = target.state.locks.host_wide(&target.host);
     let _one = host_wide.lock().await;
@@ -536,7 +553,7 @@ async fn run(target: Target, found: Found, caps: Amounts, plan: Plan) -> Result<
         };
         format!("{what}: {why}{stays}")
     };
-    if caps.memory.is_some() || caps.cpus.is_some() {
+    if parks && (caps.memory.is_some() || caps.cpus.is_some()) {
         for version in &found.versions {
             let least = parked(&version.record);
             if least.is_empty() {
@@ -639,9 +656,9 @@ pub async fn set_project(
     // No update may begin or go on: its new version would be made without
     // knowing of the cap.
     let mut guards = Vec::new();
-    for instance in &found.instances {
+    for container in found.containers() {
         for suffix in ["", "-old", "-new"] {
-            let name = project.key(&format!("{}{suffix}", instance.name));
+            let name = project.key(&format!("{container}{suffix}"));
             guards.push(state.locks.write(&host, &name)?);
         }
     }
@@ -662,7 +679,7 @@ pub async fn set_project(
     let caller = Caller::Person(user);
     Ok(target::spawn_host_job(&state, &caller, job, async move {
         let _guards = guards;
-        run(target, found, caps, plan).await
+        run(target, found, caps, plan, true).await
     }))
 }
 
@@ -723,7 +740,7 @@ pub async fn set_instance(
     let job = NewJob::new("instance.limits", &host);
     let target = Target::new(state.clone(), host.clone(), project.clone());
     let caller = Caller::Person(user);
-    let write = run(target, found, caps, plan);
+    let write = run(target, found, caps, plan, false);
     target::spawn_write(&state, &caller, job, &host, &project, &name, write)
 }
 

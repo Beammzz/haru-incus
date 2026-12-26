@@ -75,6 +75,7 @@ summary: Incus projects: instances of every project in the app, a Projects page,
 
 ## Decisions
 - 2026-12-26, Harumi: organise and limit; the design with the fixed split is approved. No pull request, release or test on the real hosts until told.
+- 2026-12-26: a new cap or limit isn't undone when a later step of the same save fails; the message says what was changed.
 - 2026-12-26: not asked, the builder's calls: names of new projects at most 40 characters; new volumes only in `default`; the order of saving limits.
 
 ## Open
