@@ -141,6 +141,7 @@ export 'storage/models/create_volume.dart';
 export 'storage/models/created_bucket_key.dart';
 export 'storage/models/download_iso.dart';
 export 'storage/models/host_storage.dart';
+export 'storage/models/instance_user.dart';
 export 'storage/models/new_s3_mode.dart';
 export 'storage/models/new_volume_kind.dart';
 export 'storage/models/pool.dart';

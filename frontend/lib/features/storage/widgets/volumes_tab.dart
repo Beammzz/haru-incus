@@ -10,6 +10,7 @@ import '../../../core/section.dart';
 import '../../../core/tokens.dart';
 import '../../../core/usage_bar.dart';
 import '../../instances/data/instance_view.dart';
+import '../../projects/providers/projects_provider.dart';
 import '../../shell_layout/widgets/host_list_page.dart';
 import '../data/storage_view.dart';
 import '../providers/iso_jobs.dart';
@@ -18,13 +19,17 @@ import 'attach_dialog.dart';
 import 'edit_volume_dialogs.dart';
 import 'isos_tab.dart' show ejectIso;
 
-const volumeColumns = [
-  ListedColumn('Name', mono: true),
-  ListedColumn('Host'),
-  ListedColumn('Pool', mono: true),
-  ListedColumn('Kind'),
-  ListedColumn('Size limit'),
-  ListedColumn('Used by', mono: true),
+/// Shown once one is outside of `default`.
+const projectColumn = ListedColumn('Project');
+
+List<ListedColumn> volumeColumns({required bool projects}) => [
+  const ListedColumn('Name', mono: true),
+  const ListedColumn('Host'),
+  if (projects) projectColumn,
+  const ListedColumn('Pool', mono: true),
+  const ListedColumn('Kind'),
+  const ListedColumn('Size limit'),
+  const ListedColumn('Used by', mono: true),
 ];
 
 /// The filesystem and block volumes, in the order of their rows.
@@ -35,17 +40,21 @@ List<(HostSummary, Volume)> volumesOf(List<(HostSummary, HostStorage)> said) =>
           if (v.kind != StoredKind.iso) (host, v),
     ];
 
-List<ListedRow> volumeRows(List<(HostSummary, Volume)> volumes) => [
+List<ListedRow> volumeRows(
+  List<(HostSummary, Volume)> volumes, {
+  required bool projects,
+}) => [
   for (final (host, v) in volumes)
     (
-      id: 'volume:${host.id}/${v.pool}/${v.name}',
+      id: 'volume:${host.id}/${v.key}',
       cells: [
         v.name,
         host.name,
+        if (projects) v.inProject,
         v.pool,
         storedKindLabel(v.kind),
         formatLimit(v.size),
-        usedBy(v.instances, v.profiles),
+        v.usedByText,
       ],
     ),
 ];
@@ -106,17 +115,32 @@ class VolumeMenu extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final here = [
       for (final i in instances ?? const <InstanceSummary>[])
-        if (i.hostId == host.id && i.inProject == defaultProject && !i.stale) i,
+        if (i.hostId == host.id && !i.stale) i,
     ];
-    final used = [...volume.instances, ...volume.profiles].isNotEmpty;
+    // Those of a separate project have only its volumes, all others those of
+    // `default`. Asked only where there is such an instance.
+    final known = here.any((i) => i.inProject != defaultProject)
+        ? ref.watch(projectsProvider(host.id)).value
+        : null;
+    bool canUse(InstanceSummary i) =>
+        i.inProject == volume.inProject ||
+        volume.inProject == defaultProject &&
+            (known ?? const []).any(
+              (p) => p.name == i.inProject && !p.separate,
+            );
+    final near = here.where(canUse).toList();
+    bool has(InstanceSummary i) => volume.usedIn.any(
+      (user) => user.project == i.inProject && user.name == i.name,
+    );
+    final used = volume.usedIn.isNotEmpty || volume.profiles.isNotEmpty;
     final block = volume.kind == StoredKind.block;
     final iso = volume.kind == StoredKind.iso;
     final ejecting = ref.watch(ejectingIsosProvider);
     // Only a VM takes a disk or an ISO, and an ISO once.
     final takers = [
-      for (final i in here)
+      for (final i in near)
         if (volume.kind == StoredKind.filesystem || i.kind == Kind.vm)
-          if (!iso || !volume.instances.contains(i.name)) i,
+          if (!iso || !has(i)) i,
     ];
     final noAttach = instances == null
         ? "The instances aren't loaded"
@@ -126,13 +150,13 @@ class VolumeMenu extends ConsumerWidget {
         ? null
         : volume.kind == StoredKind.filesystem
         ? 'No instance on this host'
-        : iso && here.any((i) => i.kind == Kind.vm)
+        : iso && near.any((i) => i.kind == Kind.vm)
         ? 'No other VM on this host'
         : 'No VM on this host';
     // Incus refuses to rename what a running one has.
     final running = [
       for (final i in here)
-        if (!i.isStopped && volume.instances.contains(i.name)) i.name,
+        if (!i.isStopped && has(i)) nameInProject(i.inProject, i.name),
     ];
     PopupMenuItem<VoidCallback> item(
       String name,
@@ -147,10 +171,32 @@ class VolumeMenu extends ConsumerWidget {
       run,
       off: off,
     );
+    PopupMenuItem<VoidCallback> eject(InstanceUser user) {
+      final name = nameInProject(user.project, user.name);
+      return item(
+        'eject',
+        'Eject from $name',
+        () => ejectIso(context, ref, host, volume, user),
+        of: name,
+        off:
+            ejecting.contains((
+              instance: (
+                hostId: host.id,
+                project: user.project,
+                name: user.name,
+              ),
+              pool: volume.pool,
+              iso: volume.name,
+            ))
+            ? 'Ejecting…'
+            : null,
+      );
+    }
+
     void show(Widget dialog) =>
         showDialog<void>(context: context, builder: (_) => dialog);
     return PopupMenuButton<VoidCallback>(
-      key: ValueKey('more-volume:${host.id}/${volume.pool}/${volume.name}'),
+      key: ValueKey('more-volume:${host.id}/${volume.key}'),
       tooltip: 'Actions for ${volume.name}',
       // Over the sidebar too: a press there closes it.
       useRootNavigator: true,
@@ -165,22 +211,7 @@ class VolumeMenu extends ConsumerWidget {
           off: noAttach,
         ),
         if (iso)
-          for (final name in volume.instances)
-            item(
-              'eject',
-              'Eject from $name',
-              () => ejectIso(context, ref, host, volume, name),
-              of: name,
-              off:
-                  ejecting.contains((
-                    hostId: host.id,
-                    instance: name,
-                    pool: volume.pool,
-                    iso: volume.name,
-                  ))
-                  ? 'Ejecting…'
-                  : null,
-            )
+          for (final user in volume.usedIn) eject(user)
         else
           item(
             'resize',
@@ -200,9 +231,7 @@ class VolumeMenu extends ConsumerWidget {
           'delete',
           'Delete',
           () => _delete(context, ref),
-          off: used
-              ? 'Used by ${usedBy(volume.instances, volume.profiles)}'
-              : null,
+          off: used ? 'Used by ${volume.usedByText}' : null,
         ),
       ],
     );
@@ -213,6 +242,8 @@ class VolumeMenu extends ConsumerWidget {
     final actions = ref.read(volumeActionsProvider);
     final say = failureSayer(context);
     final (hostId, pool, name) = (host.id, volume.pool, volume.name);
+    final project = volume.queryProject;
+    final of = project == null ? '' : ', in the project $project';
     final sure = await showDialog<bool>(
       context: context,
       builder: (_) => ConfirmNameDialog(
@@ -220,10 +251,10 @@ class VolumeMenu extends ConsumerWidget {
         action: 'Delete',
         text: [
           if (volume.kind == StoredKind.iso)
-            'This deletes the ISO $name of the pool $pool on ${host.name}. '
+            'This deletes the ISO $name of the pool $pool on ${host.name}$of. '
                 "It can't be undone."
           else
-            'This deletes the volume $name of the pool $pool on ${host.name}, '
+            'This deletes the volume $name of the pool $pool on ${host.name}$of, '
                 "and all that is in it. It can't be undone.",
         ],
       ),
@@ -232,7 +263,12 @@ class VolumeMenu extends ConsumerWidget {
     try {
       await actions.run(
         hostId,
-        (storage) => storage.deleteVolume(host: hostId, pool: pool, name: name),
+        (storage) => storage.deleteVolume(
+          host: hostId,
+          pool: pool,
+          name: name,
+          project: project,
+        ),
       );
     } on Object catch (error) {
       say("Couldn't delete $name: ${errorMessage(error)}");

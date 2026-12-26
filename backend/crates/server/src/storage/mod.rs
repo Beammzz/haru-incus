@@ -22,6 +22,7 @@ use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::incus::{self, IncusError, segment};
 use crate::instances::target;
+use crate::projects::{DEFAULT, Project};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -83,16 +84,33 @@ pub struct Volume {
     /// The size limit in bytes; null when there is none.
     #[schema(required = true)]
     pub size: Option<u64>,
-    /// The instances that have it.
+    /// The Incus project it is in. `default` has those of every project that
+    /// isn't separate.
+    #[schema(required = false)]
+    pub project: String,
+    /// The names of the instances that have it, of any project.
     pub instances: Vec<String>,
+    /// The instances that have it.
+    #[schema(required = false)]
+    pub users: Vec<InstanceUser>,
     /// The profiles that have it.
     pub profiles: Vec<String>,
+}
+
+/// An instance that uses something.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
+pub struct InstanceUser {
+    pub project: String,
+    pub name: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Bucket {
     pub pool: String,
     pub name: String,
+    /// The Incus project it is in.
+    #[schema(required = false)]
+    pub project: String,
     /// The size limit in bytes; null when there is none.
     #[schema(required = true)]
     pub size: Option<u64>,
@@ -121,6 +139,9 @@ pub fn valid_bucket_name(name: &str) -> bool {
         && name.starts_with(start)
         && name.chars().all(|c| start(c) || matches!(c, '.' | '-'))
 }
+
+/// A list with its records, of every project.
+const ALL: &str = "recursion=1&all-projects=true";
 
 pub(crate) fn pool_path(pool: &str) -> String {
     format!("/1.0/storage-pools/{}", segment(pool))
@@ -155,6 +176,26 @@ pub fn users(used_by: &Value) -> (Vec<String>, Vec<String>) {
         names
     };
     (of("/1.0/instances/"), of("/1.0/profiles/"))
+}
+
+/// The instances among `used_by` URLs, `default`'s first. Each once.
+pub(crate) fn instance_users(used_by: &Value) -> Vec<InstanceUser> {
+    let urls = used_by.as_array().into_iter().flatten();
+    let mut users: Vec<InstanceUser> = urls
+        .filter_map(|url| {
+            let (names, _) = users(&Value::Array(vec![url.clone()]));
+            Some(InstanceUser {
+                project: Project::of_url(url.as_str()?).name().to_owned(),
+                name: names.into_iter().next()?,
+            })
+        })
+        .collect();
+    users.sort_by(|a, b| {
+        let key = |user: &InstanceUser| (user.project != DEFAULT, user.clone());
+        key(a).cmp(&key(b))
+    });
+    users.dedup();
+    users
 }
 
 /// The bytes of an Incus size such as `10GiB`, `5GB` or `1000`.
@@ -210,6 +251,8 @@ fn volume(pool: &str, name: &str, record: &Value) -> Option<Volume> {
         name: name.to_owned(),
         kind,
         size: bytes(&record["config"]["size"]),
+        project: Project::of(record).name().to_owned(),
+        users: instance_users(&record["used_by"]),
         instances,
         profiles,
     })
@@ -222,8 +265,14 @@ fn has_no_buckets(e: &IncusError) -> bool {
 
 /// How many keys the bucket has. The list without `recursion` is only URLs, so
 /// no secret comes to the hub.
-async fn keys(reg: &Registry, host: &str, pool: &str, name: &str) -> Result<u32, IncusError> {
-    let path = format!("{}/keys", bucket_path(pool, name));
+async fn keys(
+    reg: &Registry,
+    host: &str,
+    project: &Project,
+    pool: &str,
+    name: &str,
+) -> Result<u32, IncusError> {
+    let path = project.path(&format!("{}/keys", bucket_path(pool, name)));
     let keys = incus::get(reg, host, &path).await?;
     Ok(keys.as_array().map_or(0, |keys| keys.len() as u32))
 }
@@ -265,8 +314,8 @@ pub async fn show(
     // One pool after the other, not to flood the agent.
     for (pool, record) in pool_list {
         let resources = format!("{}/resources", pool_path(pool));
-        let custom = format!("{}/volumes/custom?recursion=1", pool_path(pool));
-        let bucket_list = format!("{}/buckets?recursion=1", pool_path(pool));
+        let custom = format!("{}/volumes/custom?{ALL}", pool_path(pool));
+        let bucket_list = format!("{}/buckets?{ALL}", pool_path(pool));
         let (resources, custom, bucket_list) = tokio::join!(
             incus::get(reg, &host, &resources),
             incus::get(reg, &host, &custom),
@@ -288,11 +337,13 @@ pub async fn show(
         let custom = custom.map_err(missing("no such pool"))?;
         volumes.extend(records(&custom).filter_map(|(name, r)| volume(pool, name, r)));
         for (name, record) in records(&bucket_list.unwrap_or_default()) {
+            let project = Project::of(record);
             buckets.push(Bucket {
                 pool: pool.to_owned(),
                 name: name.to_owned(),
+                project: project.name().to_owned(),
                 size: bytes(&record["config"]["size"]),
-                keys: keys(reg, &host, pool, name)
+                keys: keys(reg, &host, &project, pool, name)
                     .await
                     .map_err(missing("no such bucket"))?,
                 url: base
@@ -301,7 +352,10 @@ pub async fn show(
             });
         }
     }
-    volumes.sort_by(|a, b| (&a.pool, &a.name).cmp(&(&b.pool, &b.name)));
+    volumes.sort_by(|a, b| {
+        let key = |v: &Volume| (v.pool.clone(), v.name.clone(), v.project != DEFAULT);
+        (key(a), &a.project).cmp(&(key(b), &b.project))
+    });
     buckets.sort_by(|a, b| (&a.pool, &a.name).cmp(&(&b.pool, &b.name)));
     Ok(Json(HostStorage {
         pools,

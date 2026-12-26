@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 
-use super::{bytes, missing, pool_path, users, valid_volume_name, volume_path};
+use super::{bytes, instance_users, missing, pool_path, users, valid_volume_name, volume_path};
 use crate::agents::registry::Registry;
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
@@ -22,7 +22,7 @@ use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
 use crate::oci::create::mount_path;
-use crate::projects::{InProject, Project, ProjectQuery};
+use crate::projects::{DEFAULT, InProject, Project, ProjectQuery};
 
 pub(super) type Accepted = (StatusCode, Json<ActionResponse>);
 
@@ -100,7 +100,14 @@ pub(super) fn size(mib: Option<u64>) -> Option<String> {
 
 /// Who uses the volume, as a sentence; `None` if no one does.
 fn in_use(volume: &Value) -> Option<String> {
-    let (instances, profiles) = users(&volume["used_by"]);
+    let (_, profiles) = users(&volume["used_by"]);
+    let instances = instance_users(&volume["used_by"])
+        .into_iter()
+        .map(|user| match user.project.as_str() {
+            DEFAULT => user.name,
+            project => format!("{project}/{}", user.name),
+        })
+        .collect();
     let named = |kind: &str, names: Vec<String>| {
         names
             .into_iter()
@@ -233,6 +240,7 @@ fn resize(volume: &Value, size_mib: u64) -> Result<Value, ApiError> {
         ("host" = String, Path, description = "Host id"),
         ("pool" = String, Path, description = "Pool name"),
         ("name" = String, Path, description = "Volume name"),
+        ProjectQuery,
     ),
     request_body = UpdateVolume,
     responses(
@@ -249,10 +257,11 @@ pub async fn update(
     State(state): State<AppState>,
     user: AuthUser,
     Path((host, pool, name)): Path<(String, String, String)>,
+    InProject(project): InProject,
     request: Result<Json<UpdateVolume>, JsonRejection>,
 ) -> Result<Accepted, ApiError> {
     let req = body(request)?;
-    let path = volume_path(&pool, &name);
+    let path = project.path(&volume_path(&pool, &name));
     let (kind, method, new) = match (req.name, req.size_mib) {
         (Some(new), None) => {
             if !valid_volume_name(&new) {
@@ -270,7 +279,7 @@ pub async fn update(
         }
         _ => return Err(ApiError::bad_request("one of name and size_mib")),
     };
-    let job = NewJob::new(kind, &host).target(&name);
+    let job = NewJob::new(kind, &host).target(&name).project(&project);
     let new = Some(new);
     Ok(request_job(&state, user, &host, job, method, path, new))
 }
@@ -288,6 +297,7 @@ pub async fn update(
         ("host" = String, Path, description = "Host id"),
         ("pool" = String, Path, description = "Pool name"),
         ("name" = String, Path, description = "Volume name"),
+        ProjectQuery,
     ),
     responses(
         (status = 202, description = "Started", body = ActionResponse),
@@ -302,9 +312,10 @@ pub async fn remove(
     State(state): State<AppState>,
     user: AuthUser,
     Path((host, pool, name)): Path<(String, String, String)>,
+    InProject(project): InProject,
 ) -> Result<Accepted, ApiError> {
     target::check_host(&state, &host).await?;
-    let path = volume_path(&pool, &name);
+    let path = project.path(&volume_path(&pool, &name));
     let volume = incus::get(&state.registry, &host, &path)
         .await
         .map_err(missing("no such volume"))?;
@@ -312,7 +323,9 @@ pub async fn remove(
         return Err(ApiError::conflict(why));
     }
     let registry = state.registry.clone();
-    let job = NewJob::new("volume.delete", &host).target(&name);
+    let job = NewJob::new("volume.delete", &host)
+        .target(&name)
+        .project(&project);
     let caller = Caller::Person(user);
     Ok(target::spawn_host_job(&state, &caller, job, async move {
         // Again right before: it may have been taken meanwhile.

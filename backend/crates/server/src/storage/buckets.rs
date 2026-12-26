@@ -14,7 +14,8 @@ use utoipa::ToSchema;
 
 use super::volumes::{Accepted, BAD_NAME, body, request_job, size};
 use super::{
-    bucket_path, has_no_buckets, missing, pool_path, records, valid_bucket_name, valid_volume_name,
+    ALL, bucket_path, has_no_buckets, missing, pool_path, records, valid_bucket_name,
+    valid_volume_name,
 };
 use crate::agents::registry::Registry;
 use crate::app::AppState;
@@ -24,6 +25,7 @@ use crate::incus::{self, IncusError, segment};
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
+use crate::projects::{InProject, ProjectQuery};
 
 pub fn routes() -> Router<AppState> {
     let bucket = "/api/v1/hosts/{host}/pools/{pool}/buckets/{name}";
@@ -95,7 +97,7 @@ async fn check_new(reg: &Registry, host: &str, pool: &str, name: &str) -> Result
     let pools = incus::get(reg, host, "/1.0/storage-pools?recursion=1").await?;
     let mut found = false;
     for (other, _) in records(&pools) {
-        let path = format!("{}/buckets?recursion=1", pool_path(other));
+        let path = format!("{}/buckets?{ALL}", pool_path(other));
         match incus::get(reg, host, &path).await {
             Ok(list) => {
                 if records(&list).any(|(bucket, _)| bucket == name) {
@@ -193,6 +195,7 @@ pub async fn create(
         ("host" = String, Path, description = "Host id"),
         ("pool" = String, Path, description = "Pool name"),
         ("name" = String, Path, description = "Bucket name"),
+        ProjectQuery,
     ),
     request_body = UpdateBucket,
     responses(
@@ -209,11 +212,12 @@ pub async fn update(
     State(state): State<AppState>,
     user: AuthUser,
     Path((host, pool, name)): Path<(String, String, String)>,
+    InProject(project): InProject,
     request: Result<Json<UpdateBucket>, JsonRejection>,
 ) -> Result<Accepted, ApiError> {
     let req = body(request)?;
     target::check_host(&state, &host).await?;
-    let path = bucket_path(&pool, &name);
+    let path = project.path(&bucket_path(&pool, &name));
     let bucket = incus::get(&state.registry, &host, &path)
         .await
         .map_err(missing("no such bucket"))?;
@@ -222,7 +226,9 @@ pub async fn update(
         "description": bucket["description"],
         "config": {"size": size(Some(req.size_mib)).unwrap_or_default()},
     });
-    let job = NewJob::new("bucket.resize", &host).target(&name);
+    let job = NewJob::new("bucket.resize", &host)
+        .target(&name)
+        .project(&project);
     Ok(request_job(
         &state,
         user,
@@ -247,6 +253,7 @@ pub async fn update(
         ("host" = String, Path, description = "Host id"),
         ("pool" = String, Path, description = "Pool name"),
         ("name" = String, Path, description = "Bucket name"),
+        ProjectQuery,
     ),
     responses(
         (status = 202, description = "Started; the job fails if there is no such bucket", body = ActionResponse),
@@ -260,10 +267,13 @@ pub async fn remove(
     State(state): State<AppState>,
     user: AuthUser,
     Path((host, pool, name)): Path<(String, String, String)>,
+    InProject(project): InProject,
 ) -> Result<Accepted, ApiError> {
     target::check_host(&state, &host).await?;
-    let job = NewJob::new("bucket.delete", &host).target(&name);
-    let path = bucket_path(&pool, &name);
+    let job = NewJob::new("bucket.delete", &host)
+        .target(&name)
+        .project(&project);
+    let path = project.path(&bucket_path(&pool, &name));
     Ok(request_job(&state, user, &host, job, "DELETE", path, None))
 }
 
@@ -297,6 +307,7 @@ fn role(record: &Value) -> BucketRole {
         ("host" = String, Path, description = "Host id"),
         ("pool" = String, Path, description = "Pool name"),
         ("name" = String, Path, description = "Bucket name"),
+        ProjectQuery,
     ),
     responses(
         (status = 200, description = "By name, without their secrets", body = Vec<BucketKey>),
@@ -311,9 +322,10 @@ pub async fn list_keys(
     State(state): State<AppState>,
     _user: AuthUser,
     Path((host, pool, name)): Path<(String, String, String)>,
+    InProject(project): InProject,
 ) -> Result<Json<Vec<BucketKey>>, ApiError> {
     target::check_host(&state, &host).await?;
-    let path = format!("{}/keys?recursion=1", bucket_path(&pool, &name));
+    let path = project.path(&format!("{}/keys?recursion=1", bucket_path(&pool, &name)));
     let list = incus::get(&state.registry, &host, &path)
         .await
         .map_err(unquoted("no such bucket"))?;
@@ -358,6 +370,7 @@ fn no_store(status: StatusCode, body: impl Serialize) -> Response {
         ("host" = String, Path, description = "Host id"),
         ("pool" = String, Path, description = "Pool name"),
         ("name" = String, Path, description = "Bucket name"),
+        ProjectQuery,
     ),
     request_body = CreateBucketKey,
     responses(
@@ -374,6 +387,7 @@ pub async fn create_key(
     State(state): State<AppState>,
     _user: FreshAuthUser,
     Path((host, pool, name)): Path<(String, String, String)>,
+    InProject(project): InProject,
     request: Result<Json<CreateBucketKey>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let req = body(request)?;
@@ -388,7 +402,7 @@ pub async fn create_key(
         "name": req.name, "role": req.role,
         "access-key": access_key, "secret-key": secret_key,
     });
-    let path = format!("{}/keys", bucket_path(&pool, &name));
+    let path = project.path(&format!("{}/keys", bucket_path(&pool, &name)));
     incus::call(&state.registry, &host, "POST", &path, Some(new))
         .await
         .map_err(|mut e| {
@@ -425,6 +439,7 @@ fn key_path(pool: &str, bucket: &str, key: &str) -> String {
         ("pool" = String, Path, description = "Pool name"),
         ("name" = String, Path, description = "Bucket name"),
         ("key" = String, Path, description = "Key name"),
+        ProjectQuery,
     ),
     responses(
         (status = 200, description = "The secret key", body = BucketSecret),
@@ -439,11 +454,16 @@ pub async fn secret(
     State(state): State<AppState>,
     _user: FreshAuthUser,
     Path((host, pool, name, key)): Path<(String, String, String, String)>,
+    InProject(project): InProject,
 ) -> Result<Response, ApiError> {
     target::check_host(&state, &host).await?;
-    let record = incus::get(&state.registry, &host, &key_path(&pool, &name, &key))
-        .await
-        .map_err(unquoted("no such key"))?;
+    let record = incus::get(
+        &state.registry,
+        &host,
+        &project.path(&key_path(&pool, &name, &key)),
+    )
+    .await
+    .map_err(unquoted("no such key"))?;
     let secret_key = record["secret-key"].as_str().unwrap_or_default().to_owned();
     Ok(no_store(StatusCode::OK, BucketSecret { secret_key }))
 }
@@ -461,6 +481,7 @@ pub async fn secret(
         ("pool" = String, Path, description = "Pool name"),
         ("name" = String, Path, description = "Bucket name"),
         ("key" = String, Path, description = "Key name"),
+        ProjectQuery,
     ),
     responses(
         (status = 204, description = "Gone; clients with it are refused from now on"),
@@ -475,9 +496,10 @@ pub async fn remove_key(
     State(state): State<AppState>,
     _user: AuthUser,
     Path((host, pool, name, key)): Path<(String, String, String, String)>,
+    InProject(project): InProject,
 ) -> Result<StatusCode, ApiError> {
     target::check_host(&state, &host).await?;
-    let path = key_path(&pool, &name, &key);
+    let path = project.path(&key_path(&pool, &name, &key));
     incus::call(&state.registry, &host, "DELETE", &path, None)
         .await
         .map_err(missing("no such key"))?;

@@ -81,8 +81,14 @@ class _ResizeVolumeDialogState extends State<ResizeVolumeDialog> {
       );
       // 0 takes the limit away.
       final body = UpdateVolume(sizeMib: next ?? 0);
-      return (storage) =>
-          storage.updateVolume(host: host, pool: pool, name: name, body: body);
+      final project = widget.volume.queryProject;
+      return (storage) => storage.updateVolume(
+        host: host,
+        pool: pool,
+        name: name,
+        project: project,
+        body: body,
+      );
     },
     children: (enabled) => [
       SizeField(
@@ -142,8 +148,14 @@ class _RenameVolumeDialogState extends State<RenameVolumeDialog> {
         widget.volume.name,
       );
       final body = UpdateVolume(name: _name.text.trim());
-      return (storage) =>
-          storage.updateVolume(host: host, pool: pool, name: name, body: body);
+      final project = widget.volume.queryProject;
+      return (storage) => storage.updateVolume(
+        host: host,
+        pool: pool,
+        name: name,
+        project: project,
+        body: body,
+      );
     },
     children: (enabled) => [
       TextField(

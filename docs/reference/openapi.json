@@ -5608,6 +5608,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5701,6 +5710,15 @@
             "in": "path",
             "description": "Bucket name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -5832,6 +5850,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5938,6 +5965,15 @@
             "in": "path",
             "description": "Bucket name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -6078,6 +6114,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6185,6 +6230,15 @@
             "in": "path",
             "description": "Key name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -6470,6 +6524,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6573,6 +6636,15 @@
             "in": "path",
             "description": "Volume name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -10202,6 +10274,10 @@
           "pool": {
             "type": "string"
           },
+          "project": {
+            "type": "string",
+            "description": "The Incus project it is in."
+          },
           "size": {
             "type": [
               "integer",
@@ -12037,6 +12113,22 @@
             "description": "Bytes.",
             "minimum": 0
           },
+          "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        }
+      },
+      "InstanceUser": {
+        "type": "object",
+        "description": "An instance that uses something.",
+        "required": [
+          "project",
+          "name"
+        ],
+        "properties": {
           "name": {
             "type": "string"
           },
@@ -13913,7 +14005,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The instances that have it."
+            "description": "The names of the instances that have it, of any project."
           },
           "kind": {
             "$ref": "#/components/schemas/StoredKind"
@@ -13931,6 +14023,10 @@
             },
             "description": "The profiles that have it."
           },
+          "project": {
+            "type": "string",
+            "description": "The Incus project it is in. `default` has those of every project that\nisn't separate."
+          },
           "size": {
             "type": [
               "integer",
@@ -13939,6 +14035,13 @@
             "format": "int64",
             "description": "The size limit in bytes; null when there is none.",
             "minimum": 0
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstanceUser"
+            },
+            "description": "The instances that have it."
           }
         }
       },

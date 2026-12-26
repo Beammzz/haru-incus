@@ -15,14 +15,16 @@ import 'bucket_keys_dialog.dart';
 import 'job_dialog.dart';
 import 'new_volume_dialog.dart';
 import 's3_card.dart' show copyText;
+import 'volumes_tab.dart' show projectColumn;
 
-const bucketColumns = [
-  ListedColumn('Name', mono: true),
-  ListedColumn('Host'),
-  ListedColumn('Pool', mono: true),
-  ListedColumn('Size limit'),
-  ListedColumn('Keys'),
-  ListedColumn('Address', mono: true, width: 320),
+List<ListedColumn> bucketColumns({required bool projects}) => [
+  const ListedColumn('Name', mono: true),
+  const ListedColumn('Host'),
+  if (projects) projectColumn,
+  const ListedColumn('Pool', mono: true),
+  const ListedColumn('Size limit'),
+  const ListedColumn('Keys'),
+  const ListedColumn('Address', mono: true, width: 320),
 ];
 
 /// The buckets, in the order of their rows.
@@ -32,13 +34,17 @@ List<(HostSummary, Bucket)> bucketsOf(List<(HostSummary, HostStorage)> said) =>
         for (final b in storage.buckets) (host, b),
     ];
 
-List<ListedRow> bucketRows(List<(HostSummary, Bucket)> buckets) => [
+List<ListedRow> bucketRows(
+  List<(HostSummary, Bucket)> buckets, {
+  required bool projects,
+}) => [
   for (final (host, b) in buckets)
     (
-      id: 'bucket:${host.id}/${b.pool}/${b.name}',
+      id: 'bucket:${host.id}/${b.key}',
       cells: [
         b.name,
         host.name,
+        if (projects) b.inProject,
         b.pool,
         formatLimit(b.size),
         '${b.keys}',
@@ -60,7 +66,7 @@ class BucketMenu extends ConsumerWidget {
     void show(Widget dialog) =>
         showDialog<void>(context: context, builder: (_) => dialog);
     return PopupMenuButton<VoidCallback>(
-      key: ValueKey('more-bucket:${host.id}/${bucket.pool}/${bucket.name}'),
+      key: ValueKey('more-bucket:${host.id}/${bucket.key}'),
       tooltip: 'Actions for ${bucket.name}',
       // Over the sidebar too: a press there closes it.
       useRootNavigator: true,
@@ -73,6 +79,7 @@ class BucketMenu extends ConsumerWidget {
           () => show(
             BucketKeysDialog(
               hostId: host.id,
+              project: bucket.queryProject,
               pool: bucket.pool,
               bucket: bucket.name,
             ),
@@ -106,13 +113,15 @@ class BucketMenu extends ConsumerWidget {
     final actions = ref.read(volumeActionsProvider);
     final say = failureSayer(context);
     final (hostId, pool, name) = (host.id, bucket.pool, bucket.name);
+    final project = bucket.queryProject;
+    final of = project == null ? '' : ', in the project $project';
     final sure = await showDialog<bool>(
       context: context,
       builder: (_) => ConfirmNameDialog(
         name: name,
         action: 'Delete',
         text: [
-          'This deletes the bucket $name of the pool $pool on ${host.name}, '
+          'This deletes the bucket $name of the pool $pool on ${host.name}$of, '
               'and all that is in it. Its keys stop working. It '
               "can't be undone.",
         ],
@@ -122,7 +131,12 @@ class BucketMenu extends ConsumerWidget {
     try {
       await actions.run(
         hostId,
-        (storage) => storage.deleteBucket(host: hostId, pool: pool, name: name),
+        (storage) => storage.deleteBucket(
+          host: hostId,
+          pool: pool,
+          name: name,
+          project: project,
+        ),
       );
     } on Object catch (error) {
       say("Couldn't delete $name: ${errorMessage(error)}");
@@ -295,8 +309,14 @@ class _ResizeBucketDialogState extends State<ResizeBucketDialog> {
       );
       // 0 takes the limit away.
       final body = UpdateBucket(sizeMib: next ?? 0);
-      return (storage) =>
-          storage.updateBucket(host: host, pool: pool, name: name, body: body);
+      final project = widget.bucket.queryProject;
+      return (storage) => storage.updateBucket(
+        host: host,
+        pool: pool,
+        name: name,
+        project: project,
+        body: body,
+      );
     },
     children: (enabled) => [
       SizeField(

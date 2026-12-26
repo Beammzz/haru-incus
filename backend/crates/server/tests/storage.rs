@@ -42,23 +42,25 @@ fn answer(address: &str, bridge: bool, call: &Call) -> (u16, Value) {
             sync(json!({"space": {"used": 10, "total": 100}}))
         }
         "/1.0/storage-pools/far/resources" => error(500, "no"),
-        "/1.0/storage-pools/local%20pool/volumes/custom?recursion=1" => sync(json!([
-            {"name": "data", "content_type": "filesystem", "config": {"size": "2GiB"},
-             "used_by": [
-                "/1.0/instances/web?project=default",
-                "/1.0/instances/web",
-                "/1.0/instances/web/snapshots/s0",
-                "/1.0/profiles/my%20profile",
-             ]},
-            {"name": "data/snap0", "content_type": "filesystem", "config": {}, "used_by": []},
-            {"name": "disk", "content_type": "block", "config": {"size": "1000000"}, "used_by": []},
-            {"name": "debian", "content_type": "iso", "config": {}},
-        ])),
-        "/1.0/storage-pools/far/volumes/custom?recursion=1" => sync(json!([])),
-        "/1.0/storage-pools/local%20pool/buckets?recursion=1" => sync(json!([
+        "/1.0/storage-pools/local%20pool/volumes/custom?recursion=1&all-projects=true" => {
+            sync(json!([
+                {"name": "data", "content_type": "filesystem", "config": {"size": "2GiB"},
+                 "used_by": [
+                    "/1.0/instances/web?project=default",
+                    "/1.0/instances/web",
+                    "/1.0/instances/web/snapshots/s0",
+                    "/1.0/profiles/my%20profile",
+                 ]},
+                {"name": "data/snap0", "content_type": "filesystem", "config": {}, "used_by": []},
+                {"name": "disk", "content_type": "block", "config": {"size": "1000000"}, "used_by": []},
+                {"name": "debian", "content_type": "iso", "config": {}},
+            ]))
+        }
+        "/1.0/storage-pools/far/volumes/custom?recursion=1&all-projects=true" => sync(json!([])),
+        "/1.0/storage-pools/local%20pool/buckets?recursion=1&all-projects=true" => sync(json!([
             {"name": "photos", "config": {"size": "5GB"}, "s3_url": "https://[::]:8555/photos"},
         ])),
-        "/1.0/storage-pools/far/buckets?recursion=1" => {
+        "/1.0/storage-pools/far/buckets?recursion=1&all-projects=true" => {
             error(400, "Storage pool driver \"ceph\" does not support buckets")
         }
         "/1.0/storage-pools/local%20pool/buckets/photos/keys" => sync(json!([
@@ -94,16 +96,17 @@ async fn lists_pools_volumes_and_buckets() {
         body["volumes"],
         json!([
             {"pool": "local pool", "name": "data", "kind": "filesystem", "size": 2147483648u64,
-             "instances": ["web"], "profiles": ["my profile"]},
+             "instances": ["web"], "users": [{"project": "default", "name": "web"}],
+             "profiles": ["my profile"], "project": "default"},
             {"pool": "local pool", "name": "debian", "kind": "iso", "size": null,
-             "instances": [], "profiles": []},
+             "instances": [], "users": [], "profiles": [], "project": "default"},
             {"pool": "local pool", "name": "disk", "kind": "block", "size": 1000000,
-             "instances": [], "profiles": []},
+             "instances": [], "users": [], "profiles": [], "project": "default"},
         ])
     );
     assert_eq!(
         body["buckets"],
-        json!([{"pool": "local pool", "name": "photos", "size": 5000000000u64, "keys": 2,
+        json!([{"pool": "local pool", "name": "photos", "size": 5000000000u64, "keys": 2, "project": "default",
                 "url": "https://192.0.2.1:8555/photos"}])
     );
     assert_eq!(
@@ -126,7 +129,10 @@ async fn pool_without_resources() {
 #[tokio::test]
 async fn another_failure_fails_the_request() {
     let env = env(incus(|call| {
-        if call.path.ends_with("/buckets?recursion=1") {
+        if call
+            .path
+            .ends_with("/buckets?recursion=1&all-projects=true")
+        {
             error(500, "database is locked")
         } else {
             answer("", false, call)
@@ -908,4 +914,132 @@ async fn a_vanished_bucket_is_not_an_instance() {
     .await;
     let reply = storage(&env).await;
     refused(reply, StatusCode::NOT_FOUND, "no such bucket");
+}
+
+/// The volume `data` and the bucket `films` are in `default` and in `lab`.
+fn two_projects(call: &Call) -> (u16, Value) {
+    const POOL: &str = "/1.0/storage-pools/far";
+    let of = |used_by: Value, project: &str| {
+        json!({"name": "data", "content_type": "filesystem", "description": "kept",
+               "config": {}, "used_by": used_by, "project": project})
+    };
+    let web = json!(["/1.0/instances/web", "/1.0/instances/web?project=media"]);
+    match (call.method.as_str(), call.path.strip_prefix(POOL)) {
+        ("GET", Some("/volumes/custom?recursion=1&all-projects=true")) => {
+            sync(json!([of(json!([]), "lab"), of(web, "default"),]))
+        }
+        ("GET", Some("/volumes/custom/data?project=lab")) => sync(of(json!([]), "lab")),
+        ("GET", Some("/volumes/custom/data")) => sync(of(web, "default")),
+        ("GET", Some("/buckets?recursion=1&all-projects=true")) => sync(json!([
+            {"name": "films", "config": {}, "project": "lab"},
+        ])),
+        ("GET", Some("/buckets/films?project=lab")) => {
+            sync(json!({"name": "films", "description": "mine", "config": {}}))
+        }
+        ("GET", Some("/buckets/films/keys?project=lab")) => sync(json!(["/x", "/y"])),
+        ("GET", Some("/buckets/films/keys?recursion=1&project=lab")) => sync(json!([
+            {"name": "a", "access-key": "access", "secret-key": "hidden", "role": "admin"},
+        ])),
+        ("GET", Some("/buckets/films/keys/a?project=lab")) => sync(json!({"secret-key": "hidden"})),
+        ("GET", Some(_)) => error(404, "not found"),
+        ("GET", None) => answer("", false, call),
+        _ => sync(json!({})),
+    }
+}
+
+#[tokio::test]
+async fn one_name_in_two_projects() {
+    let env = env(incus(two_projects)).await;
+    let (status, body) = storage(&env).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let volumes: Vec<_> = body["volumes"].as_array().unwrap().iter().collect();
+    let far: Vec<_> = volumes.iter().filter(|v| v["pool"] == "far").collect();
+    assert_eq!(far.len(), 2);
+    assert_eq!(far[0]["project"], "default");
+    assert_eq!(
+        far[0]["users"],
+        json!([
+            {"project": "default", "name": "web"},
+            {"project": "media", "name": "web"},
+        ])
+    );
+    // For an app from before projects.
+    assert_eq!(far[0]["instances"], json!(["web"]));
+    assert_eq!(far[1]["project"], "lab");
+    let films = body["buckets"].as_array().unwrap().iter();
+    let films: Vec<_> = films.filter(|b| b["name"] == "films").collect();
+    assert_eq!(films.len(), 1);
+    assert_eq!(
+        (&films[0]["project"], &films[0]["keys"]),
+        (&json!("lab"), &json!(2))
+    );
+}
+
+#[tokio::test]
+async fn writes_stay_in_the_project() {
+    let env = env(incus(two_projects)).await;
+    let volume = |project: &str| url(&env, &format!("pools/far/volumes/data?project={project}"));
+    let bucket = |rest: &str| url(&env, &format!("pools/far/buckets/films{rest}?project=lab"));
+
+    // The one of `default` is in use, by two of the same name.
+    let reply = env.hub.delete(&volume("default")).await;
+    refused(
+        reply,
+        StatusCode::CONFLICT,
+        "it is used by the instance `web` and the instance `media/web`",
+    );
+    for (reply, kind) in [
+        (env.hub.delete(&volume("lab")).await, "volume.delete"),
+        (
+            env.hub.patch(&volume("lab"), json!({"name": "new"})).await,
+            "volume.rename",
+        ),
+        (
+            env.hub.patch(&volume("lab"), json!({"size_mib": 5})).await,
+            "volume.resize",
+        ),
+        (
+            env.hub.patch(&bucket(""), json!({"size_mib": 5})).await,
+            "bucket.resize",
+        ),
+        (env.hub.delete(&bucket("")).await, "bucket.delete"),
+    ] {
+        let job = job(&env, reply).await;
+        assert_eq!(
+            (&job["kind"], &job["state"]),
+            (&json!(kind), &json!("success"))
+        );
+        assert_eq!(job["project"], "lab");
+    }
+    let (status, keys) = env.hub.get(&bucket("/keys")).await;
+    assert_eq!((status, &keys[0]["name"]), (StatusCode::OK, &json!("a")));
+    let (status, secret) = env.hub.get(&bucket("/keys/a/secret")).await;
+    assert_eq!(
+        (status, &secret["secret_key"]),
+        (StatusCode::OK, &json!("hidden"))
+    );
+    let new = json!({"name": "b", "role": "admin"});
+    let (status, _) = env.hub.post(&bucket("/keys"), new).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = env.hub.delete(&bucket("/keys/b")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let sent = writes(&env);
+    assert!(
+        sent.iter().all(|call| call.path.ends_with("?project=lab")),
+        "{sent:?}"
+    );
+    assert_eq!(sent.len(), 7);
+}
+
+/// S3 finds a bucket by its name alone.
+#[tokio::test]
+async fn a_bucket_name_is_taken_by_any_project() {
+    let env = env(incus(two_projects)).await;
+    let new = json!({"pool": "far", "name": "films"});
+    let reply = env.hub.post(&url(&env, "buckets"), new).await;
+    refused(
+        reply,
+        StatusCode::CONFLICT,
+        "the pool `far` already has a bucket with this name",
+    );
 }

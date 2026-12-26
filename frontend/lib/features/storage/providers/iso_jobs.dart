@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/session.dart';
+import '../../instances/data/instance_view.dart';
 
 /// The ISO jobs seen running, until they end well or are dismissed: what
 /// failed stays when the tab or the page is left. The list that shows them
@@ -12,7 +13,7 @@ final seenIsoJobsProvider = Provider<Set<String>>((ref) {
 });
 
 /// An ISO in an instance, as [EjectingIsos] knows it.
-typedef IsoIn = ({String hostId, String instance, String pool, String iso});
+typedef IsoIn = ({InstanceRef instance, String pool, String iso});
 
 /// The ISOs that are being taken out right now.
 class EjectingIsos extends Notifier<Set<IsoIn>> {

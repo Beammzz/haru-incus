@@ -261,9 +261,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - With no difference the job succeeds and Incus gets no request. The description is sent with every `PATCH`, as Incus would clear it.
   - `DELETE` of the same path, only for a managed network: `409 conflict` naming whatever uses it (instances, profiles, anything else), checked before the `202` and again right before the delete.
   - Where S3 listens follows a change here, see below. Only one job of a host at a time creates, changes or deletes networks, sets S3 or makes a bucket (`Locks::host_wide`).
-- Buckets of the default project. Writes are jobs (`bucket.create|resize|delete`), `target` the bucket.
+- `volumes` and `buckets` are those of every Incus project, with their `project`; `users` of a volume are `[{project, name}]` (`instances` has only the names, for older apps).
+  The endpoints of one volume or bucket take `?project=`, and its job has the `project`. New ones are made in `default`.
+- Buckets. Writes are jobs (`bucket.create|resize|delete`), `target` the bucket.
   - `POST /hosts/{host}/buckets {pool, name, size_mib?}`. A name is 3 to 63 of `a-z`, digits, `.`, `-`, starting with a letter or digit.
-    `409 conflict` when any pool of the host has a bucket of that name, as S3 clients find it by its name alone; checked before the `202` and again in the job. Incus makes a first key, `admin`.
+    `409 conflict` when any pool of the host has a bucket of that name, in any project, as S3 clients find it by its name alone; checked before the `202` and again in the job. Incus makes a first key, `admin`.
   - `PATCH /hosts/{host}/pools/{pool}/buckets/{name} {size_mib}` (0 is no limit); `DELETE` of the same path, with all in it.
 - Keys of a bucket, under its path, answer at once:
   - `GET .../keys` → `[{name, role: read-only|admin, access_key}]`. `POST .../keys {name, role}` → `201 {name, role, access_key, secret_key}` and `GET .../keys/{key}/secret` → `{secret_key}`, both with a fresh TOTP and `no-store`. `DELETE .../keys/{key}` → `204`.
@@ -278,7 +280,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - If the hub or the link goes away in between, S3 can stay at `127.0.0.1:0`: nobody else reaches it, and `mode` is `broken` until it is turned off.
 - A name that Incus gave is percent-encoded into a path (`incus::segment`).
 - A `404` of Incus to a storage read says what is missing ("no such volume", "no such pool", "no such bucket", "no such network").
-- Volume writes are jobs (`volume.create|rename|resize|delete|attach|detach`) of the default project. The job's `target` is the volume; for attach and detach the instance.
+- Volume writes are jobs (`volume.create|rename|resize|delete|attach|detach`). The job's `target` is the volume; for attach and detach the instance.
   - `POST /hosts/{host}/volumes {pool, name, kind: filesystem|block, size_mib?}`. A block volume needs a size. A new name is 1 to 63 of letters, digits, `.`, `_`, `-`, with a letter or digit at both ends.
   - `PATCH /hosts/{host}/pools/{pool}/volumes/{name} {name?, size_mib?}`, one of them. `size_mib: 0` is no limit. A block volume only grows, an ISO keeps its size (both `400`).
     Incus refuses to rename a volume that a running instance uses: the job fails with its text. The description is sent along, as Incus would clear it.

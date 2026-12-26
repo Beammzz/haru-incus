@@ -12,15 +12,18 @@ import '../../instances/data/instance_view.dart';
 import '../../instances/widgets/detail/volumes_card.dart' show volumeDevices;
 import '../../shell_layout/widgets/host_list_page.dart';
 import '../../tasks/providers/tasks_provider.dart';
+import '../data/storage_view.dart';
 import '../providers/iso_jobs.dart';
 import '../providers/volume_actions.dart';
+import 'volumes_tab.dart' show projectColumn;
 
-const isoColumns = [
-  ListedColumn('Name', mono: true),
-  ListedColumn('Host'),
-  ListedColumn('Pool', mono: true),
-  ListedColumn('Size'),
-  ListedColumn('Used by', mono: true),
+List<ListedColumn> isoColumns({required bool projects}) => [
+  const ListedColumn('Name', mono: true),
+  const ListedColumn('Host'),
+  if (projects) projectColumn,
+  const ListedColumn('Pool', mono: true),
+  const ListedColumn('Size'),
+  const ListedColumn('Used by', mono: true),
 ];
 
 /// The ISOs, in the order of their rows.
@@ -30,40 +33,41 @@ List<(HostSummary, Volume)> isosOf(List<(HostSummary, HostStorage)> said) => [
       if (v.kind == StoredKind.iso) (host, v),
 ];
 
-List<ListedRow> isoRows(List<(HostSummary, Volume)> isos) => [
+List<ListedRow> isoRows(
+  List<(HostSummary, Volume)> isos, {
+  required bool projects,
+}) => [
   for (final (host, v) in isos)
     (
-      id: 'volume:${host.id}/${v.pool}/${v.name}',
+      id: 'volume:${host.id}/${v.key}',
       cells: [
         v.name,
         host.name,
+        if (projects) v.inProject,
         v.pool,
         // Not a limit: an ISO is as large as its file, if Incus says.
         v.size == null ? '—' : formatBytes(v.size!),
-        usedBy(v.instances, v.profiles),
+        v.usedByText,
       ],
     ),
 ];
 
-/// Takes [iso] out of [instance], by the names its devices have there. Asks
+/// Takes [iso] out of [user], by the names its devices have there. Asks
 /// first.
 Future<void> ejectIso(
   BuildContext context,
   WidgetRef ref,
   HostSummary host,
   Volume iso,
-  String instance,
+  InstanceUser user,
 ) async {
   // The row may be gone before the job ends.
   final actions = ref.read(volumeActionsProvider);
   final api = ref.read(apiProvider);
   final ejecting = ref.read(ejectingIsosProvider.notifier);
-  final IsoIn it = (
-    hostId: host.id,
-    instance: instance,
-    pool: iso.pool,
-    iso: iso.name,
-  );
+  final at = (hostId: host.id, project: user.project, name: user.name);
+  final instance = nameInProject(user.project, user.name);
+  final IsoIn it = (instance: at, pool: iso.pool, iso: iso.name);
   final messenger = ScaffoldMessenger.of(context);
   final sayFailed = failureSayer(context);
   void say(String text) =>
@@ -80,7 +84,8 @@ Future<void> ejectIso(
   try {
     final detail = await api.instances.getInstance(
       host: host.id,
-      name: instance,
+      name: at.name,
+      project: at.queryProject,
     );
     final devices = [
       for (final d in volumeDevices(detail))
@@ -105,7 +110,8 @@ Future<void> ejectIso(
         host.id,
         (storage) => storage.detachVolume(
           host: host.id,
-          name: instance,
+          name: at.name,
+          project: at.queryProject,
           device: device.device,
         ),
       );

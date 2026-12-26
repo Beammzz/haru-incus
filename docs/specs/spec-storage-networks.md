@@ -46,7 +46,7 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - Look and words follow `DESIGN.md` of the redesign. What changes something is a job and shows in Tasks.
 
 ## Volumes
-- Columns: name, host, pool, kind (filesystem or block), size limit, used by. Above them each pool with used and total space.
+- Columns: name, host, project (once one isn't in `default`, see [spec-projects](spec-projects.md)), pool, kind (filesystem or block), size limit, used by. Above them each pool with used and total space.
 - Only custom volumes. Those of instances and images aren't listed.
 - Create: host, pool, name, kind, size (may be empty for a filesystem).
 - Change size: a filesystem's limit up, down or away, a block volume only larger, an ISO never. Rename: off while a running instance uses it, as Incus refuses it.

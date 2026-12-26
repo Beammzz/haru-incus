@@ -7,6 +7,9 @@ class Bucket {
     required this.name,
     required this.pool,
 
+    /// The Incus project it is in.
+    this.project,
+
     /// The size limit in bytes; null when there is none.
     required this.size,
 
@@ -26,6 +29,7 @@ class Bucket {
       keys: _readJsonInteger(json["keys"]),
       name: json["name"] as String,
       pool: json["pool"] as String,
+      project: json.containsKey("project") ? json["project"] as String : null,
       size: json["size"] == null ? null : _readJsonInteger(json["size"]),
       url: json["url"] as String?,
       additionalProperties: {
@@ -42,13 +46,23 @@ class Bucket {
 
   final String pool;
 
+  /// The Incus project it is in.
+  final String? project;
+
   /// The size limit in bytes; null when there is none.
   final int? size;
 
   /// Where S3 clients find it; null while S3 is off or broken.
   final String? url;
 
-  static const _knownKeys = <String>{"keys", "name", "pool", "size", "url"};
+  static const _knownKeys = <String>{
+    "keys",
+    "name",
+    "pool",
+    "project",
+    "size",
+    "url",
+  };
 
   final Map<String, Object?> additionalProperties;
 
@@ -58,6 +72,7 @@ class Bucket {
     "keys": this.keys,
     "name": this.name,
     "pool": this.pool,
+    if (this.project != null) "project": this.project,
     "size": this.size,
     "url": this.url,
   };

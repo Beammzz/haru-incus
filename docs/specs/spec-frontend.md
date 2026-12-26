@@ -127,6 +127,8 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
   - Change size: a filesystem's limit up, down or away, a block volume only up. Saved unchanged, nothing is sent.
     Sizes go over 2^31 bytes: no bit shifts on them, the web cuts those to 32 bits.
   - Rename: off while a running instance uses it.
+  - Of a separate Incus project it goes only to the instances there; one of `default` to those of every project that isn't separate. An instance outside of `default` is `media/web` in "used by".
+    A Project column shows, here, for ISOs and for buckets, once one is outside of `default`.
   - Delete: off while an instance or profile uses it; asks to type the name.
 - An instance's Overview has a card Volumes (only if it has any): name, pool and path (or the kind), and Detach (for an ISO: Eject), which asks. One that a profile has says "from profile <name>" instead.
   Which it is comes from the device's `profile` in the hub's detail. Detach is off on an offline host; if the device changed while the question was open, nothing is sent.
