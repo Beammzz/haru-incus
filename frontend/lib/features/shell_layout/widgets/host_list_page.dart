@@ -349,7 +349,8 @@ class _Cell extends StatelessWidget {
   final String text;
   final TextStyle? style;
 
-  static const _width = 220.0;
+  /// Room for a bucket's address.
+  static const _width = 320.0;
 
   /// So many letters fit for sure.
   static const _fits = 20;

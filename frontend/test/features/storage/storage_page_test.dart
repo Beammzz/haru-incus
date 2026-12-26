@@ -143,6 +143,17 @@ void main() {
     }
   });
 
+  // A bucket's address is longer than other cells: with the app's fonts it
+  // takes some 230 px, and with a host's name far more.
+  testWidgets('a_bucket_address_has_room_in_the_table', (tester) async {
+    await _open(tester, _hub(), path: '/storage?tab=buckets');
+    final address = find.descendant(
+      of: find.byType(DataTable),
+      matching: find.text('https://192.0.2.1:8555/photos'),
+    );
+    expect(tester.getSize(address).width, greaterThanOrEqualTo(320));
+  });
+
   testWidgets('the_host_filter_is_in_the_url', (tester) async {
     await _open(tester, _hub());
     await tester.tap(find.byKey(const ValueKey('filter-host')));
