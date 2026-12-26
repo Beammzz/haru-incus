@@ -138,6 +138,11 @@ void main() {
     await type(tester, 'volumes.0.source', 'app-data');
     await type(tester, 'volumes.0.path', '/data');
     await type(tester, 'entrypoint', '/bin/app');
+    await type(tester, 'cpus', '0');
+    await type(tester, 'memory', '1');
+    await tap(tester, 'submit');
+    expect(find.text('A whole number from 1 to 256.'), findsOneWidget);
+    await type(tester, 'cpus', '2');
     await tap(tester, 'submit');
 
     expect(hub.sent('POST', createA).single.json, {
@@ -147,6 +152,8 @@ void main() {
       'image': 'owner/app',
       'tag': '1.2',
       'entrypoint': '/bin/app',
+      'cpus': 2,
+      'memory_mib': 1024,
       'env': [
         {'key': 'TOKEN', 'value': 'a b'},
       ],

@@ -31,6 +31,8 @@ const _dialogs = <(String, List<String>)>[
   ('/storage?tab=buckets', ['s3-change:h-a']),
   ('/storage?tab=buckets', ['s3-off:h-a']),
   ('/storage?tab=buckets', ['s3-off:h-c']),
+  ('/projects', ['create-project']),
+  ('/projects', ['more-project:h-a/media', 'project-limits']),
   ('/networks', ['create-network']),
   ('/networks', ['more-network:h-a/incusbr0', 'edit-network']),
   ('/networks', ['more-network:h-a/lab', 'delete-network']),

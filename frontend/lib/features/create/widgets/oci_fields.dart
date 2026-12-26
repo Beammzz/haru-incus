@@ -6,10 +6,13 @@ import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../data/create_form.dart';
 import '../providers/create_provider.dart';
+import 'compute_fields.dart';
 import 'env_fields.dart';
 import 'port_fields.dart';
 import 'rows.dart';
 import 'volume_fields.dart';
+
+const _limitHint = "Empty: the profile's limit, if it has one";
 
 /// The fields of an OCI container. [options] is null without a host.
 class OciFields extends ConsumerStatefulWidget {
@@ -129,6 +132,14 @@ class _OciFieldsState extends ConsumerState<OciFields> {
           },
         ),
         const SizedBox(height: Space.xl),
+        ComputeFields(
+          limits: form,
+          errors: errors,
+          cpuHint: _limitHint,
+          memoryHint: _limitHint,
+          onChanged: onChanged,
+        ),
+        gap,
         EnvFields(rows: form.env, errors: errors, onChanged: onChanged),
         gap,
         PortFields(rows: form.ports, errors: errors, onChanged: onChanged),

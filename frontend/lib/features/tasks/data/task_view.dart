@@ -61,6 +61,8 @@ extension TaskView on Task {
     ('network.delete', _) => 'Delete network',
     ('project.create', _) => 'Create project',
     ('project.update', _) => 'Edit project',
+    ('project.limits', _) => 'Set limits',
+    ('instance.limits', _) => 'Set limits',
     ('project.delete', _) => 'Delete project',
     ('host.reboot', _) => 'Reboot',
     ('host.rollback', _) => 'Roll back',

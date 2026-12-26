@@ -19,6 +19,7 @@ class JobDialog extends ConsumerStatefulWidget {
     required this.hostId,
     required this.start,
     required this.children,
+    this.ready = true,
     this.codeReason,
     this.onDone,
   });
@@ -31,6 +32,9 @@ class JobDialog extends ConsumerStatefulWidget {
 
   /// The request for what is typed; null while the form has errors.
   final VolumeCall? Function() start;
+
+  /// Whether what is typed can be sent; the fields say why not.
+  final bool ready;
 
   /// Said where a fresh code is asked for.
   final String? codeReason;
@@ -135,7 +139,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
           ),
           FilledButton(
             key: const ValueKey('confirm'),
-            onPressed: _busy ? null : _submit,
+            onPressed: _busy || !widget.ready ? null : _submit,
             child: Text(widget.action),
           ),
         ],

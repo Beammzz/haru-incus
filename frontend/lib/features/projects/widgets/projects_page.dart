@@ -11,6 +11,7 @@ import '../../shell_layout/widgets/host_list_page.dart';
 import '../../storage/providers/volume_actions.dart';
 import '../data/project_view.dart';
 import '../providers/projects_provider.dart';
+import 'limits_dialog.dart';
 import 'project_dialog.dart';
 
 const _columns = [
@@ -143,6 +144,16 @@ class _ProjectMenu extends ConsumerWidget {
             () => showDialog<void>(
               context: context,
               builder: (_) => ProjectDialog.edit(host, project),
+            ),
+          ),
+          rowAction(
+            context,
+            'project-limits',
+            'Limits',
+            () => showDialog<void>(
+              context: context,
+              builder: (_) =>
+                  LimitsDialog((hostId: host.id, project: project.name)),
             ),
           ),
           rowAction(

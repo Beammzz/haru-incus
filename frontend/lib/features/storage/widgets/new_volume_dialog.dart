@@ -4,7 +4,7 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../../create/data/create_form.dart' show defaultPool;
-import '../../create/data/linux_form.dart' show MemoryUnit;
+import '../../create/data/compute_limits.dart' show MemoryUnit;
 import '../data/storage_view.dart';
 import 'job_dialog.dart';
 

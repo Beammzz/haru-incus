@@ -1078,6 +1078,12 @@ void main() {
     await tap(tester, 'submit');
     await tester.pump();
     await tester.pump();
-    expect(find.textContaining('profile'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('profile'),
+      ),
+      findsOneWidget,
+    );
   });
 }

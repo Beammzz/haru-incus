@@ -7,7 +7,7 @@ import '../../../core/app_messenger.dart';
 import '../../../core/confirm_name_dialog.dart';
 import '../../../core/form_fields.dart';
 import '../../create/data/create_form.dart' show defaultPool;
-import '../../create/data/linux_form.dart' show MemoryUnit;
+import '../../create/data/compute_limits.dart' show MemoryUnit;
 import '../../shell_layout/widgets/host_list_page.dart';
 import '../data/storage_view.dart';
 import '../providers/volume_actions.dart';

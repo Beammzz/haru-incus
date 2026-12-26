@@ -11,12 +11,10 @@ import '../../hosts/providers/hosts_provider.dart';
 import '../../instances/data/instance_view.dart';
 import '../data/create_form.dart';
 import '../data/linux_form.dart';
+import 'compute_fields.dart';
 import '../providers/create_provider.dart';
 import 'image_picker.dart';
 import 'rows.dart';
-
-/// From this width on, the limits fit in one line with their hints.
-const _oneLineWidth = 560.0;
 
 /// The fields of a Linux container or VM. [images] and [options] are null
 /// without a host.
@@ -166,93 +164,27 @@ class LinuxFields extends ConsumerWidget {
     // Of the profile, else what Incus gives a VM without a limit.
     String hint(String ofVm) =>
         "Empty: the profile's limit, ${vm ? 'or $ofVm' : 'if it has one'}";
-    final cpus = _number(
-      'cpus',
-      'CPUs',
-      form.cpus,
-      hint('1 CPU'),
-      (text) => form.cpus = text,
-    );
-    final memory = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: _number(
-            'memory',
-            'Memory',
-            form.memory,
-            hint('1 GiB'),
-            (text) => form.memory = text,
-          ),
-        ),
-        const SizedBox(width: Space.sm),
-        SizedBox(width: 112, child: _unit()),
-      ],
-    );
-    final disk = _number(
-      'disk',
-      'Disk (GiB)',
-      form.disk,
-      source == null
-          ? hint('10 GiB')
-          : 'Required: the system is installed on it.',
-      (text) => form.disk = text,
-    );
-    return LayoutBuilder(
-      builder: (context, constraints) => constraints.maxWidth < _oneLineWidth
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: Space.lg,
-              children: [cpus, memory, disk],
-            )
-          : Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: Space.sm,
-              children: [
-                Expanded(flex: 3, child: cpus),
-                Expanded(flex: 5, child: memory),
-                Expanded(flex: 3, child: disk),
-              ],
-            ),
+    return ComputeFields(
+      limits: form,
+      errors: errors,
+      cpuHint: hint('1 CPU'),
+      memoryHint: hint('1 GiB'),
+      onChanged: onChanged,
+      disk: NumberField(
+        field: 'disk',
+        label: 'Disk (GiB)',
+        value: form.disk,
+        hint: source == null
+            ? hint('10 GiB')
+            : 'Required: the system is installed on it.',
+        error: errors['disk'],
+        onChanged: (text) {
+          form.disk = text;
+          onChanged();
+        },
+      ),
     );
   }
-
-  Widget _number(
-    String field,
-    String label,
-    String value,
-    String hint,
-    ValueChanged<String> set,
-  ) => TextFormField(
-    key: ValueKey(field),
-    initialValue: value,
-    decoration: fieldDecoration(
-      label,
-      errors[field],
-    ).copyWith(helperText: hint, helperMaxLines: 4),
-    // Not only digits: 1.5 would become 15.
-    keyboardType: TextInputType.number,
-    autocorrect: false,
-    onChanged: (text) {
-      set(text);
-      onChanged();
-    },
-  );
-
-  Widget _unit() => DropdownButtonFormField<MemoryUnit>(
-    key: const ValueKey('memory-unit'),
-    initialValue: form.unit,
-    isExpanded: true,
-    decoration: fieldDecoration('Unit', null),
-    items: const [
-      DropdownMenuItem(value: MemoryUnit.mib, child: Text('MiB')),
-      DropdownMenuItem(value: MemoryUnit.gib, child: Text('GiB')),
-    ],
-    onChanged: (unit) {
-      form.unit = unit!;
-      onChanged();
-    },
-  );
 
   /// Until the host's are known, only the picked one, and off.
   Widget _profile() {

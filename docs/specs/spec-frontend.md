@@ -100,8 +100,11 @@ Why and how: [spec-projects](spec-projects.md). `lib/features/projects/`. The li
 - Columns: name, host, description, separate, instances, memory, CPUs, disk. The last three say how much is given out ("2.0 GiB of 3.0 GiB", or "2.0 GiB, no limit"), with a bar when there is a limit.
 - Create: host, name, description, "Keep separate". Edit: the description. Delete asks to type the name; it is off, with the reason, for `default` and while something is in it.
 - An instance's Overview has its project and "Move to project", off while it runs. After the move the page goes to the new address, unless another page is open by then. A kept or unfinished version says that it moves with its instance.
+- Limits (menu; `LimitsDialog`, `data/limits_form.dart`): memory, CPUs and disk of the project, then those of each instance. Below each limit of the project is what is given out as one types; Save is off, with the reason there,
+  while an instance has none or the sum is over. Only what was changed is sent, so a limit set by hand outside of the hub's ranges stays.
+- An instance's Overview has a Limits card (memory, CPUs, as in its config). "Change limits" is the same form for that one, with what its project gives out. Not on a kept or unfinished version.
 - `404` on the list means a hub from before projects: the page says to update it. From such a hub instances have no project, and Overview has no Project card.
-- The create page offers the empty projects too, once they are read.
+- The create page offers the empty projects too, once they are read. Below a picked project with limits it says what each instance in it needs.
 
 ## Storage and networks
 What they are for and what comes next: [spec-storage-networks](spec-storage-networks.md). `lib/features/storage/`, `lib/features/networks/`. No new provider outlives a page.
@@ -169,6 +172,7 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - "Virtual machine" is off on a host that can't run VMs, with the reason. If it was picked and the host changes to such a one, the mode becomes Linux container and a line says why.
 
 ### OCI form
+- CPUs and memory are optional, as in the Linux form (`ComputeFields`, `ComputeLimits`); empty is the profile's limit.
 - Host (online ones only; the only one is preselected), project (`default`; another one can have other volumes, networks and profiles, so those are read and picked again), name, registry (`docker.io` preselected), image, tag (default `latest`),
   env vars, ports (host port → container port, TCP/UDP), volumes, optional entrypoint. Blank rows aren't sent.
 - Pasting `ghcr.io/owner/app:1.2` or `docker.io/redis` into Image splits it into registry, image and tag. Create splits one that was typed, and the

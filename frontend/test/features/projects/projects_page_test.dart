@@ -304,5 +304,14 @@ void main() {
     await _open(tester, _hub(), path: '/create?host=h-a');
     await _tap(tester, 'project');
     expect(find.text('lab'), findsWidgets);
+    await tester.tap(find.text('media').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Each instance in it needs a limit for memory (2.0 GiB of 3.0 GiB '
+        'given out).',
+      ),
+      findsOne,
+    );
   });
 }

@@ -276,6 +276,26 @@ Map<String, Object?> sampleReplies() {
       ),
       hostProject('lab', separate: true),
     ],
+    '$base/hosts/h-a/projects/media/limits': {
+      'memory_mib': 3072,
+      'cpus': 4,
+      'disk_gib': null,
+      'kept_cpus': 1,
+      'other_disk_mib': 0,
+      'instances': [
+        for (final (name, memory, cpus) in [
+          ('jellyfin', 2048, 2),
+          ('radarr', 512, 1),
+        ])
+          {
+            'name': name,
+            'vm': false,
+            'memory_mib': memory,
+            'cpus': cpus,
+            'disk_gib': null,
+          },
+      ],
+    },
     '$base/hosts/h-c/projects': [hostProject('default', instances: 1)],
     '$base/metrics/hosts': metricsHistory([
       _day('h-a', cpu: .23, memory: .62, net: 12e6),

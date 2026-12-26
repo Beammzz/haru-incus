@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show UniqueKey;
 
 import '../../../api/incus_ui_api.dart';
 import '../../instances/data/instance_view.dart';
+import 'compute_limits.dart';
 
 /// What `/create` makes: an OCI container, or a Linux one or a VM from an image
 /// of the image server.
@@ -130,7 +131,7 @@ String? nameError(String name) {
 
 /// The form of an OCI container, as typed. Its host and name are also those of
 /// the other modes.
-class CreateForm {
+class CreateForm with ComputeLimits {
   CreateForm({
     this.hostId,
     this.name = '',
@@ -234,6 +235,7 @@ class CreateForm {
     if (_controlButTab.hasMatch(entrypoint)) {
       refuse('entrypoint', _controlWhy(entrypoint));
     }
+    computeErrors().forEach(refuse);
 
     final hostPorts = <(PortProtocol, int)>{};
     for (final (i, row) in ports.indexed) {
@@ -296,6 +298,8 @@ class CreateForm {
     image: image.trim(),
     tag: tag.trim(),
     entrypoint: entrypoint.trim().isEmpty ? null : entrypoint,
+    cpus: cpuCount,
+    memoryMib: memoryMib,
     env: [
       for (final row in env)
         if (!row.isBlank) ConfigEntry(key: row.name.trim(), value: row.value),

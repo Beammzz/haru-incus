@@ -37,7 +37,8 @@ class ProjectsController extends HostReadController<List<ProjectInfo>> {
     AppEventJobUpdated(:final job) =>
       job.hostId == hostId &&
           job.state != JobState.running &&
-          (job.kind.startsWith('project.') || job.kind == 'instance.move'),
+          (job.kind.startsWith('project.') ||
+              const {'instance.move', 'instance.limits'}.contains(job.kind)),
     _ => false,
   };
 }
@@ -45,6 +46,15 @@ class ProjectsController extends HostReadController<List<ProjectInfo>> {
 final projectsProvider = AsyncNotifierProvider.autoDispose
     .family<ProjectsController, List<ProjectInfo>, String>(
       ProjectsController.new,
+    );
+
+/// The limits of a project and its instances, for a form.
+final projectLimitsProvider = FutureProvider.autoDispose
+    .family<ProjectLimits, ProjectRef>(
+      (ref, of) => ref
+          .watch(apiProvider)
+          .projects
+          .getProjectLimits(host: of.hostId, project: of.project),
     );
 
 /// The projects of a host to pick from: also the empty ones, once they are

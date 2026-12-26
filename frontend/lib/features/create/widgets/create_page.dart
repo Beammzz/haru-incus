@@ -17,6 +17,7 @@ import '../../hosts/providers/hosts_provider.dart';
 import '../../instances/data/instance_view.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
+import '../../projects/data/project_view.dart';
 import '../../projects/providers/projects_provider.dart';
 import '../../storage/providers/storage_provider.dart';
 import '../data/create_form.dart';
@@ -646,11 +647,23 @@ class _CreatePageState extends ConsumerState<CreatePage> {
     );
   }
 
+  /// What each instance in the picked project must have.
+  String? _projectHint() {
+    final hostId = _form.hostId;
+    if (hostId == null) return null;
+    final read = ref.watch(projectsProvider(hostId)).value;
+    final picked = read?.where((p) => p.name == _form.project).firstOrNull;
+    return picked?.needsText;
+  }
+
   Widget _projectField(Set<String> projects) => DropdownButtonFormField<String>(
     key: const ValueKey('project'),
     initialValue: _form.project,
     isExpanded: true,
-    decoration: fieldDecoration('Project', null),
+    decoration: fieldDecoration(
+      'Project',
+      null,
+    ).copyWith(helperText: _projectHint(), helperMaxLines: 4),
     items: [
       for (final name in projects)
         DropdownMenuItem(value: name, child: Text(name)),
