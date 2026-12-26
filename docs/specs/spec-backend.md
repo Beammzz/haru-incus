@@ -21,7 +21,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `sqlx` (SQLite) with migrations. `argon2`, `totp-rs`, `rcgen` (hub cert), `utoipa` (OpenAPI), `tracing`.
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
-  `hosts`, `instances` (cache, model, API), `storage`, `networks`, `oci`, `images` (list of the image server, create of containers and VMs),
+  `hosts`, `instances` (cache, model, API), `storage`, `networks`, `projects`, `oci`, `images` (list of the image server, create of containers and VMs),
   `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
@@ -166,7 +166,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Auth: a person's session (bearer token or session cookie) or a live API key (`Caller`). A cookie request needs an `Origin` equal to `public_origin`
   (rule R10); a cookie request with no `Origin` is refused too, because browsers always send one on a WebSocket: `403 csrf`.
   Not signed in (or key off/expired): `401`. An API key with none of `hosts`, `instances` or `updates` at `read` or above: `403 key_forbidden`. Signed in but not a WebSocket upgrade: `400 bad_request`.
-- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed` or `networks.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
+- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed`, `networks.changed` or `projects.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
 - Messages (server to app, one JSON text message each, `type` first; the `AppEvent` schema in `openapi.json` describes them):
   | `type` | Other fields | When |
   |---|---|---|
@@ -178,6 +178,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   | `instance.removed` | `host_id`, `project`, `name` | an instance vanished, or its host was deleted |
   | `storage.changed` | `host_id` | Incus raised a `storage-*` lifecycle event (volume, bucket, key or pool; of any project, not `*-retrieved`): read the host's storage again |
   | `networks.changed` | `host_id` | the same for a `network-*` event: read the host's networks again |
+  | `projects.changed` | `host_id` | the same for a `project-*` event: read the host's projects again |
   | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`), got on (`progress`, at most once a second) or ended (`success`, `failure`) |
   | `resync` | none | this client was too slow and missed events, or its API key's permissions changed: read the lists again |
 - `host.removed` and the `instance.removed` of that host's instances may arrive in either order (they come from two channels).
@@ -223,6 +224,15 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   "it is the kept version of `<x>`; restore it as `<x>` instead" or "it is the unfinished new version of `<x>`". A stop is never refused for that.
 - Env values and cloud-init text, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
 - Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI).
+
+## Projects
+- Read live from Incus, people only ([spec-projects](spec-projects.md)). Code: `projects/`. Writes are jobs: `project.create|update|delete`, `target` the project, and `instance.move`, `action` the project it goes to.
+- `GET /api/v1/hosts/{host}/projects` → `[{name, description, separate, instances, others, memory, cpus, disk}]`, `default` first. `others` counts what else keeps it from being deleted.
+  - `memory`, `cpus`, `disk`: `{limit, given}` from Incus's `/1.0/projects/{name}/state`, in bytes and CPUs. `given` adds up the limits of its instances, not what they use.
+- `POST` of it: `{name, description?, separate}`. Shared: `features.images|profiles|storage.volumes|storage.buckets` are `"false"`. Separate: `"true"`, then the `default` profile is copied in; if that fails the project is deleted again.
+- `PATCH .../{project} {description}`. `DELETE`: `400` for `default`, `409` naming what is in it; images that Incus only cached are deleted first.
+- `POST /hosts/{host}/instances/{name}/move?project= {to}`: `409` if it runs, is or has an unfinished version, or the target has a `<name>` or `<name>-old`. The locks of a rollback, in both projects.
+  - The kept version goes first, then the instance; if that fails, the first goes back. A lost link is waited out, then where the instance is says what is left to do. A move cut short in between can be asked for again.
 
 ## Storage and networks
 - Read live from Incus, people only ([spec-storage-networks](spec-storage-networks.md)). Code: `storage/`, `networks/`.
@@ -292,6 +302,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/options` | what the create form can pick from: pools, custom volumes, VM support, profiles, networks |
 | GET | `/hosts/{host}/images` | Linux images for the host's architecture, from images.linuxcontainers.org ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/hosts/{host}/storage` | pools, volumes, ISOs, buckets and S3 ([Storage and networks](#storage-and-networks)). Not for API keys |
+| GET, POST | `/hosts/{host}/projects` | the host's Incus projects / create one ([Projects](#projects)). Not for API keys |
+| PATCH, DELETE | `/hosts/{host}/projects/{project}` | change / delete one. Not for API keys |
+| POST | `/hosts/{host}/instances/{name}/move` | move an instance to another project. Not for API keys |
 | GET, POST | `/hosts/{host}/networks` | the host's networks / create a bridge. Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/networks/{name}` | change a bridge / delete a network ([Storage and networks](#storage-and-networks)). Not for API keys |
 | POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |

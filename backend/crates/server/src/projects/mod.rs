@@ -1,5 +1,9 @@
 //! Incus projects: which one a request is about.
 
+pub mod api;
+pub mod moving;
+
+use axum::Router;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -10,8 +14,18 @@ use utoipa::IntoParams;
 
 use crate::app::AppState;
 use crate::error::ApiError;
+use crate::incus::segment;
 
 pub const DEFAULT: &str = "default";
+
+pub fn routes() -> Router<AppState> {
+    api::routes().merge(moving::routes())
+}
+
+/// The Incus path of a project.
+fn project_path(name: &str) -> String {
+    format!("/1.0/projects/{}", segment(name))
+}
 
 /// The query field that names a project, here and in Incus.
 const FIELD: &str = "project";

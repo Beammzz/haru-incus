@@ -100,6 +100,10 @@ pub enum AppEvent {
     #[schema(title = "NetworksChanged")]
     #[serde(rename = "networks.changed")]
     NetworksChanged { host_id: String },
+    /// A project of a host was made, changed or deleted: read its projects again.
+    #[schema(title = "ProjectsChanged")]
+    #[serde(rename = "projects.changed")]
+    ProjectsChanged { host_id: String },
     /// A job started, got on or ended (same shape as `GET /jobs/{id}`).
     #[schema(title = "JobUpdated")]
     #[serde(rename = "job.updated")]
@@ -169,6 +173,8 @@ fn from_incus(host_id: String, data: &Value) -> Option<AppEvent> {
         Some(AppEvent::StorageChanged { host_id })
     } else if action.starts_with("network-") {
         Some(AppEvent::NetworksChanged { host_id })
+    } else if action.starts_with("project-") {
+        Some(AppEvent::ProjectsChanged { host_id })
     } else {
         changed_instance(data).map(|(project, name)| AppEvent::InstanceChanged {
             host_id,
@@ -238,8 +244,10 @@ pub fn visible(event: &AppEvent, grant: &KeyGrant, now: i64) -> bool {
         | AppEvent::InstanceRemoved {
             host_id, project, ..
         } => grant.may(Area::Instances, Level::Read, now) && grant.sees_instance(host_id, project),
-        // No key may use the storage and network endpoints.
-        AppEvent::StorageChanged { .. } | AppEvent::NetworksChanged { .. } => false,
+        // No key may use the endpoints of storage, networks and projects.
+        AppEvent::StorageChanged { .. }
+        | AppEvent::NetworksChanged { .. }
+        | AppEvent::ProjectsChanged { .. } => false,
         AppEvent::JobUpdated { job } => jobs::area(&job.kind).is_some_and(|area| {
             let project = job.project.as_deref().unwrap_or(DEFAULT);
             grant.may(area, Level::Read, now) && grant.sees_instance(&job.host_id, project)
@@ -483,6 +491,12 @@ pub(crate) mod tests {
         assert_eq!(
             app_event(lifecycle("network-updated", "/1.0/networks/br0")),
             Some(AppEvent::NetworksChanged {
+                host_id: "h".into()
+            })
+        );
+        assert_eq!(
+            app_event(lifecycle("project-updated", "/1.0/projects/media")),
+            Some(AppEvent::ProjectsChanged {
                 host_id: "h".into()
             })
         );
@@ -830,6 +844,9 @@ pub(crate) mod tests {
                 host_id: "host-a".into(),
             },
             AppEvent::NetworksChanged {
+                host_id: "host-a".into(),
+            },
+            AppEvent::ProjectsChanged {
                 host_id: "host-a".into(),
             },
             AppEvent::JobUpdated {

@@ -74,10 +74,11 @@ pub struct Job {
     /// What it does, for example `instance.action`.
     pub kind: String,
     pub host_id: String,
-    /// `start`, `stop` or `restart`, for `instance.action`.
+    /// `start`, `stop` or `restart`, for `instance.action`; the project it goes
+    /// to, for `instance.move`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
-    /// The instance it is about.
+    /// The instance, project or other thing it is about.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     /// The instance's project, if it isn't `default`.
@@ -124,7 +125,7 @@ impl NewJob {
         }
     }
 
-    /// What an `instance.action` does.
+    /// What an `instance.action` does, or where an `instance.move` goes.
     pub fn action(mut self, action: &str) -> Self {
         self.action = Some(action.to_owned());
         self
