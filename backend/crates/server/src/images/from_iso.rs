@@ -139,6 +139,7 @@ pub async fn create(
     }
     req.check().map_err(ApiError::bad_request)?;
     target::check_host(state, host).await?;
+    target::check_project(state, host, project)?;
     check_iso(state, host, project, &req.pool, &req.iso).await?;
     if let Err(why) = vm_support(&state.registry, host).await? {
         return Err(ApiError::bad_request(format!("kind: {why}")));

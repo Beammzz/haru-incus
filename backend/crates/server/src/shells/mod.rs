@@ -36,7 +36,7 @@ use crate::instances::model::Kind;
 use crate::instances::{read, target};
 use crate::keys::access::{Area, Level};
 use crate::keys::extract::{Allow, Caller, HostShell, Shell};
-use crate::projects::Project;
+use crate::projects::{InProject, Project, ProjectQuery};
 use crate::shells::relay::{Ended, Limits, MAX_CLIENT_MESSAGE, SIZES, refuse, relay};
 
 /// How long a shell is kept for a client that is silent, pongs included, or
@@ -123,6 +123,7 @@ fn default_rows() -> u16 {
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
         ShellQuery,
     ),
     responses(
@@ -138,10 +139,12 @@ fn default_rows() -> u16 {
         (status = 404, description = "Host outside API key scope", body = ErrorResponse),
     ),
 )]
+#[allow(clippy::too_many_arguments)]
 async fn instance_shell(
     State(state): State<AppState>,
     Allow(caller, _): Allow<Shell>,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
     extensions: axum::http::Extensions,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
@@ -158,7 +161,12 @@ async fn instance_shell(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(p)| client_ip::resolve(p.ip(), &headers, &state.config.trusted_proxies));
     let path = format!("/api/v1/hosts/{host}/instances/{name}/shell");
-    let of = Of::Instance { name, kind, force };
+    let of = Of::Instance {
+        project,
+        name,
+        kind,
+        force,
+    };
     upgrade(
         ws,
         state,
@@ -313,6 +321,7 @@ struct Wanted {
 #[derive(Clone)]
 enum Of {
     Instance {
+        project: Project,
         name: String,
         kind: ShellKind,
         force: bool,
@@ -422,8 +431,8 @@ async fn check(state: &AppState, wanted: &Wanted) -> Result<Option<String>, ApiE
         let (state, host, of) = (state.clone(), wanted.host.clone(), wanted.of.clone());
         async move {
             match of {
-                Of::Instance { name, .. } => {
-                    target::check(&state, &host, &Project::default(), &name).await
+                Of::Instance { project, name, .. } => {
+                    target::check(&state, &host, &project, &name).await
                 }
                 Of::Host { .. } => target::check_host(&state, &host).await,
             }
@@ -439,16 +448,15 @@ async fn check(state: &AppState, wanted: &Wanted) -> Result<Option<String>, ApiE
             host_shell_flag,
             ..
         },
-        Of::Instance { name, .. },
+        Of::Instance { project, name, .. },
     ) = (&wanted.who, &wanted.of)
     {
-        let needs_host =
-            match read::one(&state.registry, &wanted.host, &Project::default(), name).await {
-                Ok(record) => {
-                    gives_host_access(&record["expanded_config"], &record["expanded_devices"])
-                }
-                Err(_) => true,
-            };
+        let needs_host = match read::one(&state.registry, &wanted.host, project, name).await {
+            Ok(record) => {
+                gives_host_access(&record["expanded_config"], &record["expanded_devices"])
+            }
+            Err(_) => true,
+        };
         if needs_host {
             let Some(grant) = check.peek().await? else {
                 return Ok(None);
@@ -505,38 +513,39 @@ async fn may_open(wanted: &Wanted) -> Result<bool, ApiError> {
 /// The kind and arguments of the agent's stream.
 fn agent_stream(state: &AppState, wanted: &Wanted) -> (&'static str, Value) {
     let (cols, rows) = wanted.size;
-    match &wanted.of {
-        Of::Host { .. } => ("host.shell", json!({"cols": cols, "rows": rows})),
+    let (project, name, kind, force) = match &wanted.of {
+        Of::Host { .. } => return ("host.shell", json!({"cols": cols, "rows": rows})),
         Of::Instance {
+            project,
             name,
-            kind: ShellKind::Exec,
-            ..
-        } => {
+            kind,
+            force,
+        } => (project, name, kind, force),
+    };
+    let (kind, mut args) = match kind {
+        ShellKind::Exec => {
             let instances = state.instances.list(Some(&wanted.host));
             let oci = instances
                 .iter()
-                .any(|i| i.name == *name && i.kind == Kind::Oci);
+                .any(|i| i.project == project.name() && i.name == *name && i.kind == Kind::Oci);
             let shell = if oci { PLAIN_SHELL } else { LOGIN_SHELL };
             let command = ["sh", "-c", shell];
             (
                 "incus.exec",
-                json!({"instance": name, "command": command, "cols": cols, "rows": rows}),
+                json!({"command": command, "cols": cols, "rows": rows}),
             )
         }
-        Of::Instance {
-            name,
-            kind: ShellKind::Console,
-            force,
-        } => (
+        ShellKind::Console => (
             "incus.console",
-            json!({"instance": name, "cols": cols, "rows": rows, "force": force}),
+            json!({"cols": cols, "rows": rows, "force": force}),
         ),
-        Of::Instance {
-            name,
-            kind: ShellKind::Screen,
-            force,
-        } => ("incus.screen", json!({"instance": name, "force": force})),
+        ShellKind::Screen => ("incus.screen", json!({"force": force})),
+    };
+    args["instance"] = json!(name);
+    if !project.is_default() {
+        args["project"] = json!(project.name());
     }
+    (kind, args)
 }
 
 /// A shell in the log: a line at the opening and one at the end, which is when
@@ -592,7 +601,7 @@ impl ShellLog {
         tracing::info!(
             kind,
             host = host.as_str(),
-            instance,
+            instance = instance.as_deref(),
             session = self.session,
             key = self.key,
             ip = ip.as_deref(),
@@ -605,16 +614,21 @@ impl ShellLog {
         self.ended = Some(ended);
     }
 
-    /// Its kind, its instance if it is one's, and the client if it is a host's.
-    fn shell(&self) -> (&'static str, Option<&str>, Option<String>) {
+    /// Its kind, its instance (`media/web` outside of `default`) if it is one's, and the client if it is a host's.
+    fn shell(&self) -> (&'static str, Option<String>, Option<String>) {
         match &self.of {
-            Of::Instance { name, kind, .. } => {
+            Of::Instance {
+                project,
+                name,
+                kind,
+                ..
+            } => {
                 let kind = match kind {
                     ShellKind::Exec => "exec",
                     ShellKind::Console => "console",
                     ShellKind::Screen => "screen",
                 };
-                (kind, Some(name), None)
+                (kind, Some(project.key(name)), None)
             }
             Of::Host { ip } => ("host", None, Some(ip.to_string())),
         }
@@ -661,7 +675,7 @@ impl Drop for ShellLog {
             Some((host, since)) => tracing::info!(
                 kind,
                 host = host.as_str(),
-                instance,
+                instance = instance.as_deref(),
                 session = self.session,
                 key = self.key,
                 ip = ip.as_deref(),
@@ -705,6 +719,7 @@ mod tests {
 
     fn web() -> Of {
         Of::Instance {
+            project: Project::default(),
             name: "web".into(),
             kind: ShellKind::Exec,
             force: false,
@@ -739,6 +754,7 @@ mod tests {
             allow_reboot: false,
             reboot_note: None,
             is_hub_host: false,
+            projects: true,
         };
         let link = state.registry.attach("h", hello).unwrap();
         (state, guard, link)

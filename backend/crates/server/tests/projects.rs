@@ -3,19 +3,27 @@
 
 use std::time::Duration;
 
-use axum::http::{Method, StatusCode};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
 use futures_util::StreamExt;
+use protocol::{HubMsg, PROTOCOL_VERSION};
 use serde_json::{Value, json};
+use server::app::router;
+use server::hosts::status::HostStatus;
+use server::instances::model::summary;
 use server::keys::access::{KeyHosts, Level, Permissions, ReadLevel};
 use server::keys::store::{self, NewKey};
 use server::projects::Project;
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
+use tower::ServiceExt;
 
 mod common;
 
-use common::hub::{Auth, T, Ws, serve, try_connect_to, wait_until};
+use common::hub::{Auth, Hub, T, TestAgent, Ws, hello, serve, try_connect_to, wait_until};
 use common::incus::{FakeIncus, LIST, TOO_LARGE, env, kept_as, sync, wait_until_async};
 use common::oci::{NEW, OLD, Test, setup};
+use common::tls::AgentCert;
 
 /// A host with a `web` in `default` and one in `media`.
 async fn two_webs() -> Test {
@@ -406,4 +414,120 @@ async fn events_name_the_project() {
     );
     send("media", "storage-volume-created", "/1.0/x?project=media");
     next_of(&mut ws, "storage.changed").await;
+}
+
+fn opened(msg: HubMsg) -> (String, Value) {
+    match msg {
+        HubMsg::StreamOpen { kind, args, .. } => (kind, args),
+        other => panic!("expected stream_open, got {other:?}"),
+    }
+}
+
+/// A signed-in hub with a host whose agent is played by hand.
+async fn by_hand() -> (Hub, String, TestAgent) {
+    let hub = Hub::new().await;
+    let cert = AgentCert::new();
+    let host = hub.host("homelab", Some(&cert)).await;
+    let agent = hub.agent(&host, &cert).await;
+    (hub, host, agent)
+}
+
+#[tokio::test]
+async fn shells_and_files_are_those_of_the_project() {
+    let (hub, host, mut agent) = by_hand().await;
+    let record = |project: &str, kind: &str| {
+        json!({"name": "web", "project": project, "type": "container",
+            "config": {"image.type": kind}, "status": "Running"})
+    };
+    let addr = serve(&hub).await;
+    let summaries = [record("default", "oci"), record("media", "squashfs")]
+        .iter()
+        .map(|r| summary(&host, "homelab", r).unwrap())
+        .collect();
+    hub.state.instances.set(&host, summaries);
+
+    let base = format!("/api/v1/hosts/{host}/instances/web");
+    for (query, project, login) in [
+        ("kind=exec", None, false),
+        ("kind=exec&project=media", Some("media"), true),
+    ] {
+        let path = format!("{base}/shell?{query}");
+        let _app = try_connect_to(addr, &path, Auth::Bearer(&hub.session))
+            .await
+            .unwrap();
+        let (kind, args) = loop {
+            let msg = agent.msg().await;
+            // The end of the one before.
+            if !matches!(msg, HubMsg::StreamClose { .. }) {
+                break opened(msg);
+            }
+        };
+        assert_eq!(kind, "incus.exec");
+        assert_eq!(args["project"].as_str(), project);
+        let command = args["command"][2].as_str().unwrap();
+        assert_eq!(command.contains("bash -l"), login, "{query}: {command}");
+    }
+
+    let app = router(hub.state.clone());
+    let request = Request::builder()
+        .uri(format!("{base}/files?path=/etc&project=media"))
+        .header("authorization", format!("Bearer {}", hub.session))
+        .body(Body::empty())
+        .unwrap();
+    let _listing = tokio::spawn(app.oneshot(request));
+    let (_, op, args) = loop {
+        if let HubMsg::Req { id, op, args } = agent.msg().await {
+            break (id, op, args);
+        }
+    };
+    assert_eq!(op, "files.list");
+    assert_eq!(
+        args,
+        json!({"instance": "web", "path": "/etc", "project": "media"})
+    );
+}
+
+/// It doesn't know `project`, and would use the `web` of `default`.
+#[tokio::test]
+async fn an_agent_from_before_projects_is_asked_nothing() {
+    let (hub, _, _agent) = by_hand().await;
+    let old = hub.host("phone-1", None).await;
+    let mut hello = hello(PROTOCOL_VERSION);
+    hello.projects = false;
+    let mut link = hub.state.registry.attach(&old, hello).unwrap();
+    hub.wait_status(&old, HostStatus::Online).await;
+    // The instance list is read anyway.
+    while let Ok(Some(_)) = timeout(Duration::from_millis(300), link.outbox.recv()).await {}
+
+    let base = format!("/api/v1/hosts/{old}/instances/web");
+    let start = json!({"action": "start", "force": false});
+    for (method, path, body) in [
+        (Method::GET, "?project=media", None),
+        (Method::GET, "/files?path=/&project=media", None),
+        (Method::POST, "/actions?project=media", Some(start)),
+        (Method::GET, "/log?project=media", None),
+    ] {
+        let url = format!("{base}{path}");
+        let (status, body) = hub
+            .request(method, &url, Some(&hub.session), &[], body)
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
+        assert_eq!(body["error"]["code"], "agent_too_old", "{path}");
+    }
+    let new = json!({
+        "kind": "oci", "name": "api", "registry": "docker.io", "image": "nginx", "tag": "alpine",
+        "env": [], "ports": [], "volumes": [],
+    });
+    let url = format!("/api/v1/hosts/{old}/instances?project=media");
+    let (status, body) = hub.post(&url, new).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "agent_too_old");
+    let addr = serve(&hub).await;
+    let path = format!("{base}/shell?kind=exec&project=media");
+    let mut ws = try_connect_to(addr, &path, Auth::Bearer(&hub.session))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut ws).await["code"], "agent_too_old");
+    assert!(link.outbox.try_recv().is_err());
+    assert!(link.stream_outbox.try_recv().is_err());
 }

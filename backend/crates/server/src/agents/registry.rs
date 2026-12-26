@@ -517,6 +517,7 @@ mod tests {
             allow_reboot: true,
             reboot_note: None,
             is_hub_host: false,
+            projects: true,
         }
     }
 

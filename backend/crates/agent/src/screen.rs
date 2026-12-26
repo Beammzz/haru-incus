@@ -19,7 +19,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::exec::Operation;
-use crate::incus::{Incus, err, parse, plain_name, websocket};
+use crate::incus::{Incus, err, instance_path, parse, websocket};
 use crate::sftp::Io;
 use crate::spice::{self, Reader, Rect, common, display, inputs, main};
 use crate::streams::{Input, InputRx, StreamEnd, StreamIo};
@@ -338,26 +338,24 @@ fn key(down: bool, high: u8, low: u8) -> Vec<u8> {
 
 #[derive(Deserialize)]
 struct Args {
+    project: Option<String>,
     instance: String,
     force: bool,
 }
 
-/// Stream kind `incus.screen {instance, force}`.
+/// Stream kind `incus.screen {project?, instance, force}`.
 pub async fn screen(incus: &Incus, args: Value, mut io: StreamIo) -> StreamEnd {
     let args: Args = match parse(args) {
         Ok(args) => args,
         Err(e) => return e.into(),
     };
-    if !plain_name(&args.instance) {
-        return err("bad_args", "bad instance name").into();
-    }
     through_incus(incus, &args, &mut io)
         .await
         .map_or_else(StreamEnd::from, |()| StreamEnd::default())
 }
 
 async fn through_incus(incus: &Incus, args: &Args, io: &mut StreamIo) -> Result<(), RpcError> {
-    let path = format!("/1.0/instances/{}/console", args.instance);
+    let path = instance_path(args.project.as_deref(), &args.instance, "console")?;
     let body = json!({"type": "vga", "force": args.force, "width": 0, "height": 0});
     let failed = |e: anyhow::Error| err("incus_error", format!("{e:#}"));
     let start = async {

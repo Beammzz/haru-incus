@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
-use crate::incus::{Incus, err, parse, plain_name};
+use crate::incus::{Incus, err, instance_path, parse};
 use crate::link::Ctx;
 use crate::sftp::{self, Attrs, Sftp};
 use crate::streams::{Input, StreamEnd, StreamIo};
@@ -44,10 +44,19 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Result<T> = std::result::Result<T, RpcError>;
 
+/// Whose files.
+#[derive(Default, Deserialize)]
+struct Of {
+    /// Without it, the host's.
+    instance: Option<String>,
+    /// The instance's; without it `default`.
+    project: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct PathArgs {
-    /// Without it, the host.
-    instance: Option<String>,
+    #[serde(flatten)]
+    of: Of,
     path: String,
     #[serde(default)]
     recursive: bool,
@@ -55,14 +64,16 @@ struct PathArgs {
 
 #[derive(Deserialize)]
 struct MoveArgs {
-    instance: Option<String>,
+    #[serde(flatten)]
+    of: Of,
     path: String,
     to: String,
 }
 
 #[derive(Deserialize)]
 struct WriteArgs {
-    instance: Option<String>,
+    #[serde(flatten)]
+    of: Of,
     path: String,
     size: u64,
     overwrite: bool,
@@ -75,26 +86,26 @@ pub async fn handle(ctx: &Ctx, op: &str, args: Value) -> Result<Value> {
             "files.list" => {
                 let args: PathArgs = parse(args)?;
                 let path = check(&args.path)?;
-                let mut files = Files::open(ctx, args.instance.as_deref()).await?;
+                let mut files = Files::open(ctx, &args.of).await?;
                 files.list(path).await
             }
             "files.mkdir" => {
                 let args: PathArgs = parse(args)?;
                 let path = check(&args.path)?;
-                let mut files = Files::open(ctx, args.instance.as_deref()).await?;
+                let mut files = Files::open(ctx, &args.of).await?;
                 files.make_folder(path).await.map(|()| Value::Null)
             }
             "files.move" => {
                 let args: MoveArgs = parse(args)?;
                 let (from, to) = (check(&args.path)?, check(&args.to)?);
-                let mut files = Files::open(ctx, args.instance.as_deref()).await?;
+                let mut files = Files::open(ctx, &args.of).await?;
                 files.rename(from, to).await.map(|()| Value::Null)
             }
             "files.remove" => {
                 let args: PathArgs = parse(args)?;
                 // Before there is any connection that could delete something.
                 let path = check_removable(&args.path)?;
-                let mut files = Files::open(ctx, args.instance.as_deref()).await?;
+                let mut files = Files::open(ctx, &args.of).await?;
                 files
                     .remove(path, args.recursive)
                     .await
@@ -117,7 +128,7 @@ async fn within(op: &str, work: impl Future<Output = Result<Value>>) -> Result<V
         .map_err(|_| err("files_failed", "the file server took too long"))?
 }
 
-/// Stream kind `files.read {instance?, path}`: `{"size": n}` and a line feed,
+/// Stream kind `files.read {instance?, project?, path}`: `{"size": n}` and a line feed,
 /// then the file.
 pub async fn read(ctx: &Ctx, args: Value, io: StreamIo) -> StreamEnd {
     tokio::select! {
@@ -127,7 +138,7 @@ pub async fn read(ctx: &Ctx, args: Value, io: StreamIo) -> StreamEnd {
     }
 }
 
-/// Stream kind `files.write {instance?, path, size, overwrite}`: takes `size`
+/// Stream kind `files.write {instance?, project?, path, size, overwrite}`: takes `size`
 /// bytes and answers each piece with its length as a big-endian `u32`. The file
 /// is there under its name only once all has come.
 pub async fn write(ctx: &Arc<Ctx>, args: Value, io: StreamIo) -> StreamEnd {
@@ -234,10 +245,13 @@ struct Files {
 }
 
 impl Files {
-    async fn open(ctx: &Ctx, instance: Option<&str>) -> Result<Files> {
+    async fn open(ctx: &Ctx, of: &Of) -> Result<Files> {
         let open = async {
-            match instance {
-                Some(name) => Self::instance(&ctx.incus, name).await,
+            match &of.instance {
+                Some(name) => {
+                    let path = instance_path(of.project.as_deref(), name, "sftp")?;
+                    Self::instance(&ctx.incus, &path).await
+                }
                 None => Self::host(ctx.sftp_server.as_deref()).await,
             }
         };
@@ -246,13 +260,9 @@ impl Files {
             .map_err(|_| err("files_failed", "the file server didn't start in time"))?
     }
 
-    async fn instance(incus: &Incus, name: &str) -> Result<Files> {
-        if !plain_name(name) {
-            return Err(err("bad_args", "bad instance name"));
-        }
-        let socket = incus
-            .upgrade(&format!("/1.0/instances/{name}/sftp"), "sftp")
-            .await?;
+    /// Through Incus's file server at `path`.
+    async fn instance(incus: &Incus, path: &str) -> Result<Files> {
+        let socket = incus.upgrade(path, "sftp").await?;
         Ok(Files {
             sftp: Sftp::start(socket).await?,
             _server: None,
@@ -463,7 +473,7 @@ impl Files {
 async fn send_file(ctx: &Ctx, args: Value, io: &StreamIo) -> Result<()> {
     let args: PathArgs = parse(args)?;
     let path = check(&args.path)?.as_bytes();
-    let mut files = Files::open(ctx, args.instance.as_deref()).await?;
+    let mut files = Files::open(ctx, &args.of).await?;
     // Opening a pipe would wait for its other end, and a device never ends.
     let attrs = files.sftp.stat(path).await?;
     if !attrs.is_file() {
@@ -496,7 +506,7 @@ async fn send_file(ctx: &Ctx, args: Value, io: &StreamIo) -> Result<()> {
 async fn receive_file(ctx: &Arc<Ctx>, args: Value, mut io: StreamIo) -> Result<()> {
     let args: WriteArgs = parse(args)?;
     let path = check(&args.path)?;
-    let mut files = Files::open(ctx, args.instance.as_deref()).await?;
+    let mut files = Files::open(ctx, &args.of).await?;
     let mut target = path.as_bytes().to_vec();
     let mut old = files.sftp.find(&target).await?;
     if old.is_some() && !args.overwrite {
@@ -562,13 +572,13 @@ async fn receive_file(ctx: &Arc<Ctx>, args: Value, mut io: StreamIo) -> Result<(
     }
     .await;
     if written.is_err() {
-        clean_up(ctx.clone(), args.instance, files, temporary).await;
+        clean_up(ctx.clone(), args.of, files, temporary).await;
     }
     written
 }
 
 /// Delete the temporary file of an upload that failed.
-async fn clean_up(ctx: Arc<Ctx>, instance: Option<String>, mut files: Files, path: Vec<u8>) {
+async fn clean_up(ctx: Arc<Ctx>, of: Of, mut files: Files, path: Vec<u8>) {
     let work = async move {
         if !files.sftp.is_broken() {
             // Not there if it couldn't be made.
@@ -576,7 +586,7 @@ async fn clean_up(ctx: Arc<Ctx>, instance: Option<String>, mut files: Files, pat
         }
         if files.sftp.is_broken() {
             // Over a new connection. If that fails too, the file stays.
-            if let Ok(mut files) = Files::open(&ctx, instance.as_deref()).await {
+            if let Ok(mut files) = Files::open(&ctx, &of).await {
                 let _ = files.sftp.remove_file(&path).await;
             }
         }
@@ -835,7 +845,13 @@ mod tests {
         let start = tokio::time::Instant::now();
         files.sftp.stat(b"/x").await.unwrap_err();
         assert_eq!(start.elapsed(), Duration::from_secs(35));
-        clean_up(crate::streams::tests::ctx(), None, files, b"/x".to_vec()).await;
+        clean_up(
+            crate::streams::tests::ctx(),
+            Of::default(),
+            files,
+            b"/x".to_vec(),
+        )
+        .await;
         assert_eq!(start.elapsed(), Duration::from_secs(35));
     }
 
@@ -849,7 +865,13 @@ mod tests {
             None
         });
         let start = tokio::time::Instant::now();
-        clean_up(crate::streams::tests::ctx(), None, files, b"/x".to_vec()).await;
+        clean_up(
+            crate::streams::tests::ctx(),
+            Of::default(),
+            files,
+            b"/x".to_vec(),
+        )
+        .await;
         assert_eq!(asked.load(Ordering::Relaxed), 1);
         assert_eq!(start.elapsed(), CLEAN_UP_WAIT);
     }

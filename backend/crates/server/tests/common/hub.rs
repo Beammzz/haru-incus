@@ -214,6 +214,7 @@ pub fn hello(version: u32) -> Hello {
         allow_reboot: false,
         reboot_note: None,
         is_hub_host: false,
+        projects: true,
     }
 }
 

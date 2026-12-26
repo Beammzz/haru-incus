@@ -284,6 +284,7 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     req.check().map_err(ApiError::bad_request)?;
     target::check_host(state, host).await?;
+    target::check_project(state, host, project)?;
     let is_vm = req.kind == ImageType::Vm;
 
     // An online host has said hello.

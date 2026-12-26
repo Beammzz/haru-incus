@@ -293,6 +293,20 @@ async fn container_log_is_the_same_on_every_read() {
 }
 
 #[tokio::test]
+async fn a_log_is_that_of_its_project() {
+    let (fake, incus) = with_console_log("media_c1", b"of media").await;
+    let ask = async |query: &str| {
+        let path = format!("/1.0/instances/c1/console{query}");
+        let args = json!({"method": "GET", "path": path, "text": true});
+        incus.handle_request(args).await.unwrap()["body"].clone()
+    };
+    assert_eq!(ask("?project=media").await, "of media");
+    assert_eq!(ask("?project=default").await, "{\"echo\":true}");
+    assert_eq!(ask("").await, "{\"echo\":true}");
+    assert_eq!(fake.seen().len(), 2);
+}
+
+#[tokio::test]
 async fn long_container_log_gives_its_end() {
     let mut log = b"start".to_vec();
     log.resize(3 * agent::incus::MAX_CONSOLE_LOG, b'x');

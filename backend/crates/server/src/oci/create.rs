@@ -401,6 +401,7 @@ pub async fn create(
         caller.host_access(&host, unix(state.clock.now()))?;
     }
     target::check_host(&state, &host).await?;
+    target::check_project(&state, &host, &project)?;
     let profile = incus::get(
         &state.registry,
         &host,

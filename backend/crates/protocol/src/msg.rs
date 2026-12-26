@@ -25,6 +25,9 @@ pub struct Hello {
     pub reboot_note: Option<String>,
     #[serde(default)]
     pub is_hub_host: bool,
+    /// Streams, files and logs of instances take a `project`.
+    #[serde(default)]
+    pub projects: bool,
 }
 
 /// Error carried in a failed `res`.
@@ -121,6 +124,7 @@ mod tests {
             allow_reboot: false,
             reboot_note: None,
             is_hub_host: false,
+            projects: false,
         }
     }
 
@@ -165,6 +169,7 @@ mod tests {
         assert!(!h.allow_reboot);
         assert_eq!(h.reboot_note, None);
         assert!(!h.is_hub_host);
+        assert!(!h.projects);
     }
 
     #[test]

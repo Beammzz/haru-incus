@@ -12,7 +12,7 @@ use tokio::net::UnixStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::incus::{Incus, err, parse, plain_name};
+use crate::incus::{Incus, err, instance_path, parse, plain_name};
 use crate::streams::{Input, StreamEnd, StreamIo};
 
 /// Saying goodbye on a socket must finish within this; then it is just dropped.
@@ -20,6 +20,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize)]
 struct ExecArgs {
+    project: Option<String>,
     instance: String,
     command: Vec<String>,
     cols: u16,
@@ -28,14 +29,15 @@ struct ExecArgs {
 
 #[derive(Deserialize)]
 struct ConsoleArgs {
+    project: Option<String>,
     instance: String,
     cols: u16,
     rows: u16,
     force: bool,
 }
 
-/// Stream kind `incus.exec {instance, command, cols, rows}`: run `command` on
-/// a terminal in the instance.
+/// Stream kind `incus.exec {project?, instance, command, cols, rows}`: run
+/// `command` on a terminal in the instance.
 pub async fn exec(incus: &Incus, args: Value, io: StreamIo) -> StreamEnd {
     let args: ExecArgs = match parse(args) {
         Ok(args) => args,
@@ -49,11 +51,12 @@ pub async fn exec(incus: &Incus, args: Value, io: StreamIo) -> StreamEnd {
         "height": args.rows,
         "environment": {"TERM": "xterm-256color"},
     });
-    run(incus, &args.instance, Kind::Exec, body, io).await
+    let path = instance_path(args.project.as_deref(), &args.instance, "exec");
+    run(incus, path, Kind::Exec, body, io).await
 }
 
-/// Stream kind `incus.console {instance, cols, rows, force}`: the instance's
-/// text console. `force` takes it over from whoever has it open.
+/// Stream kind `incus.console {project?, instance, cols, rows, force}`: the
+/// instance's text console. `force` takes it over from whoever has it open.
 pub async fn console(incus: &Incus, args: Value, io: StreamIo) -> StreamEnd {
     let args: ConsoleArgs = match parse(args) {
         Ok(args) => args,
@@ -65,7 +68,8 @@ pub async fn console(incus: &Incus, args: Value, io: StreamIo) -> StreamEnd {
         "width": args.cols,
         "height": args.rows,
     });
-    run(incus, &args.instance, Kind::Console, body, io).await
+    let path = instance_path(args.project.as_deref(), &args.instance, "console");
+    run(incus, path, Kind::Console, body, io).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,15 +78,17 @@ enum Kind {
     Console,
 }
 
-async fn run(incus: &Incus, instance: &str, kind: Kind, body: Value, io: StreamIo) -> StreamEnd {
-    if !plain_name(instance) {
-        return err("bad_args", "bad instance name").into();
-    }
-    let action = match kind {
-        Kind::Exec => "exec",
-        Kind::Console => "console",
+async fn run(
+    incus: &Incus,
+    path: Result<String, RpcError>,
+    kind: Kind,
+    body: Value,
+    io: StreamIo,
+) -> StreamEnd {
+    let path = match path {
+        Ok(path) => path,
+        Err(e) => return e.into(),
     };
-    let path = format!("/1.0/instances/{instance}/{action}");
     tokio::select! {
         biased;
         // Dropping the relay drops both sockets, wherever it is. It must be both:

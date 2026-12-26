@@ -35,7 +35,7 @@ use crate::instances::{read, target};
 use crate::keys::access::Area;
 use crate::keys::extract::{Allow, Caller, HostShell, Shell};
 use crate::keys::limits::SocketSlot;
-use crate::projects::Project;
+use crate::projects::{InProject, Project, ProjectQuery};
 
 /// Looking at the disk of a stopped instance mounts it first.
 const RPC_TIMEOUT: Duration = Duration::from_secs(45);
@@ -167,7 +167,7 @@ struct Files {
     caller: Caller,
     host: String,
     /// `None`: the host's own files.
-    instance: Option<String>,
+    instance: Option<(Project, String)>,
     /// An API key needs `host_shell` for this instance as well.
     opens_host: bool,
 }
@@ -177,12 +177,13 @@ impl Files {
         state: AppState,
         caller: Caller,
         (host, name): (String, String),
+        InProject(project): InProject,
     ) -> Result<Files, ApiError> {
-        target::check(&state, &host, &Project::default(), &name).await?;
+        target::check(&state, &host, &project, &name).await?;
         // Root in such an instance is root on the host. As for its shell, the
         // answer is yes if it can't be read.
         let opens_host = caller.key().is_some()
-            && match read::one(&state.registry, &host, &Project::default(), &name).await {
+            && match read::one(&state.registry, &host, &project, &name).await {
                 Ok(record) => {
                     gives_host_access(&record["expanded_config"], &record["expanded_devices"])
                 }
@@ -196,7 +197,7 @@ impl Files {
             state,
             caller,
             host,
-            instance: Some(name),
+            instance: Some((project, name)),
             opens_host,
         })
     }
@@ -216,8 +217,11 @@ impl Files {
 
     /// `args` for the agent, with the instance.
     fn args(&self, mut args: Value) -> Value {
-        if let Some(name) = &self.instance {
+        if let Some((project, name)) = &self.instance {
             args["instance"] = json!(name);
+            if !project.is_default() {
+                args["project"] = json!(project.name());
+            }
         }
         args
     }
@@ -626,6 +630,7 @@ fn refused(err: RpcError) -> ApiError {
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
         PathQuery,
     ),
     responses(
@@ -645,9 +650,10 @@ async fn list_instance(
     State(state): State<AppState>,
     Allow(caller, _): Allow<Shell>,
     Path(target): Path<(String, String)>,
+    project: InProject,
     query: Queried<PathQuery>,
 ) -> Result<Response, ApiError> {
-    let files = Files::of_instance(state, caller, target).await?;
+    let files = Files::of_instance(state, caller, target, project).await?;
     files.list(query).await
 }
 
@@ -663,6 +669,7 @@ async fn list_instance(
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
         RemoveQuery,
     ),
     responses(
@@ -681,9 +688,10 @@ async fn remove_instance(
     State(state): State<AppState>,
     Allow(caller, _): Allow<Shell>,
     Path(target): Path<(String, String)>,
+    project: InProject,
     query: Queried<RemoveQuery>,
 ) -> Result<StatusCode, ApiError> {
-    let files = Files::of_instance(state, caller, target).await?;
+    let files = Files::of_instance(state, caller, target, project).await?;
     files.remove(query).await
 }
 
@@ -699,6 +707,7 @@ async fn remove_instance(
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     request_body = FolderRequest,
     responses(
@@ -717,9 +726,10 @@ async fn create_folder_instance(
     State(state): State<AppState>,
     Allow(caller, _): Allow<Shell>,
     Path(target): Path<(String, String)>,
+    project: InProject,
     body: Sent<FolderRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let files = Files::of_instance(state, caller, target).await?;
+    let files = Files::of_instance(state, caller, target, project).await?;
     files.create_folder(body).await
 }
 
@@ -734,6 +744,7 @@ async fn create_folder_instance(
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     request_body = MoveRequest,
     responses(
@@ -752,9 +763,10 @@ async fn move_instance(
     State(state): State<AppState>,
     Allow(caller, _): Allow<Shell>,
     Path(target): Path<(String, String)>,
+    project: InProject,
     body: Sent<MoveRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let files = Files::of_instance(state, caller, target).await?;
+    let files = Files::of_instance(state, caller, target, project).await?;
     files.rename(body).await
 }
 
@@ -770,6 +782,7 @@ async fn move_instance(
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
         PathQuery,
     ),
     responses(
@@ -788,10 +801,11 @@ async fn download_instance(
     State(state): State<AppState>,
     Allow(caller, _): Allow<Shell>,
     Path(target): Path<(String, String)>,
+    project: InProject,
     headers: HeaderMap,
     query: Queried<PathQuery>,
 ) -> Result<Response, ApiError> {
-    let files = Files::of_instance(state, caller, target).await?;
+    let files = Files::of_instance(state, caller, target, project).await?;
     files.download(&headers, query).await
 }
 
@@ -807,6 +821,7 @@ async fn download_instance(
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
         UploadQuery,
     ),
     request_body(content = Vec<u8>, content_type = "application/octet-stream"),
@@ -828,11 +843,12 @@ async fn upload_instance(
     State(state): State<AppState>,
     Allow(caller, _): Allow<Shell>,
     Path(target): Path<(String, String)>,
+    project: InProject,
     headers: HeaderMap,
     query: Queried<UploadQuery>,
     body: Body,
 ) -> Result<StatusCode, ApiError> {
-    let files = Files::of_instance(state, caller, target).await?;
+    let files = Files::of_instance(state, caller, target, project).await?;
     files.upload(&headers, query, body).await
 }
 

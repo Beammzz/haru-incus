@@ -52,8 +52,22 @@ pub async fn check(
     if !valid_instance_name(name) {
         return Err(ApiError::BAD_INSTANCE_NAME);
     }
-    let _ = project;
-    check_host(state, host).await
+    let host_name = check_host(state, host).await?;
+    check_project(state, host, project)?;
+    Ok(host_name)
+}
+
+/// The host's agent can tell the project from `default`. One from before
+/// projects would use the instance of that name in `default`.
+pub fn check_project(state: &AppState, host: &str, project: &Project) -> Result<(), ApiError> {
+    let knows = || {
+        let host = state.registry.host(host);
+        host.is_some_and(|h| h.hello.is_some_and(|hello| hello.projects))
+    };
+    if project.is_default() || knows() {
+        return Ok(());
+    }
+    Err(ApiError::AGENT_OUTDATED)
 }
 
 /// [`check`] without an instance: the host is known and online.
