@@ -119,7 +119,8 @@ void main() {
     await pumpApp(tester, hub: hub, shells: shells);
     await tap(tester, 'open:h-a/media/web1');
     expect(at(tester), '/hosts/h-a/instances/web1?project=media');
-    expect(find.text('media'), findsOneWidget);
+    // Under its name, and on its Project card.
+    expect(find.text('media'), findsNWidgets(2));
     for (final tab in ['snapshots', 'log', 'files', 'terminal']) {
       await go(tester, '/hosts/h-a/instances/web1?project=media&tab=$tab');
     }

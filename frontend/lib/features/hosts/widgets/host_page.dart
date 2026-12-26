@@ -21,6 +21,7 @@ import '../../instances/widgets/instance_status.dart';
 import '../../instances/widgets/project_label.dart';
 import '../../instances/widgets/version_note.dart';
 import '../../networks/providers/networks_provider.dart' show networksPath;
+import '../../projects/providers/projects_provider.dart' show projectsPath;
 import '../../shell_layout/data/destinations.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/route_tabs.dart';
@@ -321,6 +322,7 @@ class _Elsewhere extends StatelessWidget {
       children: [
         row(Destination.storage, storagePath(host: host.id)),
         row(Destination.networks, networksPath(host: host.id)),
+        row(Destination.projects, projectsPath(host: host.id)),
       ],
     );
   }

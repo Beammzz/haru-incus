@@ -265,6 +265,18 @@ Map<String, Object?> sampleReplies() {
       '$base/hosts/$id/storage': storage,
       '$base/hosts/$id/networks': networks,
     },
+    '$base/hosts/h-a/projects': [
+      hostProject('default', instances: 5, others: 9),
+      hostProject(
+        'media',
+        description: 'Arr and Jellyfin',
+        instances: 1,
+        memory: (3 * _gib, 2 * _gib),
+        cpus: (4, 2),
+      ),
+      hostProject('lab', separate: true),
+    ],
+    '$base/hosts/h-c/projects': [hostProject('default', instances: 1)],
     '$base/metrics/hosts': metricsHistory([
       _day('h-a', cpu: .23, memory: .62, net: 12e6),
       _day('h-b', cpu: .1, memory: .4, net: 2e6, gone: 8),
@@ -469,6 +481,7 @@ const samplePages = {
   'storage-isos': '/storage?tab=isos',
   'storage-buckets': '/storage?tab=buckets',
   'networks': '/networks',
+  'projects': '/projects',
   'dashboard': '/dashboard',
   'updates': '/updates',
   'create': '/create',

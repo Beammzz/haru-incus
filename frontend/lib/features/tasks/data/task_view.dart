@@ -3,6 +3,7 @@ import '../../../core/format.dart';
 import '../../hosts/data/host_view.dart';
 import '../../instances/data/instance_view.dart';
 import '../../networks/providers/networks_provider.dart' show networksPath;
+import '../../projects/providers/projects_provider.dart' show projectsPath;
 import '../../storage/data/storage_view.dart';
 import '../../updates/data/update_view.dart';
 
@@ -39,6 +40,7 @@ extension TaskView on Task {
     ('instance.delete', _) => 'Delete',
     ('instance.update', _) => 'Update image',
     ('instance.rollback', _) => 'Roll back',
+    ('instance.move', final to?) => 'Move to $to',
     ('snapshot.create', _) => 'Create snapshot',
     ('snapshot.restore', _) => 'Restore snapshot',
     ('snapshot.delete', _) => 'Delete snapshot',
@@ -57,6 +59,9 @@ extension TaskView on Task {
     ('network.create', _) => 'Create network',
     ('network.update', _) => 'Edit network',
     ('network.delete', _) => 'Delete network',
+    ('project.create', _) => 'Create project',
+    ('project.update', _) => 'Edit project',
+    ('project.delete', _) => 'Delete project',
     ('host.reboot', _) => 'Reboot',
     ('host.rollback', _) => 'Roll back',
     ('host.update', final scope?) =>
@@ -100,17 +105,24 @@ extension TaskView on Task {
       'iso' => storagePath(tab: StorageTab.isos, host: hostId),
       'bucket' || 's3' => storagePath(tab: StorageTab.buckets, host: hostId),
       'network' => networksPath(host: hostId),
+      'project' => projectsPath(host: hostId),
       _ => null,
     };
     if (list != null) return hosts.any((h) => h.id == hostId) ? list : null;
     final about = target;
     if (about == null) return null;
-    final ref = (
-      hostId: hostId,
-      project: project ?? defaultProject,
-      name: about,
-    );
-    return instances.any((i) => i.ref == ref) ? instancePath(ref) : null;
+    InstanceRef within(String project) =>
+        (hostId: hostId, project: project, name: about);
+    final was = within(project ?? defaultProject);
+    // Once it has moved, it is where it went.
+    final candidates = [
+      if ((kind, action) case ('instance.move', final to?)
+          when state == TaskState.success)
+        within(to),
+      was,
+    ];
+    final there = candidates.where((ref) => instances.any((i) => i.ref == ref));
+    return there.isEmpty ? null : instancePath(there.first);
   }
 }
 

@@ -20,6 +20,7 @@ class JobDialog extends ConsumerStatefulWidget {
     required this.start,
     required this.children,
     this.codeReason,
+    this.onDone,
   });
 
   final String title;
@@ -33,6 +34,9 @@ class JobDialog extends ConsumerStatefulWidget {
 
   /// Said where a fresh code is asked for.
   final String? codeReason;
+
+  /// The job has succeeded; also after this was closed.
+  final VoidCallback? onDone;
 
   /// The fields; off while the job runs.
   final List<Widget> Function(bool enabled) children;
@@ -57,6 +61,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
     final navigator = Navigator.of(context);
     final route = ModalRoute.of(context)!;
     final title = widget.title;
+    final onDone = widget.onDone;
     setState(() {
       _busy = true;
       _accepted = false;
@@ -87,6 +92,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
       } else if (route.isActive) {
         navigator.removeRoute(route);
       }
+      onDone?.call();
     } on Object catch (error) {
       if (mounted && route.isActive) {
         setState(() {

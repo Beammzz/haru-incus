@@ -17,6 +17,7 @@ import 'features/instances/data/instance_view.dart';
 import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
 import 'features/networks/widgets/networks_page.dart';
+import 'features/projects/widgets/projects_page.dart';
 import 'features/storage/widgets/storage_page.dart';
 import 'features/keys/widgets/key_page.dart';
 import 'features/keys/widgets/keys_page.dart';
@@ -30,7 +31,7 @@ import 'features/updates/widgets/updates_page.dart';
 
 const _home = '/instances';
 
-/// `/login`, `/instances`, `/create`, `/hosts`, `/storage`, `/networks`, `/hosts/:h`,
+/// `/login`, `/instances`, `/create`, `/hosts`, `/storage`, `/networks`, `/projects`, `/hosts/:h`,
 /// `/hosts/:h/instances/:n` (`?project=` outside of `default`), both with `/edit` for a file, `/dashboard`, `/updates`, `/settings`, `/settings/snippets` with
 /// `/new` and `/:id`. Signed out, everything goes to `/login` (remembering where it was
 /// going); `/splash` while auth loads, and while the hub can't be asked.
@@ -120,6 +121,12 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: '/networks',
             pageBuilder: (_, state) => NoTransitionPage(
               child: NetworksPage(hostId: state.uri.queryParameters['host']),
+            ),
+          ),
+          GoRoute(
+            path: '/projects',
+            pageBuilder: (_, state) => NoTransitionPage(
+              child: ProjectsPage(hostId: state.uri.queryParameters['host']),
             ),
           ),
           GoRoute(

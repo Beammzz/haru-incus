@@ -8,6 +8,7 @@ import '../../../core/choice.dart';
 import '../../../core/section.dart';
 import '../../../core/theme.dart';
 import '../../../core/tokens.dart';
+import '../../../core/usage_bar.dart';
 import '../../hosts/data/host_view.dart';
 import 'page_header.dart';
 import 'route_tabs.dart';
@@ -260,11 +261,16 @@ class ListedRows extends StatelessWidget {
     super.key,
     required this.columns,
     required this.rows,
+    this.bar,
     this.menu,
   });
 
   final List<ListedColumn> columns;
   final List<ListedRow> rows;
+
+  /// Under the text of a cell: how much of it is used (0 to 1), and what that
+  /// is, for screen readers.
+  final (double, String)? Function(int row, int column)? bar;
 
   /// What can be done with the row of this number.
   final Widget Function(int row)? menu;
@@ -302,6 +308,7 @@ class ListedRows extends StatelessWidget {
                             cell,
                             width: columns[i].width,
                             key: i == 0 ? ValueKey(row.id) : null,
+                            bar: bar?.call(at, i),
                             style: !columns[i].mono
                                 ? null
                                 : i == 0
@@ -344,7 +351,15 @@ class ListedRows extends StatelessWidget {
             ],
           ),
           for (final (i, cell) in row.cells.indexed.skip(1))
-            Fact(columns[i].title, cell, mono: columns[i].mono),
+            if (bar?.call(at, i) case (final part, final label)?)
+              UsageRow(
+                label: columns[i].title,
+                value: cell,
+                part: part,
+                barLabel: label,
+              )
+            else
+              Fact(columns[i].title, cell, mono: columns[i].mono),
         ],
       ),
     ),
@@ -353,25 +368,46 @@ class ListedRows extends StatelessWidget {
 
 /// On one line and not too wide; the whole text as a tooltip if it may be cut.
 class _Cell extends StatelessWidget {
-  const _Cell(this.text, {super.key, required this.width, this.style});
+  const _Cell(
+    this.text, {
+    super.key,
+    required this.width,
+    this.style,
+    this.bar,
+  });
 
   final String text;
   final double width;
   final TextStyle? style;
+  final (double, String)? bar;
 
   /// So many letters fit for sure.
   static const _fits = 20;
 
   @override
   Widget build(BuildContext context) {
+    final line = Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style,
+    );
     final cell = ConstrainedBox(
       constraints: BoxConstraints(maxWidth: width),
-      child: Text(
-        text,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: style,
-      ),
+      child: switch (bar) {
+        null => line,
+        (final part, final label) => IntrinsicWidth(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: Space.xs,
+            children: [
+              line,
+              UsageBar(part, label: label),
+            ],
+          ),
+        ),
+      },
     );
     return text.length <= _fits ? cell : Tooltip(message: text, child: cell);
   }

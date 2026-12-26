@@ -15,9 +15,9 @@ import '../../cloud_init/data/cloud_config.dart';
 import '../../hosts/data/host_view.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../../instances/data/instance_view.dart';
-import '../../instances/providers/instances_provider.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
+import '../../projects/providers/projects_provider.dart';
 import '../../storage/providers/storage_provider.dart';
 import '../data/create_form.dart';
 import '../data/iso_form.dart';
@@ -291,7 +291,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
     }
     final hostId = _form.hostId;
     final projects = {
-      if (hostId != null) ...ref.watch(projectNamesProvider(hostId)),
+      if (hostId != null) ...ref.watch(pickableProjectsProvider(hostId)),
       _form.project,
     };
     final options = hostId == null

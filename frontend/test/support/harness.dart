@@ -614,6 +614,30 @@ Map<String, Object?> hostStorage({
 };
 
 /// A row of `GET .../networks`.
+/// A project as `GET …/projects` lists it; the budgets are (limit, given).
+Map<String, Object?> hostProject(
+  String name, {
+  String description = '',
+  bool separate = false,
+  int instances = 0,
+  int others = 0,
+  (int?, int) memory = (null, 0),
+  (int?, int) cpus = (null, 0),
+  (int?, int) disk = (null, 0),
+}) {
+  Map<String, Object?> budget((int?, int) b) => {'limit': b.$1, 'given': b.$2};
+  return {
+    'name': name,
+    'description': description,
+    'separate': separate,
+    'instances': instances,
+    'others': others,
+    'memory': budget(memory),
+    'cpus': budget(cpus),
+    'disk': budget(disk),
+  };
+}
+
 Map<String, Object?> hostNetwork(
   String name, {
   String kind = 'bridge',

@@ -23,6 +23,13 @@ enum Destination {
     Icons.lan,
     onPhone: false,
   ),
+  projects(
+    'Projects',
+    '/projects',
+    Icons.folder_outlined,
+    Icons.folder,
+    onPhone: false,
+  ),
   dashboard(
     'Dashboard',
     '/dashboard',
