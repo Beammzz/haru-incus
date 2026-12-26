@@ -48,14 +48,14 @@ FakeHub _hub({List<Map<String, Object?>>? volumes}) => signedInHub()
         volumes:
             volumes ??
             [
-              storedVolume('data', size: 5 << 30),
+              storedVolume('data', size: 5 * 1024 * 1024 * 1024),
               storedVolume(
                 'disk',
                 kind: 'block',
-                size: 5 << 30,
+                size: 5 * 1024 * 1024 * 1024,
                 instances: ['db1'],
               ),
-              storedVolume('spare', kind: 'block', size: 1 << 30),
+              storedVolume('spare', kind: 'block', size: 1024 * 1024 * 1024),
               storedVolume('used', instances: ['web1'], profiles: ['lan']),
               storedVolume('media', profiles: ['lan']),
             ],
@@ -386,7 +386,9 @@ void main() {
 
   testWidgets('a_block_volume_only_grows', (tester) async {
     final hub = _hub(
-      volumes: [storedVolume('disk', kind: 'block', size: 5 << 30)],
+      volumes: [
+        storedVolume('disk', kind: 'block', size: 5 * 1024 * 1024 * 1024),
+      ],
     );
     await _open(tester, hub);
     await _pick(tester, 'disk', 'resize');

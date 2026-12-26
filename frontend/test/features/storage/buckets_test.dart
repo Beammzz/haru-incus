@@ -572,7 +572,6 @@ void main() {
   testWidgets('a_secret_goes_with_the_session', (tester) async {
     final hub = _hub()
       ..reply('GET', _secret, const FakeReply(200, {'secret_key': 'sk-app'}));
-    await _open(tester, hub);
     hub.reply('POST', '/api/v1/auth/logout', const FakeReply(204));
     _needsCode(
       hub,
@@ -635,6 +634,16 @@ void main() {
     await tester.pump(const Duration(seconds: 10));
     await tester.pumpAndSettle();
     expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('a_failure_shows_at_once_over_another_message', (tester) async {
+    _clipboard(tester);
+    final events = await turningOff(tester, on());
+    await _tap(tester, _key('copy-hosts:h-a'));
+    expect(find.text('Copied'), findsOne);
+    await _end(tester, events, 's3.set', failure: why);
+    expect(find.textContaining(why), findsOne);
+    expect(find.text('Copied'), findsNothing);
   });
 
   testWidgets('no_second_job_while_s3_is_turned_off', (tester) async {

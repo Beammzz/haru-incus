@@ -34,17 +34,17 @@ FakeHub _hub() => signedInHub()
         volumes: [
           storedVolume(
             'data',
-            size: 5 << 30,
+            size: 5 * 1024 * 1024 * 1024,
             instances: ['web1'],
             profiles: ['default'],
           ),
           storedVolume('disk', kind: 'block'),
-          storedVolume('debian.iso', kind: 'iso', size: 1 << 30),
+          storedVolume('debian.iso', kind: 'iso', size: 1 * 1024 * 1024 * 1024),
         ],
         buckets: [
           storedBucket(
             'photos',
-            size: 2 << 30,
+            size: 2 * 1024 * 1024 * 1024,
             keys: 3,
             url: 'https://192.0.2.1:8555/photos',
           ),
@@ -85,7 +85,7 @@ int _reads(FakeHub hub, String path) => hub.sent('GET', path).length;
 void main() {
   test('a_missing_limit_is_said', () {
     expect(formatLimit(null), 'No limit');
-    expect(formatLimit(5 << 30), '5.0 GiB');
+    expect(formatLimit(5 * 1024 * 1024 * 1024), '5.0 GiB');
   });
 
   for (final size in [wide, narrow]) {
@@ -481,7 +481,7 @@ void main() {
                   storedVolume(
                     name,
                     pool: name,
-                    size: 1 << 50,
+                    size: 1 * 1024 * 1024 * 1024 * 1024 * 1024,
                     instances: [name, 'x$name'],
                     profiles: [name],
                   ),

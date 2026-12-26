@@ -3,8 +3,9 @@ import 'package:material_ui/material_ui.dart';
 
 import 'session.dart';
 
-/// The app's snack bars. A failure stays until closed, but not past the
-/// session, and a later message takes its place: it would wait behind it.
+/// The app's snack bars. A failure shows at once and stays until closed, but
+/// not past the session, and a later message takes its place: neither would be
+/// seen if it waited behind the other.
 class AppMessenger extends ScaffoldMessenger {
   const AppMessenger({super.key, required super.child});
 
@@ -44,12 +45,13 @@ class _AppMessengerState extends ScaffoldMessengerState {
     SnackBar snackBar, {
     AnimationStyle? snackBarAnimationStyle,
   }) {
-    if (_kept != null) _clear();
+    final stays = snackBar.persist && snackBar.action == null;
+    if (stays || _kept != null) _clear();
     final shown = super.showSnackBar(
       snackBar,
       snackBarAnimationStyle: snackBarAnimationStyle,
     );
-    if (snackBar.persist && snackBar.action == null) {
+    if (stays) {
       _kept = shown;
       shown.closed.whenComplete(() {
         if (identical(_kept, shown)) _kept = null;

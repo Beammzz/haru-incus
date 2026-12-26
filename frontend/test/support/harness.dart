@@ -559,8 +559,8 @@ int sidebarSelected(WidgetTester tester) {
 Map<String, Object?> storagePool(
   String name, {
   String driver = 'btrfs',
-  int? used = 10 << 30,
-  int? total = 100 << 30,
+  int? used = 10 * 1024 * 1024 * 1024,
+  int? total = 100 * 1024 * 1024 * 1024,
 }) => {
   'name': name,
   'driver': driver,
