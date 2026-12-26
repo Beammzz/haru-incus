@@ -28,6 +28,7 @@ use common::tls::AgentCert;
 /// A host with a `web` in `default` and one in `media`.
 async fn two_webs() -> Test {
     let t = setup().await;
+    t.incus.add_project("media", false);
     t.incus.add_oci(&kept_as("media", "web"), OLD);
     // Both have the same port, which only one can have.
     t.incus.edit("media_web", |web| {

@@ -12,6 +12,7 @@ use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, WriteInstances};
 use crate::oci::lock::Claim;
+use crate::oci::parking::{is_parked, own_limits, parked, with_limits};
 use crate::oci::steps::{
     Change, IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way, is_disposable,
     is_version, uuid,
@@ -117,7 +118,7 @@ async fn repair(target: &Target, places: [&str; 3], found: &Found) -> Result<(),
     let has_another = versions.next().is_some();
 
     let renames = renames(places, found, at)?;
-    let mut changes = make_way(places, found, at, kept);
+    let mut changes = make_way(places, found, at, kept, target.is_capped().await?);
     changes.extend(renames);
     for change in &changes {
         make(target, change).await.map_err(again)?;
@@ -178,8 +179,15 @@ async fn bring_up(target: &Target, name: &str, record: &Value) -> Result<Option<
 }
 
 /// Stop the versions that run, and give the MACs of the container to the one
-/// `at` its place, `kept`.
-fn make_way(places: [&str; 3], found: &Found, at: usize, kept: &Value) -> Vec<Change> {
+/// `at` its place, `kept`, with its own limits. In a project with a cap the
+/// others are parked first.
+fn make_way(
+    places: [&str; 3],
+    found: &Found,
+    at: usize,
+    kept: &Value,
+    is_capped: bool,
+) -> Vec<Change> {
     let name = places[0];
     let stop = |place: &str| Change::Stop {
         name: place.to_owned(),
@@ -209,11 +217,19 @@ fn make_way(places: [&str; 3], found: &Found, at: usize, kept: &Value) -> Vec<Ch
     for (place, other) in &others {
         let mut taken = macs(other);
         taken.retain(|_, mac| saved.values().any(|saved| saved == mac));
-        if !taken.is_empty() {
-            changes.push(set_config(place, other, without(&taken)));
+        let mut given_up = without(&taken);
+        if is_capped {
+            given_up.extend(parked(other));
+        }
+        if !given_up.is_empty() {
+            changes.push(set_config(place, other, given_up));
         }
     }
-    changes.push(set_config(places[at], kept, saved));
+    let mut own = saved;
+    if is_parked(kept) {
+        own.extend(with_limits(own_limits(kept)));
+    }
+    changes.push(set_config(places[at], kept, own));
     changes
 }
 

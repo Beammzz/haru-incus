@@ -54,9 +54,10 @@ summary: Incus projects: instances of every project in the app, a Projects page,
   Order: the instances' limits that go down or are new, the cap, then those that go up. So no step is over the cap.
 - A disk cap needs a size on every root disk and counts the project's own volumes; shared volumes belong to `default` and don't count. A VM's disk only grows.
 - An instance outside of a capped project may have no limit. Stopped instances count.
-- **OCI update in a project with a memory or CPU cap:** old and new exist together, and the kept one stays. A version that isn't in use is parked: `limits.memory` `1MiB`, `limits.cpu` `1`, and its own values in `user.incusui.limits`. It is stopped, so nothing runs with them.
+- **OCI update in a project with a memory or CPU cap:** old and new exist together, and the kept one stays. A version that isn't in use is parked: `limits.memory` `1` (a byte), `limits.cpu` `1`, and its own values in `user.incusui.limits`. It is stopped, so nothing runs with them.
   - Update: the new version is made parked, the current one is parked once it has stopped, then the new one gets its limits.
   - Rollback gives the version coming back the limits that the container has now, so a split changed meanwhile still fits. A repair of a cut-short swap uses the saved ones.
+  - Incus takes no memory limit of 0, so the hub sets a memory cap 64 KiB higher than asked: else a cap that is given out in full has no room for a parked version. It is never shown.
   - Without a cap nothing is parked; a version parked earlier gets its own values back.
   - Incus has no CPU limit under 1, so a kept version costs one CPU of a CPU cap, and during an update one more. It costs its disk in full.
 - Setting a cap parks the kept versions in the project first. They aren't in the form.

@@ -522,6 +522,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `user.incusui.macs` (JSON object of its `volatile.<nic>.hwaddr` keys) and `user.incusui.running` (`true` if it ran). They are set first and removed last, so a repair finds all it needs on the host.
 - The version coming in gets the same `macs` and `running` in the `PATCH` that gives it the MACs: in a rollback both versions are marked, and its own are from its last update.
   In both, `running` says whether the swap is to start the container. An undo doesn't go by it: it leaves a container that was stopped stopped.
+- In a project with `limits.memory` or `limits.cpu`, versions that aren't in use are parked (`oci/parking.rs`): `limits.memory = 1` (a byte), `limits.cpu = 1`, and their own values in `user.incusui.limits`, a JSON object with `""` for one it hasn't.
+  - An update creates `<name>-new` parked. A swap parks `<name>` in the `PATCH` that takes its MACs off, then gives the version coming in the limits that `<name>` had. An undo restores both.
+  - A repair parks the others, then gives the version it brings back its own limits from the mark. A move into such a project parks `<name>-old` first.
+  - Without a cap nothing is parked, and a version parked earlier gets its own limits back when it is swapped in.
 - `POST .../{name}/oci/rollback` → `202 {job_id}` (`rollbackInstance`). There may be no instance `<name>` when it is needed, so `404` is only for the host; the job says what is wrong with
   the instances. The job (`instance.rollback`) first waits up to 2 min for operations a dead hub left running on
   `<name>`, `<name>-old` and `<name>-new`, then reads all three.

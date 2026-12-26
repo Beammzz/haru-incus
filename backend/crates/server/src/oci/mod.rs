@@ -5,6 +5,7 @@ pub mod create;
 pub mod image;
 pub mod lock;
 pub mod options;
+pub mod parking;
 pub mod registry;
 pub mod rollback;
 pub mod steps;

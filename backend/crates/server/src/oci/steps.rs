@@ -12,7 +12,8 @@ use crate::app::AppState;
 use crate::hosts::status::HostStatus;
 use crate::incus::{self, IncusError};
 use crate::oci::image::ImageRef;
-use crate::projects::Project;
+use crate::oci::parking;
+use crate::projects::{Project, project_path};
 
 /// Config keys Incus copies from the image into a new instance.
 const IMAGE_KEYS: [&str; 4] = ["oci.entrypoint", "oci.cwd", "oci.uid", "oci.gid"];
@@ -347,6 +348,23 @@ impl Target {
             match self.find(name).await {
                 Err(e) if is_lost(&e) => self.outlast(&e, &[name], &mut patience).await?,
                 result => return result.map_err(|e| e.to_string()),
+            }
+        }
+    }
+
+    /// Whether the project has a cap on memory or CPUs, so that a version that
+    /// isn't in use has to be parked. A lost link is waited out.
+    pub async fn is_capped(&self) -> Result<bool, String> {
+        let path = project_path(self.project.name());
+        let mut patience = Patience::default();
+        loop {
+            match self.call("GET", &path, None).await {
+                Err(e) if is_lost(&e) => self.outlast(&e, &[], &mut patience).await?,
+                result => {
+                    return result
+                        .map(|project| parking::is_capped(&project))
+                        .map_err(|e| e.to_string());
+                }
             }
         }
     }

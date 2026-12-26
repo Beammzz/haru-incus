@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::oci::parking::{is_parked, own_limits, parked, with_limits};
 use crate::oci::steps::{
     AUTOSTART, Change, NEW_FOR, PREVIOUS_OF, SUCCESSOR, Target, config_value, in_the_way,
     is_version, missing, uuid,
@@ -38,7 +39,7 @@ impl Step {
 }
 
 /// Set config keys on the instance of `record`, which is at `name`.
-pub(super) fn set_config(name: &str, record: &Value, config: Map<String, Value>) -> Change {
+pub(crate) fn set_config(name: &str, record: &Value, config: Map<String, Value>) -> Change {
     Change::Set {
         name: name.to_owned(),
         uuid: uuid(record).to_owned(),
@@ -205,12 +206,22 @@ async fn plan(
     }
 
     // An instance doesn't start while another one, even stopped, has its MAC.
-    if !macs.is_empty() {
-        steps.push(set(name, current, without(&macs)));
+    let mut given_up = without(&macs);
+    // Nor does the project have limits for both.
+    let limits = if target.is_capped().await? {
+        given_up.extend(parked(current));
+        Some(own_limits(current))
+    } else {
+        // Parked while there was a cap.
+        is_parked(&next).then(|| own_limits(&next))
+    };
+    if !given_up.is_empty() {
+        steps.push(set(name, current, given_up));
     }
     // A kept version's own marks are from its last update.
     let mut arrival = for_a_repair;
     arrival.extend(macs);
+    arrival.extend(limits.map(with_limits).unwrap_or_default());
     // Undone, the unmark must bring back these marks, not the ones before them.
     let mut arrived = next.clone();
     for (key, value) in &arrival {

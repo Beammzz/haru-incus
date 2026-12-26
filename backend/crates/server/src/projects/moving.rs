@@ -17,9 +17,11 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
+use crate::oci::parking::parked;
 use crate::oci::steps::{
     NEW_FOR, PREVIOUS_OF, SUCCESSOR, Target, config_value, is_kept_for, is_lost, missing, uuid,
 };
+use crate::oci::swap::set_config;
 use crate::storage;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -117,8 +119,26 @@ async fn move_one(from: &Target, to: &Target, name: &str) -> Result<(), String> 
     }
 }
 
+/// Park the kept version, the first of `names` if there are two, for a project
+/// with a cap: its limits may not fit beside the container's.
+async fn park(from: &Target, to: &Target, names: &[String]) -> Result<(), String> {
+    let [old, _] = names else {
+        return Ok(());
+    };
+    if !to.is_capped().await? {
+        return Ok(());
+    }
+    let record = from.read(old).await?.ok_or_else(|| missing(old))?;
+    let least = parked(&record);
+    if !least.is_empty() {
+        from.ensure(&set_config(old, &record, least)).await?;
+    }
+    Ok(())
+}
+
 /// The `instance.move` job. If one can't be moved, those before it go back.
 async fn run(from: &Target, to: &Target, names: &[String]) -> Result<(), String> {
+    park(from, to, names).await?;
     for (i, name) in names.iter().enumerate() {
         let Err(why) = move_one(from, to, name).await else {
             continue;

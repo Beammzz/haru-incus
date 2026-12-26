@@ -19,6 +19,7 @@ use crate::keys::extract::{Allow, ReadInstances, WriteInstances};
 use crate::oci;
 use crate::oci::image::ImageRef;
 use crate::oci::lock::Claim;
+use crate::oci::parking::parked;
 use crate::oci::steps::{
     AUTOSTART, Change, DEFAULTS, DIGEST, IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value,
     in_the_way, is_disposable, is_kept_for, is_same, is_version, missing, uuid,
@@ -247,10 +248,14 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
     let delete_new = delete_new(&name);
     target.ensure(&delete_new).await?;
     target.evict(&source.image, &source.server, &digest).await;
+    let mut config = next_config(&name, &record);
+    if target.is_capped().await? {
+        config.extend(parked(&record));
+    }
     target
         .create_stopped(
             &new,
-            next_config(&name, &record),
+            config,
             record["devices"].clone(),
             record["profiles"].clone(),
             record["description"].as_str().unwrap_or_default(),

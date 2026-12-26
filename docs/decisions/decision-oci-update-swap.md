@@ -3,7 +3,7 @@ id: decision-oci-update-swap
 type: decision
 status: active
 tags: [oci, incus-api, architecture, updates]
-updated: 2026-12-22
+updated: 2026-12-26
 summary: An OCI update makes a new container beside the old one and swaps their names; the old one is kept as rollback.
 ---
 
@@ -27,6 +27,8 @@ The first design was snapshot → stop → rebuild in place → start. Incus 7.0
 - **Rebuild, no rollback:** nothing to go back to when the new image is broken. Not chosen.
 
 ## Decisions
+- 2026-12-26: In a project with a cap on memory or CPUs, a version that isn't in use is parked: Incus adds up the limits of stopped instances too, so two versions don't fit in a cap that is given out. It gets the least that Incus takes,
+  1 byte and 1 CPU, and its own limits go into a mark. A raised cap during the swap was the other way: a hub that dies then leaves the project without its limit. Not tried on a host yet.
 - 2026-12-22: A crashed container is renamed, deleted or started only once Incus has cleaned up after it. LXC's stop hooks carry the name the container had when it started, and incusd looks it up by that name
   when they arrive, after it already reads `Stopped`. An undo that renamed at once had the hook of the new version lock the old one, and would have had it take the devices of a running one.
   While a hook works, Incus reads the instance as `Running` and refuses a rename, delete or start as such; only a `PATCH` says that it is busy. Hence the empty `PATCH` before a container counts as running.

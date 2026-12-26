@@ -356,6 +356,8 @@ struct World {
     /// the `default` profile of a separate one.
     projects: BTreeMap<String, Value>,
     profiles: BTreeMap<String, Value>,
+    /// The volumes: of which project, and the record.
+    volumes: Vec<(String, Value)>,
     /// Cached images, as `GET /1.0/images` lists them, with their `project`
     /// outside of `default`.
     images: Vec<Value>,
@@ -480,6 +482,15 @@ impl FakeIncus {
         world.add_project(name, "", features(separate));
     }
 
+    /// Limit the project, also `default`. `config` is as Incus has it.
+    pub fn set_cap(&self, name: &str, config: Value) {
+        let mut world = self.0.lock().unwrap();
+        let mut project = world.project(name);
+        merge(&mut project["config"], &config);
+        world.projects.insert(name.to_owned(), project);
+        assert_eq!(world.over_cap(name), None);
+    }
+
     /// Null if there is none.
     pub fn project(&self, name: &str) -> Value {
         let world = self.0.lock().unwrap();
@@ -497,6 +508,20 @@ impl FakeIncus {
         self.0.lock().unwrap().images.push(json!({
             "project": project, "cached": cached, "fingerprint": fingerprint,
         }));
+    }
+
+    /// Put a custom volume in the project, in the pool `default`.
+    pub fn add_volume(&self, project: &str, name: &str, size: Option<&str>) {
+        let mut config = json!({});
+        if let Some(size) = size {
+            config["size"] = size.into();
+        }
+        let volume = json!({
+            "name": name, "type": "custom", "content_type": "filesystem", "config": config,
+            "used_by": [],
+        });
+        let mut world = self.0.lock().unwrap();
+        world.volumes.push((project.to_owned(), volume));
     }
 
     /// The host reboots: everything stops, then Incus starts what it would.
@@ -776,6 +801,7 @@ impl World {
             },
             ("GET", ["projects"]) => {
                 let others = self.projects.keys().map(String::as_str);
+                let others = others.filter(|name| *name != "default");
                 let all = ["default"].into_iter().chain(others);
                 sync(all.map(|name| self.project(name)).collect())
             }
@@ -796,11 +822,20 @@ impl World {
             ("GET", ["projects", name]) => sync(self.project(name)),
             ("GET", ["projects", name, "state"]) => sync(self.project_state(name)),
             ("PATCH", ["projects", name]) => {
-                let project = self.projects.get_mut(*name).unwrap();
+                let mut project = self.project(name);
                 if let Some(description) = body.get("description") {
                     project["description"] = description.clone();
                 }
+                // Unlike an instance's, one that is empty stays.
                 merge(&mut project["config"], &body["config"]);
+                let before = self.projects.insert(name.to_string(), project);
+                if let Some(text) = self.over_cap(name) {
+                    match before {
+                        Some(before) => self.projects.insert(name.to_string(), before),
+                        None => self.projects.remove(*name),
+                    };
+                    return refused(400, &text);
+                }
                 sync(json!({}))
             }
             ("DELETE", ["projects", name]) => {
@@ -839,8 +874,20 @@ impl World {
                     .retain(|i| i["fingerprint"] != *fingerprint || !is_in(i, &owner));
                 sync(json!({}))
             }
+            ("GET", ["storage-pools"]) => sync(json!([{"name": "default", "driver": "dir"}])),
+            ("GET", ["storage-pools", _, "volumes", "custom"]) => {
+                let own = self.volumes.iter().filter(|(of, _)| of == project);
+                sync(own.map(|(_, volume)| volume.clone()).collect())
+            }
+            ("GET", ["instances"]) => {
+                let own = self.instances.keys().filter(|key| split(key).0 == project);
+                sync(own.map(|key| self.record(key)).collect())
+            }
             ("POST", ["instances"]) => {
                 let name = key(body["name"].as_str().unwrap());
+                if let Some(text) = self.over_cap_with(&name, &body) {
+                    return refused(400, &text);
+                }
                 self.start_operation("create", &name.clone(), move |w| w.create(&name, body))
             }
             (_, ["instances", name, ..]) if !self.instances.contains_key(*name) => {
@@ -853,11 +900,18 @@ impl World {
                                 Instance is busy running a \"stop\" operation";
                     return refused(400, text);
                 }
-                if body["config"].get(CREATED).is_some() {
-                    self.fault = self.fault_after_create.take();
+                if body["config"].get(CREATED).is_some()
+                    && let Some(fault) = self.fault_after_create.take()
+                {
+                    self.fault = Some(fault);
                 }
-                let instance = self.instances.get_mut(*name).unwrap();
+                let mut instance = self.instances[*name].clone();
                 merge(&mut instance["config"], &body["config"]);
+                merge(&mut instance["devices"], &body["devices"]);
+                if let Some(text) = self.over_cap_with(name, &instance) {
+                    return refused(400, &text);
+                }
+                self.instances.insert(name.to_string(), instance);
                 sync(json!({}))
             }
             ("POST", ["instances", name]) if body["migration"] == true => {
@@ -866,6 +920,11 @@ impl World {
                 if self.status(name) != "Stopped" {
                     let text = "Instance must be stopped for a stateless move across projects";
                     return refused(400, text);
+                }
+                let there = kept_as(&to, split(name).1);
+                let moved = self.instances[*name].clone();
+                if let Some(text) = self.over_cap_with(&there, &moved) {
+                    return refused(400, &text);
                 }
                 self.start_operation("move", name, move |w| w.move_to(&from, &to))
             }
@@ -988,6 +1047,48 @@ impl World {
         json!({"resources": {
             "memory": of("limits.memory"), "cpu": of("limits.cpu"), "disk": of("limits.disk"),
         }})
+    }
+
+    /// Why Incus refuses to have `instance` at `name`, by its project's limits.
+    fn over_cap_with(&mut self, name: &str, instance: &Value) -> Option<String> {
+        let before = self.instances.insert(name.to_owned(), instance.clone());
+        let why = self.over_cap(split(name).0);
+        match before {
+            Some(before) => self.instances.insert(name.to_owned(), before),
+            None => self.instances.remove(name),
+        };
+        why
+    }
+
+    /// Incus's check of the limits of a project, in its words.
+    fn over_cap(&self, project: &str) -> Option<String> {
+        let config = self.project(project)["config"].clone();
+        for key in ["limits.memory", "limits.cpu"] {
+            let Some(limit) = size_of(&config[key]) else {
+                continue;
+            };
+            let mut sum = 0;
+            for (name, instance) in &self.instances {
+                if split(name).0 != project {
+                    continue;
+                }
+                let Some(given) = size_of(&instance["config"][key]) else {
+                    return Some(format!(
+                        "Failed getting usage of project entities: Instance {:?} in project \
+                         {project:?} has no {key:?} config, either directly or via a profile",
+                        split(name).1
+                    ));
+                };
+                sum += given;
+            }
+            if sum > limit {
+                return Some(format!(
+                    "Reached maximum aggregate value {} for {key:?} in project {project:?}",
+                    config[key]
+                ));
+            }
+        }
+        None
     }
 
     fn move_to(&mut self, from: &str, project: &str) -> Result<(), String> {
