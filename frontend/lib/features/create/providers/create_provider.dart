@@ -5,6 +5,7 @@ import '../../../core/api.dart';
 import '../../../core/jobs.dart';
 import '../../../core/session.dart';
 import '../data/create_form.dart';
+import '../data/iso_form.dart';
 import '../data/linux_form.dart';
 
 /// The registries the hub knows.
@@ -58,7 +59,12 @@ class Creator {
 final creatorProvider = Provider<Creator>(Creator.new);
 
 /// What the create form had typed when the session ended.
-typedef CreateDraft = ({CreateForm form, LinuxForm linux, CreateMode mode});
+typedef CreateDraft = ({
+  CreateForm form,
+  LinuxForm linux,
+  IsoForm iso,
+  CreateMode mode,
+});
 
 /// Whose form it was.
 typedef CreateDraftKey = ({String? server, String user});

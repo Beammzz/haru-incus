@@ -17,10 +17,12 @@ use crate::app::AppState;
 use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::model::{InstanceSummary, summary};
+use crate::instances::network::{self, Address};
 use crate::instances::{read, target};
 use crate::keys::access::{Area, Level};
 use crate::keys::extract::{Allow, ReadInstances};
 use crate::oci::steps::IMAGE;
+use crate::storage::volumes;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct InstanceDetail {
@@ -53,14 +55,6 @@ pub struct InstanceDetail {
     /// True when an API key without `settings: read` asked for the detail;
     /// `config` and `devices` are then empty.
     pub settings_hidden: bool,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub struct Address {
-    pub nic: String,
-    /// `inet` or `inet6`.
-    pub family: String,
-    pub address: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -104,6 +98,11 @@ pub struct ConfigEntry {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Device {
     pub name: String,
+    /// The profile it comes from; left out for the instance's own, and by hubs
+    /// that don't tell it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub profile: Option<String>,
     pub props: Vec<ConfigEntry>,
 }
 
@@ -134,25 +133,6 @@ fn entries(map: &Value) -> Vec<ConfigEntry> {
         })
         .collect();
     all.sort_by(|a, b| a.key.cmp(&b.key));
-    all
-}
-
-fn addresses(state: &Value) -> Vec<Address> {
-    let mut all = Vec::new();
-    for (nic, info) in state["network"].as_object().into_iter().flatten() {
-        if nic == "lo" {
-            continue;
-        }
-        for a in info["addresses"].as_array().into_iter().flatten() {
-            if a["scope"] == "global" {
-                all.push(Address {
-                    nic: nic.clone(),
-                    family: text(&a["family"]),
-                    address: text(&a["address"]),
-                });
-            }
-        }
-    }
     all
 }
 
@@ -197,6 +177,8 @@ fn from_record(
         .flatten()
         .map(|(name, props)| Device {
             name: name.clone(),
+            // Filled in by [`detail`], which reads the profiles.
+            profile: None,
             props: entries(props),
         })
         .collect();
@@ -214,7 +196,7 @@ fn from_record(
             .collect(),
         created_at: unix_seconds(&record["created_at"]),
         last_used_at: unix_seconds(&record["last_used_at"]),
-        addresses: addresses(state),
+        addresses: network::addresses(record),
         disks: disks(state),
         oci_image: record["config"][IMAGE].as_str().map(str::to_owned),
         running,
@@ -267,6 +249,19 @@ pub async fn detail(
         detail.config.clear();
         detail.devices.clear();
         detail.settings_hidden = true;
+    }
+    let inherited = detail
+        .devices
+        .iter()
+        .filter(|d| record["devices"].get(&d.name).is_none())
+        .map(|d| d.name.clone())
+        .collect();
+    // A profile that can't be read now mustn't take the page away: its devices
+    // then look like the instance's own, and a detach is still refused.
+    if let Ok(mut from) = volumes::profiles_of(&state.registry, &host, &record, inherited).await {
+        for device in &mut detail.devices {
+            device.profile = from.remove(&device.name);
+        }
     }
     Ok((
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],

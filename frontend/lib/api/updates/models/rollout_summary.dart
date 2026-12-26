@@ -6,6 +6,8 @@ import 'update_scope.dart';
 /// Progress of a sequential multi-host update rollout.
 class RolloutSummary {
   const RolloutSummary({
+    /// `true` when an API key started it, and so no person.
+    this.byKey,
     required this.currentIndex,
     required this.finishedAt,
     required this.hostIds,
@@ -29,6 +31,7 @@ class RolloutSummary {
       throw ArgumentError("Missing required property: message");
     }
     return RolloutSummary(
+      byKey: json.containsKey("by_key") ? json["by_key"] as bool : null,
       currentIndex: _readJsonInteger(json["current_index"]),
       finishedAt: json["finished_at"] == null
           ? null
@@ -47,6 +50,9 @@ class RolloutSummary {
       },
     );
   }
+
+  /// `true` when an API key started it, and so no person.
+  final bool? byKey;
 
   final int currentIndex;
 
@@ -67,6 +73,7 @@ class RolloutSummary {
   final RolloutState state;
 
   static const _knownKeys = <String>{
+    "by_key",
     "current_index",
     "finished_at",
     "host_ids",
@@ -82,6 +89,7 @@ class RolloutSummary {
   Map<String, Object?> toJson() => {
     for (final entry in additionalProperties.entries)
       if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+    if (this.byKey != null) "by_key": this.byKey,
     "current_index": this.currentIndex,
     "finished_at": this.finishedAt,
     "host_ids": this.hostIds.map((item) => item).toList(),

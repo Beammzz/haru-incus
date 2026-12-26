@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/reauth.dart';
+import '../../../core/tokens.dart';
 import '../../create/widgets/rows.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../providers/keys_provider.dart';
@@ -72,7 +73,7 @@ class _KeyHostsDialogState extends ConsumerState<KeyHostsDialog> {
         title: const Text('Hosts'),
         scrollable: true,
         content: SizedBox(
-          width: 440,
+          width: Widths.dialogWide,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -99,7 +100,7 @@ class _KeyHostsDialogState extends ConsumerState<KeyHostsDialog> {
                 else if (hosts.value case final list?)
                   if (list.isEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.only(bottom: Space.sm),
                       child: Text(
                         'No hosts yet.',
                         style: theme.textTheme.bodySmall?.copyWith(
@@ -127,11 +128,11 @@ class _KeyHostsDialogState extends ConsumerState<KeyHostsDialog> {
                       )
                 else
                   const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
+                    padding: EdgeInsets.symmetric(vertical: Space.sm),
                     child: Center(child: CircularProgressIndicator()),
                   ),
               if (_error case final error?) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: Space.md),
                 Text(error, style: TextStyle(color: theme.colorScheme.error)),
               ],
             ],

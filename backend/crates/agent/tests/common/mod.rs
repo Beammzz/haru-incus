@@ -16,9 +16,9 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::{Message as AxMessage, WebSocketUpgrade};
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use futures_util::StreamExt;
 use protocol::{AgentMsg, Hello};
 use serde_json::{Value, json};
@@ -231,6 +231,7 @@ impl FakeIncus {
                 }),
             )
             .route("/1.0/instances/{name}", get(instance_info).fallback(record))
+            .route("/1.0/etag", any(with_etag))
             .route("/1.0/instances/{name}/exec", post(start_op))
             .route(
                 "/1.0/instances/{name}/console",
@@ -281,6 +282,13 @@ impl FakeIncus {
     pub fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
+}
+
+/// A version in `ETag`, and the `If-Match` that came.
+async fn with_etag(headers: HeaderMap) -> impl IntoResponse {
+    let if_match = headers.get("if-match").and_then(|v| v.to_str().ok());
+    let body = json!({"type": "sync", "metadata": {"if_match": if_match}});
+    ([("etag", "\"v1\"")], axum::Json(body))
 }
 
 async fn server_info() -> axum::Json<Value> {

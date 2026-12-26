@@ -2,6 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../api/incus_ui_api.dart' show InstanceSummary, Kind;
+import '../../../../core/theme.dart';
+import '../../../../core/tokens.dart';
 import '../../../screen/widgets/screen_pane.dart';
 import '../../../terminal/data/shell_target.dart';
 import '../../../terminal/providers/open_shells.dart';
@@ -31,6 +33,7 @@ class TerminalTab extends ConsumerStatefulWidget {
     required this.online,
     required this.shown,
     this.onBack,
+    this.screenFirst = false,
     required this.error,
     required this.onRetry,
   });
@@ -49,6 +52,9 @@ class TerminalTab extends ConsumerStatefulWidget {
   /// Set when the tab has the whole screen: it then has its own bar, with this
   /// as the way back.
   final VoidCallback? onBack;
+
+  /// Start on the screen of a VM instead of a shell.
+  final bool screenFirst;
   final Object? error;
   final VoidCallback onRetry;
 
@@ -58,7 +64,7 @@ class TerminalTab extends ConsumerStatefulWidget {
 
 class _TerminalTabState extends ConsumerState<TerminalTab> {
   bool _started = false;
-  var _view = _View.shell;
+  late var _view = widget.screenFirst ? _View.screen : _View.shell;
 
   bool get _console => _view == _View.console;
 
@@ -156,11 +162,14 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
 
   /// The choice between them.
   Widget _choice(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+    padding: EdgeInsets.symmetric(
+      horizontal: pageEdge(context),
+      vertical: Space.sm,
+    ),
     child: Wrap(
       crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 16,
-      runSpacing: 8,
+      spacing: Space.lg,
+      runSpacing: Space.sm,
       children: [
         SegmentedButton<_View>(
           segments: [

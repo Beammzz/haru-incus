@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/confirm.dart';
+import '../../../core/tokens.dart';
 import '../../create/widgets/rows.dart';
 import '../data/cloud_config.dart';
 import '../providers/snippets_provider.dart';
@@ -103,8 +104,8 @@ class _SnippetMenuState extends ConsumerState<SnippetMenu> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Wrap(
-        spacing: 8,
-        runSpacing: 8,
+        spacing: Space.sm,
+        runSpacing: Space.sm,
         children: [
           OutlinedButton.icon(
             key: const ValueKey('snippet-load'),
@@ -121,11 +122,11 @@ class _SnippetMenuState extends ConsumerState<SnippetMenu> {
         ],
       ),
       if (_fetching) ...[
-        const SizedBox(height: 8),
+        const SizedBox(height: Space.sm),
         const Text('Loading snippet…'),
       ],
       if (_error case final error?) ...[
-        const SizedBox(height: 8),
+        const SizedBox(height: Space.sm),
         Semantics(
           liveRegion: true,
           child: Text(
@@ -149,7 +150,7 @@ class _LoadDialog extends ConsumerWidget {
       title: const Text('Load snippet'),
       scrollable: true,
       content: SizedBox(
-        width: 400,
+        width: Widths.dialog,
         child: switch (snippets) {
           AsyncValue(isLoading: true) => const LinearProgressIndicator(),
           AsyncValue(:final error?) => LoadFailed(
@@ -234,7 +235,7 @@ class _SaveDialogState extends ConsumerState<_SaveDialog> {
       title: const Text('Save as snippet'),
       scrollable: true,
       content: SizedBox(
-        width: 400,
+        width: Widths.dialog,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -248,7 +249,7 @@ class _SaveDialogState extends ConsumerState<_SaveDialog> {
               onSubmitted: (_) => _save(),
             ),
             if (_error case final error?) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: Space.sm),
               Semantics(
                 liveRegion: true,
                 child: Text(
@@ -257,7 +258,7 @@ class _SaveDialogState extends ConsumerState<_SaveDialog> {
                 ),
               ),
             ],
-            const SizedBox(height: 16),
+            const SizedBox(height: Space.lg),
             const Text(snippetsReadable),
           ],
         ),

@@ -16,3 +16,8 @@ final JSFunction _listener = ((_Event event) => event.preventDefault()).toJS;
 
 void askBeforeUnload(bool on) =>
     on ? _add('beforeunload', _listener) : _remove('beforeunload', _listener);
+
+final JSFunction _upload = ((_Event event) => event.preventDefault()).toJS;
+
+void askBeforeUploadLost(bool on) =>
+    on ? _add('beforeunload', _upload) : _remove('beforeunload', _upload);

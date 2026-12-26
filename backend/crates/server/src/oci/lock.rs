@@ -29,6 +29,10 @@ pub struct Locks {
     entries: Mutex<HashMap<Key, Entry>>,
     /// A write has ended.
     ended: Notify,
+    /// See [`Locks::attaching`]. One for each host that had an attach.
+    attaching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// See [`Locks::host_wide`]. One for each host that had such a job.
+    host_wide: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Locks {
@@ -46,6 +50,27 @@ impl Locks {
             locks: self.clone(),
             key,
         })
+    }
+
+    /// Held by a job that attaches a volume on `host`, from reading which
+    /// device names are taken until one more is. A [`WriteGuard`] is shared, so
+    /// it doesn't do that.
+    pub fn attaching(&self, host: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut hosts = self.attaching.lock().unwrap();
+        hosts.entry(host.to_owned()).or_default().clone()
+    }
+
+    /// Held by a job on `host` that sets where S3 listens, creates, changes or
+    /// deletes a network, or makes a bucket, from its first read to its last write: S3
+    /// follows the address of a bridge, and a bucket's name is free on the whole
+    /// host or not at all.
+    ///
+    /// Such a job takes no other lock, neither before nor while it has this one,
+    /// so there is no order to keep. One that needs more takes this one last,
+    /// after a [`WriteGuard`] and [`Locks::attaching`].
+    pub fn host_wide(&self, host: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut hosts = self.host_wide.lock().unwrap();
+        hosts.entry(host.to_owned()).or_default().clone()
     }
 
     /// For an update of `name`: `<name>-old` and `<name>-new` are locked, but

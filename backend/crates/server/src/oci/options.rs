@@ -13,6 +13,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::incus::{self, IncusError};
 use crate::instances::target;
 use crate::keys::extract::{Allow, ReadInstances};
+use crate::storage;
 
 #[derive(Serialize, ToSchema)]
 pub struct HostOptions {
@@ -38,24 +39,6 @@ pub struct VolumeOption {
     pub name: String,
     /// The instances that have it.
     pub used_by: Vec<String>,
-}
-
-/// The instance names among `used_by` URLs, which also name profiles and
-/// snapshots.
-fn instances(used_by: &Value) -> Vec<String> {
-    let mut names: Vec<String> = used_by
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|url| {
-            let path = url.as_str()?.split('?').next()?;
-            let name = path.strip_prefix("/1.0/instances/")?;
-            (!name.contains('/')).then(|| name.to_owned())
-        })
-        .collect();
-    names.sort();
-    names.dedup();
-    names
 }
 
 const NO_VMS: &str = "This host can't run VMs";
@@ -146,7 +129,7 @@ pub async fn options(
                 volumes.push(VolumeOption {
                     pool: pool.clone(),
                     name: name.to_owned(),
-                    used_by: instances(&record["used_by"]),
+                    used_by: storage::users(&record["used_by"]).0,
                 });
             }
         }

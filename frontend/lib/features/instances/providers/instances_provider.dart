@@ -9,12 +9,19 @@ import '../data/instance_view.dart';
 /// Every instance on every host, kept current by `instance.*` events.
 /// Per session and auto-disposed, like `hostsProvider`.
 class InstancesController extends AsyncNotifier<List<InstanceSummary>> {
+  List<InstanceSummary>? _read;
+
+  /// Whether the list is as the hub sent it, with no event since. A hub that
+  /// has just started sends one event per instance, so until the next read a
+  /// list may have only some of a host's.
+  bool get isAsRead => _read != null && identical(state.value, _read);
+
   @override
   Future<List<InstanceSummary>> build() async {
     ref.watch(sessionEpochProvider);
     final events = ref.watch(appEventsProvider).listen(_onEvent);
     ref.onDispose(events.cancel);
-    return ref.read(apiProvider).instances.listInstances();
+    return _read = await ref.read(apiProvider).instances.listInstances();
   }
 
   void _onEvent(AppEvent event) {
@@ -85,4 +92,20 @@ class InstanceFilterController extends Notifier<InstanceFilter> {
 final instanceFilterProvider =
     NotifierProvider<InstanceFilterController, InstanceFilter>(
       InstanceFilterController.new,
+    );
+
+typedef InstanceOrder = ({InstanceSort by, bool descending});
+
+/// How the table is sorted, as long as the app is open.
+class InstanceOrderController extends Notifier<InstanceOrder> {
+  @override
+  InstanceOrder build() => (by: InstanceSort.name, descending: false);
+
+  void set(InstanceSort by, {required bool descending}) =>
+      state = (by: by, descending: descending);
+}
+
+final instanceOrderProvider =
+    NotifierProvider<InstanceOrderController, InstanceOrder>(
+      InstanceOrderController.new,
     );

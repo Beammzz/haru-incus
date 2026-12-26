@@ -9,6 +9,9 @@ import '../../../core/api.dart';
 import '../../../core/confirm.dart';
 import '../../../core/format.dart';
 import '../../../core/reauth.dart';
+import '../../../core/theme.dart';
+import '../../../core/tag.dart';
+import '../../../core/tokens.dart';
 import '../../create/widgets/rows.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../../shell_layout/widgets/page_header.dart';
@@ -18,7 +21,7 @@ import '../providers/keys_provider.dart';
 import 'key_activity.dart';
 import 'key_hosts_dialog.dart';
 import 'permission_rows.dart';
-import 'token_dialog.dart';
+import '../../../core/token_dialog.dart';
 
 /// `/settings/keys/:id`: view and change one API key while it is in use.
 class KeyPage extends ConsumerStatefulWidget {
@@ -136,7 +139,7 @@ class _KeyPageState extends ConsumerState<KeyPage> {
         token = await ref.read(keysProvider.notifier).newSecret(key.id);
       }, reason: 'Creating a new secret requires a fresh code.');
       if (ran && token != null && mounted) {
-        await showToken(context, token!);
+        await showToken(context, token!, title: 'API key token');
       }
     } on Object catch (error) {
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(error))));
@@ -202,7 +205,7 @@ class _KeyPageState extends ConsumerState<KeyPage> {
     final keys = ref.watch(keysProvider);
     final hostsById = ref.watch(hostsByIdProvider);
     final now = ref.watch(keysClockProvider)();
-    final side = isWide(context) ? 24.0 : 16.0;
+    final side = pageEdge(context);
 
     final back = IconButton(
       key: const ValueKey('back'),
@@ -300,22 +303,22 @@ class _KeyPageState extends ConsumerState<KeyPage> {
         ),
         Expanded(
           child: ListView(
-            padding: EdgeInsets.fromLTRB(side, 0, side, 24),
+            padding: EdgeInsets.fromLTRB(side, 0, side, Space.xl),
             children: [
               Align(
                 alignment: Alignment.topLeft,
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 720),
+                  constraints: const BoxConstraints(maxWidth: Widths.page),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Wrap(
-                        spacing: 16,
-                        runSpacing: 4,
+                        spacing: Space.lg,
+                        runSpacing: Space.xs,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Wrap(
-                            spacing: 4,
+                            spacing: Space.xs,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text('Hosts: ${_hostsLabel(key, hostsById)}'),
@@ -330,17 +333,12 @@ class _KeyPageState extends ConsumerState<KeyPage> {
                             ],
                           ),
                           Wrap(
-                            spacing: 4,
+                            spacing: Space.xs,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Text(
-                                expired
-                                    ? 'Ends: ${formatDay(key.expiresAt)} (Expired)'
-                                    : 'Ends: ${formatDay(key.expiresAt)}',
-                                style: expired
-                                    ? TextStyle(color: theme.colorScheme.error)
-                                    : null,
-                              ),
+                              Text('Ends: ${formatDay(key.expiresAt)}'),
+                              if (expired)
+                                const Tag('Expired', tone: TagTone.error),
                               PopupMenuButton<int>(
                                 key: const ValueKey('extend-key'),
                                 tooltip: 'Extend key',
@@ -361,8 +359,8 @@ class _KeyPageState extends ConsumerState<KeyPage> {
                                 ],
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
+                                    horizontal: Space.sm,
+                                    vertical: Space.xs,
                                   ),
                                   child: Text(
                                     'Extend',
@@ -376,9 +374,9 @@ class _KeyPageState extends ConsumerState<KeyPage> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: Space.xs),
                       Text(_lastUseLabel(key, now), style: secondaryStyle),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: Space.lg),
                       Card(
                         margin: EdgeInsets.zero,
                         child: Padding(
@@ -395,10 +393,10 @@ class _KeyPageState extends ConsumerState<KeyPage> {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: Space.lg),
                       Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
+                        spacing: Space.sm,
+                        runSpacing: Space.sm,
                         children: [
                           OutlinedButton.icon(
                             key: const ValueKey('new-secret'),
@@ -417,7 +415,7 @@ class _KeyPageState extends ConsumerState<KeyPage> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: Space.xl),
                       KeyActivity(keyId: key.id),
                     ],
                   ),

@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../api/incus_ui_api.dart' show ConfigEntry, InstanceDetail;
+import '../../../../core/section.dart';
+import '../../../../core/theme.dart';
+import '../../../../core/tokens.dart';
 
 /// Keys whose values often hold passwords.
 bool isSecretKey(String key) =>
@@ -26,17 +29,26 @@ class _ConfigTabState extends State<ConfigTab> {
   Widget build(BuildContext context) {
     final InstanceDetail(:config, :devices) = widget.detail;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      padding: EdgeInsets.all(pageEdge(context)),
       children: [
-        _Group('Config', [
-          if (config.isEmpty) const Text('Nothing set.'),
-          for (final entry in config) _entry(entry),
-        ]),
+        Section(
+          title: 'Config',
+          rows: true,
+          children: [
+            if (config.isEmpty) const _Entry('Nothing set.', SizedBox.shrink()),
+            for (final entry in config) _entry(entry),
+          ],
+        ),
         for (final device in devices) ...[
-          const SizedBox(height: 12),
-          _Group('Device ${device.name}', [
-            for (final prop in device.props) _Entry(prop.key, Text(prop.value)),
-          ]),
+          const SizedBox(height: Space.lg),
+          Section(
+            title: 'Device ${device.name}',
+            rows: true,
+            children: [
+              for (final prop in device.props)
+                _Entry(prop.key, Text(prop.value)),
+            ],
+          ),
         ],
       ],
     );
@@ -54,12 +66,12 @@ class _ConfigTabState extends State<ConfigTab> {
             setState(() => shown ? _shown.remove(key) : _shown.add(key)),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: Space.sm,
           children: [
             Flexible(child: Text(shown ? value : '••••••')),
-            const SizedBox(width: 8),
             Icon(
               shown ? Icons.visibility_off : Icons.visibility,
-              size: 18,
+              size: Sizes.iconSmall,
               semanticLabel: shown ? 'Hide' : 'Show',
             ),
           ],
@@ -69,28 +81,6 @@ class _ConfigTabState extends State<ConfigTab> {
   }
 }
 
-class _Group extends StatelessWidget {
-  const _Group(this.title, this.children);
-
-  final String title;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) => Card(
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 10,
-        children: [
-          Text(title, style: Theme.of(context).textTheme.titleMedium),
-          ...children,
-        ],
-      ),
-    ),
-  );
-}
-
 class _Entry extends StatelessWidget {
   const _Entry(this.name, this.value);
 
@@ -98,20 +88,29 @@ class _Entry extends StatelessWidget {
   final Widget value;
 
   @override
-  Widget build(BuildContext context) => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Expanded(
-        flex: 2,
-        child: Text(
-          name,
-          style: TextStyle(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(
+      horizontal: Space.lg,
+      vertical: Space.sm,
+    ),
+    child: DefaultTextStyle.merge(
+      style: codeStyle,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: Space.md,
+        children: [
+          Expanded(
+            flex: 2,
+            child: Text(
+              name,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
           ),
-        ),
+          Expanded(flex: 3, child: value),
+        ],
       ),
-      const SizedBox(width: 12),
-      Expanded(flex: 3, child: value),
-    ],
+    ),
   );
 }

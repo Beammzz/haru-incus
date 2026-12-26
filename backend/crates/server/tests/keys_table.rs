@@ -48,12 +48,39 @@ const RULES: &[(&str, Rule)] = &[
     ("deleteKey", Rule::Never),
     ("newKeySecret", Rule::Never),
     ("keyActivity", Rule::Never),
+    ("listTasks", Rule::Never),
+    ("metricsSettings", Rule::Never),
+    ("updateMetricsSettings", Rule::Never),
+    ("newMetricsToken", Rule::Never),
+    // Never: storage and networks
+    ("getStorage", Rule::Never),
+    ("createVolume", Rule::Never),
+    ("updateVolume", Rule::Never),
+    ("deleteVolume", Rule::Never),
+    ("attachVolume", Rule::Never),
+    ("detachVolume", Rule::Never),
+    ("downloadIso", Rule::Never),
+    ("uploadIso", Rule::Never),
+    ("createBucket", Rule::Never),
+    ("updateBucket", Rule::Never),
+    ("deleteBucket", Rule::Never),
+    ("listBucketKeys", Rule::Never),
+    ("createBucketKey", Rule::Never),
+    ("getBucketSecret", Rule::Never),
+    ("deleteBucketKey", Rule::Never),
+    ("setS3", Rule::Never),
+    ("listNetworks", Rule::Never),
+    ("createNetwork", Rule::Never),
+    ("updateNetwork", Rule::Never),
+    ("deleteNetwork", Rule::Never),
     // AnyKey
     ("currentKey", Rule::AnyKey),
     ("getJob", Rule::AnyKey),
     // Read endpoints (Task 4)
     ("listHosts", Rule::Needs(Area::Hosts, Level::Read)),
     ("getHost", Rule::Needs(Area::Hosts, Level::Read)),
+    ("hostMetrics", Rule::Needs(Area::Hosts, Level::Read)),
+    ("instanceMetrics", Rule::Needs(Area::Instances, Level::Read)),
     ("listLinuxImages", Rule::Needs(Area::Instances, Level::Read)),
     ("listInstances", Rule::Needs(Area::Instances, Level::Read)),
     ("getInstance", Rule::Needs(Area::Instances, Level::Read)),
@@ -213,6 +240,9 @@ fn materialize(op_id: &str, path: &str, host: &str) -> (String, Option<Value>) {
             _ => "1",
         };
         uri = uri.replace("{id}", id);
+    }
+    if op_id == "hostMetrics" {
+        uri.push_str("?range=live");
     }
     let body = match op_id {
         "previewHostUpdate" | "startHostUpdate" | "startRollout" => Some(json!({"scope": "all"})),

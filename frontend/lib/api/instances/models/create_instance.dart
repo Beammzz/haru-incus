@@ -2,6 +2,7 @@
 
 import 'config_entry.dart';
 import 'create_instance_image_kind.dart';
+import 'create_instance_iso_kind.dart';
 import 'create_instance_oci_kind.dart';
 import 'image_type.dart';
 import 'port_map.dart';
@@ -221,12 +222,134 @@ class CreateInstanceImage implements CreateInstance {
   };
 }
 
+/// A virtual machine that installs from an ISO of the host.
+class CreateInstanceIso implements CreateInstance {
+  const CreateInstanceIso({
+    /// 1 to 256. Without it the profile decides, as for the memory.
+    this.cpus,
+
+    /// 1 to 65536, of the profile's root disk, which starts empty.
+    required this.diskGib,
+
+    /// The ISO's volume name.
+    required this.iso,
+
+    /// 64 to 1048576.
+    this.memoryMib,
+
+    /// 1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end.
+    required this.name,
+
+    /// The network of `eth0`, instead of the profile's.
+    this.network,
+
+    /// The pool of the ISO.
+    required this.pool,
+
+    /// A profile of the host. One that gives access to the host needs a fresh
+    /// TOTP.
+    required this.profile,
+    required this.secureBoot,
+
+    /// Tells Incus that the system is Windows, and adds a TPM.
+    required this.windows,
+    required this.kind,
+    this.additionalProperties = const {},
+  });
+
+  factory CreateInstanceIso.fromJson(Map<String, Object?> json) =>
+      CreateInstanceIso(
+        cpus: json.containsKey("cpus") ? _readJsonInteger(json["cpus"]) : null,
+        diskGib: _readJsonInteger(json["disk_gib"]),
+        iso: json["iso"] as String,
+        memoryMib: json.containsKey("memory_mib")
+            ? _readJsonInteger(json["memory_mib"])
+            : null,
+        name: json["name"] as String,
+        network: json.containsKey("network") ? json["network"] as String : null,
+        pool: json["pool"] as String,
+        profile: json["profile"] as String,
+        secureBoot: json["secure_boot"] as bool,
+        windows: json["windows"] as bool,
+        kind: CreateInstanceIsoKind.fromJson(json["kind"]),
+        additionalProperties: {
+          for (final entry in json.entries)
+            if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+        },
+      );
+
+  /// 1 to 256. Without it the profile decides, as for the memory.
+  final int? cpus;
+
+  /// 1 to 65536, of the profile's root disk, which starts empty.
+  final int diskGib;
+
+  /// The ISO's volume name.
+  final String iso;
+
+  /// 64 to 1048576.
+  final int? memoryMib;
+
+  /// 1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end.
+  final String name;
+
+  /// The network of `eth0`, instead of the profile's.
+  final String? network;
+
+  /// The pool of the ISO.
+  final String pool;
+
+  /// A profile of the host. One that gives access to the host needs a fresh
+  /// TOTP.
+  final String profile;
+
+  final bool secureBoot;
+
+  /// Tells Incus that the system is Windows, and adds a TPM.
+  final bool windows;
+
+  final CreateInstanceIsoKind kind;
+
+  static const _knownKeys = <String>{
+    "cpus",
+    "disk_gib",
+    "iso",
+    "memory_mib",
+    "name",
+    "network",
+    "pool",
+    "profile",
+    "secure_boot",
+    "windows",
+    "kind",
+  };
+
+  final Map<String, Object?> additionalProperties;
+
+  Map<String, Object?> toJson() => {
+    for (final entry in additionalProperties.entries)
+      if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+    if (this.cpus != null) "cpus": this.cpus,
+    "disk_gib": this.diskGib,
+    "iso": this.iso,
+    if (this.memoryMib != null) "memory_mib": this.memoryMib,
+    "name": this.name,
+    if (this.network != null) "network": this.network,
+    "pool": this.pool,
+    "profile": this.profile,
+    "secure_boot": this.secureBoot,
+    "windows": this.windows,
+    "kind": this.kind.toJson(),
+  };
+}
+
 /// A new instance: what it is made from.
 sealed class CreateInstance {
   factory CreateInstance.fromJson(Object? json) {
     final matches = <String>[
-      if (_matches101(json)) "Oci",
-      if (_matches131(json)) "Image",
+      if (_matches125(json)) "Oci",
+      if (_matches155(json)) "Image",
+      if (_matches170(json)) "Iso",
     ];
     if (matches.length != 1) {
       throw FormatException(
@@ -237,15 +360,18 @@ sealed class CreateInstance {
     if (matches.single == "Oci") {
       return CreateInstanceOci.fromJson(json as Map<String, Object?>);
     }
-    return CreateInstanceImage.fromJson(json as Map<String, Object?>);
+    if (matches.single == "Image") {
+      return CreateInstanceImage.fromJson(json as Map<String, Object?>);
+    }
+    return CreateInstanceIso.fromJson(json as Map<String, Object?>);
   }
 
   Object? toJson();
 }
 
-bool _matches101(Object? value) => (_matches102(value)) && (_matches103(value));
-bool _matches102(Object? value) => (_matches104(value));
-bool _matches104(Object? value) =>
+bool _matches125(Object? value) => (_matches126(value)) && (_matches127(value));
+bool _matches126(Object? value) => (_matches128(value));
+bool _matches128(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("name")) &&
     (value is! Map<String, Object?> || value.containsKey("registry")) &&
     (value is! Map<String, Object?> || value.containsKey("image")) &&
@@ -255,183 +381,254 @@ bool _matches104(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("volumes")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("entrypoint") ||
-        _matches106(value["entrypoint"])) &&
+        _matches130(value["entrypoint"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("env") ||
-        _matches107(value["env"])) &&
+        _matches131(value["env"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("image") ||
-        _matches108(value["image"])) &&
+        _matches132(value["image"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("name") ||
-        _matches109(value["name"])) &&
+        _matches133(value["name"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("ports") ||
-        _matches110(value["ports"])) &&
+        _matches134(value["ports"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("registry") ||
-        _matches111(value["registry"])) &&
+        _matches135(value["registry"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("tag") ||
-        _matches112(value["tag"])) &&
+        _matches136(value["tag"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("volumes") ||
-        _matches113(value["volumes"])) &&
+        _matches137(value["volumes"])) &&
     ((value is Map<String, Object?>));
-bool _matches106(Object? value) => ((value is String));
-bool _matches107(Object? value) =>
-    (value is! List<Object?> || value.skip(0).every(_matches114)) &&
+bool _matches130(Object? value) => ((value is String));
+bool _matches131(Object? value) =>
+    (value is! List<Object?> || value.skip(0).every(_matches138)) &&
     ((value is List<Object?>));
-bool _matches114(Object? value) => (_matches117(value));
-bool _matches117(Object? value) =>
+bool _matches138(Object? value) => (_matches141(value));
+bool _matches141(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("key")) &&
     (value is! Map<String, Object?> || value.containsKey("value")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("key") ||
-        _matches120(value["key"])) &&
+        _matches144(value["key"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("value") ||
-        _matches121(value["value"])) &&
+        _matches145(value["value"])) &&
     ((value is Map<String, Object?>));
-bool _matches120(Object? value) => ((value is String));
-bool _matches121(Object? value) => ((value is String));
-bool _matches108(Object? value) => ((value is String));
-bool _matches109(Object? value) => ((value is String));
-bool _matches110(Object? value) =>
-    (value is! List<Object?> || value.skip(0).every(_matches115)) &&
+bool _matches144(Object? value) => ((value is String));
+bool _matches145(Object? value) => ((value is String));
+bool _matches132(Object? value) => ((value is String));
+bool _matches133(Object? value) => ((value is String));
+bool _matches134(Object? value) =>
+    (value is! List<Object?> || value.skip(0).every(_matches139)) &&
     ((value is List<Object?>));
-bool _matches115(Object? value) => (_matches118(value));
-bool _matches118(Object? value) =>
+bool _matches139(Object? value) => (_matches142(value));
+bool _matches142(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("protocol")) &&
     (value is! Map<String, Object?> || value.containsKey("host")) &&
     (value is! Map<String, Object?> || value.containsKey("container")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("container") ||
-        _matches122(value["container"])) &&
+        _matches146(value["container"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("host") ||
-        _matches123(value["host"])) &&
+        _matches147(value["host"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("protocol") ||
-        _matches124(value["protocol"])) &&
+        _matches148(value["protocol"])) &&
     ((value is Map<String, Object?>));
-bool _matches122(Object? value) =>
+bool _matches146(Object? value) =>
     (value is! num || (value >= 0)) &&
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))));
-bool _matches123(Object? value) =>
+bool _matches147(Object? value) =>
     (value is! num || (value >= 0)) &&
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))));
-bool _matches124(Object? value) => (_matches129(value));
-bool _matches129(Object? value) =>
+bool _matches148(Object? value) => (_matches153(value));
+bool _matches153(Object? value) =>
     (const <Object?>["tcp", "udp"].contains(value)) && ((value is String));
-bool _matches111(Object? value) => ((value is String));
-bool _matches112(Object? value) => ((value is String));
-bool _matches113(Object? value) =>
-    (value is! List<Object?> || value.skip(0).every(_matches116)) &&
+bool _matches135(Object? value) => ((value is String));
+bool _matches136(Object? value) => ((value is String));
+bool _matches137(Object? value) =>
+    (value is! List<Object?> || value.skip(0).every(_matches140)) &&
     ((value is List<Object?>));
-bool _matches116(Object? value) => (_matches119(value));
-bool _matches119(Object? value) =>
+bool _matches140(Object? value) => (_matches143(value));
+bool _matches143(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("kind")) &&
     (value is! Map<String, Object?> || value.containsKey("source")) &&
     (value is! Map<String, Object?> || value.containsKey("path")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("kind") ||
-        _matches125(value["kind"])) &&
+        _matches149(value["kind"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("path") ||
-        _matches126(value["path"])) &&
+        _matches150(value["path"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("pool") ||
-        _matches127(value["pool"])) &&
+        _matches151(value["pool"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("source") ||
-        _matches128(value["source"])) &&
+        _matches152(value["source"])) &&
     ((value is Map<String, Object?>));
-bool _matches125(Object? value) => (_matches130(value));
-bool _matches130(Object? value) =>
+bool _matches149(Object? value) => (_matches154(value));
+bool _matches154(Object? value) =>
     (const <Object?>["new", "existing", "path"].contains(value)) &&
     ((value is String));
-bool _matches126(Object? value) => ((value is String));
-bool _matches127(Object? value) => ((value is String));
-bool _matches128(Object? value) => ((value is String));
-bool _matches103(Object? value) =>
+bool _matches150(Object? value) => ((value is String));
+bool _matches151(Object? value) => ((value is String));
+bool _matches152(Object? value) => ((value is String));
+bool _matches127(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("kind")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("kind") ||
-        _matches105(value["kind"])) &&
+        _matches129(value["kind"])) &&
     ((value is Map<String, Object?>));
-bool _matches105(Object? value) =>
+bool _matches129(Object? value) =>
     (const <Object?>["oci"].contains(value)) && ((value is String));
-bool _matches131(Object? value) => (_matches132(value)) && (_matches133(value));
-bool _matches132(Object? value) => (_matches134(value));
-bool _matches134(Object? value) =>
+bool _matches155(Object? value) => (_matches156(value)) && (_matches157(value));
+bool _matches156(Object? value) => (_matches158(value));
+bool _matches158(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("name")) &&
     (value is! Map<String, Object?> || value.containsKey("type")) &&
     (value is! Map<String, Object?> || value.containsKey("alias")) &&
     (value is! Map<String, Object?> || value.containsKey("profile")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("alias") ||
-        _matches136(value["alias"])) &&
+        _matches160(value["alias"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("cpus") ||
-        _matches137(value["cpus"])) &&
+        _matches161(value["cpus"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("disk_gib") ||
-        _matches138(value["disk_gib"])) &&
+        _matches162(value["disk_gib"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("memory_mib") ||
-        _matches139(value["memory_mib"])) &&
+        _matches163(value["memory_mib"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("name") ||
-        _matches140(value["name"])) &&
+        _matches164(value["name"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("network") ||
-        _matches141(value["network"])) &&
+        _matches165(value["network"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("profile") ||
-        _matches142(value["profile"])) &&
+        _matches166(value["profile"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("type") ||
-        _matches143(value["type"])) &&
+        _matches167(value["type"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("user_data") ||
-        _matches144(value["user_data"])) &&
+        _matches168(value["user_data"])) &&
     ((value is Map<String, Object?>));
-bool _matches136(Object? value) => ((value is String));
-bool _matches137(Object? value) =>
+bool _matches160(Object? value) => ((value is String));
+bool _matches161(Object? value) =>
     (value is! num || (value >= 0)) &&
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))));
-bool _matches138(Object? value) =>
+bool _matches162(Object? value) =>
     (value is! num || (value >= 0)) &&
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))));
-bool _matches139(Object? value) =>
+bool _matches163(Object? value) =>
     (value is! num || (value >= 0)) &&
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))));
-bool _matches140(Object? value) => ((value is String));
-bool _matches141(Object? value) => ((value is String));
-bool _matches142(Object? value) => ((value is String));
-bool _matches143(Object? value) => (_matches145(value));
-bool _matches145(Object? value) =>
+bool _matches164(Object? value) => ((value is String));
+bool _matches165(Object? value) => ((value is String));
+bool _matches166(Object? value) => ((value is String));
+bool _matches167(Object? value) => (_matches169(value));
+bool _matches169(Object? value) =>
     (const <Object?>["container", "vm"].contains(value)) && ((value is String));
-bool _matches144(Object? value) => ((value is String));
-bool _matches133(Object? value) =>
+bool _matches168(Object? value) => ((value is String));
+bool _matches157(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("kind")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("kind") ||
-        _matches135(value["kind"])) &&
+        _matches159(value["kind"])) &&
     ((value is Map<String, Object?>));
-bool _matches135(Object? value) =>
+bool _matches159(Object? value) =>
     (const <Object?>["image"].contains(value)) && ((value is String));
+bool _matches170(Object? value) => (_matches171(value)) && (_matches172(value));
+bool _matches171(Object? value) => (_matches173(value));
+bool _matches173(Object? value) =>
+    (value is! Map<String, Object?> || value.containsKey("name")) &&
+    (value is! Map<String, Object?> || value.containsKey("pool")) &&
+    (value is! Map<String, Object?> || value.containsKey("iso")) &&
+    (value is! Map<String, Object?> || value.containsKey("disk_gib")) &&
+    (value is! Map<String, Object?> || value.containsKey("profile")) &&
+    (value is! Map<String, Object?> || value.containsKey("secure_boot")) &&
+    (value is! Map<String, Object?> || value.containsKey("windows")) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("cpus") ||
+        _matches175(value["cpus"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("disk_gib") ||
+        _matches176(value["disk_gib"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("iso") ||
+        _matches177(value["iso"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("memory_mib") ||
+        _matches178(value["memory_mib"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("name") ||
+        _matches179(value["name"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("network") ||
+        _matches180(value["network"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("pool") ||
+        _matches181(value["pool"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("profile") ||
+        _matches182(value["profile"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("secure_boot") ||
+        _matches183(value["secure_boot"])) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("windows") ||
+        _matches184(value["windows"])) &&
+    ((value is Map<String, Object?>));
+bool _matches175(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches176(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches177(Object? value) => ((value is String));
+bool _matches178(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
+bool _matches179(Object? value) => ((value is String));
+bool _matches180(Object? value) => ((value is String));
+bool _matches181(Object? value) => ((value is String));
+bool _matches182(Object? value) => ((value is String));
+bool _matches183(Object? value) => ((value is bool));
+bool _matches184(Object? value) => ((value is bool));
+bool _matches172(Object? value) =>
+    (value is! Map<String, Object?> || value.containsKey("kind")) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("kind") ||
+        _matches174(value["kind"])) &&
+    ((value is Map<String, Object?>));
+bool _matches174(Object? value) =>
+    (const <Object?>["iso"].contains(value)) && ((value is String));
 int _readJsonInteger(Object? value) {
   if (value is int) {
     return value;

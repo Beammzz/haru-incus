@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/ansi.dart';
+import '../../../core/tokens.dart';
 import '../data/update_view.dart';
 import '../providers/updates_provider.dart';
 import 'input_changes.dart';
@@ -94,10 +95,10 @@ class _PreviewDialogState extends ConsumerState<_PreviewDialog>
         ),
         scrollable: true,
         content: SizedBox(
-          width: 560,
+          width: Widths.dialogWide,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 12,
+            spacing: Space.md,
             children: [
               if (preview != null)
                 _Preview(preview)
@@ -169,7 +170,7 @@ class _Preview extends StatelessWidget {
     final output = stripAnsi(preview.rawOutput).trimRight();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 8,
+      spacing: Space.sm,
       children: [
         if (inputs.isEmpty)
           const Text('No input changes.')
@@ -218,7 +219,7 @@ class _Fold extends StatelessWidget {
     subtitle: subtitle == null ? null : Text(subtitle!),
     initiallyExpanded: open,
     tilePadding: EdgeInsets.zero,
-    childrenPadding: const EdgeInsets.only(bottom: 8),
+    childrenPadding: const EdgeInsets.only(bottom: Space.sm),
     expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
     shape: const Border(),
     children: [child],

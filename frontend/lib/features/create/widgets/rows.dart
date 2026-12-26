@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/api.dart';
+import '../../../core/tokens.dart';
 import '../data/create_form.dart';
 
 /// A titled list of the form's rows, each with a Remove button to place, and
@@ -30,11 +31,11 @@ class RowList<T extends FormRow> extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Text(title, style: Theme.of(context).textTheme.titleMedium),
-      const SizedBox(height: 8),
+      const SizedBox(height: Space.sm),
       for (final (i, row) in rows.indexed)
         Padding(
           key: row.id,
-          padding: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.only(bottom: Space.md),
           child: builder(
             i,
             row,
@@ -82,7 +83,7 @@ class LoadFailed extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
+    padding: const EdgeInsets.only(bottom: Space.md),
     child: Row(
       children: [
         Expanded(

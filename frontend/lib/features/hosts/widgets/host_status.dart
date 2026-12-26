@@ -1,11 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../../api/incus_ui_api.dart' show HostSummary;
+import '../../../api/incus_ui_api.dart' show HostStatusOffline, HostSummary;
 import '../../../core/format.dart';
 import '../../../core/status_label.dart';
 import '../data/host_view.dart';
 
-/// A host's status, with why when it is an error.
+/// A host's status, with why when it is an error, and since when it is offline.
 class HostStatusLabel extends StatelessWidget {
   const HostStatusLabel(this.host, {super.key});
 
@@ -15,7 +15,11 @@ class HostStatusLabel extends StatelessWidget {
   Widget build(BuildContext context) => StatusLabel(
     tone: host.statusTone,
     text: host.statusText,
-    detail: host.statusMessage,
+    detail: switch (host.status) {
+      HostStatusOffline() when host.lastContact != null =>
+        'last seen ${ago(host.lastContact!)}',
+      _ => host.statusMessage,
+    },
   );
 }
 

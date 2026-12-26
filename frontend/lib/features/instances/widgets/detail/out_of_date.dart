@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../core/theme.dart';
+import '../../../../core/tokens.dart';
+
 /// Above data that could not be read again: why, and a way to retry.
 class OutOfDate extends StatelessWidget {
   const OutOfDate(this.why, {super.key, this.onRetry});
@@ -14,7 +17,10 @@ class OutOfDate extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     return Container(
       color: colors.surfaceContainerHighest,
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+      padding: EdgeInsets.symmetric(
+        horizontal: pageEdge(context),
+        vertical: Space.sm,
+      ),
       child: Row(
         children: [
           Expanded(

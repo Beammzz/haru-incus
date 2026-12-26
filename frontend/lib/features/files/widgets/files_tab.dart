@@ -8,6 +8,7 @@ import '../../../core/confirm.dart';
 import '../../../core/confirm_name_dialog.dart';
 import '../../../core/format.dart';
 import '../../../core/reauth.dart';
+import '../../../core/tokens.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../data/device_files.dart';
 import '../data/file_paths.dart';
@@ -96,7 +97,12 @@ class FilesTab extends ConsumerWidget {
     }
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(wide ? 16 : 8, 8, wide ? 16 : 4, 4),
+      padding: EdgeInsets.fromLTRB(
+        wide ? Space.lg : Space.sm,
+        Space.sm,
+        wide ? Space.lg : Space.xs,
+        Space.xs,
+      ),
       child: Row(
         children: [
           Expanded(child: _Breadcrumbs(owner, folder)),
@@ -127,10 +133,10 @@ class FilesTab extends ConsumerWidget {
     final needsCode = errorCode(error) == 'reauth_required';
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(Space.xl),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          spacing: 12,
+          spacing: Space.md,
           children: [
             Text(
               needsCode
@@ -141,7 +147,7 @@ class FilesTab extends ConsumerWidget {
                   : "Couldn't open the folder: ${errorMessage(error)}",
               textAlign: TextAlign.center,
             ),
-            FilledButton.tonal(
+            OutlinedButton(
               key: const ValueKey('retry-files'),
               onPressed: () => needsCode
                   ? _do(context, ref, () => _reload(ref))
@@ -161,12 +167,12 @@ class FilesTab extends ConsumerWidget {
     }
     return ListView.builder(
       key: PageStorageKey('files:$owner:$folder'),
-      padding: const EdgeInsets.only(bottom: 24),
+      padding: const EdgeInsets.only(bottom: Space.xl),
       itemCount: entries.length + (value.truncated ? 1 : 0),
       itemBuilder: (context, index) {
         if (index == entries.length) {
           return Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(Space.lg),
             child: Text(
               'Only ${entries.length} entries are shown. '
               'A shell can list the rest.',
@@ -476,7 +482,7 @@ class _Breadcrumbs extends StatelessWidget {
       key: ValueKey('crumb:$path'),
       style: TextButton.styleFrom(
         minimumSize: const Size(40, 40),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.symmetric(horizontal: Space.sm),
         foregroundColor: last ? Theme.of(context).colorScheme.onSurface : null,
       ),
       onPressed: last ? () {} : () => context.go(folderPath(owner, path)),
@@ -551,7 +557,10 @@ class _EntryRow extends StatelessWidget {
     return ListTile(
       key: ValueKey('entry:${entry.name}'),
       dense: wide,
-      contentPadding: EdgeInsets.only(left: wide ? 24 : 16, right: 8),
+      contentPadding: EdgeInsets.only(
+        left: wide ? Space.xl : Space.lg,
+        right: Space.sm,
+      ),
       leading: Icon(
         entry.opensFolder
             ? Icons.folder
@@ -586,7 +595,7 @@ class _EntryRow extends StatelessWidget {
               width: 170,
               child: Text(date, style: muted, textAlign: TextAlign.end),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: Space.sm),
           ],
           PopupMenuButton<_Action>(
             key: ValueKey('menu:${entry.name}'),
@@ -598,7 +607,7 @@ class _EntryRow extends StatelessWidget {
                 PopupMenuItem(
                   value: action,
                   child: Row(
-                    spacing: 12,
+                    spacing: Space.md,
                     children: [Icon(action.icon), Text(action.label)],
                   ),
                 ),

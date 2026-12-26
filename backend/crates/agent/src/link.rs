@@ -210,14 +210,27 @@ where
 {
     let mut tick = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut cpu = info::cpu_times(&ctx.root);
+    let mut net = info::NetBytes::default();
     loop {
         // Not biased: neither queue can keep the other waiting.
         tokio::select! {
             _ = tick.tick() => {
                 send(sink, Message::Ping(Bytes::new())).await?;
+                let earlier = std::mem::replace(&mut cpu, info::cpu_times(&ctx.root));
                 match info::host_info(&ctx.root) {
                     Ok(i) => {
-                        let data = serde_json::to_value(i).expect("host info serializes");
+                        let mut data = serde_json::to_value(i).expect("host info serializes");
+                        // An average since the last push; left out if unknown.
+                        if let (Some(now), Some(earlier)) = (cpu, earlier)
+                            && let Some(used) = now.used_since(&earlier)
+                        {
+                            data["cpu_used"] = used.into();
+                        }
+                        if let Some((rx, tx)) = net.read(&ctx.root) {
+                            data["net_rx"] = rx.into();
+                            data["net_tx"] = tx.into();
+                        }
                         send(sink, text(&AgentMsg::Stats { data })).await?;
                     }
                     Err(e) => tracing::warn!("host stats: {e:#}"),

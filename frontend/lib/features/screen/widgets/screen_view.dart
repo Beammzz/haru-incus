@@ -272,7 +272,7 @@ class ScreenViewState extends State<ScreenView> {
       container: true,
       label: 'Screen of ${widget.title}',
       child: ColoredBox(
-        color: Colors.black,
+        color: Colors.black, // raw: as around any screen
         child: Stack(
           fit: StackFit.expand,
           children: [

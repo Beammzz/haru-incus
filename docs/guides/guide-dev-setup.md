@@ -3,7 +3,7 @@ id: guide-dev-setup
 type: guide
 status: active
 tags: [backend, frontend, flutter, android, apk, nix, build]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: Nix dev shell, backend tests and cross builds, the Flutter app (tests, web build, API client), the Android APK build, and the NixOS modules on a host.
 ---
 
@@ -125,12 +125,15 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
     systemctl stop incus-ui
     rm -f /var/lib/incus-ui/incus-ui.db* && cp -a /root/incus-ui-before/incus-ui.db* /var/lib/incus-ui/
     ```
-  - Or, to 0.4 only, keep the newer data and lose the snippets and the update history. Then deploy the old version (from 0.5, leave out the second line of SQL):
+  - Or, to 0.4 only, keep the rest of the newer data and lose the snippets, the API keys and the history of updates and tasks. Then deploy the old version (leave out the lines of SQL for migrations the version you leave didn't have: 5 came with 1.1, 6 with the redesign):
     ```sh
     systemctl stop incus-ui
     nix shell nixpkgs#sqlite -c sqlite3 /var/lib/incus-ui/incus-ui.db \
       'DROP TABLE cloud_init_snippets; DELETE FROM _sqlx_migrations WHERE version = 3;
-       DROP TABLE host_update_runs; DROP TABLE update_rollouts; DELETE FROM _sqlx_migrations WHERE version = 4;'
+       DROP TABLE host_update_runs; DROP TABLE update_rollouts; DELETE FROM _sqlx_migrations WHERE version = 4;
+       DROP TABLE api_key_activity; DROP TABLE api_key_hosts; DROP TABLE api_keys; DELETE FROM _sqlx_migrations WHERE version = 5;
+       DROP TABLE host_samples; DROP TABLE host_samples_5m; DROP TABLE metrics_settings;
+       DROP TABLE jobs; DELETE FROM _sqlx_migrations WHERE version IN (6, 7);'
     chown incus-ui: /var/lib/incus-ui/incus-ui.db*
     ```
 - Hub (one host):
@@ -163,6 +166,14 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   sudo incus-ui-agent enroll - --state-dir /var/lib/incus-ui-agent   # paste the token, then Ctrl-D
   sudo systemctl start incus-ui-agent
   ```
+
+### Storage and networks
+What the two pages do: [spec-storage-networks](../specs/spec-storage-networks.md). Two things are the host's flake's job:
+- S3: NixOS closes its port on every interface that isn't trusted, the bridge too. For the host's instances (one more line per LAN or NetBird interface that may use it):
+  ```nix
+  networking.firewall.interfaces.<bridge>.allowedTCPPorts = [ 8555 ];
+  ```
+- A network that `virtualisation.incus.preseed` also sets gets the flake's values back: NixOS writes them again, over what was changed in the app. Change such a network in the flake.
 
 ### Update hosts from the app
 Off by default. It lets the hub build and switch the host's NixOS configuration as root, so turn it on only where you want that

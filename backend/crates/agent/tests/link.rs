@@ -270,6 +270,39 @@ async fn stats_pushed_every_15s() {
     assert_eq!(at, [15, 30, 45]);
 }
 
+/// The first push has a value already; none without `/proc/stat`, or when it
+/// says nothing new.
+#[tokio::test(start_paused = true)]
+async fn stats_have_the_cpu_use_since_the_last_push() {
+    let root = fixture_root();
+    let stat = root.join("proc/stat");
+    std::fs::write(&stat, "cpu  100 0 0 900 0 0 0 0 0 0\n").unwrap();
+    let mut hub = start_session(ctx(&root.join("missing.socket"), &root)).await;
+    assert!(matches!(hub.next().await, AgentMsg::Hello(_)));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut seen = Vec::new();
+    let steps = [
+        Some("cpu  150 0 0 1050 0 0 0 0 0 0\n"),
+        Some("cpu  150 0 0 1050 0 0 0 0 0 0\n"),
+        None,
+        Some("cpu  160 0 0 1060 0 0 0 0 0 0\n"),
+        Some("cpu  250 0 0 1070 0 0 0 0 0 0\n"),
+    ];
+    for text in steps {
+        match text {
+            Some(text) => std::fs::write(&stat, text).unwrap(),
+            None => std::fs::remove_file(&stat).unwrap(),
+        }
+        let data = loop {
+            if let AgentMsg::Stats { data } = hub.next().await {
+                break data;
+            }
+        };
+        seen.push(data["cpu_used"].as_f64());
+    }
+    assert_eq!(seen, [Some(0.25), None, None, None, Some(0.9)]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn silent_hub_drops_the_link() {
     let root = fixture_root();
@@ -391,14 +424,20 @@ async fn a_shell_never_reaches_the_log() {
             };
             for id in [2, 3] {
                 ws.send(Message::text(open(id).to_string())).await.unwrap();
-                let typed = protocol::frame::encode(id, b"typed-too\r");
-                ws.send(Message::binary(typed)).await.unwrap();
             }
             let mut shown = [String::new(), String::new()];
+            let mut typed = [false; 2];
             while !shown.iter().all(|s| s.contains("host-typed-too")) {
                 if let Message::Binary(b) = ws.next().await.unwrap().unwrap() {
                     let (id, data) = protocol::frame::decode(&b).unwrap();
-                    shown[id as usize - 2] += std::str::from_utf8(data).unwrap();
+                    let i = id as usize - 2;
+                    shown[i] += std::str::from_utf8(data).unwrap();
+                    // Not before: the terminal's echo could land in the pid's line.
+                    if !typed[i] && shown[i].contains('\n') {
+                        typed[i] = true;
+                        let typed = protocol::frame::encode(id, b"typed-too\r");
+                        ws.send(Message::binary(typed)).await.unwrap();
+                    }
                 }
             }
             // One ends before the agent, one with it.

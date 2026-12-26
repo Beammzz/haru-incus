@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/form_fields.dart';
+import '../../../core/tokens.dart';
 import '../../shell_layout/widgets/search_dialog.dart';
 import '../data/create_form.dart';
 import '../data/linux_form.dart';
@@ -54,7 +55,7 @@ class _ImagePickerState extends State<ImagePicker> {
       button: true,
       enabled: on,
       child: InkWell(
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(Corner.sm),
         onTap: on ? () => _open(fitting) : null,
         onFocusChange: (focused) => setState(() => _focused = focused),
         child: InputDecorator(

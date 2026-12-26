@@ -6,19 +6,30 @@ import '../../../api/incus_ui_api.dart' show HostSummary, InstanceSummary;
 import '../../../core/api.dart';
 import '../../../core/confirm_name_dialog.dart';
 import '../../../core/reauth.dart';
+import '../../../core/format.dart';
+import '../../../core/section.dart';
+import '../../../core/status_label.dart';
+import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
+import '../../../core/usage_bar.dart';
 import '../../files/data/file_paths.dart';
 import '../../files/widgets/files_tab.dart';
 import '../../instances/data/instance_availability.dart';
 import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instances_provider.dart';
-import '../../instances/widgets/detail/overview_tab.dart' show Fact;
 import '../../instances/widgets/instance_status.dart';
 import '../../instances/widgets/version_note.dart';
+import '../../networks/providers/networks_provider.dart' show networksPath;
+import '../../shell_layout/data/destinations.dart';
+import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/route_tabs.dart';
+import '../../shell_layout/widgets/shell_layout.dart' show isWide;
+import '../../storage/data/storage_view.dart';
 import '../../terminal/data/shell_target.dart';
 import '../../terminal/widgets/terminal_bar.dart';
 import '../../terminal/widgets/terminal_pane.dart';
 import '../../updates/widgets/host_updates_tab.dart';
+import '../data/host_usage.dart';
 import '../data/host_view.dart';
 import '../providers/hosts_provider.dart';
 import 'host_status.dart';
@@ -189,101 +200,67 @@ class _Header extends StatelessWidget {
   final HostSummary host;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(8, 12, 16, 8),
-    child: LayoutBuilder(
-      builder: (context, box) => Row(
-        children: [
-          IconButton(
-            key: const ValueKey('back'),
-            tooltip: 'All hosts',
-            icon: const Icon(Icons.arrow_back),
-            onPressed: () => context.go('/hosts'),
-          ),
-          const SizedBox(width: 4),
-          // Gets all that the status leaves.
-          Flexible(
-            child: Text(
-              host.name,
-              style: Theme.of(context).textTheme.headlineSmall,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const SizedBox(width: 20),
-          ConstrainedBox(
-            // An error's reason can be long.
-            constraints: BoxConstraints(maxWidth: box.maxWidth / 2),
-            child: HostStatusLabel(host),
-          ),
-        ],
-      ),
+  Widget build(BuildContext context) => PageHeader(
+    title: host.name,
+    mono: true,
+    back: IconButton(
+      key: const ValueKey('back'),
+      tooltip: 'All hosts',
+      icon: const Icon(Icons.arrow_back),
+      onPressed: () => context.go('/hosts'),
     ),
+    beside: [if (isWide(context)) HostStatusLabel(host)],
+    below: [if (!isWide(context)) HostStatusLabel(host)],
   );
 }
 
-/// What the Hosts page says about it, and its instances.
-class _Overview extends ConsumerWidget {
+/// Its instances, how much of it is used, and what the Hosts page says.
+class _Overview extends StatelessWidget {
   const _Overview(this.host, {required this.onRemove});
 
   final HostSummary host;
   final VoidCallback onRemove;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final instances = ref.watch(instancesProvider);
-    final mine = instances.value?.where((i) => i.hostId == host.id).toList();
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+  Widget build(BuildContext context) {
+    final instances = _Instances(host);
+    final load = host.load;
+    final uptime = host.uptime;
+    final amounts = host.usage;
+    final facts = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.lg,
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              spacing: 12,
-              children: [
-                Fact('Architecture', host.arch ?? '—'),
-                Fact('Incus', host.incusVersion ?? '—'),
-                Fact('Agent', host.agentVersion ?? '—'),
-                Fact('Last seen', hostLastSeen(host)),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        if (amounts.isNotEmpty || load != null)
+          Section(
+            title: 'Usage',
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: Text('Instances', style: theme.textTheme.titleMedium),
-              ),
-              if (mine != null && mine.isNotEmpty)
-                for (final instance in mine) _InstanceLink(instance)
-              else
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  child: mine != null
-                      ? const Text('No instances on this host.')
-                      : instances.hasError
-                      ? Text(
-                          "Couldn't load instances: "
-                          '${errorMessage(instances.error!)}',
-                        )
-                      : const LinearProgressIndicator(),
+              for (final amount in amounts)
+                UsageRow(
+                  label: amount.label,
+                  value: amount.text,
+                  part: amount.part,
                 ),
+              if (load != null) Fact('CPU load', load.toStringAsFixed(2)),
             ],
           ),
+        Section(
+          title: 'Details',
+          children: [
+            Fact('Architecture', host.arch ?? '—'),
+            Fact('Incus', host.incusVersion ?? '—'),
+            Fact('Agent', host.agentVersion ?? '—'),
+            if (uptime != null)
+              Fact('Uptime', formatDuration(Duration(seconds: uptime))),
+            Fact('Last seen', hostLastSeen(host)),
+          ],
         ),
-        const SizedBox(height: 12),
         Align(
           alignment: Alignment.centerLeft,
           child: OutlinedButton.icon(
             key: const ValueKey('remove-host'),
             style: OutlinedButton.styleFrom(
-              foregroundColor: theme.colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.error,
             ),
             onPressed: onRemove,
             icon: const Icon(Icons.delete_outline),
@@ -291,6 +268,93 @@ class _Overview extends ConsumerWidget {
           ),
         ),
       ],
+    );
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(pageEdge(context)),
+      child: isWide(context)
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: Space.lg,
+              children: [
+                Expanded(flex: 3, child: instances),
+                Expanded(flex: 2, child: facts),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: Space.lg,
+              children: [instances, _Elsewhere(host), facts],
+            ),
+    );
+  }
+}
+
+/// The way to what the bottom bar has no place for, with this host picked.
+class _Elsewhere extends StatelessWidget {
+  const _Elsewhere(this.host);
+
+  final HostSummary host;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget row(Destination to, String path) => InkWell(
+      key: ValueKey('to-${to.name}'),
+      onTap: () => context.go(path),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: Sizes.row),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.lg),
+          child: Row(
+            spacing: Space.md,
+            children: [
+              Icon(to.icon, size: Sizes.icon),
+              Expanded(child: Text(to.label)),
+              const Icon(Icons.chevron_right, size: Sizes.icon),
+            ],
+          ),
+        ),
+      ),
+    );
+    return Section(
+      rows: true,
+      children: [
+        row(Destination.storage, storagePath(host: host.id)),
+        row(Destination.networks, networksPath(host: host.id)),
+      ],
+    );
+  }
+}
+
+class _Instances extends ConsumerWidget {
+  const _Instances(this.host);
+
+  final HostSummary host;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final instances = ref.watch(instancesProvider);
+    final mine = instances.value?.where((i) => i.hostId == host.id);
+    return Section(
+      title: 'Instances',
+      rows: true,
+      children: mine != null && mine.isNotEmpty
+          ? [
+              for (final instance in sortInstances(mine, InstanceSort.name))
+                _InstanceLink(instance),
+            ]
+          : [
+              Padding(
+                padding: const EdgeInsets.all(Space.lg),
+                child: mine != null
+                    ? const Text('No instances on this host.')
+                    : instances.hasError
+                    ? Text(
+                        "Couldn't load instances: "
+                        '${errorMessage(instances.error!)}',
+                      )
+                    : const LinearProgressIndicator(),
+              ),
+            ],
     );
   }
 }
@@ -301,18 +365,47 @@ class _InstanceLink extends ConsumerWidget {
   final InstanceSummary instance;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => ListTile(
+  Widget build(BuildContext context, WidgetRef ref) => InkWell(
     key: ValueKey('open:${instance.key}'),
-    title: Text(instance.name),
-    subtitle: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [Text(kindLabel(instance.kind)), VersionNote(instance)],
-    ),
-    trailing: InstanceStatus(
-      instance: instance,
-      availability: availabilityOf(instance, ref.watch(hostsByIdProvider)),
-    ),
     onTap: () => context.go(instancePath(instance.ref)),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.lg,
+        vertical: Space.sm,
+      ),
+      child: Row(
+        spacing: Space.md,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  instance.name,
+                  style: codeStyle.copyWith(fontWeight: Weights.strong),
+                ),
+                Text(
+                  kindLabel(instance.kind),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                VersionNote(instance),
+              ],
+            ),
+          ),
+          EndOfRow(
+            InstanceStatus(
+              instance: instance,
+              availability: availabilityOf(
+                instance,
+                ref.watch(hostsByIdProvider),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
   );
 }
 
@@ -370,7 +463,10 @@ class _ShellTabState extends ConsumerState<_ShellTab> {
           )
         else if (available)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            padding: EdgeInsets.symmetric(
+              horizontal: pageEdge(context),
+              vertical: Space.sm,
+            ),
             child: Text(
               'A shell on ${widget.host.name} itself, as its shell user.',
               style: TextStyle(
@@ -403,8 +499,8 @@ class _Gone extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         const Text('This host no longer exists.'),
-        const SizedBox(height: 12),
-        FilledButton.tonal(
+        const SizedBox(height: Space.md),
+        OutlinedButton(
           onPressed: () => context.go('/hosts'),
           child: const Text('Back to hosts'),
         ),

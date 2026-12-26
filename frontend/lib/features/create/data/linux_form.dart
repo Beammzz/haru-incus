@@ -82,9 +82,15 @@ class LinuxForm {
   }
 
   /// What the hub would refuse, by field.
-  Map<String, String> errors(CreateMode mode) {
+  Map<String, String> errors(CreateMode mode) => {
+    if (image?.fits(mode) != true) 'image': 'Pick an image.',
+    ...limitErrors(),
+    if (cloudInit) 'user_data': ?userDataError(userData),
+  };
+
+  /// Of the limits only, which a VM from an ISO has too.
+  Map<String, String> limitErrors() {
     final errors = <String, String>{};
-    if (image?.fits(mode) != true) errors['image'] = 'Pick an image.';
 
     // The hub's ranges: backend/crates/server/src/images/create.rs.
     void limit(String field, String text, int min, int max) {
@@ -100,16 +106,21 @@ class LinuxForm {
         limit('memory', memory, 1, 1024);
     }
     limit('disk', disk, 1, 65536);
-    if (cloudInit) {
-      if (userDataError(userData) case final why?) errors['user_data'] = why;
-    }
     return errors;
   }
 
+  /// Null: as in the profile.
+  int? get cpuCount => int.tryParse(cpus.trim());
+
+  int? get memoryMib {
+    final amount = int.tryParse(memory.trim());
+    return amount == null || unit == MemoryUnit.mib ? amount : amount * 1024;
+  }
+
+  int? get diskGib => int.tryParse(disk.trim());
+
   /// Only for a form without [errors].
   CreateInstance toRequest(String name, CreateMode mode) {
-    int? number(String text) => int.tryParse(text.trim());
-    final amount = number(memory);
     // The header alone says nothing to cloud-init.
     final hasUserData = cloudInit && userData.trim() != emptyCloudConfig.trim();
     return CreateInstanceImage(
@@ -117,11 +128,9 @@ class LinuxForm {
       name: name,
       type: mode == CreateMode.vm ? ImageType.vm : ImageType.container,
       alias: cloudInit ? image!.cloudAlias! : image!.alias,
-      cpus: number(cpus),
-      memoryMib: amount == null || unit == MemoryUnit.mib
-          ? amount
-          : amount * 1024,
-      diskGib: number(disk),
+      cpus: cpuCount,
+      memoryMib: memoryMib,
+      diskGib: diskGib,
       profile: profile,
       network: network,
       userData: hasUserData ? userData : null,

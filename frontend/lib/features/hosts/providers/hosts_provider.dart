@@ -26,22 +26,39 @@ class HostsController extends AsyncNotifier<List<HostSummary>> {
           ref.invalidateSelf(); // a host we have not listed yet
           return;
         }
-        state = AsyncData([
+        _show([
           for (final h in hosts) h.id == hostId ? h.withStatus(status) : h,
         ]);
         // Its agent has connected, maybe a newer one: the event has no version.
         if (status is HostStatusOnline) ref.invalidateSelf();
       case AppEventHostRemoved(:final hostId):
         if (hosts == null) return;
-        state = AsyncData([
+        _show([
           for (final h in hosts)
             if (h.id != hostId) h,
         ]);
+      case AppEventHostStats(:final hostId, :final data):
+        if (hosts == null) return;
+        _show([
+          for (final h in hosts)
+            h.id == hostId ? h.withInfo(data.additionalProperties) : h,
+        ]);
       case AppEventResync():
         ref.invalidateSelf();
-      // `host.stats` is for the host detail page (a later task).
       default:
         break;
+    }
+  }
+
+  /// Show [next], an event's change to the list. It doesn't make up for a
+  /// reload that failed or still runs: the state goes on saying so.
+  void _show(List<HostSummary> next) {
+    final before = state;
+    state = AsyncData(next);
+    if (before.isLoading) {
+      state = const AsyncLoading();
+    } else if (before case AsyncValue(:final error?, :final stackTrace?)) {
+      state = AsyncError(error, stackTrace);
     }
   }
 

@@ -21,6 +21,7 @@ type RunSummaryRow = (
     Option<String>,
     i64,
     Option<i64>,
+    bool,
 );
 
 type RunDetailRow = (
@@ -35,6 +36,7 @@ type RunDetailRow = (
     Option<String>,
     i64,
     Option<i64>,
+    bool,
     String,
 );
 
@@ -47,6 +49,7 @@ type RolloutRow = (
     Option<String>,
     i64,
     Option<i64>,
+    bool,
 );
 
 /// Keep at most the last `max_bytes` bytes of `s`, aligned to a UTF-8 char boundary.
@@ -74,6 +77,7 @@ fn map_run_summary(row: RunSummaryRow) -> anyhow::Result<UpdateRunSummary> {
         message,
         started_at,
         finished_at,
+        by_key,
     ) = row;
     Ok(UpdateRunSummary {
         id,
@@ -87,6 +91,7 @@ fn map_run_summary(row: RunSummaryRow) -> anyhow::Result<UpdateRunSummary> {
         message,
         started_at,
         finished_at,
+        by_key,
     })
 }
 
@@ -103,6 +108,7 @@ fn map_run_detail(row: RunDetailRow) -> anyhow::Result<UpdateRunDetail> {
         message,
         started_at,
         finished_at,
+        by_key,
         log,
     ) = row;
     Ok(UpdateRunDetail {
@@ -117,12 +123,14 @@ fn map_run_detail(row: RunDetailRow) -> anyhow::Result<UpdateRunDetail> {
         message,
         started_at,
         finished_at,
+        by_key,
         log,
     })
 }
 
 fn map_rollout(row: RolloutRow) -> anyhow::Result<RolloutSummary> {
-    let (id, scope, state, host_ids_json, current_index, message, started_at, finished_at) = row;
+    let (id, scope, state, host_ids_json, current_index, message, started_at, finished_at, by_key) =
+        row;
     let host_ids: Vec<String> = serde_json::from_str(&host_ids_json)?;
     Ok(RolloutSummary {
         id,
@@ -133,14 +141,15 @@ fn map_rollout(row: RolloutRow) -> anyhow::Result<RolloutSummary> {
         message,
         started_at,
         finished_at,
+        by_key,
     })
 }
 
 pub async fn insert_run(pool: &SqlitePool, run: &UpdateRunSummary) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO host_update_runs \
-         (id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at, log) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')",
+         (id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at, by_key, log) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')",
     )
     .bind(&run.id)
     .bind(&run.host_id)
@@ -153,6 +162,7 @@ pub async fn insert_run(pool: &SqlitePool, run: &UpdateRunSummary) -> anyhow::Re
     .bind(&run.message)
     .bind(run.started_at)
     .bind(run.finished_at)
+    .bind(run.by_key)
     .execute(pool)
     .await?;
     Ok(())
@@ -169,7 +179,7 @@ pub async fn delete_run(pool: &SqlitePool, id: &str) -> anyhow::Result<()> {
 
 pub async fn get_run(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<UpdateRunDetail>> {
     let row: Option<RunDetailRow> = sqlx::query_as(
-        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at, log \
+        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at, by_key, log \
          FROM host_update_runs WHERE id = ?",
     )
     .bind(id)
@@ -183,7 +193,7 @@ pub async fn active_run_for_host(
     host_id: &str,
 ) -> anyhow::Result<Option<UpdateRunSummary>> {
     let row: Option<RunSummaryRow> = sqlx::query_as(
-        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at \
+        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at, by_key \
          FROM host_update_runs \
          WHERE host_id = ? AND state IN ('running', 'verifying') \
          ORDER BY started_at DESC, rowid DESC LIMIT 1",
@@ -205,7 +215,7 @@ pub async fn any_active_run(pool: &SqlitePool) -> anyhow::Result<bool> {
 
 pub async fn list_active_runs(pool: &SqlitePool) -> anyhow::Result<Vec<UpdateRunSummary>> {
     let rows: Vec<RunSummaryRow> = sqlx::query_as(
-        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at \
+        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at, by_key \
          FROM host_update_runs \
          WHERE state IN ('running', 'verifying') \
          ORDER BY started_at ASC, rowid ASC",
@@ -222,7 +232,7 @@ pub async fn latest_runs_by_host(
     HashMap<String, UpdateRunSummary>,
 )> {
     let rows: Vec<RunSummaryRow> = sqlx::query_as(
-        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at \
+        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at, by_key \
          FROM host_update_runs \
          ORDER BY started_at DESC, rowid DESC",
     )
@@ -248,7 +258,7 @@ pub async fn latest_run_for_rollout_host(
     host_id: &str,
 ) -> anyhow::Result<Option<UpdateRunSummary>> {
     let row: Option<RunSummaryRow> = sqlx::query_as(
-        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at \
+        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at, by_key \
          FROM host_update_runs \
          WHERE rollout_id = ? AND host_id = ? \
          ORDER BY started_at DESC, rowid DESC LIMIT 1",
@@ -288,7 +298,7 @@ pub async fn update_run_progress(
     .await?;
 
     let row: Option<RunSummaryRow> = sqlx::query_as(
-        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at \
+        "SELECT id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at, by_key \
          FROM host_update_runs WHERE id = ?",
     )
     .bind(id)
@@ -344,8 +354,8 @@ pub async fn insert_rollout(pool: &SqlitePool, rollout: &RolloutSummary) -> anyh
     let host_ids = serde_json::to_string(&rollout.host_ids)?;
     sqlx::query(
         "INSERT INTO update_rollouts \
-         (id, scope, state, host_ids, current_index, message, started_at, finished_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+         (id, scope, state, host_ids, current_index, message, started_at, finished_at, by_key) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&rollout.id)
     .bind(rollout.scope.as_str())
@@ -355,6 +365,7 @@ pub async fn insert_rollout(pool: &SqlitePool, rollout: &RolloutSummary) -> anyh
     .bind(&rollout.message)
     .bind(rollout.started_at)
     .bind(rollout.finished_at)
+    .bind(rollout.by_key)
     .execute(pool)
     .await?;
     Ok(())
@@ -362,7 +373,7 @@ pub async fn insert_rollout(pool: &SqlitePool, rollout: &RolloutSummary) -> anyh
 
 pub async fn get_rollout(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<RolloutSummary>> {
     let row: Option<RolloutRow> = sqlx::query_as(
-        "SELECT id, scope, state, host_ids, current_index, message, started_at, finished_at \
+        "SELECT id, scope, state, host_ids, current_index, message, started_at, finished_at, by_key \
          FROM update_rollouts WHERE id = ?",
     )
     .bind(id)
@@ -373,7 +384,7 @@ pub async fn get_rollout(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<R
 
 pub async fn active_rollout(pool: &SqlitePool) -> anyhow::Result<Option<RolloutSummary>> {
     let row: Option<RolloutRow> = sqlx::query_as(
-        "SELECT id, scope, state, host_ids, current_index, message, started_at, finished_at \
+        "SELECT id, scope, state, host_ids, current_index, message, started_at, finished_at, by_key \
          FROM update_rollouts \
          WHERE state = 'running' \
          ORDER BY started_at DESC, rowid DESC LIMIT 1",
@@ -385,7 +396,7 @@ pub async fn active_rollout(pool: &SqlitePool) -> anyhow::Result<Option<RolloutS
 
 pub async fn last_rollout(pool: &SqlitePool) -> anyhow::Result<Option<RolloutSummary>> {
     let row: Option<RolloutRow> = sqlx::query_as(
-        "SELECT id, scope, state, host_ids, current_index, message, started_at, finished_at \
+        "SELECT id, scope, state, host_ids, current_index, message, started_at, finished_at, by_key \
          FROM update_rollouts \
          ORDER BY started_at DESC, rowid DESC LIMIT 1",
     )

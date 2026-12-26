@@ -217,7 +217,7 @@ fn on_event(state: &AppState, event: HubEvent) {
             host_id,
             status: HostStatus::Online,
         } => trigger(state, &host_id),
-        HubEvent::HostStatus { host_id, .. } => state.instances.mark_stale(&host_id),
+        HubEvent::HostStatus { host_id, .. } => mark_stale(state, &host_id),
         HubEvent::HostRemoved { host_id } => state.instances.remove(&host_id),
         HubEvent::IncusEvent { host_id, data } if data["type"] == "lifecycle" => {
             trigger(state, &host_id)
@@ -241,7 +241,7 @@ async fn refresh_all(state: &AppState) {
     for (id,) in ids {
         match state.registry.host(&id).map(|h| h.status) {
             Some(HostStatus::Online) => trigger(state, &id),
-            _ => state.instances.mark_stale(&id),
+            _ => mark_stale(state, &id),
         }
     }
 }
@@ -264,6 +264,12 @@ fn trigger(state: &AppState, host_id: &str) {
     });
 }
 
+/// The list of `host_id` could not be read again.
+fn mark_stale(state: &AppState, host_id: &str) {
+    state.instances.mark_stale(host_id);
+    state.metrics.instances_unknown(host_id);
+}
+
 async fn refresh(state: &AppState, host_id: &str) {
     let list = read::list(&state.registry, host_id).await;
     let name: Result<Option<(String,)>, _> = sqlx::query_as("SELECT name FROM hosts WHERE id = ?")
@@ -272,6 +278,8 @@ async fn refresh(state: &AppState, host_id: &str) {
         .await;
     match (list, name) {
         (Ok(metadata), Ok(Some((name,)))) => {
+            let now = state.clock.now();
+            state.metrics.instances_read(host_id, &metadata, now);
             state
                 .instances
                 .set(host_id, summaries(host_id, &name, &metadata));
@@ -289,7 +297,7 @@ async fn refresh(state: &AppState, host_id: &str) {
             if let Err(e) = name {
                 tracing::warn!("instance refresh of host {host_id}: reading its name failed: {e}");
             }
-            state.instances.mark_stale(host_id);
+            mark_stale(state, host_id);
         }
     }
 }

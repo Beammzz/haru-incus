@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/tokens.dart';
 import '../../shell_layout/widgets/search_dialog.dart';
 import '../data/settings.dart';
 
@@ -62,7 +63,12 @@ class _AddSettingDialogState extends State<AddSettingDialog> {
         for (final group in SettingGroup.values)
           if (found.any((setting) => setting.group == group)) ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+              padding: const EdgeInsets.fromLTRB(
+                Space.lg,
+                Space.lg,
+                Space.lg,
+                Space.xs,
+              ),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Semantics(

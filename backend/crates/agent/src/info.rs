@@ -1,7 +1,8 @@
 //! Host facts: `host.info`, the periodic stats and the `hello` fields. Every
 //! path is read under `root` (`/` in production) so tests can use fixtures.
 
-use std::ffi::CString;
+use std::collections::BTreeSet;
+use std::ffi::{CString, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -33,6 +34,84 @@ pub fn host_info(root: &Path) -> anyhow::Result<HostInfo> {
         disk_total,
         disk_used,
     })
+}
+
+/// Time the CPUs have spent since boot, all cores together, in clock ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuTimes {
+    total: u64,
+    busy: u64,
+}
+
+impl CpuTimes {
+    /// The part (0 to 1) of the time since `earlier` that the CPUs were busy.
+    /// `None` if the counters stood still or went backwards.
+    pub fn used_since(&self, earlier: &CpuTimes) -> Option<f64> {
+        let total = self.total.checked_sub(earlier.total)?;
+        let busy = self.busy.checked_sub(earlier.busy)?;
+        // The kernel's idle time can go back a little: never more than 1.
+        (total > 0).then(|| (busy as f64 / total as f64 * 1000.0).round().min(1000.0) / 1000.0)
+    }
+}
+
+/// The CPU times under `root`, or `None` if they can't be read.
+pub fn cpu_times(root: &Path) -> Option<CpuTimes> {
+    parse_cpu(&read(root, "proc/stat").ok()?)
+}
+
+/// The `cpu` line: user, nice, system, idle, iowait, irq, softirq, steal. The
+/// guest times after them are part of user and nice.
+fn parse_cpu(stat: &str) -> Option<CpuTimes> {
+    let line = stat.lines().find_map(|l| l.strip_prefix("cpu "))?;
+    let ticks: Vec<u64> = line
+        .split_whitespace()
+        .take(8)
+        .map(|n| n.parse().ok())
+        .collect::<Option<_>>()?;
+    let idle = ticks.get(3)? + ticks.get(4).unwrap_or(&0);
+    let total = ticks.iter().sum::<u64>();
+    Some(CpuTimes {
+        total,
+        busy: total - idle,
+    })
+}
+
+/// Bytes received and sent since boot on the network hardware.
+#[derive(Default)]
+pub struct NetBytes {
+    /// The interfaces of the last reading.
+    seen: Option<BTreeSet<OsString>>,
+}
+
+impl NetBytes {
+    /// The sums of the interfaces under `root`. Bridges, `veth*` and VPNs aren't
+    /// hardware: what goes over them goes over it too, or stays inside the host.
+    /// `None` if there is none, and once when they aren't those of the last
+    /// reading: one that comes back from an instance brings all it ever counted,
+    /// which would look like the traffic of a moment.
+    pub fn read(&mut self, root: &Path) -> Option<(u64, u64)> {
+        let mut names = BTreeSet::new();
+        let mut sum = (0, 0);
+        let interfaces = std::fs::read_dir(root.join("sys/class/net")).ok();
+        for entry in interfaces.into_iter().flatten().flatten() {
+            let dir = entry.path();
+            if !dir.join("device").exists() {
+                continue;
+            }
+            let count = |name: &str| -> Option<u64> {
+                let text = std::fs::read_to_string(dir.join("statistics").join(name)).ok()?;
+                text.trim().parse().ok()
+            };
+            if let (Some(rx), Some(tx)) = (count("rx_bytes"), count("tx_bytes")) {
+                names.insert(entry.file_name());
+                sum = (sum.0 + rx, sum.1 + tx);
+            }
+        }
+        let none = names.is_empty();
+        let same = self.seen.as_ref().is_none_or(|seen| *seen == names);
+        self.seen = Some(names);
+        (same && !none).then_some(sum)
+    }
 }
 
 /// The kernel's hostname, or `unknown`.
@@ -108,7 +187,7 @@ fn memory(meminfo: &str) -> anyhow::Result<(u64, u64)> {
 }
 
 /// `(total, used)` bytes of the filesystem at `root`.
-fn disk(root: &Path) -> anyhow::Result<(u64, u64)> {
+pub(crate) fn disk(root: &Path) -> anyhow::Result<(u64, u64)> {
     let path = CString::new(root.as_os_str().as_bytes())?;
     // SAFETY: `path` is a valid C string and `st` a valid out-pointer.
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -131,6 +210,55 @@ mod tests {
         let text = "MemTotal:       16384 kB\nMemFree:  100 kB\nMemAvailable:    4096 kB\n";
         assert_eq!(memory(text).unwrap(), (16384 * 1024, 12288 * 1024));
         assert!(memory("MemTotal: 1 kB\n").is_err());
+    }
+
+    #[test]
+    fn cpu_used_is_the_busy_part_between_two_readings() {
+        let at = |line: &str| parse_cpu(&format!("cpu  {line}\ncpu0 1 1 1 1\n")).unwrap();
+        // user nice system idle iowait irq softirq steal guest guest_nice
+        let first = at("100 0 100 700 100 0 0 0 50 0");
+        // 200 ticks more: 40 busy, 100 idle, 60 waiting for the disk.
+        let second = at("120 0 120 800 160 0 0 0 90 0");
+        assert_eq!(second.used_since(&first), Some(0.2));
+        // Stood still, and went back.
+        assert_eq!(first.used_since(&first), None);
+        assert_eq!(first.used_since(&second), None);
+        // Idle time that went back a little doesn't make more than all.
+        let third = at("180 0 120 795 160 0 0 0 0 0");
+        assert_eq!(third.used_since(&second), Some(1.0));
+        assert_eq!(parse_cpu("cpu0 1 2 3 4\n"), None);
+        assert_eq!(parse_cpu("cpu  1 2 x 4\n"), None);
+    }
+
+    #[test]
+    fn net_bytes_are_those_of_the_hardware() {
+        let dir = std::env::temp_dir().join(format!("incus-ui-agent-net-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(NetBytes::default().read(&dir), None);
+        let add = |name: &str, hardware: bool, rx: &str, tx: &str| {
+            let one = dir.join("sys/class/net").join(name);
+            std::fs::create_dir_all(one.join("statistics")).unwrap();
+            if hardware {
+                std::fs::create_dir(one.join("device")).unwrap();
+            }
+            std::fs::write(one.join("statistics/rx_bytes"), rx).unwrap();
+            std::fs::write(one.join("statistics/tx_bytes"), tx).unwrap();
+        };
+        add("incusbr0", false, "100\n", "100\n");
+        assert_eq!(NetBytes::default().read(&dir), None);
+        add("enp1s0", true, "5000\n", "300\n");
+        add("wlan0", true, "7\n", "1\n");
+        add("broken", true, "x\n", "9\n");
+        assert_eq!(NetBytes::default().read(&dir), Some((5007, 301)));
+
+        let mut net = NetBytes::default();
+        assert_eq!(net.read(&dir), Some((5007, 301)));
+        assert_eq!(net.read(&dir), Some((5007, 301)));
+        // One comes back from an instance, with all it ever counted.
+        add("enp2s0", true, "900000\n", "0\n");
+        assert_eq!(net.read(&dir), None);
+        assert_eq!(net.read(&dir), Some((905_007, 301)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

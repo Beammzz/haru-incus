@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 
 import 'screen_messages.dart';
 
+const _black = ui.Color(0xff000000); // raw: what a screen starts with
+
 /// The picture of a VM's screen, put together from its pieces. It notifies
 /// when it has changed.
 ///
@@ -91,7 +93,7 @@ class ScreenPicture extends ChangeNotifier {
     canvas
       ..save()
       ..clipRect(screen)
-      ..drawRect(screen, ui.Paint()..color = const ui.Color(0xff000000));
+      ..drawRect(screen, ui.Paint()..color = _black);
     // Without smooth edges, which would show as lines between the cells.
     final paint = ui.Paint()
       ..isAntiAlias = false

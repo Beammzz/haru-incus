@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -16,13 +16,13 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Exposes a typed API to the app (see [decision-typed-backend-api](../decisions/decision-typed-backend-api.md)).
 
 ## Stack
-- `axum` + `tokio`, `rustls` (mTLS listener for agents), `reqwest` (registry digests, the image list, package lists).
+- `axum` + `tokio`, `rustls` (mTLS listener for agents), `reqwest` (registry digests, the image list, package lists; in the agent the download of ISOs).
 - `yaml-rust2` (checks cloud-init text), `flate2` (Alpine's package index).
 - `sqlx` (SQLite) with migrations. `argon2`, `totp-rs`, `rcgen` (hub cert), `utoipa` (OpenAPI), `tracing`.
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
-  `hosts`, `instances` (cache, model, API), `oci`, `images` (list of the image server, create of containers and VMs),
-  `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `openapi`.
+  `hosts`, `instances` (cache, model, API), `storage`, `networks`, `oci`, `images` (list of the image server, create of containers and VMs),
+  `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
 - On NixOS: `services.incus-ui-hub` (`nixosModules.hub` in the flake). Its `settings` (TOML) become `/etc/incus-ui/config.toml`;
@@ -47,7 +47,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Auth (user → backend)
 - No public sign-up. Make the user on the host: `incus-ui admin init` asks for a username and a password (twice, not echoed), prints a TOTP URI/QR in the terminal, and saves only after one valid code is typed.
 - Single user: `admin init` and the user-creation code refuse when a user already exists. Username: 1–64 characters of letters, digits, `.`, `_`, `-`, `@`. Password: at least 12 characters.
-- `incus-ui admin sign-out-all` ends every session, such as a lost phone's, and turns off every API key. `incus-ui admin reset-login` also gives the user a new password and TOTP secret, asked for and confirmed as in `admin init`;
+- `incus-ui admin sign-out-all` ends every session, such as a lost phone's, and turns off every API key and the export for Prometheus. `incus-ui admin reset-login` also gives the user a new password and TOTP secret, asked for and confirmed as in `admin init`;
   nothing changes before that code. Both take `--config` and run like `admin init`, also while the hub runs. Open sockets end at their next check.
 - `POST /api/v1/auth/login` `{username, password, totp, bearer?}` → `200 {user: {id, username}}` + `Set-Cookie`. The body also has `token` only when the request
   has `"bearer": true` (default `false`): the web app never gets the token in JSON, only the HttpOnly cookie.
@@ -105,9 +105,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   requests that arrive meanwhile collapse into a single further run, so an event burst is a few requests, not one per event.
 - That reply has every snapshot and cloud-init text, and an agent passes on at most 4 MiB. When it says `too_large`, the hub reads the names (`GET /1.0/instances`), then each instance and its `/state`.
 - `GET /api/v1/instances?host=` → `[InstanceSummary]` by host name, then instance name; `host` is optional (a host id); an unknown host gives `[]`.
-  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], image, previous_of, new_for, stale}`.
+  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], networks: [{nic, address, role}], image, previous_of, new_for, stale}`.
   - `status`: Incus's `status` string as is (`Running`, `Stopped`, ...).
   - `ipv4`: global-scope `inet` addresses in `state.network` of every NIC but `lo`; empty when the instance has no state (stopped).
+  - `networks`: the same addresses with their interface and `role` (`instances::network`), the first that fits: on an Incus NIC (its MAC is that of a `nic` device in the expanded config, or its name if Incus knows no MAC) `main` for the first one of the first NIC by device name, else `nic`; `internal` for `docker0`, `br-*`, `veth*`; `vpn` for a point-to-point interface; else `other`.
   - `image`: `config["image.description"]` or null.
   - `previous_of`: on the version an update kept, the name of its container (`user.incusui.previous_of`), else null.
   - `new_for`: on an update's new version until the update is done, the name of its container (`user.incusui.new_for`), else null.
@@ -122,11 +123,20 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   registry's errors (`host_offline`, `timeout`, `incus_unavailable`, ...) keep their codes. `incus::send` gives the `metadata` of a sync reply
   and the operation path of an async one.
 
+## Metrics
+- `server/src/metrics/`: what hosts and instances use, over time ([spec-redesign-metrics](spec-redesign-metrics.md)). It works from the agents' `stats` and the instance cache, and asks Incus for nothing.
+- Samples wait in memory and are written every minute, and on `SIGTERM` or `SIGINT`: `serve` then writes them and exits with 0. A crash loses up to a minute.
+- `host_samples` has 15-second rows for 24 hours, `host_samples_5m` averages with their number of samples, and highest values, for 7, 30 or 90 days. The 5-minute rows are made again from the others at each write.
+- A rate needs two readings 5 to 60 s apart. A counter that went back, a restart or a longer gap gives null, never a guess.
+- `GET /metrics` for Prometheus is outside `/api/v1` and `openapi.json`, has a token of its own (stored as a SHA-256) and is `404` while off: [guide-prometheus](../guides/guide-prometheus.md).
+
 ## Instance detail
 - `GET /api/v1/hosts/{host}/instances/{name}` → `InstanceDetail`, read live from `GET /1.0/instances/{name}?recursion=1` (no cache, `Cache-Control: no-store`:
   the config can hold passwords; `too_large` with its snapshots: without them and with `/state`, as in the list). `summary` is the same `InstanceSummary` as in the list; the rest is `description`, `architecture`, `ephemeral`, `profiles`,
-  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null), `running`,
+  `created_at`, `last_used_at` (unix s, null for Incus's year 1), `addresses` (global scope, not `lo`, each with its `role`), `disks` (also when stopped), `oci_image` (`user.incusui.image` or null), `running`,
   `config` (`expanded_config` without `volatile.*`) and `devices` (`expanded_devices`). Lists are sorted by key or name.
+- Each device has `profile`: the one it comes from (the last of the instance's that has it), absent for the instance's own, one that takes a profile's place too.
+  The profiles are read only for devices that aren't its own, until all are found; if one can't be read, they have no `profile` and the detail still answers.
 - `running` is null unless the status is `Running`: `started_at`, `processes`, `cpu_ns`, `cpu_allocated` (ns per second), `memory_used`, `memory_total`, `sampled_at_ms`
   (hub clock). The app works out the CPU load from two samples. Where Incus says `0` for a total, or `-1` processes, the field is null.
 - Every per-instance endpoint checks in this order: body, names (`400 bad_request`), known host (`404 not_found`), host online (`409 host_offline`, at once).
@@ -154,17 +164,19 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Auth: a person's session (bearer token or session cookie) or a live API key (`Caller`). A cookie request needs an `Origin` equal to `public_origin`
   (rule R10); a cookie request with no `Origin` is refused too, because browsers always send one on a WebSocket: `403 csrf`.
   Not signed in (or key off/expired): `401`. An API key with none of `hosts`, `instances` or `updates` at `read` or above: `403 key_forbidden`. Signed in but not a WebSocket upgrade: `400 bad_request`.
-- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` and `job.updated` need `instances: read` and the host (`host.reboot` jobs need `updates: read`); `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
+- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed` or `networks.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
 - Messages (server to app, one JSON text message each, `type` first; the `AppEvent` schema in `openapi.json` describes them):
   | `type` | Other fields | When |
   |---|---|---|
   | `host.status` | `host_id`, `status` (as in `GET /hosts`: `{state: pending|online|offline|error, ...}`) | a host's status changed |
   | `host.removed` | `host_id` | the host was deleted |
-  | `host.stats` | `host_id`, `data` (the agent's `host.info` data) | the agent pushed stats |
+  | `host.stats` | `host_id`, `data` (the agent's `stats`: `host.info` data and `cpu_used`) | the agent pushed stats |
   | `instance.updated` | `instance` (an `InstanceSummary`) | an instance is new or changed, including `stale` flipping |
   | `instance.changed` | `host_id`, `name` | Incus raised a lifecycle event for the instance or one of its snapshots (project `default`, not the `*-retrieved` reads): read its open page again |
   | `instance.removed` | `host_id`, `name` | an instance vanished, or its host was deleted |
-  | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`) or ended (`success`, `failure`) |
+  | `storage.changed` | `host_id` | Incus raised a `storage-*` lifecycle event (volume, bucket, key or pool; project `default`, not `*-retrieved`): read the host's storage again |
+  | `networks.changed` | `host_id` | the same for a `network-*` event: read the host's networks again |
+  | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`), got on (`progress`, at most once a second) or ended (`success`, `failure`) |
   | `resync` | none | this client was too slow and missed events, or its API key's permissions changed: read the lists again |
 - `host.removed` and the `instance.removed` of that host's instances may arrive in either order (they come from two channels).
 - Nothing is replayed. The app connects first, then fetches `/hosts` and `/instances`, then applies events on top.
@@ -191,9 +203,15 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - The backend follows the Incus operation (`incus.request GET /1.0/operations/{id}/wait?timeout=30`, repeated; a `timeout` from the agent
   just means poll again; about an hour of polls at most) and sends `job.updated`
   (`running`, `success`, `failure` + message). `GET /api/v1/jobs/{id}` is there for polling:
-  `{id, kind, host_id, state: running|success|failure, message?}`; unknown or expired is `404 not_found`.
+  `{id, kind, host_id, action?, target?, state: running|success|failure, message?, started_at, finished_at?, by_key?, progress?}`; unknown or expired is `404 not_found`.
 - A failed or cancelled operation, an Incus error reply, a lost link or a panic is a `failure` whose `message` is Incus's text (or the error's).
+- `progress` is `{done, total?}` in bytes, only while the job runs and only for `iso.download`. It isn't in the history.
 - Jobs live in memory; a finished job is kept for 1 h on the hub clock (running ones until they end).
+- **History** (`tasks.rs`, migration 6): the jobs people start are also in the table `jobs`, the newest 10,000. It keeps the host's name and has no foreign key, so a removed host's jobs stay.
+  - `GET /tasks` is that table and the update and rollback runs ([spec-updates](spec-updates.md)) as one list, newest first, in pages. The runs of a removed host are gone with it.
+  - A job neither waits for the database nor fails because of it: a write that fails is one `WARN` line. What the hub still knows of a job counts more than a row without an end.
+  - A row without an end that the hub knows nothing of is `interrupted`: it was cut off by a restart, and how it ended is unknown. This is found when read; nothing is written for it.
+  - What an API key starts is left out: it is in the key's activity ([spec-api-keys](spec-api-keys.md)). Its jobs, runs and rollouts say `by_key: true` in `job.updated`, `update.run` and `update.rollout`, so the app can leave them out too.
 - A job that fails is logged as one `WARN` line: kind, host id and its message, with line breaks escaped.
 - `POST /api/v1/hosts/{host}/instances/{name}/actions {action: start|stop|restart, force}` (signed in, normal CSRF rules) → `202 {job_id}`.
   It sends `PUT /1.0/instances/{name}/state {action, force, timeout: 60}`; `force` only applies to stop and restart.
@@ -203,19 +221,90 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Env values and cloud-init text, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
 - Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI).
 
+## Storage and networks
+- Read live from Incus, people only ([spec-storage-networks](spec-storage-networks.md)). Code: `storage/`, `networks/`.
+- `GET /api/v1/hosts/{host}/storage` → `{pools, volumes, buckets, s3}`.
+  - `pools`: `{name, driver, used, total, buckets}`. `used` and `total` are null when Incus can't say. `buckets` is false when Incus answers that the driver has none.
+  - `volumes`: custom volumes and ISOs, no snapshots: `{pool, name, kind: filesystem|block|iso, size, instances, profiles}`.
+  - `buckets`: `{pool, name, size, keys, url}`. `keys` is a count; the hub lists the keys without `recursion`, so no secret reaches it.
+  - `s3`: `{mode, address, network, certificate, server_name}` from `core.storage_buckets_address`. `mode` is `off` (none), `everywhere` (no host part, `0.0.0.0`, `[::]`),
+    `bridge` (the address of a managed bridge) or `broken` (anything else). No port means `9000`, Incus's own default.
+  - A bucket's `url` uses the bridge's address, or `server_name` when everywhere; null when off or broken.
+- `GET /api/v1/hosts/{host}/networks` → `[{name, kind, managed, description, ipv4, ipv6, other, instances, profiles}]`, without `loopback`.
+  - `ipv4` and `ipv6`: `{address, nat, dhcp, ranges}`; `address` is null for `none` or unset. Unset `nat` is false and unset `dhcp` true. `other` is every other config key.
+- Network writes are jobs (`network.create|update|delete`), `target` the network. They take no instance's lock.
+  - `POST /hosts/{host}/networks {name, description?, ipv4, ipv6}` makes a `bridge`. A new name is 2 to 15 of letters, digits, `.`, `_`, `-`, starting with a letter.
+  - `ipv4`, `ipv6`: `{address, nat, dhcp, ranges?}`. `address` is `auto`, `none` or `<address>/<prefix>` of that family; an IPv4 one can't be the subnet's own or its broadcast address, nor above `/30`, an IPv6 one not `::`. `ranges` (`FIRST-LAST,...`) only with an own address, inside its subnet (`400`).
+    What the host already has isn't checked again, so an address or a range set by hand doesn't block other edits; a range is, once its address changes.
+  - `PATCH /hosts/{host}/networks/{name} {description?, ipv4?, ipv6?}`, only for a managed bridge (else `409`). Only keys that differ from the host's are sent, with an unset one counted as Incus does; a family left out is left alone.
+  - `auto` is always sent: Incus picks a new subnet. To keep the address, send the address.
+  - `ranges` left out removes the range (`""`). IPv6 ranges that are written set `ipv6.dhcp.stateful: "true"`; nothing turns it off again.
+  - With `none` only the address is sent and the ranges removed; `nat` and `dhcp` are ignored.
+  - With no difference the job succeeds and Incus gets no request. The description is sent with every `PATCH`, as Incus would clear it.
+  - `DELETE` of the same path, only for a managed network: `409 conflict` naming whatever uses it (instances, profiles, anything else), checked before the `202` and again right before the delete.
+  - Where S3 listens follows a change here, see below. Only one job of a host at a time creates, changes or deletes networks, sets S3 or makes a bucket (`Locks::host_wide`).
+- Buckets of the default project. Writes are jobs (`bucket.create|resize|delete`), `target` the bucket.
+  - `POST /hosts/{host}/buckets {pool, name, size_mib?}`. A name is 3 to 63 of `a-z`, digits, `.`, `-`, starting with a letter or digit.
+    `409 conflict` when any pool of the host has a bucket of that name, as S3 clients find it by its name alone; checked before the `202` and again in the job. Incus makes a first key, `admin`.
+  - `PATCH /hosts/{host}/pools/{pool}/buckets/{name} {size_mib}` (0 is no limit); `DELETE` of the same path, with all in it.
+- Keys of a bucket, under its path, answer at once:
+  - `GET .../keys` → `[{name, role: read-only|admin, access_key}]`. `POST .../keys {name, role}` → `201 {name, role, access_key, secret_key}` and `GET .../keys/{key}/secret` → `{secret_key}`, both with a fresh TOTP and `no-store`. `DELETE .../keys/{key}` → `204`.
+  - The hub makes the secret, so that it can take it out of an error of Incus that quotes the request. Both keys are hex: Incus refuses one that doesn't start with a letter or a digit. An error to a read of keys is passed on without Incus's text.
+- `PUT /hosts/{host}/s3 {mode: off|bridge|everywhere, network?}` → job `s3.set`, without a `target`. Port `8555`.
+  - `bridge`: the IPv4 of a managed bridge, read in the job. `400` when `network` isn't one, or is left out and there isn't exactly one. `everywhere` (`:8555`) needs a fresh TOTP. No other address can be given.
+  - Incus doesn't start when it can't open the address. So `networks::apply`, when a change takes away the bridge's address that S3 has (IPv4 or IPv6), turns S3 off, does the change, reads the bridge and turns S3 on at the new address, on the same port. Without a new address it stays off, also with an IPv6 without a host part, as Incus makes that part itself (then the job fails and says so).
+  - If turning off fails, nothing else is done. If the reply to that is lost, the job says that S3 "may be off". After a later failure S3 is off and the job says so. If the reply to the new address is lost, the job says "may be off": then it is off, right or at `127.0.0.1` (next bullets).
+  - An address is always changed over off, then `127.0.0.1:0` (any free port), then the new one. Incus that can't open a new address goes back to the one before, which may be gone; from off it listens on every address at port `9000`, though its setting says off (seen with Incus 7.0.2, 2026-12-25). From `127.0.0.1` it goes back there, and the hub turns it off.
+  - So S3 can be open while its setting is empty, after `incus config set` with an address that can't be opened. The hub can't see that. An empty setting set to empty is no change to Incus and closes nothing, so `off` reads the setting first: if it is empty, it sets `127.0.0.1:0`, then empty; else only empty.
+  - If `127.0.0.1:0` itself is refused, or its reply is lost, the job says that S3 "may be open on every address: turn it on and off again under Storage".
+  - If the hub or the link goes away in between, S3 can stay at `127.0.0.1:0`: nobody else reaches it, and `mode` is `broken` until it is turned off.
+- A name that Incus gave is percent-encoded into a path (`incus::segment`).
+- A `404` of Incus to a storage read says what is missing ("no such volume", "no such pool", "no such bucket", "no such network").
+- Volume writes are jobs (`volume.create|rename|resize|delete|attach|detach`) of the default project. The job's `target` is the volume; for attach and detach the instance.
+  - `POST /hosts/{host}/volumes {pool, name, kind: filesystem|block, size_mib?}`. A block volume needs a size. A new name is 1 to 63 of letters, digits, `.`, `_`, `-`, with a letter or digit at both ends.
+  - `PATCH /hosts/{host}/pools/{pool}/volumes/{name} {name?, size_mib?}`, one of them. `size_mib: 0` is no limit. A block volume only grows, an ISO keeps its size (both `400`).
+    Incus refuses to rename a volume that a running instance uses: the job fails with its text. The description is sent along, as Incus would clear it.
+  - `DELETE` of the same path: `409 conflict` naming the instances and profiles that use it, checked before the `202` and again right before the delete.
+  - `POST /hosts/{host}/instances/{name}/volumes {pool, volume, path?}` adds the disk device `vol-<n>`, the lowest free one.
+    `path` is needed for a filesystem and refused for the others, with the rules of the create form. An ISO goes to a VM whose expanded `image.os` starts with `windows` (any case) with `io.bus: usb`. A block volume and an ISO need a VM; a block volume nothing else may use (`400`).
+    The attaches of a host run one after the other, so two can't take the same name.
+  - `DELETE /hosts/{host}/instances/{name}/volumes/{device}` reads the instance and `PUT`s it without the device, with `If-Match`; a change in between fails the job ("it was changed meanwhile; try again").
+    `400` for a device that is no custom volume, or comes from a profile (named). An agent without `etag` is `409 agent_too_old`.
+  - Attach and detach take the instance's write lock like other writes on it; the others take none, even if a volume has an instance's name.
+- ISOs, for hosts that can run VMs. Both check first that the name is free (`409 conflict`) and that the pool has room (`400`); the names are as for a volume, and the job's `target` is the name.
+  - `POST /hosts/{host}/isos {pool, name, url, sha256?}` → `202`, job `iso.download`: the agent fetches the link ([spec-agent](spec-agent.md#isos)). It goes on after signing out, and fails when the host's link is lost.
+    The size is known only then, so too little room in the pool fails the job right after the download has begun. The URL is in no job, log or error.
+  - `PUT /hosts/{host}/pools/{pool}/isos/{name}` with the file as the body and a `Content-Length` (else `411`) → `202` once Incus has all of it, job `iso.import` for the move into the pool. It ends with the session, like an upload of [spec-files](spec-files.md), and shares its code.
+  - An upload whose client goes away after the agent has the last byte can still become a whole ISO, without a job.
+  - An agent that doesn't know the streams is `409 agent_too_old`, "update incus-ui on this host first".
+
 ## REST API (`/api/v1`, JSON)
 | Method | Path | Does |
 |---|---|---|
 | POST | `/auth/login`, `/auth/logout` | sign in / out |
 | GET | `/auth/me` | current user |
-| GET, POST | `/hosts` | list hosts with status / add a host `{name}` → enrollment token + install command |
+| GET, POST | `/hosts` | list hosts with status and the latest stats (`host_info`, null until the agent has pushed since it connected) / add a host `{name}` → enrollment token + install command |
 | GET, DELETE | `/hosts/{host}` | host detail with cached `host.info` / forget host (fresh TOTP; drops its pinned agent cert) |
 | POST | `/auth/reauth` | fresh TOTP for 10 min |
 | GET | `/hosts/{host}/options` | what the create form can pick from: pools, custom volumes, VM support, profiles, networks |
 | GET | `/hosts/{host}/images` | Linux images for the host's architecture, from images.linuxcontainers.org ([spec-create-linux](spec-create-linux.md)) |
+| GET | `/hosts/{host}/storage` | pools, volumes, ISOs, buckets and S3 ([Storage and networks](#storage-and-networks)). Not for API keys |
+| GET, POST | `/hosts/{host}/networks` | the host's networks / create a bridge. Not for API keys |
+| PATCH, DELETE | `/hosts/{host}/networks/{name}` | change a bridge / delete a network ([Storage and networks](#storage-and-networks)). Not for API keys |
+| POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |
+| PATCH, DELETE | `/hosts/{host}/pools/{pool}/volumes/{name}` | rename or resize / delete |
+| POST | `/hosts/{host}/buckets` | create a bucket. Buckets, keys and S3: [Storage and networks](#storage-and-networks), not for API keys |
+| PATCH, DELETE | `/hosts/{host}/pools/{pool}/buckets/{name}` | resize / delete |
+| GET, POST | `/hosts/{host}/pools/{pool}/buckets/{name}/keys` | its keys / create one (fresh TOTP) |
+| DELETE, GET | `/hosts/{host}/pools/{pool}/buckets/{name}/keys/{key}[/secret]` | delete a key / its secret (fresh TOTP) |
+| PUT | `/hosts/{host}/s3` | who can reach S3: nobody, a bridge or everyone (fresh TOTP) |
+| POST | `/hosts/{host}/isos` | have the host download an ISO, not for API keys |
+| PUT | `/hosts/{host}/pools/{pool}/isos/{name}` | upload an ISO (the body is the file), not for API keys |
+| POST | `/hosts/{host}/instances/{name}/volumes` | attach a volume |
+| DELETE | `/hosts/{host}/instances/{name}/volumes/{device}` | detach it |
 | GET | `/packages?os=&release=&arch=&name=` | whether a distro has these packages: `found`, `missing` or `unknown` ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/instances?host=` | instances across all hosts (or one host) |
-| POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (see OCI) or `{kind: image, ...}`, a container or VM ([spec-create-linux](spec-create-linux.md)) |
+| POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (see OCI), `{kind: image, ...}`, a container or VM, or `{kind: iso, ...}`, a VM from an ISO, people only ([spec-create-linux](spec-create-linux.md)) |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
 | POST | `/hosts/{host}/instances/{name}/actions` | `{action: start|stop|restart, force}` |
 | GET, POST | `.../{name}/snapshots` | list / create `{name?}` |
@@ -231,7 +320,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/generations` | the host's NixOS generations |
 | GET, POST | `/cloud-init/snippets` | list snippets `{id, name, updated_at}` / save `{name, text}` ([spec-create-linux](spec-create-linux.md)) |
 | GET, PUT, DELETE | `/cloud-init/snippets/{id}` | one snippet with its text / change `{name, text}` / delete |
+| GET | `/metrics/hosts?range=`, `/metrics/instances` | use of the hosts over `live`, `1h`, `24h`, `7d`, `30d` or `90d` / of running instances now ([Metrics](#metrics)) |
+| GET, PATCH | `/settings/metrics` | `{keep_days, prometheus, has_token, last_read_at}` / change the first two (turning the export on: fresh TOTP). Not for API keys |
+| POST | `/settings/metrics/token` | a new token for `/metrics`, shown once (fresh TOTP). Not for API keys |
 | GET | `/jobs/{id}` | job status |
+| GET | `/tasks?before=&limit=` | what people started, newest first: `{tasks, next?}`, 50 per page and at most 200; `next` is the `before` of the next page. Not for API keys |
 | WS | `/events` | event stream |
 | WS | `.../{name}/shell?kind=exec|console|screen&force=&cols=&rows=` | instance terminal, see [Shells](#shells); `screen` is a VM's graphical console, see [spec-screen](spec-screen.md) |
 | * | `.../{name}/files...`, `/hosts/{host}/files...` | list, change, up- and download files, see [spec-files](spec-files.md) |

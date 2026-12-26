@@ -4,101 +4,156 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/status_label.dart';
+import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
+import '../../../core/usage_bar.dart';
+import '../../instances/providers/instances_provider.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart';
+import '../data/host_usage.dart';
 import '../data/host_view.dart';
 import '../providers/hosts_provider.dart';
 import 'add_host_dialog.dart';
 import 'host_status.dart';
 
-/// Every host with its status, arch, Incus and agent version, and last
-/// contact.
+/// Every host with its status, use, versions and number of instances.
 class HostsPage extends ConsumerWidget {
   const HostsPage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final hosts = ref.watch(hostsProvider);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        PageHeader(
-          title: 'Hosts',
-          actions: [
-            FilledButton.icon(
-              onPressed: () => showDialog<void>(
-                context: context,
-                // It shows a command that can't be shown again.
-                barrierDismissible: false,
-                builder: (_) => const AddHostDialog(),
+    final all = hosts.value;
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: PageHeader(
+            title: 'Hosts',
+            note: all == null ? null : '${all.length}',
+            actions: [
+              FilledButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  // It shows a command that can't be shown again.
+                  barrierDismissible: false,
+                  builder: (_) => const AddHostDialog(),
+                ),
+                icon: const Icon(Icons.add),
+                label: const Text('Add host'),
               ),
-              icon: const Icon(Icons.add),
-              label: const Text('Add host'),
-            ),
-          ],
+            ],
+          ),
         ),
-        Expanded(
-          child: switch (hosts) {
-            AsyncValue(:final value?) =>
-              value.isEmpty
-                  ? const Center(child: Text('No hosts yet. Add one.'))
-                  : isWide(context)
-                  ? _HostTable(hosts: value)
-                  : _HostCards(hosts: value),
-            AsyncValue(:final error?) => Center(
-              child: Text("Couldn't load hosts: ${errorMessage(error)}"),
+        switch (hosts) {
+          AsyncValue(:final value?) when value.isNotEmpty => SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              pageEdge(context),
+              0,
+              pageEdge(context),
+              pageEdge(context),
             ),
-            _ => const Center(child: CircularProgressIndicator()),
-          },
-        ),
+            sliver: isWide(context)
+                ? SliverToBoxAdapter(child: _HostTable(value))
+                : SliverList.separated(
+                    itemCount: value.length,
+                    separatorBuilder: (_, _) =>
+                        const SizedBox(height: Space.md),
+                    itemBuilder: (_, i) => _HostCard(value[i]),
+                  ),
+          ),
+          AsyncValue(hasValue: true) => _middle(
+            const Text('No hosts yet. Add one.'),
+          ),
+          AsyncValue(:final error?) => _middle(
+            Text("Couldn't load hosts: ${errorMessage(error)}"),
+          ),
+          _ => _middle(const CircularProgressIndicator()),
+        },
       ],
     );
   }
+
+  static Widget _middle(Widget child) =>
+      SliverFillRemaining(hasScrollBody: false, child: Center(child: child));
 }
 
-class _HostTable extends StatelessWidget {
-  const _HostTable({required this.hosts});
+/// How many instances [host] has; null while that isn't known.
+int? _instances(WidgetRef ref, HostSummary host) => ref.watch(
+  instancesProvider.select(
+    (list) => list.value?.where((i) => i.hostId == host.id).length,
+  ),
+);
+
+class _HostTable extends ConsumerWidget {
+  const _HostTable(this.hosts);
 
   final List<HostSummary> hosts;
 
   @override
-  Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-      child: Card(
-        clipBehavior: Clip.antiAlias,
-        child: SizedBox(
-          width: double.infinity,
-          child: DataTable(
-            // Fits the narrowest wide layout.
-            columnSpacing: 32,
-            columns: const [
-              DataColumn(label: Text('Name')),
-              DataColumn(label: Text('Status')),
-              DataColumn(label: Text('Arch')),
-              DataColumn(label: Text('Incus')),
-              DataColumn(label: Text('Agent')),
-              DataColumn(label: Text('Last seen')),
-            ],
-            rows: [
-              for (final host in hosts)
-                DataRow(
-                  cells: [
-                    DataCell(
-                      Text(
-                        host.name,
-                        style: const TextStyle(fontWeight: FontWeight.w500),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final all = MediaQuery.sizeOf(context).width >= Widths.allColumns;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: LayoutBuilder(
+        builder: (context, box) => SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: box.maxWidth),
+            child: DataTable(
+              columns: [
+                const DataColumn(label: Text('Name')),
+                const DataColumn(label: Text('Status')),
+                const DataColumn(label: Text('CPU')),
+                const DataColumn(label: Text('Memory')),
+                const DataColumn(label: Text('Disk')),
+                const DataColumn(label: Text('Instances'), numeric: true),
+                if (all) ...const [
+                  DataColumn(label: Text('Incus')),
+                  DataColumn(label: Text('Agent')),
+                  DataColumn(label: Text('Arch')),
+                ],
+              ],
+              rows: [
+                for (final host in hosts)
+                  DataRow(
+                    key: ValueKey('host:${host.id}'),
+                    cells: [
+                      DataCell(
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 220),
+                          child: Text(
+                            host.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: codeStyle.copyWith(
+                              fontWeight: Weights.strong,
+                            ),
+                          ),
+                        ),
+                        onTap: () => context.go(hostPath(host.id)),
                       ),
-                      onTap: () => context.go(hostPath(host.id)),
-                    ),
-                    DataCell(HostStatusLabel(host)),
-                    DataCell(Text(host.arch ?? '—')),
-                    DataCell(Text(host.incusVersion ?? '—')),
-                    DataCell(Text(host.agentVersion ?? '—')),
-                    DataCell(Text(hostLastSeen(host))),
-                  ],
-                ),
-            ],
+                      DataCell(
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: Space.xs,
+                          ),
+                          child: HostStatusLabel(host),
+                        ),
+                      ),
+                      DataCell(_Cell(host.cpu)),
+                      DataCell(_Cell(host.memory)),
+                      DataCell(_Cell(host.disk)),
+                      DataCell(Text('${_instances(ref, host) ?? '—'}')),
+                      if (all) ...[
+                        DataCell(Text(host.incusVersion ?? '—')),
+                        DataCell(Text(host.agentVersion ?? '—')),
+                        DataCell(Text(host.arch ?? '—')),
+                      ],
+                    ],
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -106,56 +161,90 @@ class _HostTable extends StatelessWidget {
   }
 }
 
-class _HostCards extends StatelessWidget {
-  const _HostCards({required this.hosts});
+/// A bar with its percentage; the bytes as a tooltip.
+class _Cell extends StatelessWidget {
+  const _Cell(this.amount);
 
-  final List<HostSummary> hosts;
+  final Amount? amount;
+
+  static const _bar = 64.0;
 
   @override
   Widget build(BuildContext context) {
-    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
-    return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-      itemCount: hosts.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (context, i) {
-        final host = hosts[i];
-        return Card(
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => context.go(hostPath(host.id)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
+    final amount = this.amount;
+    if (amount == null) return const Text('—');
+    final bar = Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: Space.sm,
+      children: [
+        SizedBox(
+          width: _bar,
+          child: UsageBar(amount.part, label: amount.label),
+        ),
+        Text(amount.percent),
+      ],
+    );
+    final of = amount.of;
+    return of == null ? bar : Tooltip(message: of, child: bar);
+  }
+}
+
+class _HostCard extends ConsumerWidget {
+  const _HostCard(this.host);
+
+  final HostSummary host;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final count = _instances(ref, host);
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: ValueKey('host:${host.id}'),
+        onTap: () => context.go(hostPath(host.id)),
+        child: Padding(
+          padding: const EdgeInsets.all(Space.lg),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: Space.md,
+            children: [
+              Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: Space.md,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          host.name,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
+                  Expanded(
+                    child: Text(
+                      host.name,
+                      style: codeStyle.copyWith(
+                        fontSize: FontSizes.body,
+                        fontWeight: Weights.strong,
                       ),
-                      HostStatusLabel(host),
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    [
-                      host.arch ?? '—',
-                      'Incus ${host.incusVersion ?? '—'}',
-                      'Agent ${host.agentVersion ?? '—'}',
-                      'last seen ${hostLastSeen(host)}',
-                    ].join(' · '),
-                    style: TextStyle(color: muted),
-                  ),
+                  EndOfRow(HostStatusLabel(host)),
                 ],
               ),
-            ),
+              for (final amount in host.usage)
+                UsageRow(
+                  label: amount.label,
+                  value: amount.text,
+                  part: amount.part,
+                ),
+              Text(
+                [
+                  if (count != null)
+                    count == 1 ? '1 instance' : '$count instances',
+                  'Incus ${host.incusVersion ?? '—'}',
+                  'Agent ${host.agentVersion ?? '—'}',
+                ].join(' · '),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

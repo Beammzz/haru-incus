@@ -5,11 +5,18 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../api/incus_ui_api.dart' show InstanceDetail;
 import '../../../../core/format.dart';
+import '../../../../core/section.dart';
+import '../../../../core/seen.dart';
+import '../../../../core/theme.dart';
+import '../../../../core/tokens.dart';
+import '../../../../core/usage_bar.dart';
 import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../../data/instance_view.dart';
 import '../../providers/instance_detail_provider.dart';
 import 'detail_placeholder.dart';
 import 'image_card.dart';
+import 'network_card.dart';
+import 'volumes_card.dart';
 
 /// Usage and facts. While it is on screen and the instance runs, it reads the
 /// usage again every [pollEvery]: Incus has no events for that. So it does
@@ -53,8 +60,7 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
   }
 
   void _tick() {
-    final lifecycle = WidgetsBinding.instance.lifecycleState;
-    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+    if (!appIsSeen) return;
     final detail = widget.state.detail;
     // After a failed read: try again.
     if (widget.online &&
@@ -78,36 +84,41 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
             .refresh,
       );
     }
-    final usage = _Section('Usage', _usage(detail));
-    final facts = _Section('Details', _facts(detail));
+    final usage = Section(title: 'Usage', children: _usage(detail));
+    final image = detail.ociImage == null
+        ? null
+        : ImageCard(
+            instance: widget.instance,
+            detail: detail,
+            online: widget.online,
+            current: widget.state.error == null,
+          );
+    final network = NetworkCard(detail);
+    final volumes = volumeDevices(detail).isEmpty
+        ? null
+        : VolumesCard(
+            instance: widget.instance,
+            detail: detail,
+            online: widget.online,
+          );
+    final facts = Section(title: 'Details', children: _facts(detail));
+    Widget column(List<Widget> children) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.lg,
+      children: children,
+    );
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
-        children: [
-          if (detail.ociImage != null)
-            ImageCard(
-              instance: widget.instance,
-              detail: detail,
-              online: widget.online,
-              current: widget.state.error == null,
-            ),
-          if (isWide(context))
-            Row(
+      padding: EdgeInsets.all(pageEdge(context)),
+      child: isWide(context)
+          ? Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 16,
+              spacing: Space.lg,
               children: [
-                Expanded(child: usage),
-                Expanded(child: facts),
+                Expanded(flex: 3, child: column([usage, ?image])),
+                Expanded(flex: 2, child: column([network, ?volumes, facts])),
               ],
             )
-          else ...[
-            usage,
-            facts,
-          ],
-        ],
-      ),
+          : column([usage, ?image, network, ?volumes, facts]),
     );
   }
 
@@ -116,15 +127,15 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
     final cpu = widget.state.cpuPercent;
     return [
       if (running != null) ...[
-        _Usage(
+        UsageRow(
           label: 'CPU',
           value: cpu == null ? 'measuring…' : '${cpu.round()}%',
           part: cpu == null ? 0 : cpu / 100,
         ),
-        _Usage.bytes('Memory', running.memoryUsed, running.memoryTotal),
+        _bytes('Memory', running.memoryUsed, running.memoryTotal),
       ],
       for (final disk in detail.disks)
-        _Usage.bytes('Disk ${disk.name}', disk.used, disk.total),
+        _bytes('Disk ${disk.name}', disk.used, disk.total),
       if (running != null) ...[
         if (running.processes != null)
           Fact('Processes', '${running.processes}'),
@@ -146,13 +157,7 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
   List<Widget> _facts(InstanceDetail detail) => [
     if (detail.ephemeral) const Fact('Ephemeral', 'deleted when it stops'),
     if (detail.description.isNotEmpty) Fact('Description', detail.description),
-    Fact(
-      'Addresses',
-      detail.addresses.isEmpty
-          ? '—'
-          : detail.addresses.map((a) => a.address).join('\n'),
-    ),
-    Fact('Image', detail.summary.image ?? '—'),
+    Fact('Image', detail.summary.image ?? '—', mono: true),
     Fact('Architecture', detail.architecture),
     Fact(
       'Profiles',
@@ -163,81 +168,10 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
   ];
 }
 
-class _Section extends StatelessWidget {
-  const _Section(this.title, this.children);
-
-  final String title;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) => Card(
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
-        children: [
-          Text(title, style: Theme.of(context).textTheme.titleMedium),
-          ...children,
-        ],
-      ),
-    ),
-  );
-}
-
-/// A label with its value, and a bar when the limit is known.
-class _Usage extends StatelessWidget {
-  const _Usage({required this.label, required this.value, this.part});
-
-  factory _Usage.bytes(String label, int used, int? total) => _Usage(
-    label: label,
-    value: total == null
-        ? formatBytes(used)
-        : '${formatBytes(used)} of ${formatBytes(total)}',
-    part: total == null ? null : (used / total).clamp(0, 1).toDouble(),
-  );
-
-  final String label;
-  final String value;
-
-  /// 0 to 1.
-  final double? part;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Fact(label, value),
-      if (part != null) ...[
-        const SizedBox(height: 6),
-        LinearProgressIndicator(
-          value: part,
-          minHeight: 6,
-          borderRadius: BorderRadius.circular(3),
-          semanticsLabel: label,
-        ),
-      ],
-    ],
-  );
-}
-
-/// A label on the left, its value on the right.
-class Fact extends StatelessWidget {
-  const Fact(this.label, this.value, {super.key});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(
-        label,
-        style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
-      ),
-      const SizedBox(width: 16),
-      Expanded(child: Text(value, textAlign: TextAlign.end)),
-    ],
-  );
-}
+UsageRow _bytes(String label, int used, int? total) => UsageRow(
+  label: label,
+  value: total == null
+      ? formatBytes(used)
+      : '${formatBytes(used)} of ${formatBytes(total)}',
+  part: total == null || total == 0 ? null : used / total,
+);

@@ -54,6 +54,7 @@ async fn setup_with(change: impl FnOnce(&mut AppState)) -> Setup {
         kind,
         status: "Running".into(),
         ipv4: vec![],
+        networks: vec![],
         image: None,
         previous_of: None,
         new_for: None,

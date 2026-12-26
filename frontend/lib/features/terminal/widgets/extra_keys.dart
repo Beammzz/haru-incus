@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
+
+import '../../../core/tokens.dart';
+
 import 'package:xterm_plus/xterm_plus.dart';
 
 import '../data/sticky_keys.dart';
@@ -199,10 +202,9 @@ class _ExtraKeyState extends State<ExtraKey> {
               child: ExcludeSemantics(
                 child: Text(
                   widget.label,
-                  style: TextStyle(
-                    // It has the arrows, which the web's other font may not.
-                    fontFamily: 'JetBrainsMono',
-                    fontSize: 14,
+                  // This font has the arrows, which the web's other one may not.
+                  style: codeStyle.copyWith(
+                    fontSize: FontSizes.body,
                     color: foreground,
                     decoration: state == StickyState.locked
                         ? TextDecoration.underline

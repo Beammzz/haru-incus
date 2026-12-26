@@ -184,6 +184,15 @@ impl Hub {
             .await
     }
 
+    pub async fn patch(&self, path: &str, body: Value) -> (StatusCode, Value) {
+        self.request(Method::PATCH, path, Some(&self.session), &[], Some(body))
+            .await
+    }
+
+    pub async fn delete(&self, path: &str) -> (StatusCode, Value) {
+        self.api(Method::DELETE, path, Some(&self.session)).await
+    }
+
     pub async fn get(&self, path: &str) -> (StatusCode, Value) {
         self.api(Method::GET, path, Some(&self.session)).await
     }

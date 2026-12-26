@@ -3,7 +3,7 @@ id: spec-create-linux
 type: spec
 status: active
 tags: [backend, frontend, incus-api, cloud-init]
-updated: 2026-12-24
+updated: 2026-12-25
 summary: Create normal containers and VMs from the images: server, with limits, profile, network and cloud-init.
 ---
 
@@ -19,7 +19,8 @@ summary: Create normal containers and VMs from the images: server, with limits, 
 - Never offer what can't work: a VM on a host without KVM, an image for another architecture, cloud-init on an image without it.
 
 ## Non-goals
-- Own image servers, local images, ISO installs, copying an instance.
+- Own image servers, local images, copying an instance.
+- Cloud-init for a VM from an ISO: the installer ignores it. The ISOs themselves are in [spec-storage-networks](spec-storage-networks.md).
 - Editing profiles, networks or pools. They are only picked.
 - Changing limits or cloud-init of an existing instance. Cloud-init runs on the first start only.
 - Update and roll back for these instances. They update themselves with their package manager.
@@ -148,6 +149,14 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   - Config: `security.privileged` when it is on, and any `raw.*`, `security.syscalls.intercept.*`, `security.bpffs.delegate_*`, `linux.kernel_modules` or `security.idmap.base`
     (a base of 0 makes the container's root the host's).
   - The hub has to read the profile for this, so this check comes last, after the host is known to be online. If that read fails, so does the create, with its reason.
+- `POST /hosts/{host}/instances` also takes
+  `{kind: "iso", name, pool, iso, cpus?, memory_mib?, disk_gib, profile, network?, secure_boot, windows}`, a VM that installs from an ISO.
+  - Name, limits, profile, network, job and failures as above. Not for API keys: `403 key_forbidden`, before anything about the host's ISOs is told.
+  - The VM is made empty (`source.type: none`): the profile's root disk with `size`, and a disk device `iso` with `boot.priority: 10`. It is started.
+  - `secure_boot: false` → `security.secureboot=false`. `windows` → `image.os=Windows`, a device `tpm` and `io.bus: usb` on `iso`, as Windows Setup has no virtio driver.
+  - Refusals are checked in this order: key, name, limits, `pool` and `iso` given, unknown host, offline host, no such ISO (also a volume of another kind), a host without VMs, unknown profile,
+    a profile without a root disk, a profile with a device that the VM's own would replace (`iso`; `tpm` for Windows, unless it is a TPM itself), fresh code.
+- In the app: "Image | ISO" under Virtual machine, see [spec-frontend](spec-frontend.md#vm-from-an-iso). The driver ISO for Windows isn't part of the create: it is attached afterwards.
 - **Snippets:** a table `cloud_init_snippets` (id, unique name, text, updated_at) and
   `GET, POST /cloud-init/snippets`, `GET, PUT, DELETE /cloud-init/snippets/{id}`. The list has no texts. Same checks as `user_data`.
   The name is trimmed, 1 to 60 characters without control characters; a taken one is `409 conflict` (case counts).

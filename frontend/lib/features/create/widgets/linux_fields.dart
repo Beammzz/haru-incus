@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/form_fields.dart';
+import '../../../core/tokens.dart';
 import '../../cloud_init/data/cloud_target.dart';
 import '../../cloud_init/widgets/cloud_init_editor.dart';
 import '../../cloud_init/widgets/snippet_menu.dart';
@@ -29,6 +30,8 @@ class LinuxFields extends ConsumerWidget {
     required this.errors,
     required this.onChanged,
     this.onSnippetBusy,
+    this.source,
+    this.extras,
   });
 
   final LinuxForm form;
@@ -40,37 +43,44 @@ class LinuxFields extends ConsumerWidget {
   final VoidCallback onChanged;
   final ValueChanged<bool>? onSnippetBusy;
 
+  /// For a VM from an ISO: in place of the image list, and of cloud-init,
+  /// which an installer ignores.
+  final Widget? source;
+  final Widget? extras;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    const gap = SizedBox(height: 16);
+    const gap = SizedBox(height: Space.lg);
     final reading = images?.isLoading ?? false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        ?source,
         // Not while it is tried again, which can take 20 s.
-        if (images?.error case final error? when !reading)
+        if (images?.error case final error? when !reading && source == null)
           LoadFailed(
             "Couldn't read the image list",
             error,
             retryKey: 'retry-images',
             onRetry: () => ref.invalidate(linuxImagesProvider(hostId!)),
           ),
-        ImagePicker(
-          key: const ValueKey('linux-image'),
-          images: images?.value,
-          mode: mode,
-          selected: form.image,
-          hint: hostId == null
-              ? 'Pick a host first.'
-              : reading
-              ? 'Reading the image list…'
-              : null,
-          error: errors['image'],
-          onPicked: (image) {
-            form.image = image;
-            onChanged();
-          },
-        ),
+        if (source == null)
+          ImagePicker(
+            key: const ValueKey('linux-image'),
+            images: images?.value,
+            mode: mode,
+            selected: form.image,
+            hint: hostId == null
+                ? 'Pick a host first.'
+                : reading
+                ? 'Reading the image list…'
+                : null,
+            error: errors['image'],
+            onPicked: (image) {
+              form.image = image;
+              onChanged();
+            },
+          ),
         gap,
         _limits(),
         gap,
@@ -84,10 +94,11 @@ class LinuxFields extends ConsumerWidget {
         _profile(),
         gap,
         _network(),
-        const SizedBox(height: 8),
-        _cloudInit(),
-        if (form.cloudInit) ...[
-          const SizedBox(height: 8),
+        const SizedBox(height: Space.sm),
+        ?extras,
+        if (extras == null) _cloudInit(),
+        if (extras == null && form.cloudInit) ...[
+          const SizedBox(height: Space.sm),
           SnippetMenu(
             text: form.userData,
             onBusyChanged: onSnippetBusy,
@@ -96,7 +107,7 @@ class LinuxFields extends ConsumerWidget {
               onChanged();
             },
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: Space.sm),
           CloudInitEditor(
             text: form.userData,
             error: errors['user_data'],
@@ -173,7 +184,7 @@ class LinuxFields extends ConsumerWidget {
             (text) => form.memory = text,
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: Space.sm),
         SizedBox(width: 112, child: _unit()),
       ],
     );
@@ -181,19 +192,21 @@ class LinuxFields extends ConsumerWidget {
       'disk',
       'Disk (GiB)',
       form.disk,
-      hint('10 GiB'),
+      source == null
+          ? hint('10 GiB')
+          : 'Required: the system is installed on it.',
       (text) => form.disk = text,
     );
     return LayoutBuilder(
       builder: (context, constraints) => constraints.maxWidth < _oneLineWidth
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 16,
+              spacing: Space.lg,
               children: [cpus, memory, disk],
             )
           : Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 8,
+              spacing: Space.sm,
               children: [
                 Expanded(flex: 3, child: cpus),
                 Expanded(flex: 5, child: memory),

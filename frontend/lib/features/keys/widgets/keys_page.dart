@@ -6,13 +6,15 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/format.dart';
 import '../../../core/reauth.dart';
+import '../../../core/theme.dart';
+import '../../../core/tag.dart';
+import '../../../core/tokens.dart';
 import '../../create/widgets/rows.dart';
 import '../../hosts/providers/hosts_provider.dart';
 import '../../shell_layout/widgets/page_header.dart';
-import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../providers/keys_provider.dart';
 import 'new_key_dialog.dart';
-import 'token_dialog.dart';
+import '../../../core/token_dialog.dart';
 
 /// `/settings/keys`: list of API keys and creating a new one.
 class KeysPage extends ConsumerWidget {
@@ -24,7 +26,7 @@ class KeysPage extends ConsumerWidget {
       builder: (_) => const NewKeyDialog(),
     );
     if (created != null && context.mounted) {
-      await showToken(context, created.token);
+      await showToken(context, created.token, title: 'API key token');
     }
   }
 
@@ -53,7 +55,7 @@ class KeysPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final keys = ref.watch(keysProvider);
     final hostsById = ref.watch(hostsByIdProvider);
-    final side = isWide(context) ? 24.0 : 16.0;
+    final side = pageEdge(context);
 
     return PopScope(
       // Android's Back: one level up, not out of the app.
@@ -83,12 +85,12 @@ class KeysPage extends ConsumerWidget {
           ),
           Expanded(
             child: ListView(
-              padding: EdgeInsets.fromLTRB(side, 0, side, 24),
+              padding: EdgeInsets.fromLTRB(side, 0, side, Space.xl),
               children: [
                 Align(
                   alignment: Alignment.topLeft,
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 720),
+                    constraints: const BoxConstraints(maxWidth: Widths.page),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -171,20 +173,18 @@ class _KeyTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final expired = apiKey.expiresAt <= nowSec;
 
     return ListTile(
       title: Wrap(
-        spacing: 8,
-        runSpacing: 4,
+        spacing: Space.sm,
+        runSpacing: Space.xs,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text(apiKey.name),
-          if (!apiKey.enabled)
-            _Badge('Off', theme.colorScheme.surfaceContainerHighest),
-          if (expired) _Badge('Expired', theme.colorScheme.errorContainer),
+          if (!apiKey.enabled) const Tag('Off'),
+          if (expired) const Tag('Expired', tone: TagTone.error),
         ],
       ),
       subtitle: Text(
@@ -202,26 +202,6 @@ class _KeyTile extends StatelessWidget {
         ],
       ),
       onTap: onTap,
-    );
-  }
-}
-
-class _Badge extends StatelessWidget {
-  const _Badge(this.label, this.color);
-
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Text(label, style: theme.textTheme.labelSmall),
     );
   }
 }

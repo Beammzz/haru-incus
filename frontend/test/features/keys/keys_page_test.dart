@@ -49,12 +49,7 @@ Map<String, Object?> _apiKey(
 }
 
 Future<void> _openSettings(WidgetTester tester) async {
-  await tester.tap(
-    find.descendant(
-      of: find.byType(NavigationRail),
-      matching: find.text('Settings'),
-    ),
-  );
+  await tester.tap(sidebarPage('Settings'));
   await tester.pumpAndSettle();
 }
 

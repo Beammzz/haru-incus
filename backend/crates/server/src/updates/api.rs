@@ -167,7 +167,10 @@ pub async fn rollout(
             ApiError::KEY_FORBIDDEN.with_message("updating all hosts needs access to all hosts")
         );
     }
-    let rollout_id = state.updates.start_rollout(scope(req)?).await?;
+    let rollout_id = state
+        .updates
+        .start_rollout(scope(req)?, caller.key().is_some())
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(RolloutStarted { rollout_id })))
 }
 
@@ -263,7 +266,10 @@ pub async fn update(
 ) -> Result<(StatusCode, Json<RunStarted>), ApiError> {
     require_fresh_for_person(&caller)?;
     let scope = scope(req)?;
-    let run_id = state.updates.start_update(&host, scope, None).await?;
+    let run_id = state
+        .updates
+        .start_update(&host, scope, None, caller.key().is_some())
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(RunStarted { run_id })))
 }
 
@@ -296,7 +302,10 @@ pub async fn rollback(
 ) -> Result<(StatusCode, Json<RunStarted>), ApiError> {
     require_fresh_for_person(&caller)?;
     let generation = body(req)?.generation;
-    let run_id = state.updates.start_rollback(&host, generation).await?;
+    let run_id = state
+        .updates
+        .start_rollback(&host, generation, caller.key().is_some())
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(RunStarted { run_id })))
 }
 
@@ -350,9 +359,9 @@ pub async fn reboot(
     Path(host): Path<String>,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     require_fresh_for_person(&caller)?;
-    let job_id = state.updates.reboot(&host).await?;
-    if let Some(key) = caller.key() {
-        state.jobs.started_by(&job_id, key.id);
-    }
+    let job_id = state
+        .updates
+        .reboot(&host, caller.key().map(|k| k.id))
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
 }

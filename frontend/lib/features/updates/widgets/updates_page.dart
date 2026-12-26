@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/theme.dart';
+import '../../../core/tokens.dart';
 import '../../instances/widgets/detail/out_of_date.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart';
@@ -62,7 +64,6 @@ class _UpdatesPageState extends ConsumerState<UpdatesPage> {
                 onPressed: check,
                 icon: const Icon(Icons.refresh),
               ),
-            const SizedBox(width: 8),
             FilledButton(
               key: const ValueKey('update-all'),
               onPressed: overview != null && _canUpdateAll(overview)
@@ -112,10 +113,10 @@ class _Hosts extends StatelessWidget {
     if (overview.hosts.isEmpty) {
       return const Center(child: Text('No hosts yet. Add one under Hosts.'));
     }
-    final side = isWide(context) ? 24.0 : 16.0;
+    final side = pageEdge(context);
     // Not a lazy list: a card out of sight would forget its open log.
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(side, 0, side, 24),
+      padding: EdgeInsets.fromLTRB(side, 0, side, Space.xl),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -123,7 +124,7 @@ class _Hosts extends StatelessWidget {
           for (final host in overview.hosts)
             Padding(
               key: ValueKey(host.hostId),
-              padding: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.only(bottom: Space.md),
               child: HostUpdateCard(host),
             ),
         ],
@@ -146,7 +147,7 @@ class _Failed extends StatelessWidget {
         "Couldn't load updates: ${errorMessage(error)}",
         textAlign: TextAlign.center,
       ),
-      const SizedBox(height: 8),
+      const SizedBox(height: Space.sm),
       TextButton(onPressed: onRetry, child: const Text('Try again')),
     ],
   );

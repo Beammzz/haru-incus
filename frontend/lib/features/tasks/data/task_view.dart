@@ -1,0 +1,148 @@
+import '../../../api/incus_ui_api.dart';
+import '../../../core/format.dart';
+import '../../hosts/data/host_view.dart';
+import '../../instances/data/instance_view.dart';
+import '../../networks/providers/networks_provider.dart' show networksPath;
+import '../../storage/data/storage_view.dart';
+import '../../updates/data/update_view.dart';
+
+extension TaskView on Task {
+  /// This with [name] for its host if it has none: events don't say it, and the
+  /// host may be gone when it is shown.
+  Task _named(String? name) => hostName.isNotEmpty || name == null
+      ? this
+      : Task(
+          id: id,
+          kind: kind,
+          action: action,
+          hostId: hostId,
+          hostName: name,
+          target: target,
+          state: state,
+          message: message,
+          startedAt: startedAt,
+          finishedAt: finishedAt,
+        );
+
+  bool get isAboutHost => kind.startsWith('host.');
+
+  /// Whether the host is all that can be named: its job has no target.
+  bool get namesHost => isAboutHost || kind == 's3.set';
+
+  /// "Start", "Update incus-ui", …
+  String get title => switch ((kind, action)) {
+    ('instance.action', 'start') => 'Start',
+    ('instance.action', 'stop') => 'Stop',
+    ('instance.action', 'restart') => 'Restart',
+    ('instance.create', _) => 'Create',
+    ('instance.delete', _) => 'Delete',
+    ('instance.update', _) => 'Update image',
+    ('instance.rollback', _) => 'Roll back',
+    ('snapshot.create', _) => 'Create snapshot',
+    ('snapshot.restore', _) => 'Restore snapshot',
+    ('snapshot.delete', _) => 'Delete snapshot',
+    ('volume.create', _) => 'Create volume',
+    ('volume.rename', _) => 'Rename volume',
+    ('volume.resize', _) => 'Change volume size',
+    ('volume.delete', _) => 'Delete volume',
+    ('volume.attach', _) => 'Attach volume',
+    ('volume.detach', _) => 'Detach volume',
+    ('iso.download', _) => 'Download ISO',
+    ('iso.import', _) => 'Upload ISO',
+    ('bucket.create', _) => 'Create bucket',
+    ('bucket.resize', _) => 'Change bucket limit',
+    ('bucket.delete', _) => 'Delete bucket',
+    ('s3.set', _) => 'Change S3 access',
+    ('network.create', _) => 'Create network',
+    ('network.update', _) => 'Edit network',
+    ('network.delete', _) => 'Delete network',
+    ('host.reboot', _) => 'Reboot',
+    ('host.rollback', _) => 'Roll back',
+    ('host.update', final scope?) =>
+      UpdateScope.values
+              .where((s) => s.toJson() == scope)
+              .firstOrNull
+              ?.action ??
+          'Update',
+    ('host.update', _) => 'Update',
+    _ => kind, // a newer hub's
+  };
+
+  String get stateText => switch (state) {
+    TaskState.running => 'Running',
+    TaskState.success => 'Done',
+    TaskState.failure => 'Failed',
+    TaskState.interrupted => 'Unknown',
+  };
+
+  /// `09:41:07`, with the day before it unless that is today.
+  String when({DateTime? now}) {
+    final t = DateTime.fromMillisecondsSinceEpoch(startedAt * 1000);
+    final today = now ?? DateTime.now();
+    if (t.year == today.year && t.month == today.month && t.day == today.day) {
+      return formatTime(startedAt);
+    }
+    return formatDate(startedAt);
+  }
+
+  /// The page to open for it, or null if what it was about is gone.
+  String? path(List<HostSummary> hosts, List<InstanceSummary> instances) {
+    if (isAboutHost) {
+      if (!hosts.any((h) => h.id == hostId)) return null;
+      return hostPath(hostId, tab: kind == 'host.reboot' ? null : 'updates');
+    }
+    // What isn't about an instance leads to its list, whatever its name.
+    final list = switch (kind.split('.').first) {
+      // Attaching and detaching name the instance.
+      'volume' when kind != 'volume.attach' && kind != 'volume.detach' =>
+        storagePath(host: hostId),
+      'iso' => storagePath(tab: StorageTab.isos, host: hostId),
+      'bucket' || 's3' => storagePath(tab: StorageTab.buckets, host: hostId),
+      'network' => networksPath(host: hostId),
+      _ => null,
+    };
+    if (list != null) return hosts.any((h) => h.id == hostId) ? list : null;
+    final about = target;
+    if (about == null) return null;
+    final ref = (hostId: hostId, name: about);
+    return instances.any((i) => i.ref == ref) ? instancePath(ref) : null;
+  }
+}
+
+/// `2.1 of 5.8 GiB`, or `2.1 GiB` while the whole isn't known. Null without
+/// numbers.
+String? formatProgress(Progress? progress) {
+  if (progress == null) return null;
+  final done = formatBytes(progress.done);
+  final total = progress.total;
+  if (total == null) return done;
+  final all = formatBytes(total);
+  // The unit once, if both have the same.
+  final unit = all.substring(all.indexOf(' '));
+  return done.endsWith(unit)
+      ? '${done.substring(0, done.length - unit.length)} of $all'
+      : '$done of $all';
+}
+
+/// How sure we are of a state: a higher one is never replaced by a lower one,
+/// as a list read a little earlier may arrive after the event.
+int _rank(TaskState state) => switch (state) {
+  TaskState.running => 0,
+  TaskState.interrupted => 1,
+  TaskState.success || TaskState.failure => 2,
+};
+
+/// [old] and [next] together, newest first, each task once.
+List<Task> mergeTasks(Iterable<Task> old, Iterable<Task> next) {
+  final byId = {for (final task in old) task.id: task};
+  for (final task in next) {
+    final known = byId[task.id];
+    if (known == null || _rank(task.state) >= _rank(known.state)) {
+      byId[task.id] = task._named(known?.hostName);
+    }
+  }
+  return byId.values.toList()..sort((a, b) {
+    final byTime = b.startedAt.compareTo(a.startedAt);
+    return byTime != 0 ? byTime : b.id.compareTo(a.id);
+  });
+}

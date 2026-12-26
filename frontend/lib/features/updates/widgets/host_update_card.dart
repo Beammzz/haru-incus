@@ -9,7 +9,10 @@ import '../../../core/format.dart';
 import '../../../core/jobs.dart';
 import '../../../core/reauth.dart';
 import '../../../core/status_label.dart';
+import '../../../core/tag.dart';
+import '../../../core/tokens.dart';
 import '../../hosts/data/host_view.dart' show hostPath;
+import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../data/update_view.dart';
 import '../providers/updates_provider.dart';
 import 'input_changes.dart';
@@ -124,12 +127,22 @@ class _HostUpdateCardState extends ConsumerState<HostUpdateCard> {
     return Card(
       key: ValueKey('updates:${host.hostId}'),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(Space.lg),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 12,
+          spacing: Space.md,
           children: [
-            _Title(host),
+            if (!host.agentTooOld && host.configured && isWide(context))
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: Space.md,
+                children: [
+                  Expanded(child: _Title(host)),
+                  Expanded(flex: 2, child: _buttons(enabled)),
+                ],
+              )
+            else
+              _Title(host),
             if (host.agentTooOld)
               const _Hint(
                 'Agent too old for updates',
@@ -155,7 +168,7 @@ class _HostUpdateCardState extends ConsumerState<HostUpdateCard> {
                   busy: _rebooting,
                   onReboot: enabled ? _reboot : null,
                 ),
-              _buttons(enabled),
+              if (!isWide(context)) _buttons(enabled),
               if (!host.online)
                 Text('The host is not online.', style: muted)
               else if (rollout)
@@ -172,8 +185,9 @@ class _HostUpdateCardState extends ConsumerState<HostUpdateCard> {
   Widget _buttons(bool enabled) {
     final host = _host;
     return Wrap(
-      spacing: 8,
-      runSpacing: 8,
+      alignment: isWide(context) ? WrapAlignment.end : WrapAlignment.start,
+      spacing: Space.sm,
+      runSpacing: Space.sm,
       children: [
         // Without something new too: an update that failed late has the new
         // inputs already, and can only be tried again this way.
@@ -206,13 +220,24 @@ class _HostUpdateCardState extends ConsumerState<HostUpdateCard> {
                 child: Text('Preview ${scope.what}'),
               ),
           ],
-          builder: (_, menu, _) => TextButton(
-            key: ValueKey('preview:${host.hostId}'),
-            onPressed: enabled
+          builder: (_, menu, _) {
+            final key = ValueKey('preview:${host.hostId}');
+            final onPressed = enabled
                 ? () => menu.isOpen ? menu.close() : menu.open()
-                : null,
-            child: const Text('Preview'),
-          ),
+                : null;
+            return isWide(context)
+                ? TextButton(
+                    key: key,
+                    onPressed: onPressed,
+                    child: const Text('Preview'),
+                  )
+                : IconButton(
+                    key: key,
+                    tooltip: 'Preview',
+                    onPressed: onPressed,
+                    icon: const Icon(Icons.visibility_outlined),
+                  );
+          },
         ),
       ],
     );
@@ -231,13 +256,13 @@ class _HostUpdateCardState extends ConsumerState<HostUpdateCard> {
     final open = _logOf == run.id;
     final failed = run.state == UpdateRunState.failed;
     return [
-      const Divider(height: 1),
+      const Divider(),
       Row(
-        spacing: 12,
+        spacing: Space.md,
         children: [
           if (run.isActive)
             const SizedBox.square(
-              dimension: 16,
+              dimension: Sizes.iconSmall,
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
           Expanded(child: Text(run.isActive ? run.progress : run.outcome)),
@@ -270,20 +295,23 @@ class _Title extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Wrap(
-    spacing: 16,
-    runSpacing: 4,
+    spacing: Space.lg,
+    runSpacing: Space.xs,
     crossAxisAlignment: WrapCrossAlignment.center,
     children: [
       Semantics(
         link: true,
         child: InkWell(
-          borderRadius: BorderRadius.circular(4),
+          borderRadius: BorderRadius.circular(Corner.sm),
           onTap: () => context.go(hostPath(host.hostId, tab: 'updates')),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
+            padding: const EdgeInsets.symmetric(vertical: Space.xs),
             child: Text(
               host.hostName,
-              style: Theme.of(context).textTheme.titleMedium,
+              style: codeStyle.copyWith(
+                fontSize: FontSizes.body,
+                fontWeight: Weights.heading,
+              ),
             ),
           ),
         ),
@@ -292,10 +320,7 @@ class _Title extends StatelessWidget {
           ? const StatusLabel(tone: StatusTone.running, text: 'Online')
           : const StatusLabel(tone: StatusTone.offline, text: 'Offline'),
       if (host.isHubHost)
-        const Tooltip(
-          message: 'The hub runs on this host',
-          child: Chip(label: Text('Hub'), visualDensity: VisualDensity.compact),
-        ),
+        const Tooltip(message: 'The hub runs on this host', child: Tag('Hub')),
     ],
   );
 }
@@ -310,7 +335,7 @@ class _Hint extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
-    spacing: 4,
+    spacing: Space.xs,
     children: [
       Text(what),
       SelectableText(
@@ -338,11 +363,11 @@ class _Available extends StatelessWidget {
     final checked = host.checkedAt;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 8,
+      spacing: Space.sm,
       children: [
         if (host.checkError case final error? when !host.checking)
           Wrap(
-            spacing: 8,
+            spacing: Space.sm,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
@@ -358,10 +383,10 @@ class _Available extends StatelessWidget {
           ),
         if (host.incusUiUpdate)
           Wrap(
-            spacing: 8,
+            spacing: Space.sm,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              const Text('incus-ui update available'),
+              const NoticeLabel('incus-ui update available'),
               if (incusUi != null) InputChange(incusUi),
             ],
           ),
@@ -374,7 +399,7 @@ class _Available extends StatelessWidget {
             ),
             dense: true,
             tilePadding: EdgeInsets.zero,
-            childrenPadding: const EdgeInsets.only(bottom: 8),
+            childrenPadding: const EdgeInsets.only(bottom: Space.sm),
             expandedAlignment: Alignment.centerLeft,
             shape: const Border(),
             children: [InputChanges(system)],
@@ -409,17 +434,20 @@ class _RebootNeeded extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final note = host.rebootNote;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.md,
+        vertical: Space.sm,
+      ),
       decoration: BoxDecoration(
         color: colors.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(Corner.md),
       ),
       child: Row(
-        spacing: 12,
+        spacing: Space.md,
         children: [
           Icon(
             Icons.restart_alt,
-            size: 20,
+            size: Sizes.icon,
             color: StatusTone.offline.color(context),
           ),
           Expanded(
@@ -436,7 +464,7 @@ class _RebootNeeded extends StatelessWidget {
                   ),
           ),
           if (host.allowReboot)
-            FilledButton.tonal(
+            OutlinedButton(
               key: ValueKey('reboot:${host.hostId}'),
               onPressed: onReboot,
               child: Text(busy ? 'Rebooting…' : 'Reboot'),

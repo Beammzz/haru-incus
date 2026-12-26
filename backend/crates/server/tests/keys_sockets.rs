@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use server::auth::session::unix;
 use server::clock::Clock;
 use server::events::AppEvent;
+use server::jobs::NewJob;
 use server::keys::access::{HOST_SHELL_SECS, KeyHosts, Level, Permissions, ReadLevel};
 use server::keys::store::{self, NewKey};
 use tokio::time::timeout;
@@ -649,4 +650,70 @@ async fn dropped_sockets_free_their_place() {
     })
     .await
     .expect("dropped sockets should free their places");
+}
+
+#[tokio::test]
+async fn keys_hear_nothing_of_storage_and_networks() {
+    let hub = Hub::new().await;
+    let host = hub.host("phone-1", None).await;
+    let addr = serve(&hub).await;
+    let all = Permissions {
+        hosts: ReadLevel::Read,
+        instances: Level::Write,
+        settings: ReadLevel::Read,
+        logs: ReadLevel::Read,
+        system_logs: ReadLevel::Read,
+        snippets: Level::Write,
+        updates: Level::Write,
+        delete: true,
+        shell: true,
+    };
+    let (_, token) = make_key(&hub, "all", KeyHosts::All, all, None).await;
+    let mut ws = try_connect_to(addr, "/api/v1/events", Auth::Bearer(&token))
+        .await
+        .unwrap();
+    for event in [
+        AppEvent::StorageChanged {
+            host_id: host.clone(),
+        },
+        AppEvent::NetworksChanged {
+            host_id: host.clone(),
+        },
+    ] {
+        hub.state.changes.send(event).unwrap();
+    }
+    let id = hub
+        .state
+        .jobs
+        .spawn(NewJob::new("volume.create", &host), async { Ok(()) });
+    hub.state
+        .changes
+        .send(AppEvent::HostRemoved {
+            host_id: host.clone(),
+        })
+        .unwrap();
+    // The first thing the key hears is what came after all of them.
+    loop {
+        let event = next_json(&mut ws).await;
+        assert_ne!(event["type"], "storage.changed");
+        assert_ne!(event["type"], "networks.changed");
+        assert_ne!(event["type"], "job.updated");
+        if event["type"] == "host.removed" {
+            break;
+        }
+    }
+    let (status, body) = hub
+        .request(
+            Method::GET,
+            &format!("/api/v1/jobs/{id}"),
+            Some(&token),
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "key_forbidden");
+    // A person reads it.
+    let (status, body) = hub.get(&format!("/api/v1/jobs/{id}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

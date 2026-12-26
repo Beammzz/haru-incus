@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/tokens.dart';
+
 /// All that a terminal with the whole screen keeps of its page: where it is,
 /// and the way back to the page's first tab, which leaves the shell open.
 class TerminalBar extends StatelessWidget {
@@ -20,6 +22,8 @@ class TerminalBar extends StatelessWidget {
 
   /// For its buttons, which are lower than usual, not narrower.
   static final buttonStyle = IconButton.styleFrom(
+    // The theme's own minimum is higher, and would win over the fixed size.
+    minimumSize: const Size(48, _height),
     fixedSize: const Size(48, _height),
     padding: EdgeInsets.zero,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -65,7 +69,7 @@ class TerminalBar extends StatelessWidget {
                 ],
               ),
             ),
-            menu ?? const SizedBox(width: 16),
+            menu ?? const SizedBox(width: Space.lg),
           ],
         ),
       ),

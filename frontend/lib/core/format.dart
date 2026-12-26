@@ -23,6 +23,12 @@ String formatBytes(int bytes) {
   return '${value.toStringAsFixed(1)} ${units[unit]}';
 }
 
+/// Who has a thing: `web1, profile default`, or a dash.
+String usedBy(List<String> instances, List<String> profiles) {
+  final all = [...instances, for (final name in profiles) 'profile $name'];
+  return all.isEmpty ? '—' : all.join(', ');
+}
+
 /// `5 min`, `3 h 5 min`, `2 d 4 h`.
 String formatDuration(Duration d) {
   if (d.inMinutes < 1) return 'under a minute';
@@ -41,6 +47,12 @@ String formatDate(int unixSeconds) {
 String formatDay(int unixSeconds) {
   final t = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
   return '${t.year}-${_two(t.month)}-${_two(t.day)}';
+}
+
+/// Local `09:41:07` for a unix time.
+String formatTime(int unixSeconds) {
+  final t = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
+  return '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}';
 }
 
 String _two(int n) => n.toString().padLeft(2, '0');

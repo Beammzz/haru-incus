@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/form_fields.dart';
+import '../../../core/tokens.dart';
 import '../data/create_form.dart';
 import 'rows.dart';
 
@@ -38,7 +39,7 @@ class PortFields extends StatelessWidget {
             row.host = text;
           }),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: Space.sm),
         // The longer label.
         Expanded(
           flex: 4,
@@ -60,7 +61,7 @@ class PortFields extends StatelessWidget {
                       remove,
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: Space.sm),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: ports,
@@ -71,7 +72,7 @@ class PortFields extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   SizedBox(width: 100, child: _protocol(i, row)),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: Space.sm),
                   ...ports,
                   remove,
                 ],

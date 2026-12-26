@@ -65,6 +65,10 @@ pub struct HostSummary {
     protocol_version: Option<u32>,
     is_hub_host: bool,
     update_enabled: bool,
+    /// The latest `host.stats` push (uptime, load, memory and disk), or null
+    /// if there was none since the agent connected. No live call is made.
+    #[schema(value_type = Option<Object>, required = false)]
+    host_info: Option<Value>,
 }
 
 /// A host in detail.
@@ -86,10 +90,6 @@ pub struct HostDetail {
     allow_reboot: bool,
     #[schema(required = true)]
     reboot_note: Option<String>,
-    /// The latest `host.stats` push (Incus's server info plus resources), or
-    /// null if there was none since the hub started. No live call is made.
-    #[schema(value_type = Option<Object>, required = true)]
-    host_info: Option<Value>,
 }
 
 /// 1 to 64 characters of letters, digits, `-`, `_` or `.`.
@@ -208,14 +208,16 @@ fn summary(state: &AppState, (id, name, last_hello): Row) -> (HostSummary, Optio
         protocol_version: hello.map(|h| h.protocol_version),
         is_hub_host: hello.is_some_and(|h| h.is_hub_host),
         update_enabled: hello.is_some_and(|h| h.update_enabled),
+        host_info: live.as_ref().and_then(|l| l.stats.clone()),
     };
     (body, live)
 }
 
 /// `GET /api/v1/hosts` → `[{id, name, status, last_seen, arch, os,
 /// incus_version, agent_version, protocol_version, is_hub_host,
-/// update_enabled}]` by name. The agent fields are null (booleans false) until
-/// the agent says hello after a hub start.
+/// update_enabled, host_info}]` by name. The agent fields are null (booleans
+/// false) until the agent says hello after a hub start; `host_info` is the
+/// latest `stats` push, or null (no live call).
 #[utoipa::path(
     get,
     path = "/api/v1/hosts",
@@ -244,9 +246,8 @@ async fn list(
 }
 
 /// `GET /api/v1/hosts/{id}`: the list entry plus `hostname`, `kernel`,
-/// `system`, `booted_kernel`, `current_kernel`, `allow_reboot`, `reboot_note`
-/// and `host_info` (the latest `stats` push, or null; no live call). Unknown
-/// id: `404 not_found`.
+/// `system`, `booted_kernel`, `current_kernel`, `allow_reboot` and
+/// `reboot_note`. Unknown id: `404 not_found`.
 #[utoipa::path(
     get,
     path = "/api/v1/hosts/{id}",
@@ -283,7 +284,6 @@ async fn detail(
         current_kernel: hello.and_then(|h| h.current_kernel.clone()),
         allow_reboot: hello.is_some_and(|h| h.allow_reboot),
         reboot_note: hello.and_then(|h| h.reboot_note.clone()),
-        host_info: live.and_then(|l| l.stats),
         summary,
     }))
 }
