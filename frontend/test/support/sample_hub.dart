@@ -220,6 +220,14 @@ Map<String, Object?> sampleReplies() {
             pools: [storagePool('default', driver: 'zfs', used: 88 * _gib)],
             volumes: [
               storedVolume('data', size: 20 * _gib, instances: ['web', 'db']),
+              {
+                ...storedVolume('films', size: 200 * _gib),
+                'instances': ['jellyfin'],
+                'users': [
+                  {'project': 'media', 'name': 'jellyfin'},
+                ],
+              },
+              {...storedVolume('scratch', size: 10 * _gib), 'project': 'lab'},
               storedVolume('windows-data', kind: 'block', size: 64 * _gib),
               storedVolume(
                 'debian-13.iso',
@@ -270,9 +278,9 @@ Map<String, Object?> sampleReplies() {
       hostProject(
         'media',
         description: 'Arr and Jellyfin',
-        instances: 1,
-        memory: (3 * _gib, 2 * _gib),
-        cpus: (4, 2),
+        instances: 2,
+        memory: (3 * _gib, 5 * _gib ~/ 2),
+        cpus: (4, 4),
       ),
       hostProject('lab', separate: true),
     ],

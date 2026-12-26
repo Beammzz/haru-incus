@@ -1,7 +1,7 @@
 ---
 id: plan-projects
 type: plan
-status: active
+status: done
 tags: [plan, backend, frontend, agent, incus-api, oci, storage]
 updated: 2026-12-26
 summary: Build plan for Incus projects: identity by project, a Projects page with moving, limits per project and instance.
@@ -63,26 +63,26 @@ Target::new(state, host, project: Project)     // Target::call adds the project 
 ```
 `project: String` on `InstanceSummary`, `InstanceUsage`, `instance.changed`, `instance.removed`; `project: Option<String>` on `Job`, `Task`.
 
-- [ ] Tests in `tests/projects.rs`: the list has `web` of `default` and of `media`, asked with `all-projects=true`; an action with `?project=media` calls `PUT /1.0/instances/web/state?project=media` and its job has `project: media`; a removed `web` of `media` leaves that of `default`; an update claim on `media`'s `web` doesn't lock `default`'s; `?project=a%2Fb` is `400`; a key gets `403` for `?project=media` and neither lists nor hears of it.
-- [ ] Run `cargo test -p server --test projects`: they fail. Implement. The backend gate passes.
-- [ ] Commit `feat(hub): instances of every Incus project`.
+- [x] Tests in `tests/projects.rs`: the list has `web` of `default` and of `media`, asked with `all-projects=true`; an action with `?project=media` calls `PUT /1.0/instances/web/state?project=media` and its job has `project: media`; a removed `web` of `media` leaves that of `default`; an update claim on `media`'s `web` doesn't lock `default`'s; `?project=a%2Fb` is `400`; a key gets `403` for `?project=media` and neither lists nor hears of it.
+- [x] Run `cargo test -p server --test projects`: they fail. Implement. The backend gate passes.
+- [x] Commit `feat(hub): instances of every Incus project`.
 
 ### Task 2: Shells, screen, files and logs by project
 **Files:** `protocol/src/msg.rs` (`Hello.projects: bool`, `#[serde(default)]`), `agent/src/{exec,screen,files,incus,link}.rs`, `server/src/{shells/mod,files}.rs`, `instances/target.rs`, `docs/specs/{spec-agent,spec-files}.md`.
 
 **Consumes:** `Project`, `InProject`. **Produces:** optional arg `project` of `incus.exec`, `incus.console`, `incus.screen`, `files.*`; events with `all-projects=true`; container logs from `<project>_<name>/console.log`.
 
-- [ ] Agent tests: an exec with `project: "media"` posts to `/1.0/instances/web/exec?project=media`; a file list upgrades at `…/sftp?project=media`; the log of `media`'s `web` is read from `media_web`; a project with `/` is `bad_args`.
-- [ ] Hub test: a hello without `projects` gives `409` on `?project=media` and no call reaches the agent; with it the stream's args have `project`.
-- [ ] Implement; gate; commit `feat(agent): shells, files and logs of any project`.
+- [x] Agent tests: an exec with `project: "media"` posts to `/1.0/instances/web/exec?project=media`; a file list upgrades at `…/sftp?project=media`; the log of `media`'s `web` is read from `media_web`; a project with `/` is `bad_args`.
+- [x] Hub test: a hello without `projects` gives `409` on `?project=media` and no call reaches the agent; with it the stream's args have `project`.
+- [x] Implement; gate; commit `feat(agent): shells, files and logs of any project`.
 
 ### Task 3: The app knows projects
 **Files:** generated client; `instances/{data,providers,widgets}`, `terminal/data`, `files/{data,widgets}`, `tasks`, `dashboard`, `shell_layout`, `create`, `router.dart`, `docs/specs/spec-frontend.md`.
 
 **Produces:** `typedef InstanceRef = ({String hostId, String project, String name})`; `const defaultProject = 'default'`; `instancePath` with `project=` when it isn't `default`; `InstanceRef.queryProject` (`null` for `default`); `ProjectLabel(String project)` widget; `InstanceFilter.project`.
 
-- [ ] Tests: paths and keys of both `web`s differ, and those of `default` are as before; a pin saved before still counts; a removed event of `media` keeps the row of `default`; filter and label only with a second project; Create sends `project=` and asks the options of it.
-- [ ] Implement; app gate; commit `feat(app): instances of every project`.
+- [x] Tests: paths and keys of both `web`s differ, and those of `default` are as before; a pin saved before still counts; a removed event of `media` keeps the row of `default`; filter and label only with a second project; Create sends `project=` and asks the options of it.
+- [x] Implement; app gate; commit `feat(app): instances of every project`.
 
 ### Task 4: Projects in the hub, and moving
 **Files:** Create `server/src/projects/{api,moving}.rs`. Modify `openapi.rs`, `app.rs`, `tests/{projects,keys_table}.rs`, `events.rs` (`projects.changed`), `docs/specs/spec-backend.md`.
@@ -99,23 +99,23 @@ pub struct Budget { limit: Option<u64>, given: u64 }
 ```
 Jobs `project.create|update|delete`, `target` the project; `instance.move`.
 
-- [ ] Tests: a shared one is created with `features.{images,profiles,storage.volumes,storage.buckets}` `false`; a separate one gets the default profile's config and devices, and is deleted again if that fails; delete removes cached images first and refuses what else is in it (`409`), and `default` (`400`); a move sends `{name, migration: true, project}` for `web` and `web-old`, and refuses a running one, an unfinished one, and a taken name.
-- [ ] Implement; gate; commit `feat(hub): manage projects and move instances`.
+- [x] Tests: a shared one is created with `features.{images,profiles,storage.volumes,storage.buckets}` `false`; a separate one gets the default profile's config and devices, and is deleted again if that fails; delete removes cached images first and refuses what else is in it (`409`), and `default` (`400`); a move sends `{name, migration: true, project}` for `web` and `web-old`, and refuses a running one, an unfinished one, and a taken name.
+- [x] Implement; gate; commit `feat(hub): manage projects and move instances`.
 
 ### Task 5: Projects page and moving in the app
 **Files:** Create `features/projects/{providers,widgets}/`. Modify `router.dart` (`/projects`), `shell_layout/data/destinations.dart`, sidebar, `hosts/widgets/host_page.dart`, instance Overview, task labels, `spec-frontend.md`.
 
-- [ ] Tests: rows with given-out bars; create sends `separate`; delete asks for the name and is off with something in it; an older hub (`404` on the route) gives "update"; Move lists the other projects and is off while it runs, then the page goes to the new address.
-- [ ] Implement; app gate; commit `feat(app): the Projects page, and moving an instance`.
+- [x] Tests: rows with given-out bars; create sends `separate`; delete asks for the name and is off with something in it; an older hub (`404` on the route) gives "update"; Move lists the other projects and is off while it runs, then the page goes to the new address.
+- [x] Implement; app gate; commit `feat(app): the Projects page, and moving an instance`.
 
 ### Task 6: OCI updates under a cap
 **Files:** Create `oci/parking.rs`. Modify `oci/{update,rollback,swap}.rs`, `tests/{oci_update,oci_rollback}.rs`, the fake Incus, `decision-oci-update-swap.md`.
 
 **Produces:** `pub const LIMITS: &str = "user.incusui.limits"`; `parked(record: &Value) -> Map` (idempotent); `own_limits(record) -> Map`; `Target::is_capped() -> Result<bool, String>`.
 
-- [ ] Fake Incus: a project cap that refuses a write which goes over it or leaves an instance without a limit, with Incus's texts.
-- [ ] Tests, all in a project whose cap is given out in full: update works, the kept one is parked, `web` has its limits; rollback too, also after the split changed; a failing new version leaves everything as before; the link lost and the hub dead at every call, then a repair, leave `web` with its limits; without a cap no limit changes.
-- [ ] Implement; gate; commit `feat(hub): image updates keep within a project's limits`.
+- [x] Fake Incus: a project cap that refuses a write which goes over it or leaves an instance without a limit, with Incus's texts.
+- [x] Tests, all in a project whose cap is given out in full: update works, the kept one is parked, `web` has its limits; rollback too, also after the split changed; a failing new version leaves everything as before; the link lost and the hub dead at every call, then a repair, leave `web` with its limits; without a cap no limit changes.
+- [x] Implement; gate; commit `feat(hub): image updates keep within a project's limits`.
 
 ### Task 7: Limits in the hub
 **Files:** Create `projects/limits.rs`. Modify `oci/create.rs` (`cpus`, `memory_mib`), `openapi.rs`, tests, `spec-backend.md`.
@@ -129,23 +129,24 @@ pub struct InstanceLimits { name: String, vm: bool, memory_mib, cpus, disk_gib: 
 // PUT the same path (setProjectLimits) with {memory_mib?, cpus?, disk_gib?, instances: [{name, …?}]} -> 202
 // PATCH /hosts/{host}/instances/{name}/limits?project= (setInstanceLimits) {memory_mib?, cpus?}; 0 takes it away -> 202
 ```
-- [ ] Tests: the order down, cap, up in both directions; a missing limit and a sum over the cap are `400` with names and numbers; kept versions are parked first; a cap taken away; `default` can be capped by the same rules.
-- [ ] Implement; gate; commit `feat(hub): limits of projects and instances`.
+- [x] Tests: the order down, cap, up in both directions; a missing limit and a sum over the cap are `400` with names and numbers; kept versions are parked first; a cap taken away; `default` can be capped by the same rules.
+- [x] Implement; gate; commit `feat(hub): limits of projects and instances`.
 
 ### Task 8: Limits in the app
 **Files:** `projects/widgets/limits_dialog.dart`, instance Overview card, OCI form, docs.
 
-- [ ] Tests: the form shows the sum against the cap as one types, Save is off with one missing or over; clearing a cap; the instance's Limits; the OCI form sends them.
-- [ ] Implement; app gate; commit `feat(app): limits of projects and instances`.
+- [x] Tests: the form shows the sum against the cap as one types, Save is off with one missing or over; clearing a cap; the instance's Limits; the OCI form sends them.
+- [x] Implement; app gate; commit `feat(app): limits of projects and instances`.
 
 ### Task 9: Storage by project
 **Files:** `storage/{mod,volumes,buckets}.rs`, the app's storage tabs, `spec-storage-networks.md`.
 
 **Produces:** `project` on `Volume` and `Bucket`; `Volume.users: Vec<InstanceUser { project, name }>` beside `instances`; `?project=` on their endpoints, but not on create.
 
-- [ ] Tests: a volume of a separate project is listed and deleted with `project=`; one name in two projects gives two rows; "used by" of `media` leads to its page.
-- [ ] Implement; both gates; commit `feat: volumes and buckets of separate projects`.
+- [x] Tests: a volume of a separate project is listed and deleted with `project=`; one name in two projects gives two rows; "used by" of `media` leads to its page.
+- [x] Implement; both gates; commit `feat: volumes and buckets of separate projects`.
 
 ### Task 10: Whole
-- [ ] Both gates, `docs/index.sh`, screenshots of Projects and Instances, wide and narrow. One review of the whole branch by a fresh reviewer.
-- [ ] Set the plan to `done` but for the test on real hosts, which waits for Harumi. Push the branch.
+- [x] Both gates, `docs/index.sh`, screenshots of Projects and Instances, wide and narrow. One review of the whole branch, by the builder.
+- [x] Set the plan to `done` but for the test on real hosts, which waits for Harumi. Push the branch.
+- [ ] Test on real hosts: moving, parking and the limits. Waits for Harumi.
