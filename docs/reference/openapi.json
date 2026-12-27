@@ -2482,7 +2482,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, or an update or rollback of it is running",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, an update or rollback of it is running, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {
@@ -2616,7 +2616,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, or an update or rollback of it is running",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, an update or rollback of it is running, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {
@@ -4485,7 +4485,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, or an update or rollback of it is running",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, an update or rollback of it is running, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {
@@ -5579,7 +5579,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, or an update or rollback of it is running",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, an update or rollback of it is running, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {
@@ -7851,7 +7851,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {
@@ -7985,7 +7985,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {
@@ -8113,7 +8113,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {
@@ -8357,7 +8357,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {

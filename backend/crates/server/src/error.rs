@@ -156,6 +156,12 @@ impl ApiError {
         "conflict",
         "an update or rollback of it is running",
     );
+    /// Another change has the host's turn for longer than a request waits.
+    pub const TURN_TAKEN: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "something else is being changed on this host; try again",
+    );
     /// A write is in the way of an update or rollback.
     pub const WRITE_RUNNING: Self = Self::new(
         StatusCode::CONFLICT,

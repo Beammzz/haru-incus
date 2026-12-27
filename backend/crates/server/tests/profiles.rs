@@ -1058,6 +1058,36 @@ async fn a_save_takes_the_hosts_turn() {
     written(&env, save.await).await;
 }
 
+/// The app gives up on a request long before a restore or a move ends, so a
+/// save doesn't wait that long for one.
+#[tokio::test]
+async fn a_save_gives_up_on_a_turn_that_is_held() {
+    let mut env = scripted(p_and_q()).await;
+    env.hub.state.turn_wait = Duration::from_millis(50);
+    let profile = json!({"version": version_of(&env, "p").await, "description": "new"});
+    let (_, read) = env.hub.get(&web(&env, "editable")).await;
+    let instance = json!({"version": read["version"], "description": "new"});
+    let turn = env.hub.state.locks.host_wide(&env.host);
+    let held = turn.lock().await;
+    let asked_before = env.fake.calls().len();
+    for (path, body) in [
+        (part(&env, "p", "settings"), profile),
+        (web(&env, "settings"), instance),
+    ] {
+        let save = env.hub.patch(&path, body);
+        let reply = tokio::time::timeout(Duration::from_secs(5), save).await;
+        let why = "something else is being changed on this host; try again";
+        let reply = reply.expect("still waiting");
+        refused(reply, StatusCode::CONFLICT, "conflict", why);
+    }
+    assert_eq!(env.fake.calls().len(), asked_before);
+    // The instance is free again, and nothing is written later.
+    assert!(env.hub.state.locks.claim_rollback(&env.host, "web").is_ok());
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(writes(&env).is_empty());
+}
+
 /// Incus lists an instance that it can't load without its profiles, and one
 /// deleted meanwhile is not listed: what either would get can't be told.
 #[tokio::test]

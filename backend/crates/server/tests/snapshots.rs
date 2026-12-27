@@ -147,7 +147,9 @@ async fn restore_puts_the_snapshot_name() {
 /// goes by.
 #[tokio::test]
 async fn a_restore_waits_for_the_hosts_turn() {
-    let env = env(incus(writes_work)).await;
+    let mut env = env(incus(writes_work)).await;
+    // A job waits as long as it takes, unlike a request.
+    env.hub.state.turn_wait = Duration::from_millis(50);
     let turn = env.hub.state.locks.host_wide(&env.host);
     let held = turn.lock().await;
     let (status, reply) = write(&env, Method::POST, "/snapshots/snap0/restore", None).await;

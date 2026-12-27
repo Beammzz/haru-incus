@@ -34,7 +34,7 @@ use crate::images::{self, Images};
 use crate::instances::cache::Cache;
 use crate::jobs::Jobs;
 use crate::metrics::Metrics;
-use crate::oci::lock::Locks;
+use crate::oci::lock::{self, Locks};
 use crate::oci::registry::Registries;
 use crate::oci::{steps, swap};
 use crate::packages::{self, Packages};
@@ -83,6 +83,9 @@ pub struct AppState {
     /// How long a swap waits for a host whose link is lost
     /// ([`steps::LINK_WAIT`]; tests lower it).
     pub link_wait: Duration,
+    /// How long a save waits in its request for the host's turn
+    /// ([`lock::TURN_WAIT`]; tests lower it).
+    pub turn_wait: Duration,
     /// Changes the hub makes itself (jobs, instance cache), for the event
     /// stream. Agent and host events come from `registry.subscribe()`.
     pub changes: broadcast::Sender<AppEvent>,
@@ -134,6 +137,7 @@ impl AppState {
             swap_settle: swap::SETTLE,
             hook_wait: steps::HOOK_WAIT,
             link_wait: steps::LINK_WAIT,
+            turn_wait: lock::TURN_WAIT,
             changes,
             ping_every: events::PING_EVERY,
             ended_sessions: broadcast::channel(guard::CAPACITY).0,

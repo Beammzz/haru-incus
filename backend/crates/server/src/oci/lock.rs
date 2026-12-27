@@ -5,10 +5,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::Notify;
-use tokio::time::{Instant, timeout_at};
+use tokio::sync::{Notify, OwnedMutexGuard};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::error::ApiError;
+
+/// How long a request waits for [`Locks::host_wide`]: less than the app waits
+/// for an answer.
+pub const TURN_WAIT: Duration = Duration::from_secs(10);
 
 /// A host's id and an instance name.
 type Key = (String, String);
@@ -77,6 +81,19 @@ impl Locks {
     pub fn host_wide(&self, host: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut hosts = self.host_wide.lock().unwrap();
         hosts.entry(host.to_owned()).or_default().clone()
+    }
+
+    /// [`Locks::host_wide`] for a request, which gives up after `wait`: a job
+    /// may have it for an hour, and the app would stop waiting for the answer
+    /// without knowing whether the save still happens. A job just locks it.
+    pub async fn host_turn(
+        &self,
+        host: &str,
+        wait: Duration,
+    ) -> Result<OwnedMutexGuard<()>, ApiError> {
+        timeout(wait, self.host_wide(host).lock_owned())
+            .await
+            .map_err(|_| ApiError::TURN_TAKEN)
     }
 
     /// For an update of `name`: `<name>-old` and `<name>-new` are locked, but

@@ -137,7 +137,7 @@ async fn save(
     change: impl FnOnce(&mut Draft) -> Result<(), ApiError>,
 ) -> Result<Accepted, ApiError> {
     let path = checked_path(state, host, project, name).await?;
-    let turn = state.locks.host_wide(host).lock_owned().await;
+    let turn = state.locks.host_turn(host, state.turn_wait).await?;
     let registry = &state.registry;
     let read = incus::get_tagged(registry, host, &path)
         .await
@@ -219,7 +219,7 @@ async fn save(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a change that gives the profile or an instance that has it more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -259,7 +259,7 @@ pub async fn update_profile_settings(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a change that gives the profile or an instance that has it more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -311,7 +311,7 @@ pub async fn set_profile_device(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a removal that gives an instance that has the profile more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -397,7 +397,7 @@ pub async fn get_profile_yaml(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a change that gives the profile or an instance that has it more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]

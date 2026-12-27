@@ -173,8 +173,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - The job's message has `***` for env values, cloud-init text, `systemd.credential*` and `smbios11.*`, old and new, the
   profiles' too, also as Go's `%q` escapes them, which is how Incus quotes a value.
 - A save has the host's turn (`Locks::host_wide`, after the instance's write guard) from its first read to the end of its job,
-  so no profile is changed between its check and its write ([Profiles](#profiles)). It waits in the request for whatever else
-  has it. A snapshot restore and a move to another project, which change the profiles that apply, take the turn in their jobs.
+  so no profile is changed between its check and its write ([Profiles](#profiles)). It waits up to 10 s in the request for what
+  else has it, then answers `409 conflict` ("something else is being changed on this host; try again") with nothing applied.
+- A job waits for the turn as long as it takes. A snapshot restore and a move to another project change the profiles that apply,
+  so they take it too, in their jobs.
 
 ## Profiles
 - What and why: [spec-profiles](spec-profiles.md). Code: `profiles/`. People only (`403 key_forbidden`).
@@ -206,8 +208,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   says so. `***` replaces the secrets as for an instance, those of the profile and of every instance that has it.
   A write that got no answer fails with "(the profile may still have been saved)".
 - One save at a time on a host, from its first read to the end of its job, and none while an instance is saved, restored or moved
-  (`Locks::host_wide`). It takes no instance's lock, so it isn't refused while an OCI update or rollback of one that has the
-  profile runs.
+  (`Locks::host_wide`), for which it waits as an instance save does: 10 s, then `409`. It takes no instance's lock, so it isn't
+  refused while an OCI update or rollback of one that has the profile runs.
 
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI
