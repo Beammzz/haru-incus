@@ -3,7 +3,7 @@ id: spec-create-linux
 type: spec
 status: active
 tags: [backend, frontend, incus-api, cloud-init]
-updated: 2026-12-25
+updated: 2026-12-27
 summary: Create normal containers and VMs from the images: server, with limits, profile, network and cloud-init.
 ---
 
@@ -145,7 +145,8 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   - Failures as for OCI: a lost link during create notes that the instance may still have been created; a failed start keeps it: "created, but it didn't start: …".
   - Incus's own errors can quote the text. `***` takes the place of the text, of each of its lines and of the values in a line (with and without quotes, brackets and comment), if at least 4 characters long. Later actions on the instance do the same.
 - A profile that can open the host needs a fresh code, as a host path does in the OCI form. OCI creates check the profile `default` the same way.
-  - Devices: only `nic`, `none`, a `disk` without a host path and a `proxy` with `tcp:` or `udp:` at both ends need none. Any other type or form does, also one the hub doesn't know.
+  - Devices: only `none`, a `nic` whose `nictype` isn't `physical` or `sriov`, a `disk` without a host path, and a `proxy` with `tcp:` or `udp:` at both ends
+    that listens on the host (`bind` empty or `host`) need none. Any other type or form does, also one the hub doesn't know.
   - Config: `security.privileged` when it is on, and any `raw.*`, `security.syscalls.intercept.*`, `security.bpffs.delegate_*`, `linux.kernel_modules` or `security.idmap.base`
     (a base of 0 makes the container's root the host's).
   - The hub has to read the profile for this, so this check comes last, after the host is known to be online. If that read fails, so does the create, with its reason.
