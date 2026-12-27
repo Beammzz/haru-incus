@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.3.0"
+    "version": "1.4.0"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -637,6 +637,17 @@
         "summary": "Event stream (WebSocket)",
         "description": "Accepts a person's session (a bearer token, or the session cookie whose\n`Origin` must be `public_origin`; a cookie request without an `Origin` is\nrefused with `403 csrf`) or a live API key that has at least one of\n`hosts`, `instances` or `updates` at `read` or above (`403 key_forbidden`\notherwise).",
         "operationId": "connectEvents",
+        "parameters": [
+          {
+            "name": "all_projects",
+            "in": "query",
+            "description": "Also what is in other projects than `default`. Only for a client that\nnames the `project` when it acts on one: without that it is `default`'s.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "101": {
             "description": "Switching protocols: a WebSocket that sends one JSON text message per `AppEvent`, and pings every 20 s. Messages from the client are ignored (at most 4 KiB; more closes the socket)."
@@ -1909,6 +1920,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -2025,6 +2045,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2145,6 +2174,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2241,6 +2279,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2350,6 +2397,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2487,6 +2543,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2633,6 +2698,15 @@
             }
           },
           {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "path",
             "in": "query",
             "description": "Absolute, without `.` or `..` in it.",
@@ -2770,6 +2844,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2949,6 +3032,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -3081,6 +3173,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -3188,6 +3289,134 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/instances/{name}/limits": {
+      "patch": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Set the memory and CPU limits of an instance",
+        "operationId": "setInstanceLimits",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetInstanceLimits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body, or it doesn't fit in the limit of its project; the message says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is from before projects (`agent_too_old`), or it is a version kept or left by an update, or one runs (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances/{name}/log": {
       "get": {
         "tags": [
@@ -3210,6 +3439,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3287,6 +3525,135 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/instances/{name}/move": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Move a stopped instance to another Incus project",
+        "description": "The version that its last update kept goes with it.",
+        "operationId": "moveInstance",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveToProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad instance name, or not another project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, instance or project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is from before projects (`agent_too_old`), or the instance runs, its update was cut short, something else writes to it, or the project has one of that name (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances/{name}/oci/rollback": {
       "post": {
         "tags": [
@@ -3309,6 +3676,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3408,6 +3784,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3520,6 +3905,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3626,6 +4020,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3754,6 +4157,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3851,6 +4263,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3972,6 +4393,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4080,6 +4510,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4176,6 +4615,15 @@
             "in": "path",
             "description": "Instance name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -4304,6 +4752,15 @@
             "in": "path",
             "description": "Device name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -5055,6 +5512,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5153,6 +5619,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5246,6 +5721,15 @@
             "in": "path",
             "description": "Bucket name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -5377,6 +5861,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5483,6 +5976,15 @@
             "in": "path",
             "description": "Bucket name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -5623,6 +6125,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5730,6 +6241,15 @@
             "in": "path",
             "description": "Key name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -6015,6 +6535,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6121,6 +6650,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -6186,6 +6724,650 @@
           },
           "409": {
             "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/projects": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "The Incus projects of a host",
+        "operationId": "listProjects",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`default`, then the others by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProjectInfo"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API keys may not use it (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Create an Incus project",
+        "operationId": "createProject",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or the name is taken (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/projects/{project}": {
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Delete an empty Incus project",
+        "operationId": "deleteProject",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Project name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`default` can't be deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or something is in the project (`conflict`, naming it)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Change the description of an Incus project",
+        "operationId": "updateProject",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Project name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/projects/{project}/limits": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "The limits of an Incus project and its instances",
+        "operationId": "getProjectLimits",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Project name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectLimits"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API keys may not use it (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Set the limits of an Incus project and its instances",
+        "description": "Incus adds up the limits given to the instances, not what they use. With a limit for the project, each instance needs its own.",
+        "operationId": "setProjectLimits",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Project name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetProjectLimits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body, an instance without a limit, or more given than there is; the message says which",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is from before projects (`agent_too_old`), or an update or rollback runs in the project (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6629,6 +7811,15 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "all_projects",
+            "in": "query",
+            "description": "Also what is in other projects than `default`. Only for a client that\nnames the `project` when it acts on one: without that it is `default`'s.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -7170,6 +8361,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "all_projects",
+            "in": "query",
+            "description": "Also what is in other projects than `default`. Only for a client that\nnames the `project` when it acts on one: without that it is `default`'s.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -8837,6 +10037,9 @@
               "name": {
                 "type": "string"
               },
+              "project": {
+                "type": "string"
+              },
               "type": {
                 "type": "string",
                 "enum": [
@@ -8859,6 +10062,9 @@
                 "type": "string"
               },
               "name": {
+                "type": "string"
+              },
+              "project": {
                 "type": "string"
               },
               "type": {
@@ -8905,6 +10111,26 @@
                 "type": "string",
                 "enum": [
                   "networks.changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "ProjectsChanged",
+            "description": "A project of a host was made, changed or deleted: read its projects again.",
+            "required": [
+              "host_id",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "projects.changed"
                 ]
               }
             }
@@ -9077,6 +10303,10 @@
           "pool": {
             "type": "string"
           },
+          "project": {
+            "type": "string",
+            "description": "The Incus project it is in."
+          },
           "size": {
             "type": [
               "integer",
@@ -9129,6 +10359,70 @@
         ],
         "properties": {
           "secret_key": {
+            "type": "string"
+          }
+        }
+      },
+      "Budget": {
+        "type": "object",
+        "description": "What Incus lets the instances of a project be given.",
+        "required": [
+          "limit",
+          "given"
+        ],
+        "properties": {
+          "given": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the limits that its instances have, stopped ones too: not what\nthey use. One without a limit isn't in it.",
+            "minimum": 0
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The most that can be given out; null is no limit.",
+            "minimum": 0
+          }
+        }
+      },
+      "ChangeInstance": {
+        "type": "object",
+        "description": "New limits of an instance of the project; what is left out stays.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "1 to 256; 0 takes it away.",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "1 to 65536. A VM's can't get smaller.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "64 to 1048576; 0 takes it away.",
+            "minimum": 0
+          },
+          "name": {
             "type": "string"
           }
         }
@@ -9459,6 +10753,12 @@
           "volumes"
         ],
         "properties": {
+          "cpus": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 256. Without it the profile decides, as for the memory.",
+            "minimum": 0
+          },
           "entrypoint": {
             "type": "string",
             "description": "Replaces the image's entrypoint; blank counts as none."
@@ -9472,6 +10772,12 @@
           "image": {
             "type": "string",
             "description": "The repository, such as `nginx` or `owner/app`."
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "64 to 1048576.",
+            "minimum": 0
           },
           "name": {
             "type": "string",
@@ -9495,6 +10801,26 @@
             "items": {
               "$ref": "#/components/schemas/VolumeMount"
             }
+          }
+        }
+      },
+      "CreateProject": {
+        "type": "object",
+        "required": [
+          "name",
+          "separate"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 40 letters, digits, `.` or `-`, with a letter or digit at both ends."
+          },
+          "separate": {
+            "type": "boolean",
+            "description": "Give it its own profiles, images, volumes and buckets, with a copy of the\n`default` profile. Else it uses those of `default`."
           }
         }
       },
@@ -10620,6 +11946,51 @@
           }
         }
       },
+      "InstanceLimits": {
+        "type": "object",
+        "description": "The limits an instance has, of its own or from a profile. Null is none, or\none that isn't a plain number.",
+        "required": [
+          "name",
+          "vm",
+          "memory_mib",
+          "cpus",
+          "disk_gib"
+        ],
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The size of its root disk.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "vm": {
+            "type": "boolean",
+            "description": "Whether it is a virtual machine, whose disk can't get smaller."
+          }
+        }
+      },
       "InstanceLog": {
         "type": "object",
         "required": [
@@ -10720,6 +12091,10 @@
             ],
             "description": "Set on the version of a container that an update kept: the container's name."
           },
+          "project": {
+            "type": "string",
+            "description": "Its Incus project. Together with the host and the name it says which\ninstance this is."
+          },
           "stale": {
             "type": "boolean",
             "description": "The host is offline or its last refresh failed: this may be out of date."
@@ -10768,6 +12143,25 @@
             "minimum": 0
           },
           "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        }
+      },
+      "InstanceUser": {
+        "type": "object",
+        "description": "An instance that uses something.",
+        "required": [
+          "project",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "project": {
             "type": "string"
           }
         }
@@ -10867,6 +12261,10 @@
           "progress": {
             "$ref": "#/components/schemas/Progress",
             "description": "How far it is; only with `state: running`, and not for every kind."
+          },
+          "project": {
+            "type": "string",
+            "description": "The instance's project; not there for `default`."
           },
           "started_at": {
             "type": "integer",
@@ -11159,6 +12557,18 @@
           }
         },
         "additionalProperties": false
+      },
+      "MoveToProject": {
+        "type": "object",
+        "required": [
+          "to"
+        ],
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "The project it goes to."
+          }
+        }
       },
       "Network": {
         "type": "object",
@@ -11510,6 +12920,112 @@
           }
         }
       },
+      "ProjectInfo": {
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "separate",
+          "instances",
+          "others",
+          "memory",
+          "cpus",
+          "disk"
+        ],
+        "properties": {
+          "cpus": {
+            "$ref": "#/components/schemas/Budget",
+            "description": "CPUs."
+          },
+          "description": {
+            "type": "string"
+          },
+          "disk": {
+            "$ref": "#/components/schemas/Budget",
+            "description": "Bytes."
+          },
+          "instances": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many instances are in it, kept versions too.",
+            "minimum": 0
+          },
+          "memory": {
+            "$ref": "#/components/schemas/Budget",
+            "description": "Bytes."
+          },
+          "name": {
+            "type": "string"
+          },
+          "others": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many other things are in it, which keep it from being deleted.",
+            "minimum": 0
+          },
+          "separate": {
+            "type": "boolean",
+            "description": "Whether it has profiles, images, volumes or buckets of its own. Never for\n`default`, whose the others use."
+          }
+        }
+      },
+      "ProjectLimits": {
+        "type": "object",
+        "description": "The limits of a project and of what is in it. Null is none.",
+        "required": [
+          "memory_mib",
+          "cpus",
+          "disk_gib",
+          "kept_cpus",
+          "other_disk_mib",
+          "instances"
+        ],
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstanceLimits"
+            },
+            "description": "Without versions kept or left by an update."
+          },
+          "kept_cpus": {
+            "type": "integer",
+            "format": "int64",
+            "description": "CPUs that versions kept by an update take from a cap, one each. Another\none is needed while an update runs.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "other_disk_mib": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What else counts for a cap on the disk: the project's own volumes, the\ndisks of kept versions, and the state of VMs.",
+            "minimum": 0
+          }
+        }
+      },
       "ReadLevel": {
         "type": "string",
         "description": "Access level for a read-only area.",
@@ -11744,6 +13260,72 @@
           }
         }
       },
+      "SetInstanceLimits": {
+        "type": "object",
+        "description": "New limits of an instance; what is left out stays.",
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "1 to 256; 0 takes it away.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "64 to 1048576; 0 takes it away.",
+            "minimum": 0
+          }
+        }
+      },
+      "SetProjectLimits": {
+        "type": "object",
+        "required": [
+          "instances"
+        ],
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "1 to 4096.",
+            "minimum": 0
+          },
+          "disk_gib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "1 to 1048576.",
+            "minimum": 0
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangeInstance"
+            },
+            "description": "The instances to change; the others stay as they are."
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "64 to 16777216; none takes the cap away, as for the other two.",
+            "minimum": 0
+          }
+        }
+      },
       "SetS3": {
         "type": "object",
         "required": [
@@ -11923,6 +13505,10 @@
           "message": {
             "type": "string",
             "description": "Why it failed, or what is known of its end."
+          },
+          "project": {
+            "type": "string",
+            "description": "The instance's project; not there for `default`."
           },
           "started_at": {
             "type": "integer",
@@ -12148,6 +13734,17 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UpdateProject": {
+        "type": "object",
+        "required": [
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
           }
         }
       },
@@ -12437,7 +14034,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The instances that have it."
+            "description": "The names of the instances that have it, of any project."
           },
           "kind": {
             "$ref": "#/components/schemas/StoredKind"
@@ -12455,6 +14052,10 @@
             },
             "description": "The profiles that have it."
           },
+          "project": {
+            "type": "string",
+            "description": "The Incus project it is in. `default` has those of every project that\nisn't separate."
+          },
           "size": {
             "type": [
               "integer",
@@ -12463,6 +14064,13 @@
             "format": "int64",
             "description": "The size limit in bytes; null when there is none.",
             "minimum": 0
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstanceUser"
+            },
+            "description": "The instances that have it."
           }
         }
       },
@@ -12563,6 +14171,10 @@
     {
       "name": "networks",
       "description": "Networks of a host"
+    },
+    {
+      "name": "projects",
+      "description": "Incus projects of a host"
     },
     {
       "name": "packages",

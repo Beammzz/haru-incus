@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,7 +10,8 @@ import '../../shell_layout/widgets/shell_layout.dart';
 import '../data/instance_view.dart';
 import '../providers/instances_provider.dart';
 
-/// Search plus host, status and type filters.
+/// Search plus host, project, status and type filters. The project's is only
+/// there once there is a second one.
 class InstanceFiltersBar extends ConsumerStatefulWidget {
   const InstanceFiltersBar({super.key, required this.statuses});
 
@@ -33,6 +35,7 @@ class _InstanceFiltersBarState extends ConsumerState<InstanceFiltersBar> {
 
   void _set({
     Object? hostId = _keep,
+    Object? project = _keep,
     Object? status = _keep,
     Object? kind = _keep,
     String? query,
@@ -43,6 +46,7 @@ class _InstanceFiltersBarState extends ConsumerState<InstanceFiltersBar> {
         .set(
           InstanceFilter(
             hostId: hostId == _keep ? f.hostId : hostId as String?,
+            project: project == _keep ? f.project : project as String?,
             status: status == _keep ? f.status : status as String?,
             kind: kind == _keep ? f.kind : kind as Kind?,
             query: query ?? f.query,
@@ -58,6 +62,7 @@ class _InstanceFiltersBarState extends ConsumerState<InstanceFiltersBar> {
       if (_search.text != next.query) _search.text = next.query;
     });
     final hosts = ref.watch(hostsProvider).value ?? const [];
+    final projects = ref.watch(projectNamesProvider(null));
     final statuses = {...widget.statuses, ?filter.status}.toList()..sort();
     final search = TextField(
       controller: _search,
@@ -74,6 +79,16 @@ class _InstanceFiltersBarState extends ConsumerState<InstanceFiltersBar> {
         items: {null: 'All hosts', for (final h in hosts) h.id: h.name},
         onChanged: (id) => _set(hostId: id),
       ),
+      if (projects.length > 1 || filter.project != null)
+        Choice<String?>(
+          key: const ValueKey('filter-project'),
+          value: filter.project,
+          items: {
+            null: 'All projects',
+            for (final p in {...projects, ?filter.project}) p: p,
+          },
+          onChanged: (project) => _set(project: project),
+        ),
       Choice<String?>(
         key: const ValueKey('filter-status'),
         value: filter.status,
@@ -90,29 +105,41 @@ class _InstanceFiltersBarState extends ConsumerState<InstanceFiltersBar> {
         onChanged: (kind) => _set(kind: kind),
       ),
     ];
-    if (isWide(context)) {
-      return Row(
-        spacing: Space.sm,
-        children: [
-          Expanded(child: search),
-          for (final choice in choices)
-            SizedBox(width: _choiceWidth, child: choice),
-        ],
-      );
-    }
-    return Column(
-      spacing: Space.sm,
-      children: [
-        search,
-        Row(
+    return LayoutBuilder(
+      builder: (context, box) {
+        final beside =
+            box.maxWidth - choices.length * (_choiceWidth + Space.sm);
+        if (isWide(context) && beside >= _searchWidth) {
+          return Row(
+            spacing: Space.sm,
+            children: [
+              Expanded(child: search),
+              for (final choice in choices)
+                SizedBox(width: _choiceWidth, child: choice),
+            ],
+          );
+        }
+        // Four are too narrow side by side on a phone.
+        final perRow = choices.length > 3 && !isWide(context)
+            ? 2
+            : choices.length;
+        return Column(
           spacing: Space.sm,
-          children: [for (final choice in choices) Expanded(child: choice)],
-        ),
-      ],
+          children: [
+            search,
+            for (final row in choices.slices(perRow))
+              Row(
+                spacing: Space.sm,
+                children: [for (final choice in row) Expanded(child: choice)],
+              ),
+          ],
+        );
+      },
     );
   }
 }
 
 const _choiceWidth = 132.0;
+const _searchWidth = 180.0;
 
 const _keep = Object();

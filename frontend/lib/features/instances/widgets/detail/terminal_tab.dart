@@ -106,6 +106,7 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
   ShellTarget _target({bool force = false}) => ShellTarget.instance(
     widget.instance.hostId,
     widget.instance.name,
+    project: widget.instance.queryProject,
     console: _console,
     force: force,
   );
@@ -125,10 +126,7 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
         if (_started)
           Expanded(
             child: _view == _View.screen
-                ? ScreenPane(
-                    hostId: widget.instance.hostId,
-                    name: widget.instance.name,
-                  )
+                ? ScreenPane(instance: widget.instance)
                 : TerminalPane(
                     key: _pane,
                     target: _target(),

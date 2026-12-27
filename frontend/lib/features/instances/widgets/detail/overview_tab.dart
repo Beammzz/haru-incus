@@ -10,6 +10,8 @@ import '../../../../core/seen.dart';
 import '../../../../core/theme.dart';
 import '../../../../core/tokens.dart';
 import '../../../../core/usage_bar.dart';
+import '../../../projects/widgets/limits_card.dart';
+import '../../../projects/widgets/project_card.dart';
 import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../../data/instance_view.dart';
 import '../../providers/instance_detail_provider.dart';
@@ -101,6 +103,16 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
             detail: detail,
             online: widget.online,
           );
+    // An older hub doesn't say.
+    final project = detail.summary.project == null
+        ? null
+        : ProjectCard(summary: detail.summary, online: widget.online);
+    final isVersion =
+        detail.summary.previousOf != null || detail.summary.newFor != null;
+    // A kept version gets those of its container when it is brought back.
+    final limits = project == null || isVersion
+        ? null
+        : LimitsCard(detail: detail, online: widget.online);
     final facts = Section(title: 'Details', children: _facts(detail));
     Widget column(List<Widget> children) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -115,10 +127,21 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
               spacing: Space.lg,
               children: [
                 Expanded(flex: 3, child: column([usage, ?image])),
-                Expanded(flex: 2, child: column([network, ?volumes, facts])),
+                Expanded(
+                  flex: 2,
+                  child: column([network, ?volumes, ?limits, ?project, facts]),
+                ),
               ],
             )
-          : column([usage, ?image, network, ?volumes, facts]),
+          : column([
+              usage,
+              ?image,
+              network,
+              ?volumes,
+              ?limits,
+              ?project,
+              facts,
+            ]),
     );
   }
 

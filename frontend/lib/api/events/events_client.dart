@@ -27,6 +27,10 @@ class EventsClient {
     },
     CancelToken? cancelToken,
     Options? options,
+
+    /// Also what is in other projects than `default`. Only for a client that
+    /// names the `project` when it acts on one: without that it is `default`'s.
+    bool? allProjects,
   }) async {
     final _options = (options ?? Options()).copyWith(
       method: "GET",
@@ -37,6 +41,9 @@ class EventsClient {
     await _transport.request<dynamic>(
       "/api/v1/events",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (allProjects != null) "all_projects": allProjects,
+      },
       cancelToken: cancelToken,
     );
   }

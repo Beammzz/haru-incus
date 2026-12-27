@@ -42,6 +42,16 @@ fn visible(entry: &HostEntry) -> impl Iterator<Item = InstanceSummary> + '_ {
     })
 }
 
+/// The order of [`Cache::list`].
+fn by_name(i: &InstanceSummary) -> (&str, &str, &str) {
+    (&i.host_name, &i.name, &i.project)
+}
+
+/// Its project and name: on a host, no other has both.
+fn id(i: &InstanceSummary) -> (String, String) {
+    (i.project.clone(), i.name.clone())
+}
+
 pub struct Cache {
     inner: Mutex<Inner>,
     /// Every change to what `list` shows goes out as `instance.updated` or
@@ -67,7 +77,7 @@ impl Cache {
         let _ = self.changes.send(event);
     }
 
-    /// The cached instances (of `host` if given) by host name, then name, with
+    /// The cached instances (of `host` if given) by host name, name, then project, with
     /// `stale` set for a host that is offline or whose refresh failed.
     pub fn list(&self, host: Option<&str>) -> Vec<InstanceSummary> {
         let inner = self.inner.lock().unwrap();
@@ -77,7 +87,7 @@ impl Cache {
             .filter(|(id, _)| host.is_none_or(|h| h == id.as_str()))
             .flat_map(|(_, e)| visible(e))
             .collect();
-        all.sort_by(|a, b| (&a.host_name, &a.name).cmp(&(&b.host_name, &b.name)));
+        all.sort_by(|a, b| by_name(a).cmp(&by_name(b)));
         all
     }
 
@@ -91,15 +101,17 @@ impl Cache {
             instances,
             stale: false,
         };
-        let before: HashMap<String, InstanceSummary> = inner
+        let before: HashMap<_, InstanceSummary> = inner
             .hosts
             .get(host_id)
-            .map(|old| visible(old).map(|i| (i.name.clone(), i)).collect())
+            .map(|old| visible(old).map(|i| (id(&i), i)).collect())
             .unwrap_or_default();
         let mut now = HashSet::new();
         for instance in visible(&new) {
-            now.insert(instance.name.clone());
-            if before.get(&instance.name) != Some(&instance) {
+            let id = id(&instance);
+            let same = before.get(&id) == Some(&instance);
+            now.insert(id);
+            if !same {
                 self.send(AppEvent::InstanceUpdated { instance });
             }
         }
@@ -107,12 +119,13 @@ impl Cache {
             .hosts
             .get(host_id)
             .into_iter()
-            .flat_map(|old| old.instances.iter().map(|i| &i.name))
-            .filter(|name| !now.contains(*name));
-        for name in gone {
+            .flat_map(|old| old.instances.iter().map(id))
+            .filter(|id| !now.contains(id));
+        for (project, name) in gone {
             self.send(AppEvent::InstanceRemoved {
                 host_id: host_id.to_owned(),
-                name: name.clone(),
+                project,
+                name,
             });
         }
         inner.hosts.insert(host_id.to_owned(), new);
@@ -138,6 +151,7 @@ impl Cache {
             for instance in entry.instances {
                 self.send(AppEvent::InstanceRemoved {
                     host_id: host_id.to_owned(),
+                    project: instance.project,
                     name: instance.name,
                 });
             }

@@ -13,6 +13,7 @@ class InstanceUsage {
     /// Bytes.
     required this.memoryUsed,
     required this.name,
+    this.project,
     this.additionalProperties = const {},
   });
 
@@ -31,6 +32,7 @@ class InstanceUsage {
           : _readJsonInteger(json["memory_total"]),
       memoryUsed: _readJsonInteger(json["memory_used"]),
       name: json["name"] as String,
+      project: json.containsKey("project") ? json["project"] as String : null,
       additionalProperties: {
         for (final entry in json.entries)
           if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
@@ -51,12 +53,15 @@ class InstanceUsage {
 
   final String name;
 
+  final String? project;
+
   static const _knownKeys = <String>{
     "cpu",
     "host_id",
     "memory_total",
     "memory_used",
     "name",
+    "project",
   };
 
   final Map<String, Object?> additionalProperties;
@@ -69,6 +74,7 @@ class InstanceUsage {
     "memory_total": this.memoryTotal,
     "memory_used": this.memoryUsed,
     "name": this.name,
+    if (this.project != null) "project": this.project,
   };
 }
 

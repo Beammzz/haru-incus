@@ -3,7 +3,7 @@ id: spec-files
 type: spec
 status: active
 tags: [files, agent, backend, frontend, incus-api, auth]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: File explorer for instances and hosts: SFTP on the agent, typed hub endpoints, streamed up- and downloads, access.
 ---
 
@@ -24,6 +24,7 @@ summary: File explorer for instances and hosts: SFTP on the agent, typed hub end
 - Target: `{instance}` or, without it, the host. The host's needs `--sftp-server <path>`; the NixOS module passes OpenSSH's. Without it: `unsupported`.
 - Paths are absolute, at most 4,096 bytes, without NUL, `.` or `..` segments (`bad_args`).
 - Ops (no new protocol version: an older agent answers `unknown_op`, or `unknown_kind` for a stream):
+  - With `instance` all of them take `project?` too, as the endpoints do (`?project=`); without it `default`.
   - `files.list {instance?, path}` → `{entries, truncated}`; an entry is `{name, kind, size, mode, uid, gid, modified, target?, target_kind?}`, at most 5,000. `kind` is `file`, `folder`, `link` or `other`.
   - `files.mkdir {path}`, `files.move {path, to}` (not over something that exists: on a host the rename itself makes sure, in an instance only a look beforehand does, so something made at that very moment is replaced), `files.remove {path, recursive}` (never follows a link; `/` is refused). SFTP only knows paths, so someone who can write in the folder could still swap a part of it for a link at the right moment.
 - In a VM the guest's root decides what the file server answers, so all of it has a limit: names 1 KiB, link targets 4 KiB, a list 2 MiB of them (then `truncated`), the text of an error 300 characters (its end, where the reason is).

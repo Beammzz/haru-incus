@@ -91,6 +91,8 @@ pub async fn hosts(
 #[derive(Debug, Serialize, ToSchema)]
 pub struct InstanceUsage {
     host_id: String,
+    #[schema(required = false)]
+    project: String,
     name: String,
     /// Part of what it may use, 0 to 1; null for the first half a minute.
     #[schema(required = true)]
@@ -128,9 +130,13 @@ pub async fn instances(
         .filter(|id| caller.sees(id) && is_online(&state, id));
     let mut all = Vec::new();
     for host_id in seen {
-        for (name, now) in state.metrics.instances(&host_id) {
+        for (project, name, now) in state.metrics.instances(&host_id) {
+            if !caller.sees_instance(&host_id, project.name()) {
+                continue;
+            }
             all.push(InstanceUsage {
                 host_id: host_id.clone(),
+                project: project.name().to_owned(),
                 name,
                 cpu: now.cpu.map(|v| (v * 10_000.0).round() / 10_000.0),
                 memory_used: now.memory_used,

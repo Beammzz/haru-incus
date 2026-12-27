@@ -61,6 +61,10 @@ pub struct Task {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub target: Option<String>,
+    /// The instance's project; not there for `default`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub project: Option<String>,
     pub state: TaskState,
     /// Why it failed, or what is known of its end.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,9 +99,9 @@ pub struct TasksQuery {
 /// Keep `job`, which has just started, and drop what is over [`KEEP`].
 pub async fn started(db: &SqlitePool, job: &Job) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO jobs (id, kind, action, host_id, host_name, target, state, started_at) \
+        "INSERT INTO jobs (id, kind, action, host_id, host_name, target, state, started_at, project) \
          VALUES (?1, ?2, ?3, ?4, COALESCE((SELECT name FROM hosts WHERE id = ?4), ''), ?5, \
-                 'running', ?6)",
+                 'running', ?6, ?7)",
     )
     .bind(&job.id)
     .bind(&job.kind)
@@ -105,6 +109,7 @@ pub async fn started(db: &SqlitePool, job: &Job) -> sqlx::Result<()> {
     .bind(&job.host_id)
     .bind(&job.target)
     .bind(job.started_at)
+    .bind(&job.project)
     .execute(db)
     .await?;
     // A new row always gets the highest rowid plus one.
@@ -153,18 +158,19 @@ type Row = (
     Option<String>,
     i64,
     Option<i64>,
+    Option<String>,
 );
 
 /// Jobs and host runs as one list. Its order is that of [`TaskPage::tasks`].
 const LIST: &str = "SELECT * FROM ( \
         SELECT id, kind, action, host_id, host_name, target, state, message, \
-               started_at, finished_at \
+               started_at, finished_at, project \
         FROM jobs \
         UNION ALL \
         SELECT r.id, 'host.' || r.kind, r.scope, r.host_id, h.name, NULL, \
                CASE r.state WHEN 'succeeded' THEN 'success' WHEN 'failed' THEN 'failure' \
                             ELSE 'running' END, \
-               r.message, r.started_at, r.finished_at \
+               r.message, r.started_at, r.finished_at, NULL \
         FROM host_update_runs r JOIN hosts h ON h.id = r.host_id \
         WHERE r.by_key = 0) \
      WHERE (started_at, id) < (?, ?) \
@@ -253,6 +259,7 @@ pub async fn list(
                 action: job.action,
                 host_id: job.host_id,
                 target: job.target,
+                project: job.project,
                 state,
                 message,
                 started_at: job.started_at,
@@ -270,8 +277,19 @@ pub async fn list(
 /// A row as a task. If it has no end yet, its `job` says how it is, as a row is
 /// written a little later. A job that is gone was cut off.
 fn task(row: Row, job: Option<&Job>) -> Task {
-    let (id, kind, action, host_id, host_name, target, state, message, started_at, finished_at) =
-        row;
+    let (
+        id,
+        kind,
+        action,
+        host_id,
+        host_name,
+        target,
+        state,
+        message,
+        started_at,
+        finished_at,
+        project,
+    ) = row;
     // The rows of host runs are kept right by the update manager.
     let is_job = kind != "host.update" && kind != "host.rollback";
     let (state, message, finished_at) = match (state.as_str(), job) {
@@ -291,6 +309,7 @@ fn task(row: Row, job: Option<&Job>) -> Task {
         host_id,
         host_name,
         target,
+        project,
         state,
         message,
         started_at,

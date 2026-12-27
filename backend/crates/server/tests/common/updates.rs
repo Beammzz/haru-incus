@@ -62,6 +62,7 @@ pub fn update_hello(hostname: &str, is_hub_host: bool, system: &str, kernel: &st
         allow_reboot: true,
         reboot_note: None,
         is_hub_host,
+        projects: true,
     }
 }
 

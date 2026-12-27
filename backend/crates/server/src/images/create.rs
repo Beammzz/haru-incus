@@ -18,6 +18,7 @@ use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
 use crate::oci::options::vm_support;
 use crate::oci::steps::{Target, is_lost};
+use crate::projects::Project;
 
 #[derive(Deserialize, ToSchema, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -111,7 +112,7 @@ impl CreateImage {
 }
 
 /// The limits of a new instance, those that are given.
-pub(super) fn check_limits(
+pub(crate) fn check_limits(
     cpus: Option<u16>,
     memory_mib: Option<u32>,
     disk_gib: Option<u32>,
@@ -129,7 +130,7 @@ pub(super) fn check_limits(
 }
 
 /// The config that sets the limits; without one the profile decides.
-pub(super) fn limit_config(cpus: Option<u16>, memory_mib: Option<u32>) -> Map<String, Value> {
+pub(crate) fn limit_config(cpus: Option<u16>, memory_mib: Option<u32>) -> Map<String, Value> {
     let mut config = Map::new();
     if let Some(cpus) = cpus {
         config.insert("limits.cpu".into(), cpus.to_string().into());
@@ -152,14 +153,20 @@ pub(super) fn eth0(network: &str) -> Value {
     json!({"type": "nic", "name": "eth0", "network": network})
 }
 
-/// The host's profile of that name, from the list, so the name never gets into
+/// The project's profile of that name, from the list, so the name never gets into
 /// a path.
 pub(super) async fn profile_named(
     state: &AppState,
     host: &str,
+    project: &Project,
     name: &str,
 ) -> Result<Value, ApiError> {
-    let profiles = incus::get(&state.registry, host, "/1.0/profiles?recursion=1").await?;
+    let profiles = incus::get(
+        &state.registry,
+        host,
+        &project.path("/1.0/profiles?recursion=1"),
+    )
+    .await?;
     let mut profiles = profiles.as_array().into_iter().flatten();
     let profile = profiles.find(|profile| profile["name"] == *name);
     profile
@@ -248,6 +255,7 @@ pub(super) fn spawn(
     state: &AppState,
     caller: &Caller,
     host: &str,
+    project: &Project,
     name: String,
     profile: &Value,
     body: Value,
@@ -255,7 +263,7 @@ pub(super) fn spawn(
     if gives_host_access(&profile["config"], &profile["devices"]) {
         caller.host_access(host, unix(state.clock.now()))?;
     }
-    let mut target = Target::new(state.clone(), host.to_owned());
+    let mut target = Target::new(state.clone(), host.to_owned(), project.clone());
     for config in [&profile["config"], &body["config"]] {
         if let Some(config) = config.as_object() {
             target.hide_secrets(config);
@@ -263,7 +271,7 @@ pub(super) fn spawn(
     }
     let job = run(target, name.clone(), body);
     let new = NewJob::new("instance.create", host);
-    target::spawn_write(state, caller, new, host, &name, job)
+    target::spawn_write(state, caller, new, host, project, &name, job)
 }
 
 /// `POST /api/v1/hosts/{host}/instances` with `kind: image`.
@@ -271,10 +279,12 @@ pub async fn create(
     state: &AppState,
     caller: &Caller,
     host: &str,
+    project: &Project,
     req: CreateImage,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
     req.check().map_err(ApiError::bad_request)?;
     target::check_host(state, host).await?;
+    target::check_project(state, host, project)?;
     let is_vm = req.kind == ImageType::Vm;
 
     // An online host has said hello.
@@ -293,7 +303,7 @@ pub async fn create(
     if is_vm && let Err(why) = vm_support(&state.registry, host).await? {
         return Err(ApiError::bad_request(format!("type: {why}")));
     }
-    let profile = profile_named(state, host, &req.profile).await?;
+    let profile = profile_named(state, host, project, &req.profile).await?;
     let root = root_disk(&profile);
     if req.disk_gib.is_some() && root.is_none() {
         return Err(ApiError::bad_request(
@@ -301,5 +311,13 @@ pub async fn create(
         ));
     }
     let body = req.body(root, nic_key(&profile), image);
-    spawn(state, caller, host, req.name.clone(), &profile, body)
+    spawn(
+        state,
+        caller,
+        host,
+        project,
+        req.name.clone(),
+        &profile,
+        body,
+    )
 }

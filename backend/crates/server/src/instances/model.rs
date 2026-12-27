@@ -6,6 +6,7 @@ use utoipa::ToSchema;
 
 use crate::instances::network::{self, InstanceNetwork};
 use crate::oci::steps::{NEW_FOR, PREVIOUS_OF};
+use crate::projects::Project;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -20,6 +21,10 @@ pub enum Kind {
 pub struct InstanceSummary {
     pub host_id: String,
     pub host_name: String,
+    /// Its Incus project. Together with the host and the name it says which
+    /// instance this is.
+    #[schema(required = false)]
+    pub project: String,
     pub name: String,
     pub kind: Kind,
     /// Incus's `status` as is, for example `Running` or `Stopped`.
@@ -71,6 +76,7 @@ pub fn summary(host_id: &str, host_name: &str, record: &Value) -> Option<Instanc
     Some(InstanceSummary {
         host_id: host_id.to_owned(),
         host_name: host_name.to_owned(),
+        project: Project::of(record).name().to_owned(),
         name: name.to_owned(),
         kind,
         status: record["status"].as_str().unwrap_or_default().to_owned(),

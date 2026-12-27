@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::extract::ws::{Message as AxMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -26,6 +26,8 @@ use common::{Frame, HubEnd, ctx, fixture_root, start_session, temp_dir};
 struct Incus {
     spice: PathBuf,
     asked: Arc<Mutex<Option<Value>>>,
+    /// The path and query of that request.
+    asked_at: Arc<Mutex<String>>,
     control_open: Arc<Mutex<bool>>,
     /// How often the control socket was opened.
     controls: Arc<Mutex<usize>>,
@@ -48,6 +50,7 @@ impl Incus {
         let incus = Incus {
             spice: spice.to_owned(),
             asked: Arc::default(),
+            asked_at: Arc::default(),
             control_open: Arc::default(),
             controls: Arc::default(),
             slow,
@@ -64,7 +67,8 @@ impl Incus {
     }
 }
 
-async fn console(State(incus): State<Incus>, Json(body): Json<Value>) -> Response {
+async fn console(State(incus): State<Incus>, uri: Uri, Json(body): Json<Value>) -> Response {
+    *incus.asked_at.lock().unwrap() = uri.to_string();
     if let Some((status, error)) = incus.refuse {
         let status = StatusCode::from_u16(status).unwrap();
         return (status, Json(json!({"type": "error", "error": error}))).into_response();
@@ -524,6 +528,21 @@ async fn refusals_have_codes() {
             other => panic!("expected the end, got {other:?}"),
         }
     }
+}
+
+#[tokio::test]
+async fn the_screen_is_that_of_the_project() {
+    let refusal = (400, "Instance is not running");
+    let (incus, socket) = Incus::start(Path::new("/nonexistent"), Some(refusal));
+    let mut hub = start_session(ctx(&socket, &fixture_root())).await;
+    let mut open = open_screen();
+    open["args"]["project"] = "media".into();
+    hub.send(open).await;
+    hub.next_stream().await;
+    assert_eq!(
+        *incus.asked_at.lock().unwrap(),
+        "/1.0/instances/vm/console?project=media"
+    );
 }
 
 /// Against a real QEMU, with the display options Incus gives it. It has no

@@ -158,6 +158,7 @@ Task _ofJob(Job job, String hostName) => Task(
   action: job.action,
   hostId: job.hostId,
   hostName: hostName,
+  project: job.project,
   target: job.target,
   state: switch (job.state) {
     JobState.running => TaskState.running,

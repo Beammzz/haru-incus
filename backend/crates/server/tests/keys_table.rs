@@ -73,6 +73,15 @@ const RULES: &[(&str, Rule)] = &[
     ("createNetwork", Rule::Never),
     ("updateNetwork", Rule::Never),
     ("deleteNetwork", Rule::Never),
+    // Never: projects
+    ("listProjects", Rule::Never),
+    ("createProject", Rule::Never),
+    ("updateProject", Rule::Never),
+    ("deleteProject", Rule::Never),
+    ("moveInstance", Rule::Never),
+    ("getProjectLimits", Rule::Never),
+    ("setProjectLimits", Rule::Never),
+    ("setInstanceLimits", Rule::Never),
     // AnyKey
     ("currentKey", Rule::AnyKey),
     ("getJob", Rule::AnyKey),

@@ -107,6 +107,9 @@ void main() {
     ('network.create', 'Create network'),
     ('network.update', 'Edit network'),
     ('network.delete', 'Delete network'),
+    ('project.create', 'Create project'),
+    ('project.update', 'Edit project'),
+    ('project.delete', 'Delete project'),
   ]) {
     testWidgets('a $kind task is called $title', (tester) async {
       await _open(
@@ -138,6 +141,7 @@ void main() {
     ('bucket.create', 'web1', '/storage?tab=buckets&host=h-a'),
     ('s3.set', null, '/storage?tab=buckets&host=h-a'),
     ('network.update', 'web1', '/networks?host=h-a'),
+    ('project.update', 'web1', '/projects?host=h-a'),
   ]) {
     testWidgets('a $kind task opens $path', (tester) async {
       await _open(

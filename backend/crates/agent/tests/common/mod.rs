@@ -436,7 +436,10 @@ async fn events_ws(
     req: axum::extract::RawQuery,
     ws: WebSocketUpgrade,
 ) -> Response {
-    assert_eq!(req.0.as_deref(), Some("type=lifecycle,operation"));
+    assert_eq!(
+        req.0.as_deref(),
+        Some("type=lifecycle,operation&all-projects=true")
+    );
     ws.on_upgrade(move |mut socket| async move {
         for e in state.events.iter() {
             if socket.send(AxMessage::text(e.to_string())).await.is_err() {
@@ -515,6 +518,7 @@ pub fn test_hello() -> Hello {
         allow_reboot: false,
         reboot_note: None,
         is_hub_host: false,
+        projects: true,
     }
 }
 

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/api.dart';
 import '../../../core/tokens.dart';
+import '../../instances/data/instance_view.dart';
 import '../../shell_layout/widgets/shell_layout.dart';
 import '../../terminal/data/shell_connection.dart';
 import '../../terminal/data/shell_target.dart';
@@ -21,10 +22,9 @@ import 'screen_view.dart';
 /// The screen of a VM, a bar that says how it is doing, and the keys that a
 /// phone or a browser keeps for itself. It is connected as long as this lives.
 class ScreenPane extends ConsumerStatefulWidget {
-  const ScreenPane({super.key, required this.hostId, required this.name});
+  const ScreenPane({super.key, required this.instance});
 
-  final String hostId;
-  final String name;
+  final InstanceRef instance;
 
   @override
   ConsumerState<ScreenPane> createState() => _ScreenPaneState();
@@ -98,8 +98,9 @@ class _ScreenPaneState extends ConsumerState<ScreenPane> {
       connection = await ShellConnection.open(
         ref,
         ShellTarget.instance(
-          widget.hostId,
-          widget.name,
+          widget.instance.hostId,
+          widget.instance.name,
+          project: widget.instance.queryProject,
           screen: true,
           force: force,
         ),
@@ -192,7 +193,7 @@ class _ScreenPaneState extends ConsumerState<ScreenPane> {
             picture: _picture,
             input: _input,
             focusNode: _focus,
-            title: widget.name,
+            title: widget.instance.name,
             enabled: open,
           ),
         ),

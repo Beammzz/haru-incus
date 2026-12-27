@@ -18,6 +18,7 @@ import '../../providers/instances_provider.dart';
 import '../../providers/update_check_provider.dart';
 import '../instance_action_buttons.dart';
 import '../instance_status.dart';
+import '../project_label.dart';
 import '../version_note.dart';
 import '../../../shell_layout/widgets/page_header.dart';
 import '../../../shell_layout/widgets/route_tabs.dart';
@@ -86,7 +87,7 @@ class InstanceDetailPage extends ConsumerWidget {
     );
   }
 
-  FileOwner get _files => (hostId: instance.hostId, instance: instance.name);
+  FileOwner get _files => instance.files;
 
   /// [toFirstTab] is there while the terminal has the whole screen.
   Widget _page(
@@ -290,13 +291,21 @@ class _Header extends StatelessWidget {
       beside: [if (wide) ?status],
       below: [
         if (summary != null) ...[
-          Text(
-            '${summary.hostName} · ${kindLabel(summary.kind)}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+          Row(
+            spacing: Space.sm,
+            children: [
+              Flexible(
+                child: Text(
+                  '${summary.hostName} · ${kindLabel(summary.kind)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              ProjectLabel(instance.project),
+            ],
           ),
           VersionNote(summary),
           if (!wide) status!,

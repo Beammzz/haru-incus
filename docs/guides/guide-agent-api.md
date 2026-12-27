@@ -3,7 +3,7 @@ id: guide-agent-api
 type: guide
 status: active
 tags: [auth, backend, shell, events, agent]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: How a script or AI agent uses an incus-ui API key: environment, curl examples, jobs, shells and refusals.
 ---
 
@@ -30,6 +30,8 @@ Always call `GET /api/v1/key` first to see what this key is allowed to do (`all_
 curl -fsS -H "Authorization: Bearer $INCUS_UI_KEY" \
   "$INCUS_UI_URL/api/v1/key" | jq
 ```
+
+A key sees and uses only instances of the Incus project `default`; `?project=` with another is `403`.
 
 ## Common `curl` examples
 Pass `Authorization: Bearer $INCUS_UI_KEY` on every request (cookie auth ignores API keys). Use the host's `id` from `GET /api/v1/hosts` in `{host}` paths (examples below use `homelab` and `phone-1`).

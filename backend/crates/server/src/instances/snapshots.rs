@@ -19,6 +19,7 @@ use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, Delete, ReadInstances, WriteInstances};
 use crate::oci::steps::{NEW_FOR, PREVIOUS_OF, Target, config_value, is_version};
 use crate::oci::update::hide_secrets;
+use crate::projects::{InProject, ProjectQuery};
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Snapshot {
@@ -86,6 +87,7 @@ type Accepted = (StatusCode, Json<ActionResponse>);
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     responses(
         (status = 200, description = "The snapshots", body = Vec<Snapshot>),
@@ -100,9 +102,10 @@ pub async fn list(
     State(state): State<AppState>,
     _caller: Allow<ReadInstances>,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
 ) -> Result<Json<Vec<Snapshot>>, ApiError> {
-    target::check(&state, &host, &name).await?;
-    let path = format!("/1.0/instances/{name}/snapshots?recursion=1");
+    target::check(&state, &host, &project, &name).await?;
+    let path = project.path(&format!("/1.0/instances/{name}/snapshots?recursion=1"));
     let records = incus::get(&state.registry, &host, &path).await?;
     let mut all: Vec<Snapshot> = records
         .as_array()
@@ -125,6 +128,7 @@ pub async fn list(
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     request_body = CreateSnapshotRequest,
     responses(
@@ -140,6 +144,7 @@ pub async fn create(
     State(state): State<AppState>,
     caller: Allow<WriteInstances>,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
     body: Result<Json<CreateSnapshotRequest>, JsonRejection>,
 ) -> Result<Accepted, ApiError> {
     let Ok(Json(req)) = body else {
@@ -148,7 +153,7 @@ pub async fn create(
     if req.name.as_deref().is_some_and(|n| !valid_new_name(n)) {
         return Err(ApiError::BAD_SNAPSHOT_NAME);
     }
-    target::check(&state, &host, &name).await?;
+    target::check(&state, &host, &project, &name).await?;
     // Incus picks the next free name for an empty one.
     let body = json!({"name": req.name.unwrap_or_default(), "stateful": false});
     target::spawn_request(
@@ -156,6 +161,7 @@ pub async fn create(
         &caller,
         "snapshot.create",
         &host,
+        &project,
         &name,
         "POST",
         format!("/1.0/instances/{name}/snapshots"),
@@ -213,6 +219,7 @@ async fn run_restore(mut target: Target, name: String, snap: String) -> Result<(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
         ("snap" = String, Path, description = "Snapshot name"),
+        ProjectQuery,
     ),
     responses(
         (status = 202, description = "Started", body = ActionResponse),
@@ -227,15 +234,16 @@ pub async fn restore(
     State(state): State<AppState>,
     caller: Allow<Delete>,
     Path((host, name, snap)): Path<(String, String, String)>,
+    InProject(project): InProject,
 ) -> Result<Accepted, ApiError> {
     if !valid_existing_name(&snap) {
         return Err(ApiError::BAD_SNAPSHOT_NAME);
     }
-    target::check(&state, &host, &name).await?;
-    let target = Target::new(state.clone(), host.clone());
+    target::check(&state, &host, &project, &name).await?;
+    let target = Target::new(state.clone(), host.clone(), project.clone());
     let job = run_restore(target, name.clone(), snap);
     let new = NewJob::new("snapshot.restore", &host);
-    target::spawn_write(&state, &caller, new, &host, &name, job)
+    target::spawn_write(&state, &caller, new, &host, &project, &name, job)
 }
 
 /// `DELETE .../{name}/snapshots/{snap}` → `202 {job_id}`.
@@ -250,6 +258,7 @@ pub async fn restore(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
         ("snap" = String, Path, description = "Snapshot name"),
+        ProjectQuery,
     ),
     responses(
         (status = 202, description = "Started", body = ActionResponse),
@@ -264,17 +273,19 @@ pub async fn remove(
     State(state): State<AppState>,
     caller: Allow<Delete>,
     Path((host, name, snap)): Path<(String, String, String)>,
+    InProject(project): InProject,
 ) -> Result<Accepted, ApiError> {
     if !valid_existing_name(&snap) {
         return Err(ApiError::BAD_SNAPSHOT_NAME);
     }
-    target::check(&state, &host, &name).await?;
+    target::check(&state, &host, &project, &name).await?;
     let snap = utf8_percent_encode(&snap, NON_ALPHANUMERIC);
     target::spawn_request(
         &state,
         &caller,
         "snapshot.delete",
         &host,
+        &project,
         &name,
         "DELETE",
         format!("/1.0/instances/{name}/snapshots/{snap}"),
@@ -294,6 +305,7 @@ pub async fn remove(
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     responses(
         (status = 202, description = "Started", body = ActionResponse),
@@ -308,13 +320,15 @@ pub async fn remove_instance(
     State(state): State<AppState>,
     caller: Allow<Delete>,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
 ) -> Result<Accepted, ApiError> {
-    target::check(&state, &host, &name).await?;
+    target::check(&state, &host, &project, &name).await?;
     target::spawn_request(
         &state,
         &caller,
         "instance.delete",
         &host,
+        &project,
         &name,
         "DELETE",
         format!("/1.0/instances/{name}"),

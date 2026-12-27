@@ -32,12 +32,14 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_BODY: usize = 4 * 1024 * 1024;
 /// Connecting a WebSocket (socket + handshake) must finish within this.
 pub const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Where Incus keeps `<instance>/console.log`.
+/// Where Incus keeps `<instance>/console.log`, and `<project>_<instance>/…` of
+/// a project other than `default`.
 pub const DEFAULT_LOG_DIR: &str = "/var/log/incus";
 /// Only the end of a longer console log file is read. More than the hub shows,
 /// so that it can tell that the start is missing.
 pub const MAX_CONSOLE_LOG: usize = 512 * 1024;
-const EVENTS_PATH: &str = "/1.0/events?type=lifecycle,operation";
+const DEFAULT_PROJECT: &str = "default";
+const EVENTS_PATH: &str = "/1.0/events?type=lifecycle,operation&all-projects=true";
 
 /// A client for the Incus socket at `socket`.
 pub struct Incus {
@@ -112,13 +114,45 @@ fn percent_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The instance in `/1.0/instances/{name}/console`, for a plain name in the
-/// default project. The caller has checked [`valid_path`].
-fn console_instance(path: &str) -> Option<String> {
+/// The project and instance in `/1.0/instances/{name}/console?project=…`, for a
+/// plain name and no other query. The caller has checked [`valid_path`].
+fn console_instance(path: &str) -> Option<(String, String)> {
+    let (path, project) = match path.split_once('?') {
+        Some((path, query)) => (path, percent_decode(query.strip_prefix("project=")?)?),
+        None => (path, DEFAULT_PROJECT.into()),
+    };
+    let project = String::from_utf8(project).ok()?;
     let name = path
         .strip_prefix("/1.0/instances/")?
         .strip_suffix("/console")?;
-    plain_name(name).then(|| name.to_owned())
+    let ok = plain_name(name) && project_name(&project) && !project.contains('&');
+    ok.then(|| (project, name.to_owned()))
+}
+
+/// Whether a project can have this name, which then is one part of a path.
+fn project_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(|c: char| c == '/' || c.is_control())
+}
+
+/// `/1.0/instances/{name}/{action}` in the project, which is `default` if it
+/// isn't given. An error if there can be no such instance.
+pub(crate) fn instance_path(
+    project: Option<&str>,
+    name: &str,
+    action: &str,
+) -> Result<String, RpcError> {
+    if !plain_name(name) {
+        return Err(err("bad_args", "bad instance name"));
+    }
+    let project = project.unwrap_or(DEFAULT_PROJECT);
+    if !project_name(project) {
+        return Err(err("bad_args", "bad project name"));
+    }
+    let query = match project {
+        DEFAULT_PROJECT => String::new(),
+        project => format!("?project={}", segment(project)),
+    };
+    Ok(format!("/1.0/instances/{name}/{action}{query}"))
 }
 
 /// `name` as one segment of a path.
@@ -225,8 +259,8 @@ impl Incus {
             .then(|| console_instance(&args.path))
             .flatten();
         let reply = async {
-            if let Some(name) = console
-                && let Some((status, body)) = self.container_log(&name).await?
+            if let Some((project, name)) = console
+                && let Some((status, body)) = self.container_log(&project, &name).await?
             {
                 return Ok((status, body, None));
             }
@@ -252,13 +286,24 @@ impl Incus {
         Ok(reply)
     }
 
-    /// The console log of the container `name`, read from Incus's log file:
+    /// The console log of the container `name` of `project`, read from Incus's log file:
     /// asking Incus for a running container's console hands the log out once
     /// and empties it. An error reply about the instance is given as is.
     /// `None` if Incus must be asked: a VM (its file lacks what wasn't read
     /// yet), or no such file.
-    async fn container_log(&self, name: &str) -> Result<Option<(u16, Value)>, SendError> {
-        let path = format!("/1.0/instances/{name}");
+    async fn container_log(
+        &self,
+        project: &str,
+        name: &str,
+    ) -> Result<Option<(u16, Value)>, SendError> {
+        let (query, folder) = match project {
+            DEFAULT_PROJECT => (String::new(), name.to_owned()),
+            _ => (
+                format!("?project={}", segment(project)),
+                format!("{project}_{name}"),
+            ),
+        };
+        let path = format!("/1.0/instances/{name}{query}");
         let (status, info) = self.send(Method::GET, &path, None, false).await?;
         if status >= 400 {
             return Ok(Some((status, info)));
@@ -266,7 +311,7 @@ impl Incus {
         if info["metadata"]["type"] != "container" {
             return Ok(None);
         }
-        let file = self.log_dir.join(name).join("console.log");
+        let file = self.log_dir.join(folder).join("console.log");
         match read_end(&file, MAX_CONSOLE_LOG).await {
             Ok(log) => {
                 let text = String::from_utf8_lossy(&log).into_owned();
@@ -473,13 +518,19 @@ mod tests {
 
     #[test]
     fn console_paths_name_the_instance() {
-        assert_eq!(
-            console_instance("/1.0/instances/web-1/console").as_deref(),
-            Some("web-1")
-        );
+        for (path, project) in [
+            ("/1.0/instances/web-1/console", "default"),
+            ("/1.0/instances/web-1/console?project=my%20x", "my x"),
+        ] {
+            let found = console_instance(path);
+            assert_eq!(found, Some((project.into(), "web-1".into())), "{path}");
+        }
         for other in [
             "/1.0/instances/web-1",
-            "/1.0/instances/web-1/console?project=x",
+            "/1.0/instances/web-1/console?project=",
+            "/1.0/instances/web-1/console?project=a%2Fb",
+            "/1.0/instances/web-1/console?project=x&type=log",
+            "/1.0/instances/web-1/console?type=log",
             "/1.0/instances/a/b/console",
             "/1.0/instances/%2e%2e/console",
             "/1.0/instances//console",

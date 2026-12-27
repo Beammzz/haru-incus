@@ -27,9 +27,7 @@ class PinsController extends Notifier<List<InstanceRef>> {
       ..listen(instancesProvider, (_, _) => _dropGone())
       ..listen(hostsProvider, (_, _) => _dropGone());
     final events = ref.watch(appEventsProvider).listen((event) {
-      if (event case AppEventInstanceRemoved(:final hostId, :final name)) {
-        _dropRemoved((hostId: hostId, name: name));
-      }
+      if (event is AppEventInstanceRemoved) _dropRemoved(event.ref);
     });
     ref.onDispose(events.cancel);
     _loaded = _load();
@@ -44,7 +42,12 @@ class PinsController extends Notifier<List<InstanceRef>> {
       state = [
         for (final pin in jsonDecode(text) as List<Object?>)
           if (pin case {'host': final String host, 'name': final String name})
-            (hostId: host, name: name),
+            (
+              hostId: host,
+              // Not there for `default`, nor from before projects.
+              project: pin['project'] as String? ?? defaultProject,
+              name: name,
+            ),
       ];
       _dropGone();
     } on Object {
@@ -68,7 +71,8 @@ class PinsController extends Notifier<List<InstanceRef>> {
   void _keep(List<InstanceRef> pins) {
     state = pins;
     final text = jsonEncode([
-      for (final pin in pins) {'host': pin.hostId, 'name': pin.name},
+      for (final pin in pins)
+        {'host': pin.hostId, 'project': ?pin.queryProject, 'name': pin.name},
     ]);
     ref.read(deviceStoreProvider).write(_key, text).ignore();
   }
@@ -85,6 +89,7 @@ class PinsController extends Notifier<List<InstanceRef>> {
   /// Whether an update or roll back has [pin] under the name of [i].
   static bool _standsIn(InstanceSummary i, InstanceRef pin) =>
       i.hostId == pin.hostId &&
+      i.inProject == pin.project &&
       (i.previousOf == pin.name || i.newFor == pin.name);
 
   /// Forget the pins of what is not in the hub's lists any more.
@@ -106,7 +111,7 @@ class PinsController extends Notifier<List<InstanceRef>> {
       return asRead &&
           online[pin.hostId]! &&
           there.isNotEmpty &&
-          !there.any((i) => i.stale || i.name == pin.name || _standsIn(i, pin));
+          !there.any((i) => i.stale || i.ref == pin || _standsIn(i, pin));
     }
 
     final left = [
