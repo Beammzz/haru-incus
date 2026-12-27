@@ -1,0 +1,112 @@
+---
+id: spec-instance-editing
+type: spec
+status: draft
+tags: [backend, frontend, agent, incus-api, network, storage, auth]
+updated: 2026-12-27
+summary: Change an instance after it is made: settings and devices through forms, anything else through YAML.
+---
+
+# Instance editing
+
+## Context
+- Today only memory and CPU limits, the project and attached volumes can be changed, and the Config tab is read-only.
+  For the rest Harumi still needs `incus-ui-canonical` or a shell on the host.
+- First of the four biggest gaps in [reference-feature-gaps](../reference/reference-feature-gaps.md), then [spec-profiles](spec-profiles.md),
+  [spec-images](spec-images.md) and [spec-copy-backup](spec-copy-backup.md). Profiles use this editor, so it comes first.
+- Facts about Incus here were read in its 7.0.2 source, not tried on a host.
+
+## Goals
+- Change an instance's settings, devices, cloud-init, profiles and description, on the web and the phone.
+- Common changes through forms. No dead end: everything else through "Edit as YAML".
+
+## Non-goals
+- Rename, copy, move to a pool ([spec-copy-backup](spec-copy-backup.md)). The pages of profiles ([spec-profiles](spec-profiles.md)).
+- Extra devices while creating. Bulk edits. API keys: every new endpoint refuses them (`403 key_forbidden`).
+
+## Anti-goals (fail even if it works)
+- A save drops a setting that the form doesn't show, or overwrites a change made in between.
+- Something opens the host without a fresh code.
+- A password from env or cloud-init in a log, job, event or list.
+- An edit is lost by the next OCI update.
+
+## Decisions
+- 2026-12-27, Harumi: forms for the common things plus YAML for the rest.
+
+## Approaches
+- **A. Forms only:** nothing raw, good on the phone, but anything without a form still needs a shell.
+- **B. YAML only:** covers everything with less code, painful on a phone.
+- **C. Both (chosen by Harumi).** Most work. The YAML part is an exception to [decision-typed-backend-api](../decisions/decision-typed-backend-api.md):
+  it carries Incus's own key names. The hub still parses, checks and writes it; the app never talks to Incus.
+
+## What Harumi sees
+```
+web1 › Config
+  General      description, profiles                     [Edit]
+  Resources    CPU 2 · Memory 2 GiB · Root disk 20 GiB   [Edit]
+  Boot         autostart on                              [Edit]
+  Security     nesting off                               [Edit]
+  Environment  TZ, PUID, …                               [Edit]
+  Cloud-init   set                                       [Edit]
+  Devices      eth0 (from default) · port 80→8080        [+ Add]
+  [Edit as YAML]
+```
+On a phone each Edit is a bottom sheet.
+
+## Settings
+- General: description, which profiles and in which order.
+- Resources: memory and CPUs (as the limits form of [spec-projects](spec-projects.md)), root disk size (a VM's only grows).
+- Boot: autostart, its order and delay. Security: nesting, privileged, delete protection; Secure Boot for a VM.
+- Environment: `environment.*`, hidden until shown. Cloud-init: user data and network config, checked as on create; it says that cloud-init acts on the first start.
+
+## Devices
+| Device | The form has |
+|---|---|
+| Disk | root disk size; a volume (today's attach); a folder of the host at a path |
+| Network card | network or host bridge, fixed IPv4 on a managed bridge, MAC |
+| Port forward | TCP or UDP, host address and port, port inside (the shape the OCI form makes) |
+| GPU | all, or one by its PCI address |
+- A device from a profile is marked with its name. "Override" copies it to the instance; removing the copy brings the profile's back.
+  "Remove from this instance" adds a `none` device of the same name.
+- Other types (USB, unix, TPM, PCI, …) are listed and can be removed; adding or changing one is in YAML.
+
+## Edit as YAML
+- `description`, `ephemeral`, `profiles`, `config`, `devices`: the instance's own, not what profiles give.
+- `volatile.*`, `image.*` and `user.incusui.*` aren't shown, can't be set, and are kept by the hub.
+- Values are single values, stored as text. An unknown top-level key or bad YAML is refused with the line.
+- The read is `no-store`, as it can hold passwords.
+
+## Access to the host
+- A save that adds or changes something that reaches the host needs a fresh code, by the rule create uses for profiles
+  (`gives_host_access`): privileged, `raw.*`, syscall interception, `security.idmap.base`, kernel modules, a disk from a host path,
+  and every device that isn't a network card, a volume, or a TCP/UDP port forward. So a GPU asks too. Removing one doesn't.
+- The builder's call, to add to that rule: a network card of `nictype` `physical` or `sriov` (it takes a card of the host), and a proxy with
+  `bind=instance` (it reaches ports only the host sees). This also tightens what API keys may open a shell or files on.
+
+## Rules
+- Every save is a job `instance.config`, sent with the version that was read (`If-Match`). If it changed in between, it is refused and read again.
+  An agent without `etag` is `409`, "update incus-ui on this host first".
+- Refused on a kept or unfinished version of an OCI update, and while an update or rollback runs.
+- A running instance takes what Incus can apply live; where it refuses, its message is shown, secrets as `***`.
+  The form says which changes wait for a restart, for those that were seen to.
+- An OCI update copies own config and devices, so edits stay.
+- In a capped project Incus refuses to take a limit away; its message is shown.
+- An offline host: everything is off.
+
+## Order of work
+1. Settings. 2. Devices. 3. YAML. One plan.
+
+## Tests that matter
+- A save keeps every key and device the form doesn't show. A change in between is refused.
+- Each thing that reaches the host needs a fresh code, by form and by YAML.
+- No secret in jobs, logs or events. Keys get `403`.
+- On a real Incus (VM test): add a port forward, then update the OCI container; it is still there.
+
+## Left to the builder
+- Endpoints, names of widgets, wording.
+
+## Open
+- Which changes a running container and a VM take live: try on `homelab`.
+
+## See also
+- [spec-backend](spec-backend.md), [spec-create-linux](spec-create-linux.md), [spec-frontend](spec-frontend.md), [spec-storage-networks](spec-storage-networks.md)
