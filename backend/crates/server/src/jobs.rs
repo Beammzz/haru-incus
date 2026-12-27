@@ -24,6 +24,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::events::AppEvent;
 use crate::keys::access::{Area, Level};
 use crate::keys::extract::Caller;
+use crate::projects::{DEFAULT, Project};
 use crate::tasks;
 
 /// How long a finished job stays readable.
@@ -73,12 +74,16 @@ pub struct Job {
     /// What it does, for example `instance.action`.
     pub kind: String,
     pub host_id: String,
-    /// `start`, `stop` or `restart`, for `instance.action`.
+    /// `start`, `stop` or `restart`, for `instance.action`; the project it goes
+    /// to, for `instance.move`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
-    /// The instance it is about.
+    /// The instance, project or other thing it is about.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The instance's project, if it isn't `default`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     #[serde(flatten)]
     pub status: JobStatus,
     /// Unix seconds.
@@ -104,6 +109,7 @@ pub struct NewJob {
     host_id: String,
     action: Option<String>,
     target: Option<String>,
+    project: Option<String>,
     key: Option<i64>,
 }
 
@@ -114,11 +120,12 @@ impl NewJob {
             host_id: host_id.to_owned(),
             action: None,
             target: None,
+            project: None,
             key: None,
         }
     }
 
-    /// What an `instance.action` does.
+    /// What an `instance.action` does, or where an `instance.move` goes.
     pub fn action(mut self, action: &str) -> Self {
         self.action = Some(action.to_owned());
         self
@@ -127,6 +134,12 @@ impl NewJob {
     /// The instance it is about.
     pub fn target(mut self, name: &str) -> Self {
         self.target = Some(name.to_owned());
+        self
+    }
+
+    /// The project of that instance.
+    pub fn project(mut self, project: &Project) -> Self {
+        self.project = project.told();
         self
     }
 
@@ -152,6 +165,7 @@ impl Job {
             host_id: host_id.into(),
             action: None,
             target: None,
+            project: None,
             status: JobStatus::Running,
             started_at: 0,
             finished_at: None,
@@ -193,6 +207,9 @@ struct JobSchema {
     /// The instance it is about.
     #[schema(required = false, nullable = false)]
     target: Option<String>,
+    /// The instance's project; not there for `default`.
+    #[schema(required = false, nullable = false)]
+    project: Option<String>,
     /// Unix seconds.
     #[schema(required = false, nullable = false)]
     started_at: Option<i64>,
@@ -273,6 +290,7 @@ impl Jobs {
             host_id: new.host_id,
             action: new.action,
             target: new.target,
+            project: new.project,
             status: JobStatus::Running,
             started_at: unix(self.clock.now()),
             finished_at: None,
@@ -410,7 +428,8 @@ async fn show(
     Path(id): Path<String>,
 ) -> Result<Json<Job>, ApiError> {
     let job = state.jobs.get(&id).ok_or(ApiError::JOB_NOT_FOUND)?;
-    if !caller.sees(&job.host_id) {
+    let project = job.project.as_deref().unwrap_or(DEFAULT);
+    if !caller.sees_instance(&job.host_id, project) {
         return Err(ApiError::JOB_NOT_FOUND);
     }
     let own = caller.key().is_some_and(|k| job.started_by == Some(k.id));

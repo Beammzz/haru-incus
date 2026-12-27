@@ -503,18 +503,26 @@ fn fake_incus(reply: &'static str) -> (PathBuf, tokio::task::JoinHandle<String>)
 async fn an_instance_is_reached_through_incus() {
     let upgrade =
         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: sftp\r\n\r\n";
-    let (socket, incus) = fake_incus(upgrade);
-    let mut hub = start_session(ctx(&socket, &fixture_root())).await;
-    let dir = temp_dir("instance");
-    fs::write(dir.join("inside"), b"x").unwrap();
-    let args = json!({"instance": "web-1", "path": dir});
-    let list = op_on(&mut hub, "files.list", args).await.unwrap();
-    assert_eq!(list["entries"][0]["name"], "inside");
-    let request = tokio::time::timeout(Duration::from_secs(5), incus).await;
-    assert_eq!(
-        request.expect("the connection is still open").unwrap(),
-        "get /1.0/instances/web-1/sftp http/1.1"
-    );
+    for (project, path) in [
+        (None, "/1.0/instances/web-1/sftp"),
+        (Some("media"), "/1.0/instances/web-1/sftp?project=media"),
+    ] {
+        let (socket, incus) = fake_incus(upgrade);
+        let mut hub = start_session(ctx(&socket, &fixture_root())).await;
+        let dir = temp_dir("instance");
+        fs::write(dir.join("inside"), b"x").unwrap();
+        let mut args = json!({"instance": "web-1", "path": dir});
+        if let Some(project) = project {
+            args["project"] = project.into();
+        }
+        let list = op_on(&mut hub, "files.list", args).await.unwrap();
+        assert_eq!(list["entries"][0]["name"], "inside");
+        let request = tokio::time::timeout(Duration::from_secs(5), incus).await;
+        assert_eq!(
+            request.expect("the connection is still open").unwrap(),
+            format!("get {path} http/1.1")
+        );
+    }
 }
 
 #[tokio::test]

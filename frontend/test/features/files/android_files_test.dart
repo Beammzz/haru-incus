@@ -50,7 +50,7 @@ void main() {
   Future<void> download(int status, String body) async {
     final dio = Dio(BaseOptions(baseUrl: 'http://hub'))
       ..httpClientAdapter = _Answer(status, utf8.encode(body));
-    final from = HubFiles(dio, (hostId: 'h-a', instance: null));
+    final from = HubFiles(dio, (hostId: 'h-a', project: null, instance: null));
     final transfer = await AndroidFiles(dio).download(from, '/a', 'a');
     await transfer!((_, _) {}, CancelToken());
   }

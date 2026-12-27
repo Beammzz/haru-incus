@@ -7,6 +7,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use server::oci::steps::Target;
+use server::projects::Project;
 
 use super::incus::{Env, FakeIncus, HookTiming, env};
 use super::registry::FakeRegistry;
@@ -133,7 +134,11 @@ impl Test {
     }
 
     pub fn target(&self) -> Target {
-        Target::new(self.env.hub.state.clone(), self.env.host.clone())
+        self.target_in(Project::default())
+    }
+
+    pub fn target_in(&self, project: Project) -> Target {
+        Target::new(self.env.hub.state.clone(), self.env.host.clone(), project)
     }
 
     /// The writes sent, as `METHOD path[ detail]`.
@@ -143,7 +148,9 @@ impl Test {
             .filter(|c| c.method != "GET")
             .map(|c| {
                 let detail = match c.method.as_str() {
-                    "PUT" => format!(" {}", c.body["action"].as_str().unwrap_or("restore")),
+                    "PUT" if !c.path.starts_with("/1.0/projects/") => {
+                        format!(" {}", c.body["action"].as_str().unwrap_or("restore"))
+                    }
                     "POST" => format!(" {}", c.body["name"].as_str().unwrap()),
                     _ => String::new(),
                 };

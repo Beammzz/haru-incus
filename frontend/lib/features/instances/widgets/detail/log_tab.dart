@@ -47,6 +47,7 @@ class _LogTabState extends ConsumerState<LogTab> {
           .instances
           .getInstanceLog(
             host: widget.instance.hostId,
+            project: widget.instance.queryProject,
             name: widget.instance.name,
           );
       if (!mounted) return;

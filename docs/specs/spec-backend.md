@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-26
+updated: 2026-12-27
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -21,7 +21,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `sqlx` (SQLite) with migrations. `argon2`, `totp-rs`, `rcgen` (hub cert), `utoipa` (OpenAPI), `tracing`.
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
-  `hosts`, `instances` (cache, model, API), `storage`, `networks`, `oci`, `images` (list of the image server, create of containers and VMs),
+  `hosts`, `instances` (cache, model, API), `storage`, `networks`, `projects`, `oci`, `images` (list of the image server, create of containers and VMs),
   `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
@@ -97,15 +97,18 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   (the latest `stats` push, or null; no live call). Unknown id: `404 not_found`.
 - `DELETE /api/v1/hosts/{id}` (fresh TOTP, normal CSRF rules) → `204`: deletes the host row, its tokens and pinned cert,
   closes the agent link (waiting calls and open shells fail with `host_offline`) and broadcasts `host.removed`. Unknown id: `404 not_found`.
-- Incus project: always `default` in v1.
+- **Incus projects** ([spec-projects](spec-projects.md)): every endpoint below `/hosts/{host}/instances`, and `/hosts/{host}/options`, takes `?project=`; without it `default`.
+  - `projects::Project` adds itself to Incus's paths (nothing for `default`). A job's `Target` holds one, so all its steps stay in it. Locks go by `Project::key` (`web`, `media/web`).
+  - A bad name (empty, over 63 characters, `/`, control characters, given twice) is `400 bad_request`. An API key with any other than `default` is `403 key_forbidden`.
 
 ## Instance cache
-- Per host, from `incus.request GET /1.0/instances?recursion=2`. Refreshed when the agent connects (host status `online`),
+- Per host, from `incus.request GET /1.0/instances?recursion=2&all-projects=true`. Refreshed when the agent connects (host status `online`),
   on lifecycle events (any `lifecycle` `IncusEvent` of the host) and every 30 s (all online hosts). One refresh per host runs at a time;
   requests that arrive meanwhile collapse into a single further run, so an event burst is a few requests, not one per event.
-- That reply has every snapshot and cloud-init text, and an agent passes on at most 4 MiB. When it says `too_large`, the hub reads the names (`GET /1.0/instances`), then each instance and its `/state`.
-- `GET /api/v1/instances?host=` → `[InstanceSummary]` by host name, then instance name; `host` is optional (a host id); an unknown host gives `[]`.
-  `InstanceSummary`: `{host_id, host_name, name, kind: container|vm|oci, status, ipv4: [..], networks: [{nic, address, role}], image, previous_of, new_for, stale}`.
+- That reply has every snapshot and cloud-init text, and an agent passes on at most 4 MiB. When it says `too_large`, the hub reads the names (`GET /1.0/instances?all-projects=true`), then each instance and its `/state`.
+- `GET /api/v1/instances?host=` → `[InstanceSummary]` by host name, instance name, then project; `host` is optional (a host id); an unknown host gives `[]`.
+  Only those of `default`, unless `all_projects=true`.
+  `InstanceSummary`: `{host_id, host_name, project, name, kind: container|vm|oci, status, ipv4: [..], networks: [{nic, address, role}], image, previous_of, new_for, stale}`.
   - `status`: Incus's `status` string as is (`Running`, `Stopped`, ...).
   - `ipv4`: global-scope `inet` addresses in `state.network` of every NIC but `lo`; empty when the instance has no state (stopped).
   - `networks`: the same addresses with their interface and `role` (`instances::network`), the first that fits: on an Incus NIC (its MAC is that of a `nic` device in the expanded config, or its name if Incus knows no MAC) `main` for the first one of the first NIC by device name, else `nic`; `internal` for `docker0`, `br-*`, `veth*`; `vpn` for a point-to-point interface; else `other`.
@@ -161,10 +164,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Events
 - Agents push Incus events up their link. The hub turns them into its own events and sends them
   to every app client on `GET /api/v1/events` (WS). Raw Incus events are not forwarded.
+- `instance.*` of other projects than `default` only with `?all_projects=true`, as an older app doesn't look at the `project`. `job.updated` comes for all.
 - Auth: a person's session (bearer token or session cookie) or a live API key (`Caller`). A cookie request needs an `Origin` equal to `public_origin`
   (rule R10); a cookie request with no `Origin` is refused too, because browsers always send one on a WebSocket: `403 csrf`.
   Not signed in (or key off/expired): `401`. An API key with none of `hosts`, `instances` or `updates` at `read` or above: `403 key_forbidden`. Signed in but not a WebSocket upgrade: `400 bad_request`.
-- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed` or `networks.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
+- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed`, `networks.changed` or `projects.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
 - Messages (server to app, one JSON text message each, `type` first; the `AppEvent` schema in `openapi.json` describes them):
   | `type` | Other fields | When |
   |---|---|---|
@@ -172,10 +176,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   | `host.removed` | `host_id` | the host was deleted |
   | `host.stats` | `host_id`, `data` (the agent's `stats`: `host.info` data and `cpu_used`) | the agent pushed stats |
   | `instance.updated` | `instance` (an `InstanceSummary`) | an instance is new or changed, including `stale` flipping |
-  | `instance.changed` | `host_id`, `name` | Incus raised a lifecycle event for the instance or one of its snapshots (project `default`, not the `*-retrieved` reads): read its open page again |
-  | `instance.removed` | `host_id`, `name` | an instance vanished, or its host was deleted |
-  | `storage.changed` | `host_id` | Incus raised a `storage-*` lifecycle event (volume, bucket, key or pool; project `default`, not `*-retrieved`): read the host's storage again |
+  | `instance.changed` | `host_id`, `project`, `name` | Incus raised a lifecycle event for the instance or one of its snapshots (not the `*-retrieved` reads): read its open page again |
+  | `instance.removed` | `host_id`, `project`, `name` | an instance vanished, or its host was deleted |
+  | `storage.changed` | `host_id` | Incus raised a `storage-*` lifecycle event (volume, bucket, key or pool; of any project, not `*-retrieved`): read the host's storage again |
   | `networks.changed` | `host_id` | the same for a `network-*` event: read the host's networks again |
+  | `projects.changed` | `host_id` | the same for a `project-*` event: read the host's projects again |
   | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`), got on (`progress`, at most once a second) or ended (`success`, `failure`) |
   | `resync` | none | this client was too slow and missed events, or its API key's permissions changed: read the lists again |
 - `host.removed` and the `instance.removed` of that host's instances may arrive in either order (they come from two channels).
@@ -206,6 +211,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `{id, kind, host_id, action?, target?, state: running|success|failure, message?, started_at, finished_at?, by_key?, progress?}`; unknown or expired is `404 not_found`.
 - A failed or cancelled operation, an Incus error reply, a lost link or a panic is a `failure` whose `message` is Incus's text (or the error's).
 - `progress` is `{done, total?}` in bytes, only while the job runs and only for `iso.download`. It isn't in the history.
+- A job on an instance has its `target` and, outside of `default`, its `project`; tasks have them too.
 - Jobs live in memory; a finished job is kept for 1 h on the hub clock (running ones until they end).
 - **History** (`tasks.rs`, migration 6): the jobs people start are also in the table `jobs`, the newest 10,000. It keeps the host's name and has no foreign key, so a removed host's jobs stay.
   - `GET /tasks` is that table and the update and rollback runs ([spec-updates](spec-updates.md)) as one list, newest first, in pages. The runs of a removed host are gone with it.
@@ -220,6 +226,22 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   "it is the kept version of `<x>`; restore it as `<x>` instead" or "it is the unfinished new version of `<x>`". A stop is never refused for that.
 - Env values and cloud-init text, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
 - Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI).
+
+## Projects
+- Read live from Incus, people only ([spec-projects](spec-projects.md)). Code: `projects/`. Writes are jobs: `project.create|update|delete`, `target` the project, and `instance.move`, `action` the project it goes to.
+- `GET /api/v1/hosts/{host}/projects` → `[{name, description, separate, instances, others, memory, cpus, disk}]`, `default` first. `others` counts what else keeps it from being deleted.
+  - `memory`, `cpus`, `disk`: `{limit, given}` from Incus's `/1.0/projects/{name}/state`, in bytes and CPUs. `given` adds up the limits of its instances, not what they use. The fields there are `Limit` and `Usage` in the 7.0.2 release and in lower case in later builds that call themselves 7.0.2 too, so either is read.
+- `POST` of it: `{name, description?, separate}`. Shared: `features.images|profiles|storage.volumes|storage.buckets` are `"false"`. Separate: `"true"`, then the `default` profile is copied in; if that fails the project is deleted again.
+- `PATCH .../{project} {description}`. `DELETE`: `400` for `default`, `409` naming what is in it; images that Incus only cached are deleted first.
+- Limits (`projects/limits.rs`). `GET .../projects/{project}/limits` → `{memory_mib, cpus, disk_gib, kept_cpus, other_disk_mib, instances: [{name, vm, memory_mib, cpus, disk_gib}]}`, own or from a profile. Kept and unfinished versions aren't in the list.
+  - `PUT` the same path: the caps (null takes one away) and the `instances` to change (0 takes memory or CPUs away). `PATCH .../instances/{name}/limits?project= {memory_mib, cpus}` for one.
+  - All of it is checked before the `202`: each instance needs a limit for what is capped, the sum must fit, a VM's disk can't get smaller. `400` with names and numbers.
+  - Jobs `project.limits` and `instance.limits`: park the kept versions, limits that go down or are new, the caps, limits that go up or away. No undo: a failure says what was changed before it.
+  - The caps are a `PUT` of the whole project with `If-Match`, as Incus doesn't merge its config. It is read and checked again in the job, one at a time on a host (`Locks::host_wide`).
+  - `409` for a memory or CPU cap while a kept or unfinished version runs.
+  - A job of a project holds the write locks of all its instances with their `-old` and `-new`, so it is `409` while one is updated.
+- `POST /hosts/{host}/instances/{name}/move?project= {to}`: `409` if it runs, is or has an unfinished version, or the target has a `<name>` or `<name>-old`. The locks of a rollback, in both projects.
+  - The kept version goes first, then the instance; if that fails, the first goes back. A lost link is waited out, then where the instance is says what is left to do. A move cut short in between can be asked for again.
 
 ## Storage and networks
 - Read live from Incus, people only ([spec-storage-networks](spec-storage-networks.md)). Code: `storage/`, `networks/`.
@@ -243,9 +265,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - With no difference the job succeeds and Incus gets no request. The description is sent with every `PATCH`, as Incus would clear it.
   - `DELETE` of the same path, only for a managed network: `409 conflict` naming whatever uses it (instances, profiles, anything else), checked before the `202` and again right before the delete.
   - Where S3 listens follows a change here, see below. Only one job of a host at a time creates, changes or deletes networks, sets S3 or makes a bucket (`Locks::host_wide`).
-- Buckets of the default project. Writes are jobs (`bucket.create|resize|delete`), `target` the bucket.
+- `volumes` and `buckets` are those of `default`, with `?all_projects=true` those of every Incus project, with their `project`; `users` of a volume are `[{project, name}]` (`instances` has only the names, for older apps).
+  The endpoints of one volume or bucket take `?project=`, and its job has the `project`. New ones are made in `default`.
+- Buckets. Writes are jobs (`bucket.create|resize|delete`), `target` the bucket.
   - `POST /hosts/{host}/buckets {pool, name, size_mib?}`. A name is 3 to 63 of `a-z`, digits, `.`, `-`, starting with a letter or digit.
-    `409 conflict` when any pool of the host has a bucket of that name, as S3 clients find it by its name alone; checked before the `202` and again in the job. Incus makes a first key, `admin`.
+    `409 conflict` when any pool of the host has a bucket of that name, in any project, as S3 clients find it by its name alone; checked before the `202` and again in the job. Incus makes a first key, `admin`.
   - `PATCH /hosts/{host}/pools/{pool}/buckets/{name} {size_mib}` (0 is no limit); `DELETE` of the same path, with all in it.
 - Keys of a bucket, under its path, answer at once:
   - `GET .../keys` → `[{name, role: read-only|admin, access_key}]`. `POST .../keys {name, role}` → `201 {name, role, access_key, secret_key}` and `GET .../keys/{key}/secret` → `{secret_key}`, both with a fresh TOTP and `no-store`. `DELETE .../keys/{key}` → `204`.
@@ -260,7 +284,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - If the hub or the link goes away in between, S3 can stay at `127.0.0.1:0`: nobody else reaches it, and `mode` is `broken` until it is turned off.
 - A name that Incus gave is percent-encoded into a path (`incus::segment`).
 - A `404` of Incus to a storage read says what is missing ("no such volume", "no such pool", "no such bucket", "no such network").
-- Volume writes are jobs (`volume.create|rename|resize|delete|attach|detach`) of the default project. The job's `target` is the volume; for attach and detach the instance.
+- Volume writes are jobs (`volume.create|rename|resize|delete|attach|detach`). The job's `target` is the volume; for attach and detach the instance.
   - `POST /hosts/{host}/volumes {pool, name, kind: filesystem|block, size_mib?}`. A block volume needs a size. A new name is 1 to 63 of letters, digits, `.`, `_`, `-`, with a letter or digit at both ends.
   - `PATCH /hosts/{host}/pools/{pool}/volumes/{name} {name?, size_mib?}`, one of them. `size_mib: 0` is no limit. A block volume only grows, an ISO keeps its size (both `400`).
     Incus refuses to rename a volume that a running instance uses: the job fails with its text. The description is sent along, as Incus would clear it.
@@ -289,6 +313,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/options` | what the create form can pick from: pools, custom volumes, VM support, profiles, networks |
 | GET | `/hosts/{host}/images` | Linux images for the host's architecture, from images.linuxcontainers.org ([spec-create-linux](spec-create-linux.md)) |
 | GET | `/hosts/{host}/storage` | pools, volumes, ISOs, buckets and S3 ([Storage and networks](#storage-and-networks)). Not for API keys |
+| GET, POST | `/hosts/{host}/projects` | the host's Incus projects / create one ([Projects](#projects)). Not for API keys |
+| PATCH, DELETE | `/hosts/{host}/projects/{project}` | change / delete one. Not for API keys |
+| GET, PUT | `/hosts/{host}/projects/{project}/limits` | the limits of a project and its instances. Not for API keys |
+| PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |
+| POST | `/hosts/{host}/instances/{name}/move` | move an instance to another project. Not for API keys |
 | GET, POST | `/hosts/{host}/networks` | the host's networks / create a bridge. Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/networks/{name}` | change a bridge / delete a network ([Storage and networks](#storage-and-networks)). Not for API keys |
 | POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |
@@ -467,7 +496,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `GET .../{name}/oci/update-check` → `{image, running_digest, latest_digest, update_available}` (`Cache-Control: no-store`), asked live. `running_digest` is null
   if it isn't recorded. Without a `user.incusui.image` from a known registry: `409 not_updatable`; the same for an update.
 - `POST .../{name}/oci/update` → `202 {job_id}`.
-- Locks (`oci/lock.rs`), in memory, by host and name; a refusal is `409 conflict` and takes nothing:
+- Locks (`oci/lock.rs`), in memory, by host, project and name; a refusal is `409 conflict` and takes nothing:
   - An update or rollback of `<name>` has `<name>`, `<name>-old` and `<name>-new` until its job ends. Another one that needs any of them: "an update or rollback of it is running".
   - Other writes are refused with the same text on `<name>-old` and `<name>-new` from the start; on `<name>` from the start of a rollback, but in an update only once the download is done:
     it can take many minutes, and the container can be stopped meanwhile.
@@ -506,6 +535,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   `user.incusui.macs` (JSON object of its `volatile.<nic>.hwaddr` keys) and `user.incusui.running` (`true` if it ran). They are set first and removed last, so a repair finds all it needs on the host.
 - The version coming in gets the same `macs` and `running` in the `PATCH` that gives it the MACs: in a rollback both versions are marked, and its own are from its last update.
   In both, `running` says whether the swap is to start the container. An undo doesn't go by it: it leaves a container that was stopped stopped.
+- In a project with `limits.memory` or `limits.cpu`, versions that aren't in use are parked (`oci/parking.rs`): `limits.memory = 1` (a byte), `limits.cpu = 1`, and their own values in `user.incusui.limits`, a JSON object with `""` for one it hasn't.
+  - An update creates `<name>-new` parked. A swap parks `<name>` in the `PATCH` that takes its MACs off, then gives the version coming in the limits that `<name>` had. An undo restores both.
+  - A repair parks the others, then gives the version it brings back its own limits from the mark. A move into such a project parks `<name>-old` first.
+  - Without a cap nothing is parked, and a version parked earlier gets its own limits back when it is swapped in.
 - `POST .../{name}/oci/rollback` → `202 {job_id}` (`rollbackInstance`). There may be no instance `<name>` when it is needed, so `404` is only for the host; the job says what is wrong with
   the instances. The job (`instance.rollback`) first waits up to 2 min for operations a dead hub left running on
   `<name>`, `<name>-old` and `<name>-new`, then reads all three.

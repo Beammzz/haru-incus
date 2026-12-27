@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/form_fields.dart';
 import '../../create/data/create_form.dart' show mountPathError;
+import '../../instances/data/instance_view.dart';
+import '../../instances/widgets/project_label.dart';
 import 'job_dialog.dart';
 
 /// Attaches [volume] to one of [instances], which can all take it.
@@ -23,8 +25,8 @@ class AttachDialog extends StatefulWidget {
 }
 
 class _AttachDialogState extends State<AttachDialog> {
-  late String? _instance = widget.instances.length == 1
-      ? widget.instances.single.name
+  late InstanceRef? _instance = widget.instances.length == 1
+      ? widget.instances.single.ref
       : null;
   final _path = TextEditingController();
   bool _tried = false;
@@ -55,11 +57,15 @@ class _AttachDialogState extends State<AttachDialog> {
         volume: widget.volume.name,
         path: _mounted ? _path.text.trim() : null,
       );
-      return (storage) =>
-          storage.attachVolume(host: host, name: instance, body: body);
+      return (storage) => storage.attachVolume(
+        host: host,
+        project: instance.queryProject,
+        name: instance.name,
+        body: body,
+      );
     },
     children: (enabled) => [
-      DropdownButtonFormField<String>(
+      DropdownButtonFormField<InstanceRef>(
         key: const ValueKey('attach-instance'),
         initialValue: _instance,
         isExpanded: true,
@@ -70,11 +76,16 @@ class _AttachDialogState extends State<AttachDialog> {
         items: [
           for (final i in widget.instances)
             DropdownMenuItem(
-              value: i.name,
-              child: Text(i.name, overflow: TextOverflow.ellipsis),
+              value: i.ref,
+              child: NameWithProject(
+                name: Text(i.name, overflow: TextOverflow.ellipsis),
+                project: i.project,
+              ),
             ),
         ],
-        onChanged: enabled ? (name) => setState(() => _instance = name) : null,
+        onChanged: enabled
+            ? (picked) => setState(() => _instance = picked)
+            : null,
       ),
       if (_mounted)
         TextField(

@@ -12,6 +12,7 @@ use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, WriteInstances};
 use crate::oci::lock::Claim;
+use crate::oci::parking::{is_parked, own_limits, parked, with_limits};
 use crate::oci::steps::{
     Change, IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way, is_disposable,
     is_version, uuid,
@@ -20,6 +21,7 @@ use crate::oci::swap::{
     MACS, RUNNING, macs, make, rename_version, set_config, swap_from, unmarked, without,
 };
 use crate::oci::update::{clean_up, delete_new, hide_secrets, refusal};
+use crate::projects::{InProject, ProjectQuery};
 
 /// What is at `<name>`, `<name>-old` and `<name>-new`.
 type Found = [Option<Value>; 3];
@@ -116,7 +118,7 @@ async fn repair(target: &Target, places: [&str; 3], found: &Found) -> Result<(),
     let has_another = versions.next().is_some();
 
     let renames = renames(places, found, at)?;
-    let mut changes = make_way(places, found, at, kept);
+    let mut changes = make_way(places, found, at, kept, target.is_capped().await?);
     changes.extend(renames);
     for change in &changes {
         make(target, change).await.map_err(again)?;
@@ -177,8 +179,15 @@ async fn bring_up(target: &Target, name: &str, record: &Value) -> Result<Option<
 }
 
 /// Stop the versions that run, and give the MACs of the container to the one
-/// `at` its place, `kept`.
-fn make_way(places: [&str; 3], found: &Found, at: usize, kept: &Value) -> Vec<Change> {
+/// `at` its place, `kept`, with its own limits. In a project with a cap the
+/// others are parked first.
+fn make_way(
+    places: [&str; 3],
+    found: &Found,
+    at: usize,
+    kept: &Value,
+    is_capped: bool,
+) -> Vec<Change> {
     let name = places[0];
     let stop = |place: &str| Change::Stop {
         name: place.to_owned(),
@@ -208,11 +217,19 @@ fn make_way(places: [&str; 3], found: &Found, at: usize, kept: &Value) -> Vec<Ch
     for (place, other) in &others {
         let mut taken = macs(other);
         taken.retain(|_, mac| saved.values().any(|saved| saved == mac));
-        if !taken.is_empty() {
-            changes.push(set_config(place, other, without(&taken)));
+        let mut given_up = without(&taken);
+        if is_capped {
+            given_up.extend(parked(other));
+        }
+        if !given_up.is_empty() {
+            changes.push(set_config(place, other, given_up));
         }
     }
-    changes.push(set_config(places[at], kept, saved));
+    let mut own = saved;
+    if is_parked(kept) {
+        own.extend(with_limits(own_limits(kept)));
+    }
+    changes.push(set_config(places[at], kept, own));
     changes
 }
 
@@ -264,6 +281,7 @@ async fn clean_up_new(target: &Target, [name, ..]: [&str; 3], found: &Found) {
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     responses(
         (status = 202, description = "Started", body = ActionResponse),
@@ -278,12 +296,14 @@ pub async fn rollback(
     State(state): State<AppState>,
     caller: Allow<WriteInstances>,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
-    target::check(&state, &host, &name).await?;
-    let claim = state.locks.claim_rollback(&host, &name)?;
-    let target = Target::new(state.clone(), host.clone());
+    target::check(&state, &host, &project, &name).await?;
+    let claim = state.locks.claim_rollback(&host, &project.key(&name))?;
+    let target = Target::new(state.clone(), host.clone(), project.clone());
     let job = NewJob::new("instance.rollback", &host)
         .target(&name)
+        .project(&project)
         .by(&caller);
     let job_id = state.jobs.spawn(job, run(target, name, claim));
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))

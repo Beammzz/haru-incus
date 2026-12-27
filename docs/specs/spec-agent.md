@@ -82,7 +82,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   at most 256 connections on the agent listener at once, upgraded `/agent` links included for as long as they live (more wait in the accept queue); a `POST /enroll` body (up to 4 KiB) must arrive within 10 s.
 - An agent with an incompatible protocol version is closed. It sets the host's status to `error` only if no link is attached; a host with a compatible link keeps it.
 - A Close frame from the hub followed by EOF (the hub sends no TLS close_notify) is a normal close, not an error.
-- On connect the agent sends `hello {agent_version, protocol_version, hostname, arch, os, kernel, incus_version, system, booted_kernel}`
+- On connect the agent sends `hello {agent_version, protocol_version, hostname, arch, os, kernel, incus_version, system, booted_kernel, …}`
   (`protocol_version` is a number, `system` and `booted_kernel` may be null, the rest are strings).
   `system` is the target of `/run/current-system`, `booted_kernel` of `/run/booted-system/kernel` (null when absent);
   `incus_version` comes from `GET /1.0`. A field that can't be read is `unknown`.
@@ -117,7 +117,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
     `if_match` is sent as `If-Match`, and `etag` is Incus's `ETag` header when it sent one: Incus refuses a write (412) if the thing changed since that read.
     An agent without them gives no `etag`, which is how the hub knows it is too old for such a write.
     With `text: true` (optional), a reply with a status under 400 is always a string, never parsed, with invalid UTF-8 replaced (console logs).
-    `GET /1.0/instances/{name}/console` with `text: true` is answered from the end (512 KiB) of `/var/log/incus/{name}/console.log` when the instance is a container:
+    `GET /1.0/instances/{name}/console` with `text: true` (or `?project=…`) is answered from the end (512 KiB) of `/var/log/incus/{name}/console.log` (`{project}_{name}` outside of `default`) when the instance is a container:
     for a running container Incus hands its console buffer out once and empties it (seen on 7.0.2). VMs, and containers without that file, are still asked from Incus.
     Errors: `bad_path`, `bad_args` (malformed args or method), `too_large` (body over 4 MiB), `bad_body` (neither JSON nor UTF-8),
     `timeout`, `incus_unavailable`. Any reply that is over 16 MiB once serialised (JSON escaping can grow a 4 MiB body about 6 times) is answered `too_large` instead.
@@ -127,6 +127,8 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   - `host.update`, `host.rollback`, `host.reboot`, `host.generations`: see [spec-updates](spec-updates.md).
   - `host.logs {unit: "hub"|"agent", lines?: u32}` → `{text, truncated}`: runs `journalctl -u <unit> -n <lines> -o short-iso --no-pager` (10 s timeout, killed on drop) for `incus-ui.service` or `incus-ui-agent.service` only, `lines` 1 to 1,000 (default 200), keeping the newest 256 KiB at a line boundary. Errors: `bad_args`, `no_such_unit` (`hub` on a host where `is_hub_host` is false), `logs_failed`.
 - Stream kinds in v1:
+  - Those of an instance take `project?`; without it the instance is that of `default`. `hello.projects: true` says that the agent does so: the hub asks an older one
+    nothing about an instance of another project (`409 agent_too_old`), as it would use the one of that name in `default`.
   - `incus.exec {instance, command, cols, rows}` and `incus.console {instance, cols, rows, force}`:
     the agent starts the Incus operation and relays its `0` and `control` websockets (see [Incus exec and console](#incus-exec-and-console)).
   - `incus.screen {instance, force}`: a VM's graphical console, as pictures (see [spec-screen](spec-screen.md)).
@@ -134,7 +136,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
     `files.list`, `files.mkdir`, `files.move` and `files.remove`. Without `instance` it is the host (see [spec-files](spec-files.md)).
   - `iso.upload {pool, name, size}` and `iso.download {pool, name, url, sha256?}`: an ISO for Incus (see [ISOs](#isos)).
   - `host.shell {cols, rows}`: `login -f <shell_user>` (default `root`) on a PTY (see [Host shell](#host-shell)).
-- Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation` and forwards each message as `event`.
+- Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation&all-projects=true` and forwards each message as `event`.
   Connecting (socket + WebSocket handshake) times out after 10 s. It resubscribes with the same backoff if Incus restarts or the connect fails. Events only flow while the hub link is up: they are dropped, never buffered.
 
 ## Incus exec and console

@@ -90,6 +90,9 @@ class StorageClient {
 
     /// Instance name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
     required models.AttachVolume body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -118,6 +121,9 @@ class StorageClient {
           Uri.encodeComponent(name) +
           "/volumes",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,
     );
@@ -149,6 +155,9 @@ class StorageClient {
 
     /// Device name
     required String device,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -174,6 +183,9 @@ class StorageClient {
           "/volumes/" +
           Uri.encodeComponent(device),
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.ActionResponse.fromJson(
@@ -252,6 +264,9 @@ class StorageClient {
 
     /// Bucket name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -277,6 +292,9 @@ class StorageClient {
           "/buckets/" +
           Uri.encodeComponent(name),
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.ActionResponse.fromJson(
@@ -307,6 +325,9 @@ class StorageClient {
 
     /// Bucket name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
     required models.UpdateBucket body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -339,6 +360,9 @@ class StorageClient {
           "/buckets/" +
           Uri.encodeComponent(name),
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,
     );
@@ -370,6 +394,9 @@ class StorageClient {
 
     /// Bucket name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -396,6 +423,9 @@ class StorageClient {
           Uri.encodeComponent(name) +
           "/keys",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return (response.data as List<Object?>)
@@ -426,6 +456,9 @@ class StorageClient {
 
     /// Bucket name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
     required models.CreateBucketKey body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -459,6 +492,9 @@ class StorageClient {
           Uri.encodeComponent(name) +
           "/keys",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,
     );
@@ -493,6 +529,9 @@ class StorageClient {
 
     /// Key name
     required String key,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -523,6 +562,9 @@ class StorageClient {
           "/keys/" +
           Uri.encodeComponent(key),
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
   }
@@ -553,6 +595,9 @@ class StorageClient {
 
     /// Key name
     required String key,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -584,6 +629,9 @@ class StorageClient {
           Uri.encodeComponent(key) +
           "/secret",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.BucketSecret.fromJson(response.data as Map<String, Object?>);
@@ -677,6 +725,9 @@ class StorageClient {
 
     /// Volume name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -702,6 +753,9 @@ class StorageClient {
           "/volumes/" +
           Uri.encodeComponent(name),
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return models.ActionResponse.fromJson(
@@ -732,6 +786,9 @@ class StorageClient {
 
     /// Volume name
     required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
     required models.UpdateVolume body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -764,6 +821,9 @@ class StorageClient {
           "/volumes/" +
           Uri.encodeComponent(name),
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,
     );
@@ -835,6 +895,10 @@ class StorageClient {
 
     /// Host id
     required String host,
+
+    /// Also what is in other projects than `default`. Only for a client that
+    /// names the `project` when it acts on one: without that it is `default`'s.
+    bool? allProjects,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -849,6 +913,9 @@ class StorageClient {
     final response = await _transport.request<dynamic>(
       "/api/v1/hosts/" + Uri.encodeComponent(host) + "/storage",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (allProjects != null) "all_projects": allProjects,
+      },
       cancelToken: cancelToken,
     );
     return models.HostStorage.fromJson(response.data as Map<String, Object?>);

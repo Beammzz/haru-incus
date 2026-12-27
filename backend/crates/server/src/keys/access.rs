@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::projects::DEFAULT;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -188,6 +189,12 @@ impl KeyGrant {
     /// Whether `host` is in this key's host scope.
     pub fn sees(&self, host: &str) -> bool {
         self.hosts.sees(host)
+    }
+
+    /// Whether it may see the instances of `project` on `host`: every key stays
+    /// in `default`.
+    pub fn sees_instance(&self, host: &str, project: &str) -> bool {
+        project == DEFAULT && self.sees(host)
     }
 
     /// Whether `host_shell` is currently within its 1-hour window.

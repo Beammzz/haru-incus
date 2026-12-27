@@ -138,6 +138,11 @@ void main() {
     await type(tester, 'volumes.0.source', 'app-data');
     await type(tester, 'volumes.0.path', '/data');
     await type(tester, 'entrypoint', '/bin/app');
+    await type(tester, 'cpus', '0');
+    await type(tester, 'memory', '1');
+    await tap(tester, 'submit');
+    expect(find.text('A whole number from 1 to 256.'), findsOneWidget);
+    await type(tester, 'cpus', '2');
     await tap(tester, 'submit');
 
     expect(hub.sent('POST', createA).single.json, {
@@ -147,6 +152,8 @@ void main() {
       'image': 'owner/app',
       'tag': '1.2',
       'entrypoint': '/bin/app',
+      'cpus': 2,
+      'memory_mib': 1024,
       'env': [
         {'key': 'TOKEN', 'value': 'a b'},
       ],
@@ -169,7 +176,11 @@ void main() {
     );
 
     await jobEnds(tester, events);
-    expect(openedInstance(tester).instance, (hostId: 'h-a', name: 'app'));
+    expect(openedInstance(tester).instance, (
+      hostId: 'h-a',
+      project: 'default',
+      name: 'app',
+    ));
   });
 
   testWidgets('errors_show_under_the_fields_after_create', (tester) async {
@@ -268,7 +279,11 @@ void main() {
     await type(tester, 'name', 'other');
     await tap(tester, 'open-instance');
     await tester.pumpAndSettle();
-    expect(openedInstance(tester).instance, (hostId: 'h-a', name: 'app'));
+    expect(openedInstance(tester).instance, (
+      hostId: 'h-a',
+      project: 'default',
+      name: 'app',
+    ));
   });
 
   testWidgets('leaving_while_the_job_runs', (tester) async {

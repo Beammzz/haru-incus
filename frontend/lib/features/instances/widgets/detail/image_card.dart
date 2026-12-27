@@ -42,6 +42,7 @@ class ImageCard extends ConsumerWidget {
     // The container this is a version of, or is. A restore runs on it.
     final container = (
       hostId: instance.hostId,
+      project: instance.project,
       name: previousOf ?? newFor ?? instance.name,
     );
     final (:loaded, :kept, :stale) = ref.watch(
@@ -55,6 +56,7 @@ class ImageCard extends ConsumerWidget {
               all?.any(
                 (i) =>
                     i.hostId == instance.hostId &&
+                    i.inProject == instance.project &&
                     i.previousOf == instance.name,
               ) ??
               false,

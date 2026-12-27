@@ -171,6 +171,7 @@ pub async fn hello(ctx: &Ctx) -> Hello {
         allow_reboot,
         reboot_note,
         is_hub_host: ctx.is_hub_host,
+        projects: true,
     }
 }
 

@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-26
+updated: 2026-12-27
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -50,15 +50,16 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 ## Screens
 | Route | Screen |
 |---|---|
-| `/instances` | All instances, with "n of m" when filtered. Columns: name, host, type (container / VM / OCI), status, IPv4, image (from 950 px). Filters: host, status, type. Search. |
+| `/instances` | All instances, with "n of m" when filtered. Columns: name, host, type (container / VM / OCI), status, IPv4, image (from 950 px). Filters: host, project, status, type. Search. |
 | `/hosts` | Hosts with status (offline: "last seen …" below it), CPU, memory and disk as bars, instance count and, from 950 px, Incus version, agent version and arch. "—" for the CPU if the agent is older. Without numbers while offline. "Add host" = name → token + install command to copy; only Done closes that, as it is shown once. |
 | `/hosts/:h?tab=` | Host detail: Overview (the host's instances; CPU, memory, disk and CPU load while it is online; the Hosts page's facts; and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
 | `/dashboard` | What needs attention, each leading to its page; CPU, memory and network of every host as graphs or a table, over 5 minutes to 90 days; the instances that use the most ([spec-redesign-metrics](spec-redesign-metrics.md#dashboard)). |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
-| `/hosts/:h/instances/:n?tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL; `tab=terminal&view=screen` starts on a VM's screen. |
+| `/hosts/:h/instances/:n?project=&tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL; `tab=terminal&view=screen` starts on a VM's screen. |
 | `/hosts/:h/edit`, `/hosts/:h/instances/:n/edit` | The editor of a text file (`?tab=files&path=<folder>&file=<name>`), see [Files](#files). |
 | `/storage?tab=&host=` | Volumes, ISOs and buckets of every host ([Storage and networks](#storage-and-networks)). |
 | `/networks?host=` | The networks of every host. |
+| `/projects?host=` | The Incus projects of every host ([Projects](#projects)). |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
 | `/settings` | Account and sign out, how long the history of the Dashboard is kept and the export for Prometheus, app info. Leads to the [API keys](#api-keys) and [Snippets page](#snippets-page). |
 | `/settings/keys` | API keys: name, on/off switch, hosts, end date, last use. "New key" creates one and shows its token once. |
@@ -66,12 +67,14 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/settings/snippets` | Saved cloud-init snippets, by name. |
 | `/settings/snippets/new`, `/settings/snippets/:id` | A new or a saved snippet in the editor. |
 - Host page: opened from the name in the table or the whole card on a phone; Hosts stays highlighted, and Android's Back goes to the Hosts page.
-  On a phone its Overview has rows to Storage and Networks, with this host picked.
+  On a phone its Overview has rows to Storage, Networks and Projects, with this host picked.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Instances table: a press on a column's name sorts by it, a second one turns it round. Names, addresses and images are in the monospace font. The main IPv4 address shows (without one, the first that isn't internal), the rest as "+n" with a tooltip; internal ones aren't counted. A search for another address shows that one, with its interface.
   Phone rows have no buttons, so none is pressed while scrolling. When nothing matches, "Clear filters" resets the search and all filters.
 - Overview: usage and image on the left, network and details on the right; one column on a phone. Network lists each address with its interface, the tag Main, NIC or VPN, and a button to copy it, the main one first.
   Internal addresses (`docker0`, `br-*` and `veth*`, see [spec-backend](spec-backend.md)) are folded as "n internal bridges": nothing outside the instance can reach them.
+- Projects ([spec-projects](spec-projects.md)): an instance is its host, project and name (`InstanceRef`); `default` is never written, neither in the URL nor in a request or a pin.
+  One of another project has that name as a label wherever it is listed. The filter, and the project of the create form, are there once an instance is in a second one.
 - Buttons in the header: start, or stop and restart (a phone has restart in the menu). The "…" menu has the rest: pin to the sidebar (wide only), force stop, delete.
   An OCI container made here also has the Image card (see [OCI update and roll back](#oci-update-and-roll-back)).
 - Instance page: opened from the name in the table or the whole row. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
@@ -91,6 +94,17 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   One confirmed while another runs isn't sent; a snack bar says so.
 - Write buttons show a spinner until their job's `job.updated` arrives. Failures show the message.
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
+
+## Projects
+Why and how: [spec-projects](spec-projects.md). `lib/features/projects/`. The list works as those of Storage and networks: read per host (`projectsProvider`), again on `projects.changed`, and when a `project.*` or `instance.move` job of the host ends.
+- Columns: name, host, description, separate, instances, memory, CPUs, disk. The last three say how much is given out ("2.0 GiB of 3.0 GiB", or "2.0 GiB, no limit"), with a bar when there is a limit.
+- Create: host, name, description, "Keep separate". Edit: the description. Delete asks to type the name; it is off, with the reason, for `default` and while something is in it.
+- An instance's Overview has its project and "Move to project", off while it runs. After the move the page goes to the new address, unless another page is open by then. A kept or unfinished version says that it moves with its instance.
+- Limits (menu; `LimitsDialog`, `data/limits_form.dart`): memory, CPUs and disk of the project, then those of each instance. Below each limit of the project is what is given out as one types; Save is off, with the reason there,
+  while an instance has none or the sum is over. Only what was changed is sent, so a limit set by hand outside of the hub's ranges stays.
+- An instance's Overview has a Limits card (memory, CPUs, as in its config). "Change limits" is the same form for that one, with what its project gives out. Not on a kept or unfinished version.
+- `404` on the list means a hub from before projects: the page says to update it. From such a hub instances have no project, and Overview has no Project card.
+- The create page offers the empty projects too, once they are read. Below a picked project with limits it says what each instance in it needs.
 
 ## Storage and networks
 What they are for and what comes next: [spec-storage-networks](spec-storage-networks.md). `lib/features/storage/`, `lib/features/networks/`. No new provider outlives a page.
@@ -113,6 +127,8 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
   - Change size: a filesystem's limit up, down or away, a block volume only up. Saved unchanged, nothing is sent.
     Sizes go over 2^31 bytes: no bit shifts on them, the web cuts those to 32 bits.
   - Rename: off while a running instance uses it.
+  - Of a separate Incus project it goes only to the instances there; one of `default` to those of every project that isn't separate. An instance outside of `default` is `media/web` in "used by".
+    A Project column shows, here, for ISOs and for buckets, once one is outside of `default`.
   - Delete: off while an instance or profile uses it; asks to type the name.
 - An instance's Overview has a card Volumes (only if it has any): name, pool and path (or the kind), and Detach (for an ISO: Eject), which asks. One that a profile has says "from profile <name>" instead.
   Which it is comes from the device's `profile` in the hub's detail. Detach is off on an offline host; if the device changed while the question was open, nothing is sent.
@@ -158,7 +174,8 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - "Virtual machine" is off on a host that can't run VMs, with the reason. If it was picked and the host changes to such a one, the mode becomes Linux container and a line says why.
 
 ### OCI form
-- Host (online ones only; the only one is preselected), name, registry (`docker.io` preselected), image, tag (default `latest`),
+- CPUs and memory are optional, as in the Linux form (`ComputeFields`, `ComputeLimits`); empty is the profile's limit.
+- Host (online ones only; the only one is preselected), project (`default`; another one can have other volumes, networks and profiles, so those are read and picked again), name, registry (`docker.io` preselected), image, tag (default `latest`),
   env vars, ports (host port → container port, TCP/UDP), volumes, optional entrypoint. Blank rows aren't sent.
 - Pasting `ghcr.io/owner/app:1.2` or `docker.io/redis` into Image splits it into registry, image and tag. Create splits one that was typed, and the
   form shows the parts; if it has no tag, the tag field counts. A digest is refused.
@@ -259,9 +276,9 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation with Dashboard in the centre, rows of two lines instead of tables.
-- Sidebar (204 px): the pages (Storage and Networks under Hosts, not in the bottom bar) with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
+- Sidebar (204 px): the pages (Storage, Networks and Projects under Hosts, not in the bottom bar) with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
   - A host shows how many instances run and its CPU (the last 15 s), memory and disk, from `host_info` and live from `host.stats`; from 85% the bar is amber. Offline: the last contact and no bars. With five hosts or more each is one line with its highest value.
-  - Pins are kept on the device (web `localStorage`, Android's app storage) for each server, by host id and name. A pin goes when its instance is removed, or when a list read from the hub (not one built from events) no longer has it on an online host; it stays while the host is offline or sends no instances yet, and while an update or roll back has the instance under another name.
+  - Pins are kept on the device (web `localStorage`, Android's app storage) for each server, by host id, project and name. A pin goes when its instance is removed, or when a list read from the hub (not one built from events) no longer has it on an online host; it stays while the host is offline or sends no instances yet, and while an update or roll back has the instance under another name.
 - Tasks: a bar below every page with what people did, from `GET /tasks` and live from `job.updated` and `update.run` ([spec-redesign](spec-redesign.md#tasks)). What an API key started isn't there.
   - Open, a wide screen lists time, what, on what, host, state and result; folded, the latest one. That choice is kept on the device. On a phone it is a line with the latest, which opens to a list; none while there are no tasks.
   - A row opens the instance, the host, or the host's Updates tab; a volume, ISO, bucket, S3 or network task opens its list with the host picked (attach and detach: the instance). None if it is gone.
@@ -342,7 +359,7 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 
 ## Live updates
 - An open instance page reads itself again on `instance.changed`, on `instance.updated` and when its host comes back online.
-- One `/api/v1/events` socket per app session. Events refresh the matching Riverpod providers.
+- One `/api/v1/events` socket per app session, with `all_projects=true` as the lists. Events refresh the matching Riverpod providers.
 - On disconnect: a small "reconnecting" banner (on a wide screen the sidebar's last line), retry with backoff (1 s doubling to 30 s), then refetch lists.
   The app turns a reconnect, and a first connect after failed ones, into a local `resync`; on `resync` it also asks `GET /jobs/{id}` about jobs it still waits for, with the same backoff until the hub has answered
   (a `404` there shows "finished, result unknown"). When a host comes online, the host list is read again: its agent may be another version. After every 3 failed upgrades in a row it asks `GET /auth/me`, so an

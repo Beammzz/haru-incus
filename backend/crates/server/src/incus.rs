@@ -1,5 +1,7 @@
-//! Typed access to a host's Incus over the agent's `incus.request` op. The
-//! project is always `default`, which Incus uses when none is given.
+//! Typed access to a host's Incus over the agent's `incus.request` op. A
+//! path without a project is about `default`: see [`Project::path`].
+//!
+//! [`Project::path`]: crate::projects::Project::path
 
 use std::fmt;
 use std::time::Duration;

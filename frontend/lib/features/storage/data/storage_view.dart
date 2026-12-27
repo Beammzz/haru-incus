@@ -1,5 +1,6 @@
 import '../../../api/incus_ui_api.dart';
 import '../../../core/format.dart';
+import '../../instances/data/instance_view.dart';
 import '../../shell_layout/widgets/route_tabs.dart';
 
 /// The tabs of the Storage page, by their name in the URL.
@@ -24,6 +25,43 @@ String storagePath({StorageTab tab = StorageTab.volumes, String? host}) {
     path: '/storage',
     queryParameters: query.isEmpty ? null : query,
   ).toString();
+}
+
+/// An instance in a project of its host, as text: `web`, or `media/web`.
+String nameInProject(String project, String name) =>
+    project == defaultProject ? name : '$project/$name';
+
+/// What tells a volume or bucket of a pool from others on its host.
+String _storedKey(String pool, String project, String name) =>
+    project == defaultProject ? '$pool/$name' : '$pool/$name@$project';
+
+String? _query(String project) => project == defaultProject ? null : project;
+
+extension VolumeView on Volume {
+  /// An older hub shows only those of `default`.
+  String get inProject => project ?? defaultProject;
+  String? get queryProject => _query(inProject);
+  String get key => _storedKey(pool, inProject, name);
+
+  /// The instances that have it.
+  List<InstanceUser> get usedIn =>
+      users ??
+      [
+        for (final name in instances)
+          InstanceUser(project: defaultProject, name: name),
+      ];
+
+  /// `web, media/web, profile lan`, or a dash.
+  String get usedByText => usedBy([
+    for (final InstanceUser(:project, :name) in usedIn)
+      nameInProject(project, name),
+  ], profiles);
+}
+
+extension BucketView on Bucket {
+  String get inProject => project ?? defaultProject;
+  String? get queryProject => _query(inProject);
+  String get key => _storedKey(pool, inProject, name);
 }
 
 /// A size limit, which there need not be.

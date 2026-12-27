@@ -47,10 +47,12 @@ class AndroidFiles implements DeviceFiles {
     HubFiles to,
     String path, {
     required bool overwrite,
-  }) => _put(file, to.contentEndpoint, {
-    'path': path,
-    'overwrite': overwrite,
-  }, HubFiles.writeTimeout);
+  }) => _put(
+    file,
+    to.contentEndpoint,
+    to.query({'path': path, 'overwrite': overwrite}),
+    HubFiles.writeTimeout,
+  );
 
   @override
   Transfer send(DeviceFile file, String endpoint) =>
@@ -143,7 +145,7 @@ class AndroidFiles implements DeviceFiles {
     try {
       return await _dio.get<ResponseBody>(
         from.contentEndpoint,
-        queryParameters: {'path': path},
+        queryParameters: from.query({'path': path}),
         options: Options(
           responseType: ResponseType.stream,
           receiveTimeout: HubFiles.listTimeout,

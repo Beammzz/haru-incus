@@ -4,6 +4,7 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/jobs.dart';
 import '../../../core/session.dart';
+import '../../instances/data/instance_view.dart';
 import '../data/create_form.dart';
 import '../data/iso_form.dart';
 import '../data/linux_form.dart';
@@ -15,11 +16,14 @@ final registriesProvider = FutureProvider.autoDispose<List<Registry>>((ref) {
 });
 
 /// A host's pools, volumes, profiles and networks, and whether it can run VMs,
-/// read when the form picks the host.
+/// as one of its projects has them; read when the form picks them.
 final hostOptionsProvider = FutureProvider.autoDispose
-    .family<HostOptions, String>((ref, hostId) {
+    .family<HostOptions, ProjectRef>((ref, of) {
       ref.watch(sessionEpochProvider);
-      return ref.read(apiProvider).hosts.hostOptions(host: hostId);
+      return ref
+          .read(apiProvider)
+          .hosts
+          .hostOptions(host: of.hostId, project: of.queryProject);
     });
 
 /// The images that fit a host. Only for Linux containers and VMs: it can take
@@ -41,7 +45,7 @@ class Creator {
   /// or the call's error if the hub refused. [onAccepted] runs when it didn't:
   /// the job is running.
   Future<void> create(
-    String hostId,
+    ProjectRef where,
     CreateInstance request, {
     required void Function() onAccepted,
   }) async {
@@ -50,7 +54,11 @@ class Creator {
     final reply = await _ref
         .read(apiProvider)
         .instances
-        .createInstance(host: hostId, body: request);
+        .createInstance(
+          host: where.hostId,
+          project: where.queryProject,
+          body: request,
+        );
     onAccepted();
     await jobs.follow(reply.jobId);
   }

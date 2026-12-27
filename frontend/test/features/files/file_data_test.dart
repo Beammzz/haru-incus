@@ -22,7 +22,7 @@ void main() {
   });
 
   test('names_survive_the_url', () {
-    const owner = (hostId: 'h-a', instance: 'web1');
+    const owner = (hostId: 'h-a', project: null, instance: 'web1');
     final uri = Uri.parse(editorPath(owner, '/a b/ไทย', 'x+y&z=%.txt'));
     expect(uri.path, '/hosts/h-a/instances/web1/edit');
     expect(uri.queryParameters, {

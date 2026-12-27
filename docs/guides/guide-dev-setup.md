@@ -3,7 +3,7 @@ id: guide-dev-setup
 type: guide
 status: active
 tags: [backend, frontend, flutter, android, apk, nix, build]
-updated: 2026-12-26
+updated: 2026-12-27
 summary: Nix dev shell, backend tests and cross builds, the Flutter app (tests, web build, API client), the Android APK build, and the NixOS modules on a host.
 ---
 
@@ -21,8 +21,8 @@ Flakes only see git-tracked files: `git add` new files before `nix build` or `ni
 - Lint: `cd backend && cargo clippy --all-targets -- -D warnings`
 - Native build: `nix build .#hub .#agent` (runs the tests; `.#hub-nocheck .#agent-nocheck` don't); the web app: `nix build .#web` (`flutter build web --no-web-resources-cdn` from the committed `pubspec.lock`)
 - After `frontend/pubspec.lock` changes, regenerate the JSON copy Nix reads and commit it: `cd frontend && nix shell nixpkgs#yq -c yq . pubspec.lock > pubspec.lock.json`
-- VM test of the NixOS modules (hub + agent + Incus on one node, enroll, host `online`, then shells on the host and in a container, then an update of a flake that can't be built, in the git repository of a normal user): `nix build .#checks.aarch64-linux.modules -L`
-  (on an x86_64 machine `checks.x86_64-linux.modules`). Without KVM it runs in emulation, in about 5 minutes once the packages are built. `nix flake check --no-build` evaluates everything.
+- VM test of the NixOS modules (hub + agent + Incus on one node, enroll, host `online`, then shells on the host and in a container, S3, projects (moving, limits, rollback in a full one), then an update of a flake that can't be built, in the git repository of a normal user): `nix build .#checks.aarch64-linux.modules -L`
+  (on an x86_64 machine `checks.x86_64-linux.modules`). Without KVM it runs in emulation, in about 10 minutes once the packages are built. `nix flake check --no-build` evaluates everything.
 - GitHub Actions (`.github/workflows/ci.yml`) runs the format, lint and test gates of both parts and the web build on each pull request, and on a push to `main` unless the pull request's run is reused ([spec-ci-speed](../specs/spec-ci-speed.md)).
   `release.yml` runs the VM test on both arches on each pull request, and on a push to `main` only for a new version whose run isn't reused. It also makes the releases ([spec-releases](../specs/spec-releases.md)): merging a new version into `main` publishes it. Actions are pinned by commit.
 - Cross builds, no emulation needed: `nix build .#hub-aarch64 .#agent-aarch64` and `.#hub-x86_64 .#agent-x86_64`
@@ -125,7 +125,7 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
     systemctl stop incus-ui
     rm -f /var/lib/incus-ui/incus-ui.db* && cp -a /root/incus-ui-before/incus-ui.db* /var/lib/incus-ui/
     ```
-  - Or, to 0.4 only, keep the rest of the newer data and lose the snippets, the API keys and the history of updates and tasks. Then deploy the old version (leave out the lines of SQL for migrations the version you leave didn't have: 5 came with 1.1, 6 with the redesign):
+  - Or, to 0.4 only, keep the rest of the newer data and lose the snippets, the API keys and the history of updates and tasks. Then deploy the old version (leave out the lines of SQL for migrations the version you leave didn't have: 5 came with 1.1, 6 and 7 with the redesign, 8 with projects):
     ```sh
     systemctl stop incus-ui
     nix shell nixpkgs#sqlite -c sqlite3 /var/lib/incus-ui/incus-ui.db \
@@ -133,7 +133,7 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
        DROP TABLE host_update_runs; DROP TABLE update_rollouts; DELETE FROM _sqlx_migrations WHERE version = 4;
        DROP TABLE api_key_activity; DROP TABLE api_key_hosts; DROP TABLE api_keys; DELETE FROM _sqlx_migrations WHERE version = 5;
        DROP TABLE host_samples; DROP TABLE host_samples_5m; DROP TABLE metrics_settings;
-       DROP TABLE jobs; DELETE FROM _sqlx_migrations WHERE version IN (6, 7);'
+       DROP TABLE jobs; DELETE FROM _sqlx_migrations WHERE version IN (6, 7, 8);'
     chown incus-ui: /var/lib/incus-ui/incus-ui.db*
     ```
 - Hub (one host):

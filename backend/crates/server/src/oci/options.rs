@@ -13,6 +13,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::incus::{self, IncusError};
 use crate::instances::target;
 use crate::keys::extract::{Allow, ReadInstances};
+use crate::projects::{InProject, ProjectQuery};
 use crate::storage;
 
 #[derive(Serialize, ToSchema)]
@@ -93,7 +94,7 @@ async fn names(
     summary = "What a new instance on the host can use",
     tag = "hosts",
     security(("bearer" = []), ("cookie" = [])),
-    params(("host" = String, Path, description = "Host id")),
+    params(("host" = String, Path, description = "Host id"), ProjectQuery),
     responses(
         (status = 200, description = "What there is to pick", body = HostOptions),
         (status = 401, description = "Not signed in", body = ErrorResponse),
@@ -106,6 +107,7 @@ pub async fn options(
     State(state): State<AppState>,
     _caller: Allow<ReadInstances>,
     Path(host): Path<String>,
+    InProject(project): InProject,
 ) -> Result<Json<HostOptions>, ApiError> {
     target::check_host(&state, &host).await?;
     let urls = incus::get(&state.registry, &host, "/1.0/storage-pools").await?;
@@ -118,7 +120,9 @@ pub async fn options(
     pools.sort();
     let mut volumes = Vec::new();
     for pool in &pools {
-        let path = format!("/1.0/storage-pools/{pool}/volumes/custom?recursion=1");
+        let path = project.path(&format!(
+            "/1.0/storage-pools/{pool}/volumes/custom?recursion=1"
+        ));
         let records = incus::get(&state.registry, &host, &path).await?;
         for record in records.as_array().into_iter().flatten() {
             let Some(name) = record["name"].as_str() else {
@@ -136,12 +140,12 @@ pub async fn options(
     }
     volumes.sort_by(|a, b| (&a.pool, &a.name).cmp(&(&b.pool, &b.name)));
     let support = vm_support(&state.registry, &host).await?;
-    let path = "/1.0/profiles?recursion=1";
-    let mut profiles = names(&state.registry, &host, path, |_| true).await?;
+    let path = project.path("/1.0/profiles?recursion=1");
+    let mut profiles = names(&state.registry, &host, &path, |_| true).await?;
     // Stable, so the others stay by name.
     profiles.sort_by_key(|name| name != "default");
-    let path = "/1.0/networks?recursion=1";
-    let networks = names(&state.registry, &host, path, |n| n["managed"] == true).await?;
+    let path = project.path("/1.0/networks?recursion=1");
+    let networks = names(&state.registry, &host, &path, |n| n["managed"] == true).await?;
     Ok(Json(HostOptions {
         pools,
         volumes,

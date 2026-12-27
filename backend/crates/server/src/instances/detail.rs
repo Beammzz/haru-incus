@@ -22,6 +22,7 @@ use crate::instances::{read, target};
 use crate::keys::access::{Area, Level};
 use crate::keys::extract::{Allow, ReadInstances};
 use crate::oci::steps::IMAGE;
+use crate::projects::{InProject, ProjectQuery};
 use crate::storage::volumes;
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -218,6 +219,7 @@ fn from_record(
     params(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
     ),
     responses(
         (status = 200, description = "The instance", body = InstanceDetail),
@@ -234,9 +236,10 @@ pub async fn detail(
     State(state): State<AppState>,
     caller: Allow<ReadInstances>,
     Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
 ) -> Result<impl IntoResponse, ApiError> {
-    let host_name = target::check(&state, &host, &name).await?;
-    let record = read::one(&state.registry, &host, &name).await?;
+    let host_name = target::check(&state, &host, &project, &name).await?;
+    let record = read::one(&state.registry, &host, &project, &name).await?;
     let now_time = state.clock.now();
     let now = now_time.duration_since(UNIX_EPOCH);
     let now_ms = now.map_or(0, |d| d.as_millis() as i64);
@@ -258,7 +261,9 @@ pub async fn detail(
         .collect();
     // A profile that can't be read now mustn't take the page away: its devices
     // then look like the instance's own, and a detach is still refused.
-    if let Ok(mut from) = volumes::profiles_of(&state.registry, &host, &record, inherited).await {
+    if let Ok(mut from) =
+        volumes::profiles_of(&state.registry, &host, &project, &record, inherited).await
+    {
         for device in &mut detail.devices {
             device.profile = from.remove(&device.name);
         }

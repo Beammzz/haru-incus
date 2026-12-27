@@ -1,25 +1,58 @@
 import '../../../api/incus_ui_api.dart';
 import '../../../core/status_label.dart';
 
-/// Which instance: names are only unique on their host.
-typedef InstanceRef = ({String hostId, String name});
+/// The Incus project that every host has. The hub means it where it names none.
+const defaultProject = 'default';
+
+/// Which instance: names are only unique in their host's project.
+typedef InstanceRef = ({String hostId, String project, String name});
 
 extension InstanceRefKey on InstanceRef {
-  /// Unique across hosts: `<host id>/<name>`.
-  String get key => '$hostId/$name';
+  /// Unique across hosts: `<host id>/<name>`, with the project between them
+  /// outside of `default`.
+  String get key =>
+      project == defaultProject ? '$hostId/$name' : '$hostId/$project/$name';
+
+  /// The `project` of a request about it.
+  String? get queryProject => project == defaultProject ? null : project;
+}
+
+/// A project of a host.
+typedef ProjectRef = ({String hostId, String project});
+
+extension ProjectRefQuery on ProjectRef {
+  String? get queryProject => project == defaultProject ? null : project;
 }
 
 /// The app route of an instance's page, optionally at one of its tabs.
-String instancePath(InstanceRef instance, {String? tab, String? view}) =>
-    '/hosts/${Uri.encodeComponent(instance.hostId)}'
-    '/instances/${Uri.encodeComponent(instance.name)}'
-    '${tab == null ? '' : '?tab=$tab'}'
-    '${view == null ? '' : '&view=$view'}';
+String instancePath(InstanceRef instance, {String? tab, String? view}) {
+  final query = [
+    if (instance.queryProject case final project?)
+      'project=${Uri.encodeQueryComponent(project)}',
+    if (tab != null) 'tab=$tab',
+    if (view != null) 'view=$view',
+  ];
+  return '/hosts/${Uri.encodeComponent(instance.hostId)}'
+      '/instances/${Uri.encodeComponent(instance.name)}'
+      '${query.isEmpty ? '' : '?${query.join('&')}'}';
+}
+
+extension InstanceRemovedRef on AppEventInstanceRemoved {
+  InstanceRef get ref =>
+      (hostId: hostId, project: project ?? defaultProject, name: name);
+}
+
+extension InstanceChangedRef on AppEventInstanceChanged {
+  InstanceRef get ref =>
+      (hostId: hostId, project: project ?? defaultProject, name: name);
+}
 
 extension InstanceView on InstanceSummary {
-  InstanceRef get ref => (hostId: hostId, name: name);
+  InstanceRef get ref => (hostId: hostId, project: inProject, name: name);
 
-  /// Unique across hosts: `<host id>/<name>`.
+  /// Its project; an older hub knows only `default`.
+  String get inProject => project ?? defaultProject;
+
   String get key => ref.key;
 
   bool get isRunning => status == 'Running';
@@ -92,7 +125,7 @@ String kindLabel(Kind kind) => switch (kind) {
 /// The columns the list can be sorted by.
 enum InstanceSort { name, host, type, status, ipv4, image }
 
-/// [list] in the order of [by]; equal ones by name, then host.
+/// [list] in the order of [by]; equal ones by name, then host and project.
 List<InstanceSummary> sortInstances(
   Iterable<InstanceSummary> list,
   InstanceSort by, {
@@ -111,7 +144,9 @@ List<InstanceSummary> sortInstances(
     final order = compare(a, b);
     if (order != 0) return descending ? -order : order;
     final byName = text(a.name, b.name);
-    return byName != 0 ? byName : text(a.hostName, b.hostName);
+    if (byName != 0) return byName;
+    final byHost = text(a.hostName, b.hostName);
+    return byHost != 0 ? byHost : text(a.inProject, b.inProject);
   });
 }
 
@@ -124,20 +159,32 @@ int _ipNumber(InstanceSummary i) => switch (i.reachable.firstOrNull) {
         .fold(0, (sum, part) => sum * 256 + (int.tryParse(part) ?? 0)),
 };
 
-/// Host, status and type filters plus free-text search.
+/// Host, project, status and type filters plus free-text search.
 class InstanceFilter {
-  const InstanceFilter({this.hostId, this.status, this.kind, this.query = ''});
+  const InstanceFilter({
+    this.hostId,
+    this.project,
+    this.status,
+    this.kind,
+    this.query = '',
+  });
 
   final String? hostId;
+  final String? project;
   final String? status;
   final Kind? kind;
   final String query;
 
   bool get isEmpty =>
-      hostId == null && status == null && kind == null && query.isEmpty;
+      hostId == null &&
+      project == null &&
+      status == null &&
+      kind == null &&
+      query.isEmpty;
 
   bool matches(InstanceSummary i) {
     if (hostId != null && i.hostId != hostId) return false;
+    if (project != null && i.inProject != project) return false;
     if (status != null && i.status != status) return false;
     if (kind != null && i.kind != kind) return false;
     final q = query.trim().toLowerCase();

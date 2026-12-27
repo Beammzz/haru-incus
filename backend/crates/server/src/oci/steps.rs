@@ -12,6 +12,8 @@ use crate::app::AppState;
 use crate::hosts::status::HostStatus;
 use crate::incus::{self, IncusError};
 use crate::oci::image::ImageRef;
+use crate::oci::parking;
+use crate::projects::{Project, project_path};
 
 /// Config keys Incus copies from the image into a new instance.
 const IMAGE_KEYS: [&str; 4] = ["oci.entrypoint", "oci.cwd", "oci.uid", "oci.gid"];
@@ -227,10 +229,11 @@ fn next_pause(pause: Duration) -> Duration {
     (pause * 2).min(Duration::from_secs(1))
 }
 
-/// The host a job works on.
+/// The project of a host that a job works in.
 pub struct Target {
     pub state: AppState,
     pub host: String,
+    pub project: Project,
     /// Env values and cloud-init text to take out of Incus's error texts,
     /// longest first.
     secrets: Vec<String>,
@@ -239,10 +242,11 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn new(state: AppState, host: String) -> Target {
+    pub fn new(state: AppState, host: String, project: Project) -> Target {
         Target {
             state,
             host,
+            project,
             secrets: Vec::new(),
             unclean: Mutex::default(),
         }
@@ -305,15 +309,16 @@ impl Target {
             .sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     }
 
-    /// One request to the host's Incus, waiting for the operation if it
-    /// starts one.
+    /// One request to the host's Incus, in the project, waiting for the
+    /// operation if it starts one.
     pub async fn call(
         &self,
         method: &str,
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, IncusError> {
-        incus::call(&self.state.registry, &self.host, method, path, body)
+        let path = self.project.path(path);
+        incus::call(&self.state.registry, &self.host, method, &path, body)
             .await
             .map_err(|mut e| {
                 if BUSY_TEXTS.iter().any(|text| e.message.contains(text)) {
@@ -343,6 +348,23 @@ impl Target {
             match self.find(name).await {
                 Err(e) if is_lost(&e) => self.outlast(&e, &[name], &mut patience).await?,
                 result => return result.map_err(|e| e.to_string()),
+            }
+        }
+    }
+
+    /// Whether the project has a cap on memory or CPUs, so that a version that
+    /// isn't in use has to be parked. A lost link is waited out.
+    pub async fn is_capped(&self) -> Result<bool, String> {
+        let path = project_path(self.project.name());
+        let mut patience = Patience::default();
+        loop {
+            match self.call("GET", &path, None).await {
+                Err(e) if is_lost(&e) => self.outlast(&e, &[], &mut patience).await?,
+                result => {
+                    return result
+                        .map(|project| parking::is_capped(&project))
+                        .map_err(|e| e.to_string());
+                }
             }
         }
     }

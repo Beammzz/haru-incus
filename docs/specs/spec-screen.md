@@ -3,7 +3,7 @@ id: spec-screen
 type: spec
 status: active
 tags: [screen, agent, backend, frontend, incus-api, shell]
-updated: 2026-12-25
+updated: 2026-12-26
 summary: Graphical console of a VM: the agent speaks SPICE to QEMU and sends the app pictures of what changed.
 ---
 
@@ -21,7 +21,7 @@ summary: Graphical console of a VM: the agent speaks SPICE to QEMU and sends the
 - QEMU's own VNC through `raw.qemu`: needs a change to and a restart of each VM.
 
 ## Agent
-- Stream kind `incus.screen {instance, force}`; errors as for `incus.console`, plus `no_screen` for a container. An Incus without SPICE gives `incus_error`.
+- Stream kind `incus.screen {project?, instance, force}`; errors as for `incus.console`, plus `no_screen` for a container. An Incus without SPICE gives `incus_error`.
 - Incus lets a VM have its text console or its screen open, not both, and only once: the other one gets `console_busy`, and taking over closes what was open.
   So whatever way it ends, the agent closes the `control` socket at once, and also takes up and closes a console that was still being started: Incus would call it busy until then.
 - It connects the `control` socket first, then socket `0` once per channel: main, display and inputs.

@@ -63,7 +63,7 @@ void main() {
     expect(find.text('web1'), findsOneWidget);
     expect(
       events.uris.last.toString(),
-      'wss://other.example.com/api/v1/events',
+      'wss://other.example.com/api/v1/events?all_projects=true',
     );
     expect(events.bearers.last, 'tok-1');
   });

@@ -1,9 +1,8 @@
 import '../../../api/incus_ui_api.dart';
 import '../../cloud_init/data/cloud_config.dart';
 import '../../cloud_init/data/user_data.dart';
+import 'compute_limits.dart';
 import 'create_form.dart';
-
-enum MemoryUnit { mib, gib }
 
 /// Reading a [LinuxImage] for display.
 extension LinuxImageView on LinuxImage {
@@ -23,18 +22,9 @@ extension LinuxImageView on LinuxImage {
   bool fits(CreateMode mode) => mode == CreateMode.vm ? vm : container;
 }
 
-final _digits = RegExp(r'^[0-9]+$');
-
-/// The number typed as [text], or null if it isn't one from [min] to [max].
-int? _whole(String text, int min, int max) {
-  final digits = text.trim();
-  final number = _digits.hasMatch(digits) ? int.tryParse(digits) : null;
-  return number != null && number >= min && number <= max ? number : null;
-}
-
 /// The form of a Linux container or VM, as typed. The page has the host, the
 /// name and the mode.
-class LinuxForm {
+class LinuxForm with ComputeLimits {
   LinuxImage? _image;
   LinuxImage? get image => _image;
 
@@ -45,12 +35,7 @@ class LinuxForm {
     if (image != null && image.cloudAlias == null) cloudInit = false;
   }
 
-  /// Empty limits are the profile's.
-  String cpus = '';
-  String memory = '';
-  MemoryUnit unit = MemoryUnit.gib;
-
-  /// In GiB.
+  /// In GiB. Empty is the profile's, as for the other limits.
   String disk = '';
   String profile = 'default';
 
@@ -89,33 +74,10 @@ class LinuxForm {
   };
 
   /// Of the limits only, which a VM from an ISO has too.
-  Map<String, String> limitErrors() {
-    final errors = <String, String>{};
-
-    // The hub's ranges: backend/crates/server/src/images/create.rs.
-    void limit(String field, String text, int min, int max) {
-      if (text.trim().isEmpty || _whole(text, min, max) != null) return;
-      errors[field] = 'A whole number from $min to $max.';
-    }
-
-    limit('cpus', cpus, 1, 256);
-    switch (unit) {
-      case MemoryUnit.mib:
-        limit('memory', memory, 64, 1048576);
-      case MemoryUnit.gib:
-        limit('memory', memory, 1, 1024);
-    }
-    limit('disk', disk, 1, 65536);
-    return errors;
-  }
-
-  /// Null: as in the profile.
-  int? get cpuCount => int.tryParse(cpus.trim());
-
-  int? get memoryMib {
-    final amount = int.tryParse(memory.trim());
-    return amount == null || unit == MemoryUnit.mib ? amount : amount * 1024;
-  }
+  Map<String, String> limitErrors() => {
+    ...computeErrors(),
+    'disk': ?limitError(disk, 1, 65536),
+  };
 
   int? get diskGib => int.tryParse(disk.trim());
 

@@ -55,10 +55,24 @@ class StoragePage extends ConsumerWidget {
     final instances = tab != StorageTab.buckets
         ? ref.watch(instancesProvider).value
         : null;
+    final projects = switch (tab) {
+      StorageTab.volumes => volumes.any((v) => v.$2.queryProject != null),
+      StorageTab.isos => isos.any((v) => v.$2.queryProject != null),
+      StorageTab.buckets => buckets.any((b) => b.$2.queryProject != null),
+    };
     final (columns, rows) = switch (tab) {
-      StorageTab.volumes => (volumeColumns, volumeRows(volumes)),
-      StorageTab.isos => (isoColumns, isoRows(isos)),
-      StorageTab.buckets => (bucketColumns, bucketRows(buckets)),
+      StorageTab.volumes => (
+        volumeColumns(projects: projects),
+        volumeRows(volumes, projects: projects),
+      ),
+      StorageTab.isos => (
+        isoColumns(projects: projects),
+        isoRows(isos, projects: projects),
+      ),
+      StorageTab.buckets => (
+        bucketColumns(projects: projects),
+        bucketRows(buckets, projects: projects),
+      ),
     };
     return HostListPage<HostStorage>(
       title: 'Storage',

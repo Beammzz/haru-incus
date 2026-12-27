@@ -534,3 +534,36 @@ async fn the_agent_reads_while_its_sends_wait() {
         .await
         .expect("the agent stopped reading");
 }
+
+#[tokio::test]
+async fn shells_open_in_the_project_that_is_asked_for() {
+    let (incus, mut hub) = start().await;
+    for (id, mut open) in [(1, exec_open(1)), (2, console_open(2, false))] {
+        open["args"]["project"] = "my media".into();
+        incus.refuse(404, "Instance not found");
+        hub.send(open).await;
+        let end = hub.next_stream().await;
+        assert_eq!(end, failed(id, "not_found", "Instance not found"));
+    }
+    let paths: Vec<_> = incus.seen().into_iter().map(|s| s.path).collect();
+    assert_eq!(
+        paths,
+        [
+            "/1.0/instances/web-1/exec?project=my%20media",
+            "/1.0/instances/web-1/console?project=my%20media",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_bad_project_reaches_no_incus() {
+    let (incus, mut hub) = start().await;
+    for (id, project) in [(1, "a/b"), (2, ""), (3, "a\nb")] {
+        let mut open = exec_open(id);
+        open["args"]["project"] = project.into();
+        hub.send(open).await;
+        let end = hub.next_stream().await;
+        assert_eq!(end, failed(id, "bad_args", "bad project name"));
+    }
+    assert_eq!(incus.seen(), vec![]);
+}

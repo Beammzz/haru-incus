@@ -18,8 +18,10 @@ import '../../instances/data/instance_availability.dart';
 import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instances_provider.dart';
 import '../../instances/widgets/instance_status.dart';
+import '../../instances/widgets/project_label.dart';
 import '../../instances/widgets/version_note.dart';
 import '../../networks/providers/networks_provider.dart' show networksPath;
+import '../../projects/providers/projects_provider.dart' show projectsPath;
 import '../../shell_layout/data/destinations.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/route_tabs.dart';
@@ -79,7 +81,7 @@ class HostPage extends ConsumerWidget {
     );
   }
 
-  FileOwner get _files => (hostId: hostId, instance: null);
+  FileOwner get _files => (hostId: hostId, project: null, instance: null);
 
   /// [toFirstTab] is there while the terminal has the whole screen.
   Widget _page(
@@ -320,6 +322,7 @@ class _Elsewhere extends StatelessWidget {
       children: [
         row(Destination.storage, storagePath(host: host.id)),
         row(Destination.networks, networksPath(host: host.id)),
+        row(Destination.projects, projectsPath(host: host.id)),
       ],
     );
   }
@@ -380,9 +383,12 @@ class _InstanceLink extends ConsumerWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  instance.name,
-                  style: codeStyle.copyWith(fontWeight: Weights.strong),
+                NameWithProject(
+                  name: Text(
+                    instance.name,
+                    style: codeStyle.copyWith(fontWeight: Weights.strong),
+                  ),
+                  project: instance.project,
                 ),
                 Text(
                   kindLabel(instance.kind),

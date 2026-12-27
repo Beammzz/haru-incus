@@ -24,11 +24,17 @@ class HubFiles {
   /// Where a file's content is.
   String get contentEndpoint => '${filesEndpoint(owner)}/content';
 
+  /// [query] with the owner's project.
+  Map<String, T> query<T extends Object>(Map<String, T> query) => {
+    if (owner.project case final T project) 'project': project,
+    ...query,
+  };
+
   Future<Folder> list(String path) async {
     // Not the generated client: it can't wait longer than for other requests.
     final response = await _dio.get<Map<String, dynamic>>(
       filesEndpoint(owner),
-      queryParameters: {'path': path},
+      queryParameters: query({'path': path}),
       options: Options(receiveTimeout: listTimeout),
     );
     return Folder.fromJson(response.data!);
@@ -36,12 +42,14 @@ class HubFiles {
 
   Future<void> createFolder(String path) => _dio.post<dynamic>(
     '${filesEndpoint(owner)}/folder',
+    queryParameters: query({}),
     data: FolderRequest(path: path).toJson(),
     options: Options(receiveTimeout: listTimeout),
   );
 
   Future<void> move(String path, String to) => _dio.post<dynamic>(
     '${filesEndpoint(owner)}/move',
+    queryParameters: query({}),
     data: MoveRequest(path: path, to: to).toJson(),
     options: Options(receiveTimeout: listTimeout),
   );
@@ -49,7 +57,7 @@ class HubFiles {
   Future<void> delete(String path, {bool recursive = false}) =>
       _dio.delete<dynamic>(
         filesEndpoint(owner),
-        queryParameters: {'path': path, 'recursive': recursive},
+        queryParameters: query({'path': path, 'recursive': recursive}),
         options: Options(receiveTimeout: deleteTimeout),
       );
 
@@ -60,7 +68,7 @@ class HubFiles {
     try {
       final response = await _dio.get<dynamic>(
         contentEndpoint,
-        queryParameters: {'path': path},
+        queryParameters: query({'path': path}),
         options: Options(
           responseType: ResponseType.bytes,
           receiveTimeout: listTimeout,
@@ -85,7 +93,7 @@ class HubFiles {
   /// Puts [bytes] in the place of the file, or makes it.
   Future<void> write(String path, Uint8List bytes) => _dio.put<dynamic>(
     contentEndpoint,
-    queryParameters: {'path': path, 'overwrite': true},
+    queryParameters: query({'path': path, 'overwrite': true}),
     data: bytes,
     options: Options(
       contentType: 'application/octet-stream',

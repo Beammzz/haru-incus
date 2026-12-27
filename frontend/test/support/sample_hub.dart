@@ -65,6 +65,15 @@ final _instances = [
     image: 'Debian trixie amd64',
   ),
   instance(
+    'h-a',
+    'homelab',
+    'jellyfin',
+    project: 'media',
+    kind: 'oci',
+    ipv4: ['192.0.2.25'],
+    image: 'docker.io/jellyfin/jellyfin (OCI)',
+  ),
+  instance(
     'h-c',
     'phone-1',
     'dns',
@@ -211,6 +220,14 @@ Map<String, Object?> sampleReplies() {
             pools: [storagePool('default', driver: 'zfs', used: 88 * _gib)],
             volumes: [
               storedVolume('data', size: 20 * _gib, instances: ['web', 'db']),
+              {
+                ...storedVolume('films', size: 200 * _gib),
+                'instances': ['jellyfin'],
+                'users': [
+                  {'project': 'media', 'name': 'jellyfin'},
+                ],
+              },
+              {...storedVolume('scratch', size: 10 * _gib), 'project': 'lab'},
               storedVolume('windows-data', kind: 'block', size: 64 * _gib),
               storedVolume(
                 'debian-13.iso',
@@ -256,6 +273,38 @@ Map<String, Object?> sampleReplies() {
       '$base/hosts/$id/storage': storage,
       '$base/hosts/$id/networks': networks,
     },
+    '$base/hosts/h-a/projects': [
+      hostProject('default', instances: 5, others: 9),
+      hostProject(
+        'media',
+        description: 'Arr and Jellyfin',
+        instances: 2,
+        memory: (3 * _gib, 5 * _gib ~/ 2),
+        cpus: (4, 4),
+      ),
+      hostProject('lab', separate: true),
+    ],
+    '$base/hosts/h-a/projects/media/limits': {
+      'memory_mib': 3072,
+      'cpus': 4,
+      'disk_gib': null,
+      'kept_cpus': 1,
+      'other_disk_mib': 0,
+      'instances': [
+        for (final (name, memory, cpus) in [
+          ('jellyfin', 2048, 2),
+          ('radarr', 512, 1),
+        ])
+          {
+            'name': name,
+            'vm': false,
+            'memory_mib': memory,
+            'cpus': cpus,
+            'disk_gib': null,
+          },
+      ],
+    },
+    '$base/hosts/h-c/projects': [hostProject('default', instances: 1)],
     '$base/metrics/hosts': metricsHistory([
       _day('h-a', cpu: .23, memory: .62, net: 12e6),
       _day('h-b', cpu: .1, memory: .4, net: 2e6, gone: 8),
@@ -460,6 +509,7 @@ const samplePages = {
   'storage-isos': '/storage?tab=isos',
   'storage-buckets': '/storage?tab=buckets',
   'networks': '/networks',
+  'projects': '/projects',
   'dashboard': '/dashboard',
   'updates': '/updates',
   'create': '/create',

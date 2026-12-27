@@ -19,7 +19,9 @@ class JobDialog extends ConsumerStatefulWidget {
     required this.hostId,
     required this.start,
     required this.children,
+    this.ready = true,
     this.codeReason,
+    this.onDone,
   });
 
   final String title;
@@ -31,8 +33,14 @@ class JobDialog extends ConsumerStatefulWidget {
   /// The request for what is typed; null while the form has errors.
   final VolumeCall? Function() start;
 
+  /// Whether what is typed can be sent; the fields say why not.
+  final bool ready;
+
   /// Said where a fresh code is asked for.
   final String? codeReason;
+
+  /// The job has succeeded; also after this was closed.
+  final VoidCallback? onDone;
 
   /// The fields; off while the job runs.
   final List<Widget> Function(bool enabled) children;
@@ -57,6 +65,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
     final navigator = Navigator.of(context);
     final route = ModalRoute.of(context)!;
     final title = widget.title;
+    final onDone = widget.onDone;
     setState(() {
       _busy = true;
       _accepted = false;
@@ -87,6 +96,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
       } else if (route.isActive) {
         navigator.removeRoute(route);
       }
+      onDone?.call();
     } on Object catch (error) {
       if (mounted && route.isActive) {
         setState(() {
@@ -129,7 +139,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
           ),
           FilledButton(
             key: const ValueKey('confirm'),
-            onPressed: _busy ? null : _submit,
+            onPressed: _busy || !widget.ready ? null : _submit,
             child: Text(widget.action),
           ),
         ],

@@ -23,7 +23,7 @@ class StorageController extends HostReadController<HostStorage> {
 
   @override
   Future<HostStorage> read() =>
-      ref.read(apiProvider).storage.getStorage(host: hostId);
+      ref.read(apiProvider).storage.getStorage(host: hostId, allProjects: true);
 
   @override
   bool changes(AppEvent event) => switch (event) {

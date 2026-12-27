@@ -30,11 +30,15 @@ class BucketKeysDialog extends ConsumerStatefulWidget {
   const BucketKeysDialog({
     super.key,
     required this.hostId,
+    this.project,
     required this.pool,
     required this.bucket,
   });
 
   final String hostId;
+
+  /// Null for `default`.
+  final String? project;
   final String pool;
   final String bucket;
 
@@ -93,6 +97,7 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
 
   Future<List<BucketKey>> _read(StorageClient api) => api.listBucketKeys(
     host: widget.hostId,
+    project: widget.project,
     pool: widget.pool,
     name: widget.bucket,
   );
@@ -150,6 +155,7 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
         ref,
         () async => made = await api.createBucketKey(
           host: widget.hostId,
+          project: widget.project,
           pool: widget.pool,
           name: widget.bucket,
           body: body,
@@ -177,6 +183,7 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
       await withFreshCode(context, ref, () async {
         final answer = await api.getBucketSecret(
           host: widget.hostId,
+          project: widget.project,
           pool: widget.pool,
           name: widget.bucket,
           key: key,
@@ -198,6 +205,7 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
     await _write("Couldn't delete the key $key", (api) async {
       await api.deleteBucketKey(
         host: widget.hostId,
+        project: widget.project,
         pool: widget.pool,
         name: widget.bucket,
         key: key,

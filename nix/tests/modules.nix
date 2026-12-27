@@ -4,7 +4,8 @@
 # hub lists the host as online. Then move files to and from the host and a small
 # container, and open shells on both, as the app does (shells.py). Turn on S3 at a
 # bridge's address, and see that an object stays readable when the address changes
-# and when Incus restarts. Last, turn on updates and start one of a flake that
+# and when Incus restarts. Move the container between projects, with limits that are
+# given out in full, and roll it back there. Last, turn on updates and start one of a flake that
 # can't be built, in the git repository of a normal user.
 self:
 { ... }:
@@ -481,6 +482,138 @@ in
         machine.fail(
             f"journalctl -u incus-ui -u incus-ui-agent -u incus | grep -F -e {secret}"
         )
+
+    def in_project(project, command):
+        return machine.succeed(f"incus --project {project} {command}").strip()
+
+    def names(project):
+        return sorted(in_project(project, "list -c n -f csv").split())
+
+    def features(project):
+        config = json.loads(machine.succeed(f"incus query /1.0/projects/{project}"))["config"]
+        return {key: value for key, value in config.items() if key.startswith("features.")}
+
+    with subtest("a container moves to a project with its volume"):
+        # The check of the shells took its `sh` away.
+        machine.succeed("incus delete -f web")
+        machine.succeed("incus launch tiny web")
+        succeeds("POST", "/projects", {"name": "media", "separate": False})
+        succeeds("POST", "/volumes", {"pool": "default", "name": "films", "kind": "filesystem"})
+        succeeds("POST", "/instances/web/volumes", {
+            "pool": "default", "volume": "films", "path": "/films",
+        })
+        machine.succeed("incus exec web -- sh -c 'echo reel > /films/a; echo mine > /root/a'")
+        status, reply = request("POST", "/instances/web/move", {"to": "media"})
+        assert status == 409, (status, reply)
+        machine.succeed("incus stop -f web")
+        succeeds("POST", "/instances/web/move", {"to": "media"})
+        assert (names("default"), names("media")) == ([], ["web"])
+        in_project("media", "start web")
+        assert in_project("media", "exec web -- cat /films/a /root/a") == "reel\nmine"
+
+    with subtest("one name in two projects"):
+        machine.succeed("incus launch tiny web")
+
+        # The events may not be there yet.
+        def both(_):
+            listed = json.loads(machine.succeed(f"curl -sf '{api}/instances?all_projects=true' {auth}"))
+            return sorted(i["project"] for i in listed) == ["default", "media"]
+
+        retry(both, timeout_seconds=60)
+        succeeds("POST", "/instances/web/actions?project=media", {"action": "stop", "force": True})
+        assert in_project("media", "list -c s -f csv") == "STOPPED"
+        assert in_project("default", "list -c s -f csv") == "RUNNING"
+        in_project("media", "start web")
+        text = json.loads(machine.succeed(
+            f"curl -sf {auth} '{api}/hosts/{host['host_id']}/instances/web/files?path=/films&project=media'"
+        ))
+        assert [e["name"] for e in text["entries"]] == ["a"], text
+        [films] = request("GET", "/storage?all_projects=true")[1]["volumes"]
+        assert films["users"] == [{"project": "media", "name": "web"}], films
+
+    # As an image update leaves it: the version before is kept beside it.
+    with subtest("limits that are given out in full"):
+        in_project("media", "config set web user.incusui.image=docker.io/library/web:1")
+        in_project("media", "copy web web-old")
+        in_project("media", "config set web-old user.incusui.previous_of=web")
+        limits = "/projects/media/limits"
+        split = [{"name": "web", "memory_mib": 256, "cpus": 1}]
+        before = features("media")
+        status, reply = request("PUT", limits, {"memory_mib": 256, "cpus": 2, "instances": []})
+        assert status == 400 and "web" in reply["error"]["message"], (status, reply)
+        succeeds("PUT", limits, {"memory_mib": 256, "cpus": 2, "instances": split})
+        status, reply = request("GET", limits)
+        assert (reply["memory_mib"], reply["cpus"], reply["kept_cpus"]) == (256, 2, 1), reply
+        assert [i["memory_mib"] for i in reply["instances"]] == [256], reply
+        # Incus itself holds them to it.
+        refusal = machine.fail(
+            "incus --project media init tiny more -c limits.memory=64MiB -c limits.cpu=1 2>&1"
+        )
+        assert "limits" in refusal, refusal
+        got = in_project("media", "exec web -- cat /sys/fs/cgroup/memory.max")
+        assert got == str(256 << 20), got
+
+    with subtest("a rollback in a full project"):
+        def memory(name):
+            return in_project("media", f"config get {name} limits.memory")
+
+        parked = memory("web-old")
+        in_project("media", "exec web -- touch /root/newer")
+        succeeds("POST", "/instances/web/oci/rollback?project=media")
+        assert (memory("web"), memory("web-old")) == ("256MiB", parked)
+        assert in_project("media", "exec web -- ls /root") == "a"
+        succeeds("POST", "/instances/web/oci/rollback?project=media")
+        assert (memory("web"), memory("web-old")) == ("256MiB", parked)
+        assert in_project("media", "exec web -- ls /root") == "a\nnewer"
+
+    with subtest("other limits"):
+        lower = {"memory_mib": 128, "cpus": 2, "instances": []}
+        status, reply = request("PUT", limits, lower)
+        assert status == 400, (status, reply)
+        succeeds("PUT", limits, {**lower, "instances": [{"name": "web", "memory_mib": 128}]})
+        assert memory("web") == "128MiB", memory("web")
+        status, reply = request("DELETE", "/projects/media")
+        assert status == 409, (status, reply)
+        # What the caps don't name stays, as Incus takes the config as a whole.
+        assert features("media") == before, features("media")
+        succeeds("PUT", "/projects/default/limits", {
+            "memory_mib": 512, "instances": [{"name": "web", "memory_mib": 512}],
+        })
+        succeeds("PUT", "/projects/default/limits", {
+            "instances": [{"name": "web", "memory_mib": 0}],
+        })
+        assert "false" not in features("default").values(), features("default")
+
+    with subtest("both versions move into a project of its own things"):
+        in_project("media", "stop -f web")
+        succeeds("POST", "/projects", {"name": "lab", "separate": True})
+        succeeds("PUT", "/projects/lab/limits", {"cpus": 3, "instances": []})
+        succeeds("PATCH", "/projects/lab", {"description": "Tests"})
+        [lab] = [p for p in request("GET", "/projects")[1] if p["name"] == "lab"]
+        assert (lab["separate"], lab["cpus"]["limit"]) == (True, 3), lab
+        # `films` stays behind, so neither version may use it.
+        in_project("media", "config device remove web vol-0")
+        ended = job("POST", "/instances/web/move?project=media", {"to": "lab"})
+        assert ended["state"] == "failure" and ended["message"].startswith("web-old: "), ended
+        assert (names("media"), names("lab")) == (["web", "web-old"], []), ended
+        in_project("media", "config device remove web-old vol-0")
+        succeeds("POST", "/instances/web/move?project=media", {"to": "lab"})
+        assert (names("media"), names("lab")) == ([], ["web", "web-old"])
+        succeeds("DELETE", "/projects/media")
+        succeeds("POST", "/instances/web/oci/rollback?project=lab")
+        # It runs, as it did before it was swapped out, with the limits of now.
+        got = in_project("lab", "exec web -- cat /sys/fs/cgroup/memory.max")
+        assert got == str(128 << 20), got
+
+    with subtest("a volume of a separate project"):
+        in_project("lab", "storage volume create default films")
+        volumes = request("GET", "/storage?all_projects=true")[1]["volumes"]
+        assert [(v["name"], v["project"]) for v in volumes] == [
+            ("films", "default"), ("films", "lab")
+        ], volumes
+        succeeds("DELETE", "/pools/default/volumes/films?project=lab")
+        volumes = request("GET", "/storage?all_projects=true")[1]["volumes"]
+        assert [v["project"] for v in volumes] == ["default"], volumes
 
     with subtest("the flake is in the repository of a normal user"):
         def alice(command):
