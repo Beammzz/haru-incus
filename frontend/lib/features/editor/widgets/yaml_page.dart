@@ -40,6 +40,9 @@ FutureOr<bool> mayExitYamlPage(BuildContext context, GoRouterState _) {
 /// How the hub words a save for a version that is no longer the latest.
 const _changedMeanwhile = 'it was changed meanwhile';
 
+/// From this width on, what it is now stands beside the typed text, not under.
+const _sideBySideWidth = 720.0;
+
 /// All of [target] as YAML. The text can hold passwords, so it is in memory
 /// only, while the page is open.
 class YamlPage extends ConsumerStatefulWidget {
@@ -70,6 +73,9 @@ class _YamlPageState extends ConsumerState<YamlPage> {
 
   /// The text that needs no saving.
   String _saved = '';
+
+  /// What it is now, while the typed text is kept to be saved over it.
+  String? _current;
 
   bool _busy = false;
 
@@ -118,6 +124,7 @@ class _YamlPageState extends ConsumerState<YamlPage> {
       if (!mounted) return;
       _read = read;
       _text.text = _saved = read.yaml;
+      _current = null;
       _failure = null;
       _old = false;
       _changed();
@@ -142,6 +149,25 @@ class _YamlPageState extends ConsumerState<YamlPage> {
       action: 'Read again',
     );
     if (sure && mounted) await _load();
+  }
+
+  /// Takes what it is now, and its version, and leaves the typed text: the
+  /// next Save replaces the one with the other.
+  Future<void> _keepText() async {
+    setState(() => _busy = true);
+    try {
+      final now = await widget.target.readYaml();
+      if (!mounted) return;
+      _read = now;
+      _saved = _current = now.yaml;
+      _failure = null;
+      _old = false;
+      _changed();
+    } on Object catch (error) {
+      if (!mounted) return;
+      _failure = "Couldn't read it again: ${errorMessage(error)}";
+    }
+    setState(() => _busy = false);
   }
 
   Future<void> _save() async {
@@ -238,23 +264,31 @@ class _YamlPageState extends ConsumerState<YamlPage> {
             if (_failure case final failure?)
               Padding(
                 padding: EdgeInsets.fromLTRB(side, 0, side, Space.sm),
-                child: Row(
-                  spacing: Space.sm,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      child: Semantics(
-                        liveRegion: true,
-                        child: Text(
-                          failure,
-                          style: TextStyle(color: theme.colorScheme.error),
-                        ),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        failure,
+                        style: TextStyle(color: theme.colorScheme.error),
                       ),
                     ),
                     if (_old)
-                      TextButton(
-                        key: const ValueKey('read-again'),
-                        onPressed: _busy ? null : _readAgain,
-                        child: const Text('Read again'),
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        children: [
+                          TextButton(
+                            key: const ValueKey('keep-text'),
+                            onPressed: _busy ? null : _keepText,
+                            child: const Text('Keep my text'),
+                          ),
+                          TextButton(
+                            key: const ValueKey('read-again'),
+                            onPressed: _busy ? null : _readAgain,
+                            child: const Text('Read again'),
+                          ),
+                        ],
                       ),
                   ],
                 ),
@@ -264,29 +298,19 @@ class _YamlPageState extends ConsumerState<YamlPage> {
                   ? _instead()
                   : Padding(
                       padding: EdgeInsets.fromLTRB(side, 0, side, side),
-                      child: TextField(
-                        key: const ValueKey('yaml-text'),
-                        controller: _text,
-                        readOnly: _busy,
-                        expands: true,
-                        maxLines: null,
-                        textAlignVertical: TextAlignVertical.top,
-                        // Often with secrets: keep them out of the keyboard's
-                        // dictionary.
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        smartDashesType: SmartDashesType.disabled,
-                        smartQuotesType: SmartQuotesType.disabled,
-                        style: codeStyle.copyWith(
-                          fontSize: isDense(context)
-                              ? FontSizes.bodyDense
-                              : FontSizes.input,
+                      child: LayoutBuilder(
+                        builder: (context, box) => Flex(
+                          direction: box.maxWidth >= _sideBySideWidth
+                              ? Axis.horizontal
+                              : Axis.vertical,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          spacing: Space.sm,
+                          children: [
+                            Expanded(child: _field()),
+                            if (_current case final current?)
+                              Expanded(child: _now(current)),
+                          ],
                         ),
-                        decoration: const InputDecoration(
-                          border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.all(Space.md),
-                        ),
-                        onChanged: (_) => _changed(),
                       ),
                     ),
             ),
@@ -295,6 +319,48 @@ class _YamlPageState extends ConsumerState<YamlPage> {
       ),
     );
   }
+
+  TextStyle get _textStyle => codeStyle.copyWith(
+    fontSize: isDense(context) ? FontSizes.bodyDense : FontSizes.input,
+  );
+
+  Widget _field() => TextField(
+    key: const ValueKey('yaml-text'),
+    controller: _text,
+    readOnly: _busy,
+    expands: true,
+    maxLines: null,
+    textAlignVertical: TextAlignVertical.top,
+    // Often with secrets: keep them out of the keyboard's dictionary.
+    autocorrect: false,
+    enableSuggestions: false,
+    smartDashesType: SmartDashesType.disabled,
+    smartQuotesType: SmartQuotesType.disabled,
+    style: _textStyle,
+    decoration: const InputDecoration(
+      border: OutlineInputBorder(),
+      contentPadding: EdgeInsets.all(Space.md),
+    ),
+    onChanged: (_) => _changed(),
+  );
+
+  /// What the save would replace, to read and to copy from.
+  Widget _now(String current) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: Space.xs,
+    children: [
+      const Text('As it is now. Save replaces all of it with your text.'),
+      Expanded(
+        child: SingleChildScrollView(
+          child: SelectableText(
+            current,
+            key: const ValueKey('yaml-now'),
+            style: _textStyle,
+          ),
+        ),
+      ),
+    ],
+  );
 
   /// In place of the text while there is none.
   Widget _instead() {

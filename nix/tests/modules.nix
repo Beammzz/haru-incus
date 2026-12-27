@@ -757,12 +757,22 @@ in
         is_stale(*settings(first["version"], {"boot.autostart": "false"}))
         is_stale(*put_yaml(first["version"], document["yaml"]))
 
-        # A description changed on the host: Incus's own ETag may not show it.
         instance = "--unix-socket /var/lib/incus/unix.socket http://incus/1.0/instances/app"
 
         def etag():
             return machine.succeed(f"curl -sf -D - -o /dev/null {instance} | grep -i '^etag:'")
 
+        # A stop changes what Incus keeps for itself, and with it Incus's ETag.
+        # Nothing that can be edited does, so what was read still saves.
+        seen = read("editable")
+        old_etag = etag()
+        machine.succeed("incus stop --force app")
+        assert etag() != old_etag
+        succeeds(*settings(seen["version"], {"boot.autostart": "true"}))
+        machine.succeed("incus start app")
+
+        # A description changed on the host: Incus's own ETag may not show it,
+        # so the version is what refuses this.
         seen = read("editable")
         old_etag = etag()
         machine.succeed(
@@ -792,9 +802,11 @@ in
             assert new["config"][setting] == old["config"][setting], (setting, new)
         # The new image, through the port forward.
         serves("two")
-        # What was read before the update is of the version that was swapped out.
-        is_stale(*settings(seen["version"], {"boot.autostart": "false"}))
-        assert record()["config"]["boot.autostart"] == "true"
+        # The update changed nothing that can be edited, so what was read before
+        # it still saves, on the version that took its place.
+        assert read("editable")["version"] == seen["version"]
+        succeeds(*settings(seen["version"], {"boot.autostart": "false"}))
+        assert record()["config"]["boot.autostart"] == "false"
 
     with subtest("the kept version isn't changed"):
         version = read("editable", "app-old")["version"]

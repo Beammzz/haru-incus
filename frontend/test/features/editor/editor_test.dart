@@ -1116,6 +1116,57 @@ void main() {
       expect(_key('read-again'), findsOneWidget);
     });
 
+    for (final size in [wide, narrow]) {
+      testWidgets('saves kept text over a change, shown beside it '
+          '(${size.width})', (tester) async {
+        final hub = _hub()
+          ..reply('PUT', _yaml, FakeReply.error(409, 'conflict', _changed));
+        final events = await _open(tester, hub, path: page, size: size);
+        await _type(tester, 'yaml-text', 'mine\n');
+        await _tap(tester, 'save');
+        hub.reply(
+          'GET',
+          _yaml,
+          const FakeReply(200, {'version': 'v2', 'yaml': 'theirs\n'}),
+        );
+        await _tap(tester, 'keep-text');
+        expect(find.text('mine\n'), findsOneWidget);
+        expect(find.text('theirs\n'), findsOneWidget);
+        expect(find.textContaining("Couldn't"), findsNothing);
+        expect(tester.takeException(), isNull);
+        // Nothing is saved until Save is pressed again.
+        expect(hub.sent('PUT', _yaml), hasLength(1));
+        expect(_enabled(tester, 'save'), isTrue);
+
+        hub.reply('PUT', _yaml, _accepted);
+        await _press(tester, 'save');
+        expect(_sent(hub, 'PUT', _yaml), {'version': 'v2', 'yaml': 'mine\n'});
+        hub.reply(
+          'GET',
+          _yaml,
+          const FakeReply(200, {'version': 'v3', 'yaml': 'mine\n'}),
+        );
+        await _end(tester, events);
+        expect(_key('yaml-now'), findsNothing);
+      });
+    }
+
+    testWidgets('offers to keep the text again when it cannot read', (
+      tester,
+    ) async {
+      final hub = _hub()
+        ..reply('PUT', _yaml, FakeReply.error(409, 'conflict', _changed));
+      await _open(tester, hub, path: page);
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _tap(tester, 'save');
+      hub.reply('GET', _yaml, FakeReply.error(504, 'timeout', 'too slow'));
+      await _tap(tester, 'keep-text');
+      expect(find.text("Couldn't read it again: too slow"), findsOneWidget);
+      expect(find.text('mine\n'), findsOneWidget);
+      expect(_key('keep-text'), findsOneWidget);
+      expect(_key('yaml-now'), findsNothing);
+    });
+
     testWidgets('keeps the text when it was changed meanwhile', (tester) async {
       final hub = _hub()
         ..reply('PUT', _yaml, FakeReply.error(409, 'conflict', _changed));

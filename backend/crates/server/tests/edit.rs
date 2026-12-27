@@ -1,6 +1,7 @@
 //! Changing an instance's settings, devices and YAML, against a scripted Incus.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -72,7 +73,14 @@ fn web() -> Value {
 
 /// What the hub hands out for [`web`].
 fn version() -> String {
-    api::version(&web(), ETAG)
+    api::version(&web())
+}
+
+/// What the hub hands out for the instance that `env` has; "none" if it can't
+/// be read.
+async fn version_of(env: &Env) -> String {
+    let (_, document) = env.hub.get(&url(env, "web/yaml")).await;
+    document["version"].as_str().unwrap_or("none").to_owned()
 }
 
 /// [`web`] with a change.
@@ -190,13 +198,13 @@ async fn editable(env: &Env) -> (StatusCode, Value) {
 /// `PATCH .../web/settings` with the current version.
 async fn settings(env: &Env, mut body: Value) -> (StatusCode, Value) {
     if body.get("version").is_none() {
-        body["version"] = version().into();
+        body["version"] = version_of(env).await.into();
     }
     env.hub.patch(&url(env, "web/settings"), body).await
 }
 
 async fn put_device(env: &Env, device: &str, spec: Value) -> (StatusCode, Value) {
-    let body = json!({"version": version(), "device": spec});
+    let body = json!({"version": version_of(env).await, "device": spec});
     let path = url(env, &format!("web/devices/{device}"));
     env.hub
         .request(Method::PUT, &path, Some(&env.hub.session), &[], Some(body))
@@ -231,7 +239,7 @@ fn yaml_with(from: &str, to: &str) -> String {
 
 /// `PUT .../web/yaml` with the current version.
 async fn put_yaml(env: &Env, text: &str) -> (StatusCode, Value) {
-    let body = json!({"version": version(), "yaml": text});
+    let body = json!({"version": version_of(env).await, "yaml": text});
     let path = url(env, "web/yaml");
     env.hub
         .request(Method::PUT, &path, Some(&env.hub.session), &[], Some(body))
@@ -292,7 +300,7 @@ async fn the_editor_reads_what_can_be_changed() {
     assert_eq!(
         body,
         json!({
-            "version": version(),
+            "version": version_of(&env).await,
             "kind": "container",
             "running": true,
             "description": "my site",
@@ -421,7 +429,7 @@ async fn a_device_is_set_and_removed() {
     assert_eq!(call.if_match, ETAG);
 
     let env = setup(Script::default()).await;
-    let reply = delete_device(&env, "odd", &version()).await;
+    let reply = delete_device(&env, "odd", &version_of(&env).await).await;
     let call = written(&env, reply).await;
     let mut devices = web()["devices"].clone();
     devices.as_object_mut().unwrap().remove("odd");
@@ -475,7 +483,8 @@ async fn an_old_version_is_refused() {
     assert_eq!(job["message"], CHANGED);
 }
 
-/// The ETag of Incus doesn't cover the description: the version does.
+/// Incus's ETag doesn't change with the description, so `If-Match` alone would
+/// let it be overwritten.
 #[tokio::test]
 async fn a_description_changed_meanwhile_is_refused() {
     let description = Arc::new(Mutex::new("my site"));
@@ -511,6 +520,76 @@ async fn a_description_changed_meanwhile_is_refused() {
         refused(reply, StatusCode::CONFLICT, "conflict", CHANGED);
     }
     assert!(writes(&env).is_empty());
+}
+
+/// `web` as `change` leaves it, under another ETag of Incus, from the moment
+/// the flag is set.
+async fn changing(change: fn(&mut Value)) -> (Env, Arc<AtomicBool>) {
+    let changed = Arc::new(AtomicBool::new(false));
+    let now = changed.clone();
+    let env = env(incus(move |call| {
+        let mut script = Script::default();
+        if !now.load(Ordering::SeqCst) {
+            return answer(&script, call);
+        }
+        change(&mut script.record);
+        let (status, mut body) = answer(&script, call);
+        if body.get("etag").is_some() {
+            body["etag"] = json!("\"v2\"");
+        }
+        (status, body)
+    }))
+    .await;
+    (env, changed)
+}
+
+/// What Incus keeps for itself changes when the instance starts, stops or its
+/// VM agent comes up. Nothing of it can be edited, so it refuses no save.
+#[tokio::test]
+async fn a_change_of_what_incus_keeps_refuses_no_save() {
+    let (env, changed) = changing(|record| {
+        record["status"] = "Stopped".into();
+        record["config"]["volatile.last_state.power"] = "STOPPED".into();
+    })
+    .await;
+    let (_, read) = editable(&env).await;
+    let (_, document) = env.hub.get(&url(&env, "web/yaml")).await;
+    assert_eq!(document["version"], read["version"]);
+    changed.store(true, Ordering::SeqCst);
+
+    let body = json!({"version": read["version"], "description": "new"});
+    let call = written(&env, settings(&env, body).await).await;
+    // Written for the ETag that goes with what was just read, hidden keys too.
+    assert_eq!(call.if_match, "\"v2\"");
+    assert_eq!(call.body["config"]["volatile.last_state.power"], "STOPPED");
+}
+
+#[tokio::test]
+async fn a_change_of_what_can_be_edited_refuses_a_save() {
+    let changes: [(&str, fn(&mut Value)); 6] = [
+        ("description", |r| r["description"] = "theirs".into()),
+        ("ephemeral", |r| r["ephemeral"] = true.into()),
+        ("profiles", |r| r["profiles"] = json!(["default", "lan"])),
+        ("a config key", |r| {
+            r["config"]["environment.TOKEN"] = "another".into()
+        }),
+        ("a device", |r| {
+            r["devices"]["data"]["path"] = "/other".into()
+        }),
+        ("a device gone", |r| {
+            r["devices"].as_object_mut().unwrap().remove("odd");
+        }),
+    ];
+    for (what, change) in changes {
+        let (env, changed) = changing(change).await;
+        let (_, read) = editable(&env).await;
+        changed.store(true, Ordering::SeqCst);
+        let body = json!({"version": read["version"], "set": {"boot.autostart": "false"}});
+        let (status, reply) = settings(&env, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{what}: {reply}");
+        assert_eq!(reply["error"]["message"], CHANGED, "{what}");
+        assert!(writes(&env).is_empty(), "{what}");
+    }
 }
 
 #[tokio::test]
@@ -570,7 +649,10 @@ async fn taking_an_override_away_can_need_a_fresh_code() {
         settings(&env, json!({"unset": ["security.privileged"]})).await,
         "privileged",
     );
-    needs_a_code(delete_device(&env, "media", &version()).await, "media");
+    needs_a_code(
+        delete_device(&env, "media", &version_of(&env).await).await,
+        "media",
+    );
     assert!(writes(&env).is_empty());
 }
 
@@ -582,7 +664,7 @@ async fn what_reaches_no_further_needs_no_code() {
     }))
     .await;
     env.hub.clock.advance(STALE);
-    let reply = delete_device(&env, "srv", &version()).await;
+    let reply = delete_device(&env, "srv", &version_of(&env).await).await;
     written(&env, reply).await;
 
     // Another setting of an instance that already reaches the host.
@@ -717,7 +799,7 @@ async fn a_kept_or_unfinished_version_is_not_saved() {
         for reply in [
             settings(&env, json!({"description": "new"})).await,
             put_device(&env, "eth1", nic("br1")).await,
-            delete_device(&env, "odd", &version()).await,
+            delete_device(&env, "odd", &version_of(&env).await).await,
         ] {
             refused(reply, StatusCode::CONFLICT, "conflict", why);
         }
@@ -733,7 +815,7 @@ async fn during_an_update() {
     for reply in [
         settings(&env, json!({"description": "new"})).await,
         put_device(&env, "eth1", nic("br1")).await,
-        delete_device(&env, "odd", &version()).await,
+        delete_device(&env, "odd", &version_of(&env).await).await,
     ] {
         let why = "an update or rollback of it is running";
         refused(reply, StatusCode::CONFLICT, "conflict", why);
@@ -834,7 +916,7 @@ async fn refused_bodies_and_names() {
         "bad_request",
         "size_gib: 1 to 65536",
     );
-    let (status, body) = delete_device(&env, "root", &version()).await;
+    let (status, body) = delete_device(&env, "root", &version_of(&env).await).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     let (status, body) = env.hub.delete(&url(&env, "web/devices/odd")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

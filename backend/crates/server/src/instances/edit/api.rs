@@ -37,12 +37,20 @@ type Accepted = (StatusCode, Json<ActionResponse>);
 
 const CHANGED: &str = "it was changed meanwhile; read it again";
 
-/// The `version` the hub hands out and compares. Incus's ETag, which goes back
-/// as `If-Match`, doesn't cover the description, so this adds it.
-pub fn version(record: &Value, etag: &str) -> String {
-    let description = record["description"].as_str().unwrap_or_default();
-    let digest = Sha256::digest(description.as_bytes());
-    format!("{etag}-{}", hex::encode(digest))
+/// The `version` the hub hands out and compares: a digest of what can be edited.
+/// Incus's ETag also covers what it keeps for itself (`volatile.*`), which a
+/// start, a stop or a VM agent changes. The ETag of the read that a write is
+/// made from still goes back as `If-Match`.
+pub fn version(record: &Value) -> String {
+    let draft = Draft::from_record(record);
+    let parts = json!([
+        draft.description,
+        draft.ephemeral,
+        draft.profiles,
+        draft.config,
+        draft.devices,
+    ]);
+    hex::encode(Sha256::digest(parts.to_string()))
 }
 
 /// The body, or an error without serde's text: that can quote what was sent, a
@@ -279,7 +287,7 @@ async fn save_with(
     if let Some(why) = refusal(name, &record) {
         return Err(ApiError::conflict(why));
     }
-    if expected != self::version(&record, &read.etag) {
+    if expected != self::version(&record) {
         return Err(ApiError::conflict(CHANGED));
     }
 
@@ -369,7 +377,7 @@ pub async fn editable(
         props: entries(&json!(props)),
     });
     let editable = Editable {
-        version: version(&record, &read.etag),
+        version: version(&record),
         kind: kind.into(),
         running: record["status"] == "Running",
         description: draft.description,
@@ -556,7 +564,7 @@ pub async fn get_instance_yaml(
     let path = instance_path(&project, &name);
     let read = incus::get_tagged(&state.registry, &host, &path).await?;
     let document = YamlDocument {
-        version: version(&read.value, &read.etag),
+        version: version(&read.value),
         yaml: to_yaml(&Draft::from_record(&read.value)),
     };
     Ok((

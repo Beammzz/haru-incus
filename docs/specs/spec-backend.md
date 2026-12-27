@@ -150,8 +150,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `GET .../{name}/editable?project=` → `{version, kind: container|vm|oci, running, description, ephemeral, profiles, config: [{key, value}], devices, inherited, gpus: [{pci, name}]}`,
   read live, `Cache-Control: no-store`. `config` and `devices` are the instance's own, without `volatile.*`, `image.*` and `user.incusui.*`.
   `inherited` are the devices its profiles give, each with its `profile`, also those an own device takes the place of. `gpus` are the PCI cards of
-  Incus's `/1.0/resources`, empty if that read fails. `version` is Incus's ETag with a digest of the description, which the ETag doesn't cover;
-  `If-Match` gets the plain ETag.
+  Incus's `/1.0/resources`, empty if that read fails. `version` is a SHA-256 of what can be edited (description, ephemeral, profiles, the config and
+  devices as above), so what Incus keeps for itself doesn't change it.
 - `GET .../{name}/yaml?project=` → `{version, yaml}`: the same own settings and devices as YAML, `no-store`, with the same `version`.
 - Writes, each `202 {job_id}` with job kind `instance.config`:
   - `PATCH .../{name}/settings` `SettingsUpdate {version, description?, profiles?, set, unset}`: only the keys that have a form.
@@ -162,7 +162,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     ([what it takes](spec-instance-editing.md#edit-as-yaml)). `400` has the line or the key, never a value.
   - A `PATCH` or `PUT` body of the wrong shape, or over 2 MiB, is `400` "body: not what this endpoint takes": nothing of it is
     quoted, as it can hold passwords.
-- A save reads the instance, changes the editable part and `PUT`s the whole instance with `If-Match`, hidden keys kept.
+- A save reads the instance, changes the editable part and `PUT`s the whole instance with that read's ETag as `If-Match`, its hidden keys kept.
   `409 conflict` before the `202` if `version` differs ("it was changed meanwhile; read it again"; Incus's `412` fails the job with the same text),
   if it is a kept or unfinished version of an OCI update, or while an update or rollback runs. An agent without `etag` is `409 agent_too_old`.
 - Fresh TOTP (`403 reauth_required`) if the profiles and own config and devices together then reach into the host in a way they didn't

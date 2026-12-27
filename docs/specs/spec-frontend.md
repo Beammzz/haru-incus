@@ -114,7 +114,9 @@ Why and how: [spec-instance-editing](spec-instance-editing.md). `lib/features/ed
 - Devices: one row each with the profile it is from. Own: Edit, Remove (a volume: Detach, an ISO: Eject). Of a profile: "Override" and "Remove from this instance".
   Taken away, it can be restored. A type without a form is listed with its properties; so is a proxy that listens inside the instance.
   The root disk is changed under Resources, and can't be taken away. Add refuses a name that any device has.
-- YAML page: the field is what the hub gave, Save is there for a changed text. A refusal shows above the text, which is kept; after "changed meanwhile", "Read again" replaces it, after asking.
+- YAML page: the field is what the hub gave, Save is there for a changed text. A refusal shows above the text, which is kept.
+  After "changed meanwhile", "Keep my text" takes the new version and shows it read only beside the field (under it below 720 px), so that
+  the next Save replaces it; "Read again" replaces the typed text, after asking.
   Leaving with changes asks, on the web also a close or reload of the page.
 
 ## Projects

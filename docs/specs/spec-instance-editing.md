@@ -89,6 +89,8 @@ On a phone each Edit is a bottom sheet.
   What the instance already has stays.
 - Cloud-init isn't checked here, unlike in the form.
 - The read is `no-store`, as it can hold passwords. The text sent back fits in a request of 2 MiB.
+- Refused as changed meanwhile, the app keeps the typed text. "Keep my text" shows what it is now beside it (under it on a phone),
+  and the next Save replaces that with the typed text. "Read again" drops the typed text, after asking.
 
 ## Access to the host
 - A save that adds or changes something that reaches the host needs a fresh code, by the rule create uses for profiles
@@ -104,10 +106,13 @@ On a phone each Edit is a bottom sheet.
 ## Rules
 - Every save is a job `instance.config`, sent with the version that was read (`If-Match`). If it changed in between, it is refused and read again.
   An agent without `etag` is `409`, "update incus-ui on this host first".
-- The version the app holds is more than Incus's ETag: that covers architecture, ephemeral, profiles and own devices and config,
-  not the description (7.0.2, `ETag()` in `driver_common.go`), so a description changed by someone else would be overwritten.
-  The hub adds a digest of it and compares both; Incus gets its own ETag. A description changed between the hub's read and its write,
-  a moment later, still goes unnoticed.
+- The version the app holds is a digest of what can be edited: description, ephemeral, profiles, own devices and own config without
+  the keys that aren't shown. It isn't Incus's ETag (7.0.2, `ETag()` in `driver_common.go`): that also covers `volatile.*`, so a start,
+  a stop or a VM agent coming up would refuse a save, and it leaves out the description, so another's would be overwritten.
+  An OCI update that changes nothing of it lets a form read before still save.
+- The write is made from a read of its own: hidden keys and the check for a fresh code go by it, and its ETag is the `If-Match`.
+  What Incus keeps changing between that read and the write makes it refuse too, and saving again works. A description changed in that
+  moment goes unnoticed.
 - Refused on a kept or unfinished version of an OCI update, and while an update or rollback runs.
 - Incus brings up the loopback and network cards of an OCI container when it starts (seen in a VM). Without a card the
   loopback stays down and a port forward reaches nothing; a card added while it runs was down until a restart.
@@ -122,7 +127,7 @@ On a phone each Edit is a bottom sheet.
 1. Settings. 2. Devices. 3. YAML. One plan.
 
 ## Tests that matter
-- A save keeps every key and device the form doesn't show. A change in between is refused.
+- A save keeps every key and device the form doesn't show. A change in between, of what can be edited, is refused.
 - Each thing that reaches the host needs a fresh code, by form and by YAML.
 - No secret in jobs, logs or events. Keys get `403`.
 - On a real Incus (VM test): add a port forward, then update the OCI container; it is still there.
