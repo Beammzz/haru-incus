@@ -3,8 +3,8 @@
 /// `POST .../copy` and `.../rename`.
 class ProfileName {
   const ProfileName({
-    /// The new name: 1 to 63 letters, digits, `-`, `_` or `.`, starting with a
-    /// letter or digit.
+    /// The new name: 1 to 63 letters, digits, `-`, `_` or `.`, starting and
+    /// ending with a letter or digit.
     required this.name,
     this.additionalProperties = const {},
   });
@@ -17,8 +17,8 @@ class ProfileName {
     },
   );
 
-  /// The new name: 1 to 63 letters, digits, `-`, `_` or `.`, starting with a
-  /// letter or digit.
+  /// The new name: 1 to 63 letters, digits, `-`, `_` or `.`, starting and
+  /// ending with a letter or digit.
   final String name;
 
   static const _knownKeys = <String>{"name"};

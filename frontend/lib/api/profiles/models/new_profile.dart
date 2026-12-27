@@ -5,8 +5,8 @@ class NewProfile {
   const NewProfile({
     this.description,
 
-    /// 1 to 63 letters, digits, `-`, `_` or `.`, starting with a letter or
-    /// digit.
+    /// 1 to 63 letters, digits, `-`, `_` or `.`, starting and ending with a
+    /// letter or digit.
     required this.name,
     this.additionalProperties = const {},
   });
@@ -24,8 +24,8 @@ class NewProfile {
 
   final String? description;
 
-  /// 1 to 63 letters, digits, `-`, `_` or `.`, starting with a letter or
-  /// digit.
+  /// 1 to 63 letters, digits, `-`, `_` or `.`, starting and ending with a
+  /// letter or digit.
   final String name;
 
   static const _knownKeys = <String>{"description", "name"};

@@ -212,15 +212,20 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   refused while an OCI update or rollback of one that has the profile runs.
 - Creating, copying, renaming and deleting are `202 {job_id}` too, with `?project=`. They take the same turn as a save, from the first
   read to the end of the job, as they change what a name stands for.
-  - `POST /hosts/{host}/profiles {name, description?}` → `profile.create`: an empty profile.
+  - `POST /hosts/{host}/profiles {name, description?}` → `profile.create`: an empty profile. In a project without profiles of its own
+    Incus keeps it in `default`, which the job then says; no such project is `404 not_found`.
   - `POST .../{profile}/copy {name}` → `profile.create`: the source's `description`, `config` and `devices` as Incus has them, hidden
     keys too, in the same project. Fresh TOTP if it reaches into the host, a `physical` or `sriov` network included.
   - `POST .../{profile}/rename {name}` → `profile.rename`, the job's `target` the old name. The instances that have it keep it.
   - `DELETE .../{profile}` → `profile.delete`. `409 conflict` naming the first instance that has it, checked before the `202` and again
     right before the delete, as creating an instance takes no turn.
-  - A new name is 1 to 63 of letters, digits, `-`, `_` and `.`, starting with a letter or digit (`400`); Incus also refuses one that
-    ends with none, which fails the job. A name that the project already sees is `409 conflict`. `default` is never renamed or deleted
-    (`409 conflict`). Errors of a copy show `***` for the source's secrets.
+  - Renaming or deleting a profile that has any config or devices needs a fresh TOTP (`403 reauth_required`), judged from what is read
+    under the turn; an empty one needs none. An image or ISO create and an OCI update check profiles by name, and Incus links them by
+    name later, inside the operation: without this, another profile could take a checked name meanwhile. It is wider than what reaches
+    the host, as a profile that only keeps another's access away must not be swapped either.
+  - A new name is 1 to 63 of letters, digits, `-`, `_` and `.`, starting and ending with a letter or digit (`400`). A name that the
+    project already sees is `409 conflict`. `default` is never renamed or deleted (`409 conflict`). Errors of a copy show `***` for the
+    source's secrets. A write that got no answer fails with "(the profile may still have been created)", "renamed" or "deleted".
 
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI

@@ -43,6 +43,8 @@ summary: List, create, edit, copy, rename and delete the profiles of every host,
 - Incus refuses to change or remove the pool of a root disk that instances rely on.
 - Delete only when nothing uses it, and type the name. `default` can't be deleted or renamed.
 - Fresh code for anything that reaches the host, by the rule of [spec-instance-editing](spec-instance-editing.md#access-to-the-host).
+- Renaming or deleting a profile that sets anything (config or devices) asks for a fresh code; an empty one needs none.
+  Incus looks a profile's name up only after a create or an update has been checked, so another profile must not get it unnoticed.
 - Saves are jobs sent with the version read (`If-Match`).
 - A save is refused if Incus can't show what an instance that has the profile gets from it, as it can't be checked.
   A profile save and a save, restore or move of an instance on the same host take turns. A save that would wait more than

@@ -7703,7 +7703,7 @@
             }
           },
           "404": {
-            "description": "No such host",
+            "description": "No such host or project",
             "content": {
               "application/json": {
                 "schema": {
@@ -7927,7 +7927,7 @@
             }
           },
           "403": {
-            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "description": "An API key (`key_forbidden`), deleting a profile that has config or devices without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -8454,7 +8454,7 @@
             }
           },
           "403": {
-            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "description": "An API key (`key_forbidden`), renaming a profile that has config or devices without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -15063,7 +15063,7 @@
           },
           "name": {
             "type": "string",
-            "description": "1 to 63 letters, digits, `-`, `_` or `.`, starting with a letter or\ndigit."
+            "description": "1 to 63 letters, digits, `-`, `_` or `.`, starting and ending with a\nletter or digit."
           }
         }
       },
@@ -15356,7 +15356,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The new name: 1 to 63 letters, digits, `-`, `_` or `.`, starting with a\nletter or digit."
+            "description": "The new name: 1 to 63 letters, digits, `-`, `_` or `.`, starting and\nending with a letter or digit."
           }
         }
       },

@@ -21,7 +21,7 @@ use crate::auth::extract::AuthUser;
 use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::images::create::host_openings;
-use crate::incus;
+use crate::incus::{self, IncusError};
 use crate::instances::edit::api::{
     CHANGED, DeviceUpdate, SettingsUpdate, Version, YamlDocument, merged, takes_a_host_card,
     unquoted, version,
@@ -33,9 +33,10 @@ use crate::instances::edit::yaml::{PROFILE, check_lines, from_yaml, to_yaml};
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
+use crate::networks::is_true;
 use crate::oci::steps::{Target, is_lost};
 use crate::profiles::{ALL, checked_path, profile_path};
-use crate::projects::{DEFAULT, InProject, Project, ProjectQuery};
+use crate::projects::{DEFAULT, InProject, Project, ProjectQuery, project_path};
 use crate::storage::{InstanceUser, instance_users, missing};
 
 type Accepted = (StatusCode, Json<ActionResponse>);
@@ -133,6 +134,16 @@ async fn users_reach(
         .collect()
 }
 
+/// What a job says when its write fails: `message`, which is that of `e`
+/// without secrets. Without an answer the profile may have been `done`.
+fn failed(e: &IncusError, message: String, done: &str) -> String {
+    if is_lost(e) {
+        format!("{message} (the profile may still have been {done})")
+    } else {
+        message
+    }
+}
+
 /// [`save`](crate::instances::edit::api::save) for a profile. The host's turn
 /// is held from the first read to the end of the job, as what a change reaches
 /// depends on the other profiles.
@@ -195,14 +206,10 @@ async fn save(
             .await
             .map_err(|e| match e.http {
                 Some(412) => CHANGED.into(),
-                // Incus saves the profile before it updates the instances.
-                _ if is_lost(&e) => format!(
-                    "{} (the profile may still have been saved)",
-                    target.hide_in(&e.message)
-                ),
-                // Also when only some instances couldn't take it: its text
-                // names them and says that the profile is saved.
-                _ => target.hide_in(&e.message),
+                // Incus saves the profile before it updates the instances. When
+                // only some of those couldn't take it, its text names them and
+                // says that the profile is saved.
+                _ => failed(&e, target.hide_in(&e.message), "saved"),
             })
     };
     Ok(target::spawn_host_job(state, &caller, new, job))
@@ -430,8 +437,8 @@ pub async fn set_profile_yaml(
 /// `POST .../profiles`: an empty profile.
 #[derive(Deserialize, ToSchema)]
 pub struct NewProfile {
-    /// 1 to 63 letters, digits, `-`, `_` or `.`, starting with a letter or
-    /// digit.
+    /// 1 to 63 letters, digits, `-`, `_` or `.`, starting and ending with a
+    /// letter or digit.
     name: String,
     #[serde(default)]
     description: String,
@@ -440,8 +447,8 @@ pub struct NewProfile {
 /// `POST .../copy` and `.../rename`.
 #[derive(Deserialize, ToSchema)]
 pub struct ProfileName {
-    /// The new name: 1 to 63 letters, digits, `-`, `_` or `.`, starting with a
-    /// letter or digit.
+    /// The new name: 1 to 63 letters, digits, `-`, `_` or `.`, starting and
+    /// ending with a letter or digit.
     name: String,
 }
 
@@ -449,12 +456,14 @@ pub struct ProfileName {
 fn check_new_name(name: &str) -> Result<(), ApiError> {
     let ok = (1..=63).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name.ends_with(|c: char| c.is_ascii_alphanumeric())
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if !ok {
         return Err(ApiError::bad_request(
-            "name: 1 to 63 letters, digits, '-', '_' or '.', starting with a letter or digit",
+            "name: 1 to 63 letters, digits, '-', '_' or '.', starting and ending with a \
+             letter or digit",
         ));
     }
     Ok(())
@@ -476,20 +485,54 @@ async fn check_free(
     }
 }
 
+/// Where Incus keeps a new profile of `project`: in `default` if the project
+/// has no profiles of its own.
+async fn home_of(registry: &Registry, host: &str, project: Project) -> Result<Project, ApiError> {
+    if project.is_default() {
+        return Ok(project);
+    }
+    let record = incus::get(registry, host, &project_path(project.name()))
+        .await
+        .map_err(missing("no such project"))?;
+    if is_true(record["config"]["features.profiles"].as_str()) {
+        Ok(project)
+    } else {
+        Ok(Project::default())
+    }
+}
+
+/// Renaming or deleting a profile that sets anything asks for a fresh code. A
+/// create or an OCI update of an instance checks its profiles by name, and Incus
+/// looks the name up only later: another profile must not have it by then. One
+/// that only keeps another's access away counts too.
+fn check_swap(
+    state: &AppState,
+    user: AuthUser,
+    host: &str,
+    record: &Value,
+) -> Result<(), ApiError> {
+    let sets = |part: &str| record[part].as_object().is_some_and(|all| !all.is_empty());
+    if sets("config") || sets("devices") {
+        Caller::Person(user).host_access(host, unix(state.clock.now()))?;
+    }
+    Ok(())
+}
+
 /// Why the profile of `record` isn't deleted.
 fn in_use(record: &Value) -> Option<String> {
     instance_users(&record["used_by"]).first().map(has_it)
 }
 
-/// Send `body` to `path`, as a job that has the host's turn until it ends.
-fn write_job(
+/// `POST body` to `path`, as a job that has the host's turn until it ends.
+/// `done` is what the profile then is.
+fn post_job(
     user: AuthUser,
     job: NewJob,
     turn: OwnedMutexGuard<()>,
     target: Target,
-    method: &'static str,
     path: String,
     body: Value,
+    done: &'static str,
 ) -> Accepted {
     let state = target.state.clone();
     let write = async move {
@@ -497,13 +540,13 @@ fn write_job(
         incus::call(
             &target.state.registry,
             &target.host,
-            method,
+            "POST",
             &path,
             Some(body),
         )
         .await
         .map(drop)
-        .map_err(|e| target.hide_in(&e.message))
+        .map_err(|e| failed(&e, target.hide_in(&e.message), done))
     };
     target::spawn_host_job(&state, &Caller::Person(user), job, write)
 }
@@ -524,7 +567,7 @@ fn write_job(
         (status = 400, description = "Bad name, project or body", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
-        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 404, description = "No such host or project", body = ErrorResponse),
         (status = 409, description = "The host is not online (`host_offline`), its agent is too old for the project (`agent_too_old`), or `conflict`: the name is taken, or something else is being changed on this host", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
@@ -541,17 +584,18 @@ pub async fn create_profile(
     target::check_host(&state, &host).await?;
     target::check_project(&state, &host, &project)?;
     let turn = state.locks.host_turn(&host, state.turn_wait).await?;
-    check_free(&state.registry, &host, &project, &req.name).await?;
+    let there = home_of(&state.registry, &host, project).await?;
+    check_free(&state.registry, &host, &there, &req.name).await?;
 
     let body = json!({
         "name": req.name, "description": req.description, "config": {}, "devices": {},
     });
     let job = NewJob::new("profile.create", &host)
         .target(&req.name)
-        .project(&project);
-    let path = project.path("/1.0/profiles");
-    let target = Target::new(state, host, project);
-    Ok(write_job(user, job, turn, target, "POST", path, body))
+        .project(&there);
+    let path = there.path("/1.0/profiles");
+    let target = Target::new(state, host, there);
+    Ok(post_job(user, job, turn, target, path, body, "created"))
 }
 
 /// `POST .../profiles/{profile}/copy` → `202 {job_id}`: another profile with all
@@ -617,7 +661,7 @@ pub async fn copy_profile(
     if let Some(config) = config.as_object() {
         target.hide_secrets(config);
     }
-    Ok(write_job(user, job, turn, target, "POST", path, body))
+    Ok(post_job(user, job, turn, target, path, body, "created"))
 }
 
 /// `POST .../profiles/{profile}/rename` → `202 {job_id}`. The instances that
@@ -639,7 +683,7 @@ pub async fn copy_profile(
         (status = 202, description = "Started", body = ActionResponse),
         (status = 400, description = "Bad name, project or body", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
-        (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), renaming a profile that has config or devices without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host or profile", body = ErrorResponse),
         (status = 409, description = "The host is not online (`host_offline`), its agent is too old for the project (`agent_too_old`), or `conflict`: it is `default`, the name is taken, or something else is being changed on this host", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
@@ -664,13 +708,14 @@ pub async fn rename_profile(
         .map_err(missing("no such profile"))?;
     let there = Project::of(&record);
     check_free(&state.registry, &host, &there, &req.name).await?;
+    check_swap(&state, user, &host, &record)?;
 
     let body = json!({"name": req.name});
     let job = NewJob::new("profile.rename", &host)
         .target(&name)
         .project(&there);
     let target = Target::new(state, host, there);
-    Ok(write_job(user, job, turn, target, "POST", path, body))
+    Ok(post_job(user, job, turn, target, path, body, "renamed"))
 }
 
 /// `DELETE .../profiles/{profile}` → `202 {job_id}`, if no instance has it.
@@ -690,7 +735,7 @@ pub async fn rename_profile(
         (status = 202, description = "Started", body = ActionResponse),
         (status = 400, description = "Bad profile or project name", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
-        (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), deleting a profile that has config or devices without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host or profile", body = ErrorResponse),
         (status = 409, description = "The host is not online (`host_offline`), its agent is too old for the project (`agent_too_old`), or `conflict`: it is `default`, an instance has it (the message names the first), or something else is being changed on this host", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
@@ -713,6 +758,7 @@ pub async fn delete_profile(
     if let Some(why) = in_use(&record) {
         return Err(ApiError::conflict(why));
     }
+    check_swap(&state, user, &host, &record)?;
 
     let job = NewJob::new("profile.delete", &host)
         .target(&name)
@@ -730,7 +776,7 @@ pub async fn delete_profile(
         incus::call(&registry, &host, "DELETE", &path, None)
             .await
             .map(drop)
-            .map_err(|e| e.message)
+            .map_err(|e| failed(&e, e.message.clone(), "deleted"))
     };
     let caller = Caller::Person(user);
     Ok(target::spawn_host_job(&state, &caller, job, write))

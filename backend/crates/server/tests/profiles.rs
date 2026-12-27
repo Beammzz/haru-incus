@@ -547,6 +547,11 @@ impl World {
                 sync(json!({"name": name, "type": kind, "managed": true}))
             }
             ("GET", ["resources"]) => sync(json!({"gpu": {"cards": []}})),
+            // `media` has profiles of its own, `shared` uses `default`'s.
+            ("GET", ["projects", name @ ("media" | "shared")]) => {
+                let own = (*name == "media").to_string();
+                sync(json!({"name": name, "config": {"features.profiles": own}}))
+            }
             _ => error(404, "not found"),
         }
     }
@@ -1283,7 +1288,7 @@ async fn an_instance_save_takes_the_hosts_turn() {
 
 const TAKEN: &str = "there is already a profile of this name";
 const BAD_NAME: &str =
-    "name: 1 to 63 letters, digits, '-', '_' or '.', starting with a letter or digit";
+    "name: 1 to 63 letters, digits, '-', '_' or '.', starting and ending with a letter or digit";
 
 /// [`world`] with a `default` profile and one that the hub wouldn't make.
 fn more_profiles() -> World {
@@ -1434,23 +1439,87 @@ async fn copy_of_a_profile_that_reaches_the_host_needs_a_fresh_code() {
     assert_eq!(call.body["config"]["security.privileged"], "true");
 }
 
-/// Neither changes what an instance gets.
+/// A name is looked up again after a create or an update of an instance has
+/// been checked, so another profile must not get it unnoticed. That also goes
+/// for one that only keeps another's access away.
 #[tokio::test]
-async fn an_empty_profile_a_rename_and_a_delete_need_no_code() {
-    let env = scripted(more_profiles()).await;
+async fn renaming_or_deleting_a_profile_that_sets_anything_needs_a_fresh_code() {
+    let world = || {
+        let mut world = more_profiles();
+        let mask = json!({"security.privileged": "false"});
+        let eth0 = json!({"eth0": card("incusbr0")});
+        world.profiles.extend([
+            made("default", "mask", mask, json!({})),
+            made("default", "wired", json!({}), eth0),
+            made("default", "empty", json!({}), json!({})),
+        ]);
+        world.profile("empty")["description"] = "nothing set".into();
+        world
+    };
+    let env = scripted(world()).await;
     env.hub.clock.advance(STALE);
+    for profile in ["open", "mask", "wired", "my%20profile"] {
+        let renamed = named(&env, profile, "rename", "other").await;
+        needs_a_code(renamed, profile);
+        needs_a_code(delete(&env, profile).await, profile);
+    }
+    assert!(writes(&env).is_empty());
     let reply = create(&env, "", "fresh").await;
     done(&env, reply, "profile.create").await;
 
-    let env = scripted(more_profiles()).await;
+    let env = scripted(world()).await;
     env.hub.clock.advance(STALE);
-    let reply = named(&env, "open", "rename", "open-2").await;
+    let reply = named(&env, "empty", "rename", "other").await;
     done(&env, reply, "profile.rename").await;
 
-    let env = scripted(more_profiles()).await;
+    let env = scripted(world()).await;
     env.hub.clock.advance(STALE);
-    let reply = delete(&env, "open").await;
+    let reply = delete(&env, "empty").await;
     done(&env, reply, "profile.delete").await;
+}
+
+/// Without features of its own for them, Incus keeps a project's new profile in
+/// `default`.
+#[tokio::test]
+async fn a_new_profile_is_labelled_with_the_project_it_lands_in() {
+    let env = scripted(more_profiles()).await;
+    conflict(&env, create(&env, "?project=shared", "base").await, TAKEN);
+    let reply = create(&env, "?project=shared", "fresh").await;
+    let (call, job) = done(&env, reply, "profile.create").await;
+    assert_eq!(job.get("project"), None, "{job}");
+    assert_eq!(call.path, "/1.0/profiles");
+
+    let env = scripted(more_profiles()).await;
+    let gone = create(&env, "?project=gone", "fresh").await;
+    refused(gone, StatusCode::NOT_FOUND, "not_found", "no such project");
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn a_write_of_a_name_without_an_answer_may_have_been_done() {
+    for status in [503, LINK_LOST] {
+        for (what, done) in [
+            ("create", "created"),
+            ("copy", "created"),
+            ("rename", "renamed"),
+            ("delete", "deleted"),
+        ] {
+            let mut world = more_profiles();
+            world.put = (status, "Incus is shutting down");
+            let env = scripted(world).await;
+            let reply = match what {
+                "create" => create(&env, "", "new").await,
+                "copy" => named(&env, "open", "copy", "new").await,
+                "rename" => named(&env, "open", "rename", "new").await,
+                _ => delete(&env, "open").await,
+            };
+            let job = job(&env, reply).await;
+            assert_eq!(job["state"], "failure", "{job}");
+            let message = job["message"].as_str().unwrap();
+            let note = format!(" (the profile may still have been {done})");
+            assert!(message.ends_with(&note), "{what} {status}: {message}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -1536,7 +1605,7 @@ async fn bad_names() {
     let env = scripted(more_profiles()).await;
     let long = "x".repeat(64);
     let names = [
-        "", ".", "..", "a b", "a/b", "a\nb", "-a", "_a", ".a", "é", "a?b", &long,
+        "", ".", "..", "a b", "a/b", "a\nb", "-a", "_a", ".a", "a-", "a_", "a.", "é", "a?b", &long,
     ];
     for name in names {
         bad(create(&env, "", name).await, BAD_NAME);
