@@ -81,6 +81,9 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
   bool _tried = false;
   bool _readAgain = false;
 
+  /// Of who the person was shown that the save changes; it goes with it.
+  String? _usedByDigest;
+
   DeviceKind get _kind => widget.kind;
   bool get _adds => widget.name == null;
 
@@ -224,7 +227,11 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
       action: verb,
       hostId: target.hostId,
       codeReason: target.codeReason,
-      ask: () => mayWrite(context, target),
+      ask: () async {
+        final affected = await mayWrite(context, target);
+        _usedByDigest = affected?.usedByDigest;
+        return affected != null;
+      },
       ready: !gone && _changes,
       start: () {
         setState(() => _tried = true);
@@ -235,8 +242,13 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
           version: _base.version,
           device: deviceSpec(_kind, _fields),
         );
-        return (_) async =>
-            ActionResponse(jobId: await target.setDevice(name, body));
+        return (_) async => ActionResponse(
+          jobId: await target.setDevice(
+            name,
+            body,
+            usedByDigest: _usedByDigest,
+          ),
+        );
       },
       onDone: () => actions.changed(target),
       onFailed: () => _readAfresh(actions),

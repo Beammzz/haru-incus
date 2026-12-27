@@ -3920,7 +3920,7 @@
           "projects"
         ],
         "summary": "Move a stopped instance to another Incus project",
-        "description": "The version that its last update kept goes with it.",
+        "description": "The version that its last update kept goes with it. Both get the profiles of the same names in the other project.",
         "operationId": "moveInstance",
         "parameters": [
           {
@@ -3993,7 +3993,7 @@
             }
           },
           "403": {
-            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "description": "An API key (`key_forbidden`), a move that gives the instance or its kept version more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -4003,7 +4003,7 @@
             }
           },
           "404": {
-            "description": "No such host, instance or project",
+            "description": "No such host, instance or project, or the other project lacks a profile or network that it has",
             "content": {
               "application/json": {
                 "schema": {
@@ -4013,7 +4013,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is from before projects (`agent_too_old`), or the instance runs, its update was cut short, something else writes to it, or the project has one of that name (`conflict`)",
+            "description": "The host is not online (`host_offline`), its agent is from before projects (`agent_too_old`), or the instance runs, its update was cut short, something else writes to it, the project has one of that name, or something else is being changed on this host (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8148,6 +8148,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "used_by_digest",
+            "in": "query",
+            "description": "The `used_by_digest` that was read. Needed once an instance has the\nprofile.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -8212,7 +8221,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, the instances that have it are not those of `used_by_digest`, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {
@@ -8292,6 +8301,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "used_by_digest",
+            "in": "query",
+            "description": "The `used_by_digest` that was read. Needed once an instance has the\nprofile.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -8346,7 +8364,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, the instances that have it are not those of `used_by_digest`, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {
@@ -8538,6 +8556,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "used_by_digest",
+            "in": "query",
+            "description": "The `used_by_digest` that was read. Needed once an instance has the\nprofile.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -8602,7 +8629,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, the instances that have it are not those of `used_by_digest`, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {
@@ -8782,6 +8809,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "used_by_digest",
+            "in": "query",
+            "description": "The `used_by_digest` that was read. Needed once an instance has the\nprofile.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -8846,7 +8882,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, the instances that have it are not those of `used_by_digest`, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host",
             "content": {
               "application/json": {
                 "schema": {
@@ -15331,7 +15367,8 @@
         "description": "One profile. It can hold passwords.",
         "required": [
           "editable",
-          "used_by"
+          "used_by",
+          "used_by_digest"
         ],
         "properties": {
           "editable": {
@@ -15344,6 +15381,10 @@
               "$ref": "#/components/schemas/ProfileUser"
             },
             "description": "The instances of every project that have it, `default`'s first."
+          },
+          "used_by_digest": {
+            "type": "string",
+            "description": "A digest of `used_by`, which a save gives back to say that these were\nseen."
           }
         }
       },

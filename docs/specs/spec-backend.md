@@ -175,8 +175,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - A save has the host's turn (`Locks::host_wide`, after the instance's write guard) from its first read to the end of its job,
   so no profile is changed between its check and its write ([Profiles](#profiles)). It waits up to 10 s in the request for what
   else has it, then answers `409 conflict` ("something else is being changed on this host; try again") with nothing applied.
-- A job waits for the turn as long as it takes. A snapshot restore and a move to another project change the profiles that apply,
-  so they take it too, in their jobs.
+- A job waits for the turn as long as it takes. A snapshot restore changes the profiles that apply, so it takes it too, in its
+  job. A move to another project does as well, from the request on ([projects](#snapshots-and-delete)).
 
 ## Profiles
 - What and why: [spec-profiles](spec-profiles.md). Code: `profiles/`. People only (`403 key_forbidden`).
@@ -184,20 +184,25 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   read live with `GET /1.0/profiles?recursion=1&all-projects=true`. `default`'s come first, then by project and name. `devices` are the
   names; `used_by` are the instances of every project that have the profile, `default`'s first (a project without profiles of its own
   uses those of `default`).
-- `GET .../profiles/{profile}?project=` → `{editable, used_by}`, `Cache-Control: no-store`. `editable` is that of
+- `GET .../profiles/{profile}?project=` → `{editable, used_by, used_by_digest}`, `Cache-Control: no-store`. `editable` is that of
   [Instance editing](#instance-editing), with `kind: profile`: `running` and `ephemeral` are false, `profiles` and `inherited` empty,
-  and `version` is made the same way. An agent without `etag` is `409 agent_too_old`; no such profile is `404 not_found`.
+  and `version` is made the same way. `used_by_digest` is a SHA-256 of the users. An agent without `etag` is `409 agent_too_old`;
+  no such profile is `404 not_found`.
 - A profile that is there may have any name without `/` or control characters (spaces too), percent-encoded into Incus's path.
   `.` and `..` are `400 bad_request`, as they change what is asked for.
 - Editing takes the bodies of [Instance editing](#instance-editing), with `?project=`, and each write is `202 {job_id}` with job kind
-  `profile.update` (`profiles/write.rs`):
+  `profile.update` (`profiles/write.rs`). All four take `used_by_digest=` in the query, the one the person was shown:
   - `PATCH .../{profile}/settings`: `profiles` is `400`, as a profile has none. `limits.cpu` and `limits.memory` can be set besides
     the keys an instance's form has, as a profile has no limits endpoint.
   - `PUT` and `DELETE .../{profile}/devices/{device}`: nothing is inherited. A new `host_path` gets `shift=true`, as in a container:
-    a profile can serve one, and a VM takes no notice. `root_disk` is `400`: it is changed in the YAML.
+    a profile can serve one. Incus refuses `shift`, for a VM too, in a project with restricted disk paths; the YAML can leave it out.
+    `root_disk` is `400`: it is changed in the YAML.
   - `GET` and `PUT .../{profile}/yaml`: `description`, `config` and `devices`, all three; `ephemeral` and `profiles` are unknown keys.
 - A save is that of an instance: the version, `If-Match` (`412` fails the job), the hidden keys kept, a new line end refused in YAML,
   nothing quoted of a body of the wrong shape, `409 agent_too_old`. Incus gets `{config, description, devices}`.
+- A profile that instances have is saved only if `used_by_digest` is that of its users now, else (also without one) it is `409 conflict`
+  ("the instances that use it changed, so nothing was saved; try again to see them") with nothing written. It is compared under the
+  turn, before the `202`. An instance that Incus is creating right then is not in the list yet.
 - It changes every instance that has the profile. Fresh TOTP (`403 reauth_required`) if the profile itself, or any of those
   instances, then reaches into the host in a way it didn't, a `physical` or `sriov` network of an added or altered card included.
   For the instances the hub reads all instances and all profiles (`?recursion=1&all-projects=true`): taking something from a profile
@@ -206,7 +211,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   that it can't load without profiles and config.
 - Incus saves the profile even when some instances can't take the change: the job then fails with Incus's text, which names them and
   says so. `***` replaces the secrets as for an instance, those of the profile and of every instance that has it.
-  A write that got no answer fails with "(the profile may still have been saved)".
+  A write that got no answer fails with "(the profile may still have been saved)". One that the agent gave up on after 30 s
+  (`timeout`) of a profile that instances have fails with "(the profile may have been saved, and some instances that use it may not
+  have the change yet)": Incus updates them one by one for as long as the request lasts.
 - One save at a time on a host, from its first read to the end of its job, and none while an instance is saved, restored or moved
   (`Locks::host_wide`), for which it waits as an instance save does: 10 s, then `409`. It takes no instance's lock, so it isn't
   refused while an OCI update or rollback of one that has the profile runs.
@@ -324,6 +331,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `409` for a memory or CPU cap while a kept or unfinished version runs.
   - A job of a project holds the write locks of all its instances with their `-old` and `-new`, so it is `409` while one is updated.
 - `POST /hosts/{host}/instances/{name}/move?project= {to}`: `409` if it runs, is or has an unfinished version, or the target has a `<name>` or `<name>-old`. The locks of a rollback, in both projects.
+  - The request takes the host's turn after the claims, waiting up to 10 s (`409`), and the job keeps it until it ends.
+  - Under it, the instance and its kept version are expanded with the profiles that their names stand for in the target, and
+    the networks of their cards are read there. Fresh TOTP (`403 reauth_required`) if either then reaches into the host in a way it
+    doesn't now (`host_openings`, or a card on a `physical` or `sriov` network). A profile or network that the target lacks is `404`.
   - The kept version goes first, then the instance; if that fails, the first goes back. A lost link is waited out, then where the instance is says what is left to do. A move cut short in between can be asked for again.
 
 ## Storage and networks

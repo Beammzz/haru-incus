@@ -106,7 +106,11 @@ Each Edit opens a dialog, on a phone too.
   tightens what API keys may open a shell or files on.
 - A network card can take a card of the host without saying so: `network=<name>` of a managed network of type `physical`
   or `sriov`. A save reads the network of every card that it adds or alters, by a profile too, and asks for the code for
-  those types. If the network can't be read, nothing is saved. Only saves do this; create, shells and files don't.
+  those types. If the network can't be read, nothing is saved. Only saves and moves do this; create, shells and files don't.
+- A move to another project asks for the code too, if the instance or its kept version gets more of the host there: the names
+  of its profiles and networks can stand for other ones in that project ([spec-projects](spec-projects.md)).
+- Known gap: detaching a volume and restoring a snapshot can bring access to the host back without a fresh code, such as that
+  of a profile's device which the volume took the place of, or of what the snapshot had.
 
 ## Rules
 - Every save is a job `instance.config`, sent with the version that was read. The hub reads it again and compares that version itself:

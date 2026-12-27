@@ -43,7 +43,11 @@ summary: List, create, edit, copy, rename and delete the profiles of every host,
 
 ## Rules
 - A save changes every instance that uses the profile, at once. Before it, the app lists them and asks.
+  The save says which list was seen. If other instances use the profile by then, nothing is written: the app keeps what was
+  typed, and the next save lists them and asks again.
 - Incus saves the profile even when some instances can't take the change. The message names them and says that it was saved.
+- Incus updates the instances one by one, and the agent gives it 30 s. A save that takes longer is told as one that may have
+  been saved, with instances that may not have the change yet.
 - Incus refuses to change or remove the pool of a root disk that instances rely on.
 - Delete only when nothing uses it, and type the name. `default` can't be deleted or renamed.
 - Fresh code for anything that reaches the host, by the rule of [spec-instance-editing](spec-instance-editing.md#access-to-the-host).
@@ -62,6 +66,7 @@ After instance editing. One plan.
 ## Tests that matter
 - The list of users is right for instances in other projects that share the profile.
 - A partly failed save says which failed and that the profile is saved.
+- An instance that got the profile after the list was shown refuses the save.
 - A fresh code for a profile that reaches the host; keys get `403`.
 
 ## Left to the builder

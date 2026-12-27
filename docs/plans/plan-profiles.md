@@ -1,7 +1,7 @@
 ---
 id: plan-profiles
 type: plan
-status: draft
+status: done
 tags: [plan, backend, frontend, incus-api, auth]
 updated: 2026-12-27
 summary: Build plan for profiles: list, create, copy, rename, delete, and editing with the instance editor.

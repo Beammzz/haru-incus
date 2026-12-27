@@ -20,7 +20,7 @@ use tower::ServiceExt;
 mod common;
 
 use common::hub::{Auth, Ws, serve, try_connect_to};
-use common::incus::{Call, Env, LINK_LOST, env, incus, sync};
+use common::incus::{Call, Env, LINK_LOST, TIMED_OUT, env, incus, sync};
 
 const ALL: &str = "/1.0/profiles?recursion=1&all-projects=true";
 const INSTANCES: &str = "/1.0/instances?recursion=1&all-projects=true";
@@ -196,8 +196,10 @@ async fn detail_has_the_version() {
                 "gpus": [{"pci": "0000:01:00.0", "name": "A card"}],
             },
             "used_by": [],
+            "used_by_digest": body["used_by_digest"],
         })
     );
+    assert_eq!(body["used_by_digest"].as_str().unwrap().len(), 64);
 }
 
 #[tokio::test]
@@ -576,6 +578,19 @@ fn part(env: &Env, profile: &str, rest: &str) -> String {
     url(env, &format!("/{name}/{rest}?{query}"))
 }
 
+/// What the hub shows of the profile.
+async fn detail(env: &Env, profile: &str) -> Value {
+    let (name, query) = profile.split_once('?').unwrap_or((profile, ""));
+    env.hub.get(&url(env, &format!("/{name}?{query}"))).await.1
+}
+
+/// [`part`] of a save, which says who was seen to have the profile.
+async fn confirmed(env: &Env, profile: &str, rest: &str) -> String {
+    let detail = detail(env, profile).await;
+    let seen = detail["used_by_digest"].as_str().unwrap_or("none");
+    format!("{}&used_by_digest={seen}", part(env, profile, rest))
+}
+
 async fn send(env: &Env, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
     let session = Some(env.hub.session.as_str());
     env.hub
@@ -588,25 +603,26 @@ async fn settings(env: &Env, profile: &str, mut body: Value) -> (StatusCode, Val
     if body.get("version").is_none() {
         body["version"] = version_of(env, profile).await.into();
     }
-    env.hub.patch(&part(env, profile, "settings"), body).await
+    let path = confirmed(env, profile, "settings").await;
+    env.hub.patch(&path, body).await
 }
 
 async fn put_device(env: &Env, profile: &str, device: &str, spec: Value) -> (StatusCode, Value) {
     let body = json!({"version": version_of(env, profile).await, "device": spec});
-    let path = part(env, profile, &format!("devices/{device}"));
+    let path = confirmed(env, profile, &format!("devices/{device}")).await;
     send(env, Method::PUT, &path, body).await
 }
 
 async fn delete_device(env: &Env, profile: &str, device: &str) -> (StatusCode, Value) {
     let version = version_of(env, profile).await;
-    let (name, _) = profile.split_once('?').unwrap_or((profile, ""));
-    let path = url(env, &format!("/{name}/devices/{device}?version={version}"));
-    env.hub.delete(&path).await
+    let path = confirmed(env, profile, &format!("devices/{device}")).await;
+    env.hub.delete(&format!("{path}&version={version}")).await
 }
 
 async fn put_yaml(env: &Env, profile: &str, text: &str) -> (StatusCode, Value) {
     let body = json!({"version": version_of(env, profile).await, "yaml": text});
-    send(env, Method::PUT, &part(env, profile, "yaml"), body).await
+    let path = confirmed(env, profile, "yaml").await;
+    send(env, Method::PUT, &path, body).await
 }
 
 /// What the hub shows of the profile as YAML, with `from` replaced.
@@ -710,7 +726,7 @@ async fn a_device_is_set_and_removed() {
     assert!(writes(&env).is_empty());
 }
 
-/// As in a container: a profile can serve one, and a VM takes no notice.
+/// As in a container: a profile can serve one.
 #[tokio::test]
 async fn a_new_folder_is_shifted() {
     let env = scripted(world()).await;
@@ -1071,10 +1087,11 @@ async fn a_save_stays_in_its_project() {
 async fn a_save_takes_the_hosts_turn() {
     let env = scripted(world()).await;
     let body = json!({"version": version_of(&env, "base").await, "description": "new"});
+    let to_base = confirmed(&env, "base", "settings").await;
     let turn = env.hub.state.locks.host_wide(&env.host);
     let held = turn.lock().await;
     let asked_before = env.fake.calls().len();
-    let save = settings(&env, "base", body);
+    let save = env.hub.patch(&to_base, body);
     let mut save = std::pin::pin!(save);
     let early = tokio::time::timeout(Duration::from_millis(200), &mut save).await;
     assert!(early.is_err(), "{early:?}");
@@ -1092,13 +1109,11 @@ async fn a_save_gives_up_on_a_turn_that_is_held() {
     let profile = json!({"version": version_of(&env, "p").await, "description": "new"});
     let (_, read) = env.hub.get(&web(&env, "editable")).await;
     let instance = json!({"version": read["version"], "description": "new"});
+    let to_p = confirmed(&env, "p", "settings").await;
     let turn = env.hub.state.locks.host_wide(&env.host);
     let held = turn.lock().await;
     let asked_before = env.fake.calls().len();
-    for (path, body) in [
-        (part(&env, "p", "settings"), profile),
-        (web(&env, "settings"), instance),
-    ] {
+    for (path, body) in [(to_p, profile), (web(&env, "settings"), instance)] {
         let save = env.hub.patch(&path, body);
         let reply = tokio::time::timeout(Duration::from_secs(5), save).await;
         let why = "something else is being changed on this host; try again";
@@ -1147,6 +1162,98 @@ async fn a_write_without_an_answer_may_have_been_saved() {
             "{status}: {message}"
         );
     }
+}
+
+/// The agent stops waiting after 30 s, and Incus updates the instances one by
+/// one while it is waited for: the last ones may be left as they were.
+#[tokio::test]
+async fn a_save_that_the_agent_gave_up_on_may_not_have_reached_all() {
+    for (profile, end) in [
+        (
+            "base",
+            " (the profile may have been saved, and some instances that use it may not have \
+             the change yet)",
+        ),
+        // Nothing has it, so there is nothing to miss.
+        ("open", " (the profile may still have been saved)"),
+    ] {
+        let env = scripted(World {
+            put: (TIMED_OUT, "Incus did not answer within 30 s"),
+            ..world()
+        })
+        .await;
+        let reply = settings(&env, profile, json!({"description": "new"})).await;
+        let job = job(&env, reply).await;
+        assert_eq!(job["state"], "failure", "{job}");
+        let message = job["message"].as_str().unwrap();
+        assert!(message.ends_with(end), "{profile}: {message}");
+    }
+}
+
+const USERS_CHANGED: &str =
+    "the instances that use it changed, so nothing was saved; try again to see them";
+
+/// An instance that gets the profile after the person was shown who has it
+/// would be changed unseen.
+#[tokio::test]
+async fn a_user_that_came_meanwhile_refuses_the_save() {
+    let forward = json!({"kind": "port_forward", "protocol": "tcp",
+                         "listen_address": "0.0.0.0", "listen_port": 8080, "connect_port": 80});
+    let yaml = "description: new\nconfig: {}\ndevices: {}\n";
+    for (method, rest, body) in [
+        (Method::PATCH, "settings", json!({"description": "new"})),
+        (Method::PUT, "devices/web", json!({"device": forward})),
+        (Method::DELETE, "devices/eth0", json!({})),
+        (Method::PUT, "yaml", json!({"yaml": yaml})),
+    ] {
+        let env = scripted(World {
+            // There from the second read of the profile on.
+            later: Some(instance("default", "api", &["base"])),
+            ..world()
+        })
+        .await;
+        let read = detail(&env, "base").await;
+        let version = read["editable"]["version"].as_str().unwrap().to_owned();
+        let save = |seen: Option<&str>| {
+            let mut path = part(&env, "base", rest);
+            let mut body = body.clone();
+            if method == Method::DELETE {
+                path = format!("{path}&version={version}");
+            } else {
+                body["version"] = version.clone().into();
+            }
+            if let Some(seen) = seen {
+                path = format!("{path}&used_by_digest={seen}");
+            }
+            let (env, method) = (&env, method.clone());
+            async move { send(env, method, &path, body).await }
+        };
+        for seen in [read["used_by_digest"].as_str(), None] {
+            refused(
+                save(seen).await,
+                StatusCode::CONFLICT,
+                "conflict",
+                USERS_CHANGED,
+            );
+        }
+        assert!(writes(&env).is_empty(), "{rest}");
+        // Seen now, the same save goes through.
+        let now = detail(&env, "base").await;
+        assert_eq!(now["used_by"].as_array().unwrap().len(), 3);
+        written(&env, save(now["used_by_digest"].as_str()).await).await;
+    }
+}
+
+/// With no instance to be changed unseen there is nothing to confirm.
+#[tokio::test]
+async fn a_profile_that_nothing_uses_is_saved_without_the_users() {
+    let env = scripted(world()).await;
+    let body = json!({"version": version_of(&env, "open").await, "description": "new"});
+    written(
+        &env,
+        env.hub.patch(&part(&env, "open", "settings"), body).await,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1224,7 +1331,8 @@ async fn an_instance_save_and_a_profile_save_take_turns() {
                    eth0: {type: nic, network: incusbr0}\n  eth1: {type: nic, network: br1}\n";
     let unset = json!({"version": version_of(&env, "p").await, "yaml": without});
     let give = json!({"version": api::version(&record), "profiles": ["q", "p"]});
-    let (to_profile, to_instance) = (part(&env, "p", "yaml"), web(&env, "settings"));
+    let to_profile = confirmed(&env, "p", "yaml").await;
+    let to_instance = web(&env, "settings");
     let (profile, instance) = tokio::join!(
         send(&env, Method::PUT, &to_profile, unset),
         env.hub.patch(&to_instance, give),

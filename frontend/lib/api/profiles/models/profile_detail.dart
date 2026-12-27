@@ -12,6 +12,10 @@ class ProfileDetail {
 
     /// The instances of every project that have it, `default`'s first.
     required this.usedBy,
+
+    /// A digest of `used_by`, which a save gives back to say that these were
+    /// seen.
+    required this.usedByDigest,
     this.additionalProperties = const {},
   });
 
@@ -20,6 +24,7 @@ class ProfileDetail {
     usedBy: (json["used_by"] as List<Object?>)
         .map((item) => ProfileUser.fromJson(item as Map<String, Object?>))
         .toList(),
+    usedByDigest: json["used_by_digest"] as String,
     additionalProperties: {
       for (final entry in json.entries)
         if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
@@ -33,7 +38,11 @@ class ProfileDetail {
   /// The instances of every project that have it, `default`'s first.
   final List<ProfileUser> usedBy;
 
-  static const _knownKeys = <String>{"editable", "used_by"};
+  /// A digest of `used_by`, which a save gives back to say that these were
+  /// seen.
+  final String usedByDigest;
+
+  static const _knownKeys = <String>{"editable", "used_by", "used_by_digest"};
 
   final Map<String, Object?> additionalProperties;
 
@@ -42,5 +51,6 @@ class ProfileDetail {
       if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
     "editable": this.editable.toJson(),
     "used_by": this.usedBy.map((item) => item.toJson()).toList(),
+    "used_by_digest": this.usedByDigest,
   };
 }

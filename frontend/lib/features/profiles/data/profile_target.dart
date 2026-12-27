@@ -64,55 +64,75 @@ class ProfileTarget implements EditorTarget {
       _api.getProfile(host: hostId, project: _query, profile: _name);
 
   @override
-  Future<List<String>> affected() async => [
-    for (final user in (await _detail()).usedBy)
-      nameInProject(user.project, user.name),
-  ];
+  Future<Affected> affected() async {
+    final detail = await _detail();
+    return (
+      instances: [
+        for (final user in detail.usedBy)
+          nameInProject(user.project, user.name),
+      ],
+      usedByDigest: detail.usedByDigest,
+    );
+  }
 
   @override
   Future<Editable> read() async => (await _detail()).editable;
 
   @override
-  Future<String> settings(SettingsUpdate update) async =>
-      (await _api.updateProfileSettings(
-        host: hostId,
-        project: _query,
-        profile: _name,
-        body: update,
-      )).jobId;
+  Future<String> settings(
+    SettingsUpdate update, {
+    String? usedByDigest,
+  }) async => (await _api.updateProfileSettings(
+    host: hostId,
+    project: _query,
+    profile: _name,
+    usedByDigest: usedByDigest,
+    body: update,
+  )).jobId;
 
   @override
-  Future<String> setDevice(String name, DeviceUpdate update) async =>
-      (await _api.setProfileDevice(
-        host: hostId,
-        project: _query,
-        profile: _name,
-        device: name,
-        body: update,
-      )).jobId;
+  Future<String> setDevice(
+    String name,
+    DeviceUpdate update, {
+    String? usedByDigest,
+  }) async => (await _api.setProfileDevice(
+    host: hostId,
+    project: _query,
+    profile: _name,
+    device: name,
+    usedByDigest: usedByDigest,
+    body: update,
+  )).jobId;
 
   @override
-  Future<String> removeDevice(String name, String version) async =>
-      (await _api.removeProfileDevice(
-        host: hostId,
-        project: _query,
-        profile: _name,
-        device: name,
-        version: version,
-      )).jobId;
+  Future<String> removeDevice(
+    String name,
+    String version, {
+    String? usedByDigest,
+  }) async => (await _api.removeProfileDevice(
+    host: hostId,
+    project: _query,
+    profile: _name,
+    device: name,
+    version: version,
+    usedByDigest: usedByDigest,
+  )).jobId;
 
   @override
   Future<YamlDocument> readYaml() =>
       _api.getProfileYaml(host: hostId, project: _query, profile: _name);
 
   @override
-  Future<String> writeYaml(YamlDocument document) async =>
-      (await _api.setProfileYaml(
-        host: hostId,
-        project: _query,
-        profile: _name,
-        body: document,
-      )).jobId;
+  Future<String> writeYaml(
+    YamlDocument document, {
+    String? usedByDigest,
+  }) async => (await _api.setProfileYaml(
+    host: hostId,
+    project: _query,
+    profile: _name,
+    usedByDigest: usedByDigest,
+    body: document,
+  )).jobId;
 
   @override
   bool operator ==(Object other) =>

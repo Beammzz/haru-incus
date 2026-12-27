@@ -142,6 +142,9 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   /// It was read again after a refusal.
   bool _readAgain = false;
 
+  /// Of who the person was shown that the save changes; it goes with it.
+  String? _usedByDigest;
+
   /// Fields that were changed here and, meanwhile, by someone else.
   final _alsoChanged = <String>{};
 
@@ -320,14 +323,20 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
       action: 'Save',
       hostId: target.hostId,
       codeReason: target.codeReason,
-      ask: () => mayWrite(context, target),
+      ask: () async {
+        final affected = await mayWrite(context, target);
+        _usedByDigest = affected?.usedByDigest;
+        return affected != null;
+      },
       ready: !settingsDiff(_base, _edited).changesNothing || errors.isNotEmpty,
       start: () {
         setState(() => _tried = true);
         final body = settingsDiff(_base, _edited);
         if (_errors().isNotEmpty || body.changesNothing) return null;
         setState(() => _readAgain = false);
-        return (_) async => ActionResponse(jobId: await target.settings(body));
+        return (_) async => ActionResponse(
+          jobId: await target.settings(body, usedByDigest: _usedByDigest),
+        );
       },
       onDone: () => actions.changed(target),
       onFailed: () => _readAfresh(actions),

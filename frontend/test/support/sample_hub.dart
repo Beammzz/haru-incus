@@ -351,6 +351,7 @@ Map<String, Object?> sampleReplies() {
           for (final (project, name) in users)
             {'project': project, 'name': name},
         ],
+        'used_by_digest': 'seen',
       },
     '$base/hosts/h-a/profiles/spare/yaml': {
       'version': 'v1',

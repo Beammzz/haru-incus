@@ -303,6 +303,10 @@ class ProfilesClient {
 
     /// The Incus project; `default` if it isn't given.
     String? project,
+
+    /// The `used_by_digest` that was read. Needed once an instance has the
+    /// profile.
+    String? usedByDigest,
     required models.DeviceUpdate body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -337,6 +341,7 @@ class ProfilesClient {
       options: _options,
       queryParameters: <String, Object?>{
         if (project != null) "project": project,
+        if (usedByDigest != null) "used_by_digest": usedByDigest,
       },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,
@@ -375,6 +380,10 @@ class ProfilesClient {
 
     /// The Incus project; `default` if it isn't given.
     String? project,
+
+    /// The `used_by_digest` that was read. Needed once an instance has the
+    /// profile.
+    String? usedByDigest,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -403,6 +412,7 @@ class ProfilesClient {
       queryParameters: <String, Object?>{
         "version": version,
         if (project != null) "project": project,
+        if (usedByDigest != null) "used_by_digest": usedByDigest,
       },
       cancelToken: cancelToken,
     );
@@ -496,6 +506,10 @@ class ProfilesClient {
 
     /// The Incus project; `default` if it isn't given.
     String? project,
+
+    /// The `used_by_digest` that was read. Needed once an instance has the
+    /// profile.
+    String? usedByDigest,
     required models.SettingsUpdate body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -526,6 +540,7 @@ class ProfilesClient {
       options: _options,
       queryParameters: <String, Object?>{
         if (project != null) "project": project,
+        if (usedByDigest != null) "used_by_digest": usedByDigest,
       },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,
@@ -610,6 +625,10 @@ class ProfilesClient {
 
     /// The Incus project; `default` if it isn't given.
     String? project,
+
+    /// The `used_by_digest` that was read. Needed once an instance has the
+    /// profile.
+    String? usedByDigest,
     required models.YamlDocument body,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
@@ -640,6 +659,7 @@ class ProfilesClient {
       options: _options,
       queryParameters: <String, Object?>{
         if (project != null) "project": project,
+        if (usedByDigest != null) "used_by_digest": usedByDigest,
       },
       data: convert.jsonEncode(body),
       cancelToken: cancelToken,

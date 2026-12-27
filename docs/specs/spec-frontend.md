@@ -133,7 +133,10 @@ Why and how: [spec-profiles](spec-profiles.md). `lib/features/profiles/`.
   Off the editor's rules for an instance: no profiles under General; Resources has an Edit for memory and CPU limit (free text) instead of "Change limits" and "Change disk size";
   volumes and the root disk have no buttons (YAML); settings of containers and VMs are both there; a `none` device "takes away one of an earlier profile".
 - Before any save of a profile that instances have (form, device, removal, YAML) who has it is read again, they are listed and it is asked. Cancel sends nothing and keeps what was typed; if they can't be read, nothing is sent.
-- A job that fails with "profile change still saved" (Incus saved the profile, some instances couldn't take it) is never told as not saved.
+  The save carries the `used_by_digest` of that very read (also after a code is asked for). Refused because other instances have it
+  by then, what was typed stays, "Used by" is read again, and the next save lists them and asks.
+- A job that fails with "profile change still saved" (Incus saved the profile, some instances couldn't take it) or "may not have the
+  change yet" (cut off after 30 s) is never told as not saved.
   A form stays with the message and nothing left to save; that of a new device closes and the message is said below the pages. The YAML page reads the YAML again,
   as after a save, and shows the message; a removal shows it as it is. On the YAML page and below the pages a long message is at most a fifth of the screen high and scrolls.
 - Left while who has it is read (a cancelled form, another page), nothing is sent or asked.
@@ -146,7 +149,7 @@ Why and how: [spec-profiles](spec-profiles.md). `lib/features/profiles/`.
 Why and how: [spec-projects](spec-projects.md). `lib/features/projects/`. The list works as those of Storage and networks: read per host (`projectsProvider`), again on `projects.changed`, and when a `project.*` or `instance.move` job of the host ends.
 - Columns: name, host, description, separate, instances, memory, CPUs, disk. The last three say how much is given out ("2.0 GiB of 3.0 GiB", or "2.0 GiB, no limit"), with a bar when there is a limit.
 - Create: host, name, description, "Keep separate". Edit: the description. Delete asks to type the name; it is off, with the reason, for `default` and while something is in it.
-- An instance's Overview has its project and "Move to project", off while it runs. After the move the page goes to the new address, unless another page is open by then. A kept or unfinished version says that it moves with its instance.
+- An instance's Overview has its project and "Move to project", off while it runs. A move that gives it more access to the host asks for the code, then is sent again. After the move the page goes to the new address, unless another page is open by then. A kept or unfinished version says that it moves with its instance.
 - Limits (menu; `LimitsDialog`, `data/limits_form.dart`): memory, CPUs and disk of the project, then those of each instance. Below each limit of the project is what is given out as one types; Save is off, with the reason there,
   while an instance has none or the sum is over. Only what was changed is sent, so a limit set by hand outside of the hub's ranges stays.
 - An instance's Overview has a Limits card (memory, CPUs, as in its config). "Change limits" is the same form for that one, with what its project gives out. Not on a kept or unfinished version.

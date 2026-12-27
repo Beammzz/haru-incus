@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
+use server::auth::session;
+use server::clock::Clock;
 
 mod common;
 
@@ -258,17 +260,107 @@ async fn an_instance_moves_with_its_kept_version() {
 }
 
 /// In another project the names of the profiles can mean other profiles, which
-/// a change of a profile goes by.
+/// a change of a profile goes by: a move takes the host's turn, without waiting
+/// long for it, and keeps it until its job ends.
 #[tokio::test]
-async fn a_move_waits_for_the_hosts_turn() {
+async fn a_move_takes_the_hosts_turn() {
     let mut t = with_media().await;
+    t.env.hub.state.turn_wait = Duration::from_millis(50);
     let turn = t.env.hub.state.locks.host_wide(&t.env.host);
     let held = turn.lock().await;
+    let why = move_refused(&t, "default", "media", StatusCode::CONFLICT).await;
+    assert_eq!(
+        why,
+        "something else is being changed on this host; try again"
+    );
+    assert!(t.writes().is_empty());
+    drop(held);
+
+    t.incus.hold_next("move:web-old:");
     let reply = move_web(&t, "default", "media").await;
     assert_eq!(reply.0, StatusCode::ACCEPTED, "{}", reply.1);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(t.env.fake.calls().iter().all(|c| c.method == "GET"));
-    drop(held);
+    wait_until_async(|| async { t.incus.is_holding() }).await;
+    assert!(turn.try_lock().is_err());
+    t.incus.release();
+    let job = ended(&mut t, reply).await;
+    assert_eq!(job["state"], "success", "{job}");
+    wait_until_async(|| async { turn.try_lock().is_ok() }).await;
+}
+
+/// Longer than a session stays fresh.
+const STALE: Duration = Duration::from_secs(11 * 60);
+
+/// The card that every instance here gets from no profile.
+fn eth0() -> Value {
+    json!({"type": "nic", "name": "eth0", "network": "incusbr0"})
+}
+
+/// `web` stopped with its kept version, and a project `lab` with profiles of
+/// its own, on a session that is no longer fresh.
+async fn with_lab() -> Test {
+    let t = with_media().await;
+    t.incus.add_project("lab", true);
+    t.env.hub.clock.advance(STALE);
+    t
+}
+
+/// The move to `lab` is refused for the code, with nothing moved, and goes
+/// through with one.
+async fn needs_a_code(mut t: Test, what: &str) {
+    let before = t.incus.instances();
+    let (status, reply) = move_web(&t, "default", "lab").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{what}: {reply}");
+    assert_eq!(reply["error"]["code"], "reauth_required", "{what}: {reply}");
+    assert_eq!(t.incus.instances(), before, "{what}");
+    assert!(t.writes().is_empty(), "{what}");
+
+    let hub = &mut t.env.hub;
+    hub.session = session::create(&hub.state.db, 1, hub.clock.now())
+        .await
+        .unwrap();
+    let reply = move_web(&t, "default", "lab").await;
+    let job = ended(&mut t, reply).await;
+    assert_eq!(job["state"], "success", "{what}: {job}");
+}
+
+/// What the names of its profiles and networks stand for in the target can give
+/// an instance more of the host than it has.
+#[tokio::test]
+async fn a_move_that_opens_the_host_needs_a_fresh_code() {
+    let t = with_lab().await;
+    t.incus.set_in_profile("lab", "security.privileged", "true");
+    needs_a_code(t, "privileged").await;
+
+    let t = with_lab().await;
+    let folder = json!({"type": "disk", "source": "/srv", "path": "/srv"});
+    t.incus.add_to_profile("lab", "srv", folder);
+    needs_a_code(t, "a folder of the host").await;
+
+    // The same card, on a network that there takes one of the host's.
+    let t = with_lab().await;
+    t.incus.add_to_profile("lab", "eth0", eth0());
+    t.incus.set_network("lab", "incusbr0", "physical");
+    needs_a_code(t, "a card of the host").await;
+
+    // Only the kept version gets it, as `web` sets the key itself.
+    let t = with_lab().await;
+    t.incus.edit("web", |web| {
+        web["config"]["security.privileged"] = "false".into();
+    });
+    t.incus.set_in_profile("lab", "security.privileged", "true");
+    needs_a_code(t, "the kept version").await;
+}
+
+#[tokio::test]
+async fn a_move_that_opens_nothing_new_needs_no_code() {
+    let mut t = with_lab().await;
+    for project in ["default", "lab"] {
+        t.incus
+            .set_in_profile(project, "security.privileged", "true");
+        t.incus.set_network(project, "incusbr0", "physical");
+    }
+    t.incus.add_to_profile("lab", "eth0", eth0());
+    let reply = move_web(&t, "default", "lab").await;
     let job = ended(&mut t, reply).await;
     assert_eq!(job["state"], "success", "{job}");
 }

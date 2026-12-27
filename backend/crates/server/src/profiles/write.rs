@@ -13,7 +13,9 @@ use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::OwnedMutexGuard;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
+
+use crate::agents::rpc;
 
 use crate::agents::registry::Registry;
 use crate::app::AppState;
@@ -35,13 +37,27 @@ use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
 use crate::networks::is_true;
 use crate::oci::steps::{Target, is_lost};
-use crate::profiles::{ALL, checked_path, profile_path};
+use crate::profiles::{ALL, checked_path, profile_path, users_digest};
 use crate::projects::{DEFAULT, InProject, Project, ProjectQuery, project_path};
 use crate::storage::{InstanceUser, instance_users, missing};
 
 type Accepted = (StatusCode, Json<ActionResponse>);
 
 const INSTANCES: &str = "/1.0/instances?recursion=1&all-projects=true";
+
+const USERS_CHANGED: &str =
+    "the instances that use it changed, so nothing was saved; try again to see them";
+
+/// Of a save of a profile: who the person saw that it changes.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct Confirmed {
+    /// The `used_by_digest` that was read. Needed once an instance has the
+    /// profile.
+    used_by_digest: Option<String>,
+}
+
+type ConfirmedQuery = Result<Query<Confirmed>, QueryRejection>;
 
 /// What the profile, or an instance that has it, gets before and after a
 /// change: config and devices.
@@ -147,6 +163,7 @@ fn failed(e: &IncusError, message: String, done: &str) -> String {
 /// [`save`](crate::instances::edit::api::save) for a profile. The host's turn
 /// is held from the first read to the end of the job, as what a change reaches
 /// depends on the other profiles.
+#[allow(clippy::too_many_arguments)]
 async fn save(
     state: &AppState,
     user: AuthUser,
@@ -154,8 +171,12 @@ async fn save(
     project: &Project,
     name: &str,
     expected: &str,
+    confirmed: ConfirmedQuery,
     change: impl FnOnce(&mut Draft) -> Result<(), ApiError>,
 ) -> Result<Accepted, ApiError> {
+    let Ok(Query(Confirmed { used_by_digest })) = confirmed else {
+        return Err(ApiError::BAD_QUERY);
+    };
     let path = checked_path(state, host, project, name).await?;
     let turn = state.locks.host_turn(host, state.turn_wait).await?;
     let registry = &state.registry;
@@ -165,6 +186,11 @@ async fn save(
     let record = read.value;
     if expected != version(&record) {
         return Err(ApiError::conflict(CHANGED));
+    }
+    // No instance is changed that the person wasn't shown.
+    let used = !instance_users(&record["used_by"]).is_empty();
+    if used && used_by_digest != Some(users_digest(&record)) {
+        return Err(ApiError::conflict(USERS_CHANGED));
     }
     let mut draft = Draft::from_record(&record);
     change(&mut draft)?;
@@ -206,6 +232,13 @@ async fn save(
             .await
             .map_err(|e| match e.http {
                 Some(412) => CHANGED.into(),
+                // Incus updates the instances one by one for as long as it is
+                // waited for, so those after the agent gave up are left.
+                _ if used && e.code == rpc::TIMEOUT => format!(
+                    "{} (the profile may have been saved, and some instances that use it may \
+                     not have the change yet)",
+                    target.hide_in(&e.message)
+                ),
                 // Incus saves the profile before it updates the instances. When
                 // only some of those couldn't take it, its text names them and
                 // says that the profile is saved.
@@ -227,6 +260,7 @@ async fn save(
         ("host" = String, Path, description = "Host id"),
         ("profile" = String, Path, description = "Profile name"),
         ProjectQuery,
+        Confirmed,
     ),
     request_body = SettingsUpdate,
     responses(
@@ -235,7 +269,7 @@ async fn save(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a change that gives the profile or an instance that has it more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, the instances that have it are not those of `used_by_digest`, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -244,13 +278,24 @@ pub async fn update_profile_settings(
     user: AuthUser,
     Path((host, name)): Path<(String, String)>,
     InProject(project): InProject,
+    confirmed: ConfirmedQuery,
     request: Result<Json<SettingsUpdate>, JsonRejection>,
 ) -> Result<Accepted, ApiError> {
     let req = unquoted(request)?;
     let change = |draft: &mut Draft| {
         apply_profile_settings(draft, &req.settings).map_err(ApiError::bad_request)
     };
-    save(&state, user, &host, &project, &name, &req.version, change).await
+    save(
+        &state,
+        user,
+        &host,
+        &project,
+        &name,
+        &req.version,
+        confirmed,
+        change,
+    )
+    .await
 }
 
 /// `PUT .../profiles/{profile}/devices/{device}` → `202 {job_id}`: the
@@ -267,6 +312,7 @@ pub async fn update_profile_settings(
         ("profile" = String, Path, description = "Profile name"),
         ("device" = String, Path, description = "Device name"),
         ProjectQuery,
+        Confirmed,
     ),
     request_body = DeviceUpdate,
     responses(
@@ -275,7 +321,7 @@ pub async fn update_profile_settings(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a change that gives the profile or an instance that has it more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, the instances that have it are not those of `used_by_digest`, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -284,6 +330,7 @@ pub async fn set_profile_device(
     user: AuthUser,
     Path((host, name, device)): Path<(String, String, String)>,
     InProject(project): InProject,
+    confirmed: ConfirmedQuery,
     request: Result<Json<DeviceUpdate>, JsonRejection>,
 ) -> Result<Accepted, ApiError> {
     let req = unquoted(request)?;
@@ -296,14 +343,25 @@ pub async fn set_profile_device(
         let none = Map::new();
         let new_folder = adds_folder(draft, &device, &req.device, &none);
         set_device(draft, &device, &req.device, &none).map_err(ApiError::bad_request)?;
-        // As in a container, where the files then keep their owners: a
-        // profile can serve one, and a VM takes no notice.
+        // As for a container, where the files then keep their owners, as a
+        // profile can serve one. Incus refuses it, for a VM too, in a project
+        // that restricts disk paths: there the YAML can leave it out.
         if new_folder && let Some(folder) = draft.devices.get_mut(&device) {
             folder.insert("shift".into(), "true".into());
         }
         Ok(())
     };
-    save(&state, user, &host, &project, &name, &req.version, change).await
+    save(
+        &state,
+        user,
+        &host,
+        &project,
+        &name,
+        &req.version,
+        confirmed,
+        change,
+    )
+    .await
 }
 
 /// `DELETE .../profiles/{profile}/devices/{device}?version=` → `202 {job_id}`.
@@ -320,6 +378,7 @@ pub async fn set_profile_device(
         ("device" = String, Path, description = "Device name"),
         Version,
         ProjectQuery,
+        Confirmed,
     ),
     responses(
         (status = 202, description = "Started", body = ActionResponse),
@@ -327,7 +386,7 @@ pub async fn set_profile_device(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a removal that gives an instance that has the profile more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, the instances that have it are not those of `used_by_digest`, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -337,6 +396,7 @@ pub async fn remove_profile_device(
     Path((host, name, device)): Path<(String, String, String)>,
     InProject(project): InProject,
     query: Result<Query<Version>, QueryRejection>,
+    confirmed: ConfirmedQuery,
 ) -> Result<Accepted, ApiError> {
     let Ok(Query(Version { version })) = query else {
         return Err(ApiError::BAD_QUERY);
@@ -345,7 +405,10 @@ pub async fn remove_profile_device(
         remove_device(draft, &device)
             .map_err(|_| ApiError::bad_request("name: not a device of the profile"))
     };
-    save(&state, user, &host, &project, &name, &version, change).await
+    save(
+        &state, user, &host, &project, &name, &version, confirmed, change,
+    )
+    .await
 }
 
 /// `GET /api/v1/hosts/{host}/profiles/{profile}/yaml` → [`YamlDocument`], read
@@ -405,6 +468,7 @@ pub async fn get_profile_yaml(
         ("host" = String, Path, description = "Host id"),
         ("profile" = String, Path, description = "Profile name"),
         ProjectQuery,
+        Confirmed,
     ),
     request_body = YamlDocument,
     responses(
@@ -413,7 +477,7 @@ pub async fn get_profile_yaml(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a change that gives the profile or an instance that has it more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, the instances that have it are not those of `used_by_digest`, Incus doesn't show what an instance that has it gets from it, or something else is being changed on this host", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -422,6 +486,7 @@ pub async fn set_profile_yaml(
     user: AuthUser,
     Path((host, name)): Path<(String, String)>,
     InProject(project): InProject,
+    confirmed: ConfirmedQuery,
     request: Result<Json<YamlDocument>, JsonRejection>,
 ) -> Result<Accepted, ApiError> {
     let req = unquoted(request)?;
@@ -431,7 +496,17 @@ pub async fn set_profile_yaml(
         *draft = new;
         Ok(())
     };
-    save(&state, user, &host, &project, &name, &req.version, change).await
+    save(
+        &state,
+        user,
+        &host,
+        &project,
+        &name,
+        &req.version,
+        confirmed,
+        change,
+    )
+    .await
 }
 
 /// `POST .../profiles`: an empty profile.

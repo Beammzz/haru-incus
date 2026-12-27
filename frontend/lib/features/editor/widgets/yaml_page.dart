@@ -188,15 +188,18 @@ class _YamlPageState extends ConsumerState<YamlPage> {
       _old = false;
     });
     try {
-      final sure = await mayWrite(context, target);
+      final affected = await mayWrite(context, target);
       if (!mounted) return;
       setState(() => _asking = false);
-      if (!sure) return;
+      if (affected == null) return;
       setState(() => _busy = true);
       final saved = await withFreshCode(
         context,
         ref,
-        () => actions.run(target, () => target.writeYaml(document)),
+        () => actions.run(
+          target,
+          () => target.writeYaml(document, usedByDigest: affected.usedByDigest),
+        ),
         reason: target.codeReason,
       );
       if (saved) {

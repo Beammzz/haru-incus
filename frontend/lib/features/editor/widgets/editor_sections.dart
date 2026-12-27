@@ -698,7 +698,11 @@ class _DevicesState extends ConsumerState<_Devices> {
         ? 'The instance no longer has this device.'
         : 'The profile no longer has this device.',
     action: restores ? 'Restore' : 'Remove',
-    send: (version) => widget.target.removeDevice(entry.name, version),
+    send: (version, usedByDigest) => widget.target.removeDevice(
+      entry.name,
+      version,
+      usedByDigest: usedByDigest,
+    ),
   );
 
   Future<void> _takeAway(DeviceEntry entry) => _write(
@@ -707,12 +711,13 @@ class _DevicesState extends ConsumerState<_Devices> {
     text:
         'Profile ${entry.profile} keeps it, and it can be restored here later.',
     action: 'Remove',
-    send: (version) => widget.target.setDevice(
+    send: (version, usedByDigest) => widget.target.setDevice(
       entry.name,
       DeviceUpdate(
         version: version,
         device: deviceSpec(DeviceKind.removed, const {}),
       ),
+      usedByDigest: usedByDigest,
     ),
   );
 
@@ -722,7 +727,7 @@ class _DevicesState extends ConsumerState<_Devices> {
     required String title,
     required String text,
     required String action,
-    required Future<String> Function(String version) send,
+    required Future<String> Function(String version, String? usedByDigest) send,
   }) async {
     final messenger = ScaffoldMessenger.of(context);
     final say = failureSayer(context);
@@ -736,9 +741,9 @@ class _DevicesState extends ConsumerState<_Devices> {
     );
     // Held while the instances that it changes are read.
     setState(() => _busy = entry.name);
-    final List<String> instances;
+    final Affected affected;
     try {
-      instances = await target.affected();
+      affected = await target.affected();
     } on Object catch (error) {
       failed(error);
       if (mounted) setState(() => _busy = null);
@@ -751,7 +756,9 @@ class _DevicesState extends ConsumerState<_Devices> {
     final sure = await confirm(
       context,
       title: title,
-      text: instances.isEmpty ? text : '$text\n\n${reachText(instances)}',
+      text: affected.instances.isEmpty
+          ? text
+          : '$text\n\n${reachText(affected.instances)}',
       action: action,
     );
     if (!sure || !mounted) return;
@@ -771,7 +778,8 @@ class _DevicesState extends ConsumerState<_Devices> {
       await withFreshCode(
         context,
         ref,
-        () => actions.run(target, () => send(now.version)),
+        () =>
+            actions.run(target, () => send(now.version, affected.usedByDigest)),
         reason: target.codeReason,
       );
     } on Object catch (error) {

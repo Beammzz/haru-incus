@@ -8,6 +8,8 @@ import '../../../core/jobs.dart';
 import '../../../core/session.dart';
 import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instance_detail_provider.dart';
+import '../../profiles/data/profile_target.dart';
+import '../../profiles/providers/profiles_provider.dart';
 import '../data/editor_target.dart';
 
 /// What of one target can be changed. It can hold passwords, so it is in
@@ -71,6 +73,10 @@ class EditorActions {
     if (target case InstanceTarget(:final instance)) {
       final detail = instanceDetailProvider(instance);
       if (_ref.read(detail.exists)) _ref.read(detail.notifier).refresh();
+    }
+    // Its page lists who has it, which a refusal can be about.
+    if (target case ProfileTarget(:final profile)) {
+      _ref.invalidate(profilesProvider(profile.hostId));
     }
   }
 }

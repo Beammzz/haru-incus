@@ -14,6 +14,14 @@ const _page = '/hosts/h-a/profiles/web';
 const _accepted = FakeReply(202, {'job_id': 'j1'});
 const _changed = 'it was changed meanwhile; read it again';
 const _busy = 'something else is being changed on this host; try again';
+const _usersChanged =
+    'the instances that use it changed, so nothing was saved; try again to '
+    'see them';
+
+/// The job's message when the agent gave up on Incus.
+const _cutOff =
+    'Incus did not answer within 30 s (the profile may have been saved, and '
+    'some instances that use it may not have the change yet)';
 
 /// The job's message when Incus saved the profile and then failed.
 const _partly =
@@ -30,6 +38,10 @@ const _text = 'description: web servers\nconfig: {}\ndevices: {}\n';
 
 /// `web1` in `default` and `api` in `media`.
 const _users = [('default', 'web1'), ('media', 'api')];
+
+/// As the hub's digest: another one for other users.
+String _digest(List<(String, String)> users) =>
+    'seen:${users.map((u) => '${u.$1}/${u.$2}').join(',')}';
 
 List<Map<String, Object?>> _usedBy(List<(String, String)> users) => [
   for (final (project, name) in users) {'project': project, 'name': name},
@@ -67,6 +79,7 @@ Map<String, Object?> _detail({
     devices: devices,
   ),
   'used_by': _usedBy(users),
+  'used_by_digest': _digest(users),
 };
 
 /// The profile `web` of `alpha`, which [users] have, beside `default`.
@@ -537,6 +550,7 @@ void main() {
       await _press(tester, 'confirm');
       expect(hub.sent('PUT', '$_web/devices/eth1').last.query, {
         'project': 'media',
+        'used_by_digest': _digest(const []),
       });
       await _end(tester, events);
     });
@@ -554,6 +568,7 @@ void main() {
       await _press(tester, 'confirm');
       expect(hub.sent('DELETE', '$_web/devices/eth0').last.query, {
         'version': 'v1',
+        'used_by_digest': _digest(_users),
       });
       await _end(tester, events);
     });
@@ -888,6 +903,142 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text(_manyFailed), findsOneWidget);
       expect(tester.getSize(find.byType(SnackBar)).height, lessThan(250));
+    });
+  });
+
+  group('who the person saw that a save changes', () {
+    /// `db` got the profile besides [_users].
+    const more = [..._users, ('default', 'db')];
+
+    void nowUsedByMore(FakeHub hub) => hub
+      ..reply('GET', _web, FakeReply(200, _detail(users: more)))
+      ..reply('GET', _list, FakeReply(200, [_summary('web', users: more)]));
+
+    String? digestSent(FakeHub hub, String method, String path) =>
+        hub.sent(method, path).last.query['used_by_digest'] as String?;
+
+    testWidgets('goes with a settings form, and after the code', (
+      tester,
+    ) async {
+      final hub = _hub();
+      _wantsCode(hub, 'PATCH', '$_web/settings');
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit-general');
+      await _type(tester, 'set:description', 'mine');
+      await _tap(tester, 'confirm');
+      // What is read from here on wasn't asked about.
+      nowUsedByMore(hub);
+      await _press(tester, 'confirm');
+      await _giveCode(tester);
+      expect(
+        [
+          for (final r in hub.sent('PATCH', '$_web/settings'))
+            r.query['used_by_digest'],
+        ],
+        [_digest(_users), _digest(_users)],
+      );
+      await _end(tester, events);
+    });
+
+    testWidgets('goes with a device form', (tester) async {
+      final hub = _hub();
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit:eth0');
+      await _type(tester, 'device:mac', '00:16:3e:00:00:01');
+      await _tap(tester, 'confirm');
+      nowUsedByMore(hub);
+      await _press(tester, 'confirm');
+      expect(digestSent(hub, 'PUT', '$_web/devices/eth0'), _digest(_users));
+      await _end(tester, events);
+    });
+
+    testWidgets('goes with a removal', (tester) async {
+      final hub = _hub();
+      final events = await _open(tester, hub);
+      await _tap(tester, 'remove:eth0');
+      nowUsedByMore(hub);
+      await _press(tester, 'confirm');
+      expect(digestSent(hub, 'DELETE', '$_web/devices/eth0'), _digest(_users));
+      await _end(tester, events);
+    });
+
+    testWidgets('goes with the YAML', (tester) async {
+      final hub = _hub();
+      final events = await _open(tester, hub, path: '$_page/yaml');
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _tap(tester, 'save');
+      nowUsedByMore(hub);
+      await _press(tester, 'confirm');
+      expect(digestSent(hub, 'PUT', '$_web/yaml'), _digest(_users));
+      await _end(tester, events);
+    });
+
+    testWidgets('is asked again once a save is refused for it', (tester) async {
+      final hub = _hub()
+        ..reply(
+          'PATCH',
+          '$_web/settings',
+          FakeReply.error(409, 'conflict', _usersChanged),
+        );
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit-general');
+      await _type(tester, 'set:description', 'mine');
+      await _tap(tester, 'confirm');
+      nowUsedByMore(hub);
+      await _press(tester, 'confirm');
+      await tester.pumpAndSettle();
+      expect(find.text(_usersChanged), findsOneWidget);
+      expect(find.text('mine'), findsOneWidget);
+      // The page behind says it too.
+      expect(_key('user:db'), findsOneWidget);
+      hub.reply('PATCH', '$_web/settings', _accepted);
+      await _tap(tester, 'confirm');
+      expect(find.text('Save for 3 instances?'), findsOneWidget);
+      expect(find.textContaining('web1\nmedia/api\ndb'), findsOneWidget);
+      await _press(tester, 'confirm');
+      expect(digestSent(hub, 'PATCH', '$_web/settings'), _digest(more));
+      await _end(tester, events);
+    });
+
+    testWidgets('keeps the YAML of a save refused for it', (tester) async {
+      final hub = _hub()
+        ..reply(
+          'PUT',
+          '$_web/yaml',
+          FakeReply.error(409, 'conflict', _usersChanged),
+        );
+      final events = await _open(tester, hub, path: '$_page/yaml');
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _tap(tester, 'save');
+      nowUsedByMore(hub);
+      await _press(tester, 'confirm');
+      await tester.pumpAndSettle();
+      expect(find.text("Couldn't save: $_usersChanged"), findsOneWidget);
+      expect(find.text('mine\n'), findsOneWidget);
+      hub.reply('PUT', '$_web/yaml', _accepted);
+      await _tap(tester, 'save');
+      expect(find.text('Save for 3 instances?'), findsOneWidget);
+      await _press(tester, 'confirm');
+      expect(digestSent(hub, 'PUT', '$_web/yaml'), _digest(more));
+      await _end(tester, events);
+    });
+
+    testWidgets('a save that was cut off is not told as unsaved', (
+      tester,
+    ) async {
+      final hub = _hub(users: const []);
+      final events = await _open(tester, hub, path: '$_page/yaml');
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _press(tester, 'save');
+      hub.reply(
+        'GET',
+        '$_web/yaml',
+        const FakeReply(200, {'version': 'v2', 'yaml': 'as saved\n'}),
+      );
+      await _end(tester, events, failure: _cutOff);
+      expect(find.text(_cutOff), findsOneWidget);
+      expect(find.text('as saved\n'), findsOneWidget);
+      expect(find.textContaining("Couldn't"), findsNothing);
     });
   });
 

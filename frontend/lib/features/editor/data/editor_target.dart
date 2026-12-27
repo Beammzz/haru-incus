@@ -4,10 +4,16 @@ import '../../instances/data/instance_view.dart';
 
 /// Whether [error] is of a write that was made all the same: Incus saves a
 /// profile before it updates the instances, and fails the job naming those that
-/// couldn't take it.
+/// couldn't take it. One that the agent gave up on is taken to be saved too,
+/// with instances that it may not have reached.
 bool savedAnyway(Object error) =>
     error is ActionFailed &&
-    error.message.contains('profile change still saved');
+    (error.message.contains('profile change still saved') ||
+        error.message.contains('may not have the change yet'));
+
+/// The instances that a write changes besides, as they were read to ask about,
+/// and what goes with the write to say that these were the ones.
+typedef Affected = ({List<String> instances, String? usedByDigest});
 
 /// What the editor changes. The writes give the id of the job that makes them.
 /// Two targets are equal when they name the same thing: what was read of it is
@@ -27,16 +33,25 @@ abstract interface class EditorTarget {
   /// Whether [event] says that it was changed from elsewhere in the app.
   bool changedBy(AppEvent event);
 
-  /// The instances that a write changes besides, as they are now: the person
-  /// is asked first.
-  Future<List<String>> affected();
+  /// What a write changes besides, as it is now: the person is asked first.
+  Future<Affected> affected();
 
+  // The writes take the `usedByDigest` of the [affected] that was asked
+  // about.
   Future<Editable> read();
-  Future<String> settings(SettingsUpdate update);
-  Future<String> setDevice(String name, DeviceUpdate update);
-  Future<String> removeDevice(String name, String version);
+  Future<String> settings(SettingsUpdate update, {String? usedByDigest});
+  Future<String> setDevice(
+    String name,
+    DeviceUpdate update, {
+    String? usedByDigest,
+  });
+  Future<String> removeDevice(
+    String name,
+    String version, {
+    String? usedByDigest,
+  });
   Future<YamlDocument> readYaml();
-  Future<String> writeYaml(YamlDocument document);
+  Future<String> writeYaml(YamlDocument document, {String? usedByDigest});
 }
 
 class InstanceTarget implements EditorTarget {
@@ -70,7 +85,8 @@ class InstanceTarget implements EditorTarget {
   };
 
   @override
-  Future<List<String>> affected() async => const [];
+  Future<Affected> affected() async =>
+      (instances: const <String>[], usedByDigest: null);
 
   String get _name => instance.name;
   String? get _project => instance.queryProject;
@@ -80,46 +96,56 @@ class InstanceTarget implements EditorTarget {
       _api.getEditableInstance(host: hostId, project: _project, name: _name);
 
   @override
-  Future<String> settings(SettingsUpdate update) async =>
-      (await _api.updateInstanceSettings(
-        host: hostId,
-        project: _project,
-        name: _name,
-        body: update,
-      )).jobId;
+  Future<String> settings(
+    SettingsUpdate update, {
+    String? usedByDigest,
+  }) async => (await _api.updateInstanceSettings(
+    host: hostId,
+    project: _project,
+    name: _name,
+    body: update,
+  )).jobId;
 
   @override
-  Future<String> setDevice(String name, DeviceUpdate update) async =>
-      (await _api.setInstanceDevice(
-        host: hostId,
-        project: _project,
-        name: _name,
-        device: name,
-        body: update,
-      )).jobId;
+  Future<String> setDevice(
+    String name,
+    DeviceUpdate update, {
+    String? usedByDigest,
+  }) async => (await _api.setInstanceDevice(
+    host: hostId,
+    project: _project,
+    name: _name,
+    device: name,
+    body: update,
+  )).jobId;
 
   @override
-  Future<String> removeDevice(String name, String version) async =>
-      (await _api.removeInstanceDevice(
-        host: hostId,
-        project: _project,
-        name: _name,
-        device: name,
-        version: version,
-      )).jobId;
+  Future<String> removeDevice(
+    String name,
+    String version, {
+    String? usedByDigest,
+  }) async => (await _api.removeInstanceDevice(
+    host: hostId,
+    project: _project,
+    name: _name,
+    device: name,
+    version: version,
+  )).jobId;
 
   @override
   Future<YamlDocument> readYaml() =>
       _api.getInstanceYaml(host: hostId, project: _project, name: _name);
 
   @override
-  Future<String> writeYaml(YamlDocument document) async =>
-      (await _api.setInstanceYaml(
-        host: hostId,
-        project: _project,
-        name: _name,
-        body: document,
-      )).jobId;
+  Future<String> writeYaml(
+    YamlDocument document, {
+    String? usedByDigest,
+  }) async => (await _api.setInstanceYaml(
+    host: hostId,
+    project: _project,
+    name: _name,
+    body: document,
+  )).jobId;
 
   @override
   bool operator ==(Object other) =>

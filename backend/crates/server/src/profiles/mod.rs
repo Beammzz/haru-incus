@@ -9,7 +9,8 @@ use axum::response::IntoResponse;
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
 use crate::app::AppState;
@@ -85,6 +86,20 @@ pub struct ProfileDetail {
     pub editable: Editable,
     /// The instances of every project that have it, `default`'s first.
     pub used_by: Vec<ProfileUser>,
+    /// A digest of `used_by`, which a save gives back to say that these were
+    /// seen.
+    pub used_by_digest: String,
+}
+
+/// The `used_by_digest` of the profile `record`.
+fn users_digest(record: &Value) -> String {
+    // Sorted, so it doesn't follow the order in which Incus lists them.
+    let users = instance_users(&record["used_by"]);
+    let names: Vec<Value> = users
+        .iter()
+        .map(|user| json!([user.project, user.name]))
+        .collect();
+    hex::encode(Sha256::digest(Value::from(names).to_string()))
 }
 
 fn users(record: &Value) -> Vec<ProfileUser> {
@@ -208,6 +223,7 @@ pub async fn show(
     let detail = ProfileDetail {
         editable: editable_of(&state.registry, &host, &record, "profile", Vec::new()).await,
         used_by: users(&record),
+        used_by_digest: users_digest(&record),
     };
     Ok((
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],

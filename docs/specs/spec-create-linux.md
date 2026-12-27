@@ -21,7 +21,7 @@ summary: Create normal containers and VMs from the images: server, with limits, 
 ## Non-goals
 - Own image servers, local images, copying an instance.
 - Cloud-init for a VM from an ISO: the installer ignores it. The ISOs themselves are in [spec-storage-networks](spec-storage-networks.md).
-- Editing profiles, networks or pools. They are only picked.
+- Editing profiles, networks or pools here. They are only picked. Profiles are edited on their own pages ([spec-profiles](spec-profiles.md)).
 - Changing limits or cloud-init of an existing instance. Cloud-init runs on the first start only.
 - Update and roll back for these instances. They update themselves with their package manager.
 

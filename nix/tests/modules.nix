@@ -842,10 +842,17 @@ in
             ("default", "default"), ("default", "extra"), ("lab", "default")
         ], listed
         assert listed[("default", "extra")]["used_by"] == extra["used_by"], listed
-        succeeds("PATCH", "/profiles/extra/settings", {
+        change = {
             "version": extra["editable"]["version"],
             "set": {"boot.autostart.priority": "7"}, "unset": [],
-        })
+        }
+        # It says who was seen to have the profile.
+        status, reply = request("PATCH", "/profiles/extra/settings", change)
+        assert status == 409, (status, reply)
+        assert "instances that use it changed" in reply["error"]["message"], reply
+        succeeds(
+            "PATCH", f"/profiles/extra/settings?used_by_digest={extra['used_by_digest']}", change
+        )
         assert (priority("default", "web"), priority("shared", "other")) == ("7", "7")
         assert in_project("default", "config get web boot.autostart.priority") == ""
         # A save rests on this, as one of an instance does.
@@ -866,7 +873,7 @@ in
         assert priority("default", "web") == ""
         is_in_use("other in project shared")
         in_project("shared", "delete other")
-        # It sets something.
+        # It sets something, so deleting it asks for a fresh code.
         fresh_code()
         succeeds("DELETE", "/profiles/extra")
         machine.fail("incus profile show extra")

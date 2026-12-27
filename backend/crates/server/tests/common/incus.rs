@@ -35,6 +35,8 @@ pub struct Call {
 pub const LINK_LOST: u16 = 0;
 /// The status of a reply that is more than the agent passes on.
 pub const TOO_LARGE: u16 = 1;
+/// The status of a request that the agent gave up on.
+pub const TIMED_OUT: u16 = 2;
 
 /// The agent end, answering every `incus.request` from `handler` (which gives
 /// the HTTP status and Incus's body) and pushing events given to it. An `etag`
@@ -95,9 +97,14 @@ impl Fake {
                         if status == LINK_LOST {
                             return;
                         }
-                        let error = (status == TOO_LARGE).then(|| RpcError {
-                            code: "too_large".into(),
-                            message: "the reply is over 4 MiB".into(),
+                        let code = match status {
+                            TOO_LARGE => Some(("too_large", "the reply is over 4 MiB")),
+                            TIMED_OUT => Some(("timeout", "Incus did not answer within 30 s")),
+                            _ => None,
+                        };
+                        let error = code.map(|(code, message)| RpcError {
+                            code: code.into(),
+                            message: message.into(),
                         });
                         let mut data = json!({"status": status, "body": body});
                         if let Some(etag) = etag {
@@ -361,6 +368,9 @@ struct World {
     /// the `default` profile of a separate one.
     projects: BTreeMap<String, Value>,
     profiles: BTreeMap<String, Value>,
+    /// The type of a network, by the project that is asked and its name; one
+    /// that isn't here is a bridge.
+    networks: BTreeMap<(String, String), String>,
     /// The volumes: of which project, and the record.
     volumes: Vec<(String, Value)>,
     /// Cached images, as `GET /1.0/images` lists them, with their `project`
@@ -518,6 +528,23 @@ impl FakeIncus {
             .entry(project.to_owned())
             .or_insert_with(empty);
         profile["config"][key] = value.into();
+    }
+
+    /// Add a device to the project's `default` profile.
+    pub fn add_to_profile(&self, project: &str, name: &str, device: Value) {
+        let mut world = self.0.lock().unwrap();
+        let empty = || json!({"name": "default", "config": {}, "devices": {}});
+        let profile = world
+            .profiles
+            .entry(project.to_owned())
+            .or_insert_with(empty);
+        profile["devices"][name] = device;
+    }
+
+    /// Make the network `name`, as `project` sees it, one of that type.
+    pub fn set_network(&self, project: &str, name: &str, kind: &str) {
+        let key = (project.to_owned(), name.to_owned());
+        self.0.lock().unwrap().networks.insert(key, kind.into());
     }
 
     /// Put an image in the project.
@@ -922,6 +949,11 @@ impl World {
                 self.images
                     .retain(|i| i["fingerprint"] != *fingerprint || !is_in(i, &owner));
                 sync(json!({}))
+            }
+            ("GET", ["networks", name]) => {
+                let key = (project.to_owned(), name.to_string());
+                let kind = self.networks.get(&key).map_or("bridge", String::as_str);
+                sync(json!({"name": name, "type": kind, "managed": true}))
             }
             ("GET", ["storage-pools"]) => sync(json!([{"name": "default", "driver": "dir"}])),
             ("GET", ["storage-pools", _, "volumes", "custom"]) => {
