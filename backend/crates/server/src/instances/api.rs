@@ -48,6 +48,10 @@ pub fn routes() -> Router<AppState> {
             put(edit::set_instance_device).delete(edit::remove_instance_device),
         )
         .route(
+            "/api/v1/hosts/{host}/instances/{name}/yaml",
+            get(edit::get_instance_yaml).put(edit::set_instance_yaml),
+        )
+        .route(
             "/api/v1/hosts/{host}/instances/{name}/snapshots",
             get(snapshots::list).post(snapshots::create),
         )

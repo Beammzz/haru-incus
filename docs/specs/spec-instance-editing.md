@@ -74,10 +74,18 @@ On a phone each Edit is a bottom sheet.
   or an override of a profile's, keeps what it has.
 
 ## Edit as YAML
-- `description`, `ephemeral`, `profiles`, `config`, `devices`: the instance's own, not what profiles give.
+- `description`, `ephemeral`, `profiles`, `config`, `devices`: the instance's own, not what profiles give. All five have to be there;
+  one that is missing or left empty is refused, so a section deleted by accident removes nothing. `{}` or `[]` removes all.
 - `volatile.*`, `image.*` and `user.incusui.*` aren't shown, can't be set, and are kept by the hub.
-- Values are single values, stored as text. An unknown top-level key or bad YAML is refused with the line.
-- The read is `no-store`, as it can hold passwords.
+- Values are single values, stored as the text that was written: `true`, `2` and `007` stay that. A value left empty
+  (`key:`, `~`, `null`) is refused; an empty text is `""`.
+- Refused with the line: an unknown top-level key, a key given twice, a device without `type`, anchors, aliases, tags,
+  nesting deeper than a device's settings, a second document, bad YAML. No error quotes a value.
+- A save refuses a new or changed line end or other control character (tabs in a value are fine), as Incus writes most
+  settings line by line into the container's LXC config. More lines are fine in `raw.*`, `cloud-init.*`, `user.*`,
+  `security.syscalls.*` and the description. What the instance already has stays.
+- Cloud-init isn't checked here, unlike in the form.
+- The read is `no-store`, as it can hold passwords. The text sent back fits in a request of 2 MiB.
 
 ## Access to the host
 - A save that adds or changes something that reaches the host needs a fresh code, by the rule create uses for profiles

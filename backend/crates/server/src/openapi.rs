@@ -50,6 +50,8 @@ impl Modify for Security {
         crate::instances::edit::api::update_settings,
         crate::instances::edit::api::set_instance_device,
         crate::instances::edit::api::remove_instance_device,
+        crate::instances::edit::api::get_instance_yaml,
+        crate::instances::edit::api::set_instance_yaml,
         crate::instances::log::log,
         crate::instances::snapshots::remove_instance,
         crate::instances::snapshots::list,

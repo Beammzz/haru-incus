@@ -87,6 +87,8 @@ const RULES: &[(&str, Rule)] = &[
     ("updateInstanceSettings", Rule::Never),
     ("setInstanceDevice", Rule::Never),
     ("removeInstanceDevice", Rule::Never),
+    ("getInstanceYaml", Rule::Never),
+    ("setInstanceYaml", Rule::Never),
     // AnyKey
     ("currentKey", Rule::AnyKey),
     ("getJob", Rule::AnyKey),

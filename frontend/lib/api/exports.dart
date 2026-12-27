@@ -72,6 +72,7 @@ export 'instances/models/snapshot.dart';
 export 'instances/models/update_check.dart';
 export 'instances/models/volume_kind.dart';
 export 'instances/models/volume_mount.dart';
+export 'instances/models/yaml_document.dart';
 export 'jobs/jobs_client.dart';
 export 'jobs/models/job.dart';
 export 'jobs/models/job_state.dart';

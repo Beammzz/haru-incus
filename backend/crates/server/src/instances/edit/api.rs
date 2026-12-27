@@ -24,6 +24,7 @@ use crate::instances::detail::{ConfigEntry, Device, entries};
 use crate::instances::edit::devices::{DeviceSpec, adds_folder, remove_device, set_device};
 use crate::instances::edit::draft::Draft;
 use crate::instances::edit::settings::{Settings, apply_settings};
+use crate::instances::edit::yaml::{check_lines, from_yaml, to_yaml};
 use crate::instances::model::{Kind, kind_of};
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
@@ -97,6 +98,15 @@ pub struct DeviceUpdate {
     /// The `version` that was read.
     version: String,
     device: DeviceSpec,
+}
+
+/// The instance's own as YAML, read or written back. It can hold passwords.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct YamlDocument {
+    /// The `version` that was read.
+    version: String,
+    /// `description`, `ephemeral`, `profiles`, `config` and `devices`, all five.
+    yaml: String,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -510,4 +520,91 @@ pub async fn remove_instance_device(
         remove_device(draft, &device).map_err(ApiError::bad_request)
     };
     save(&state, &caller, &host, &project, &name, &version, change).await
+}
+
+/// `GET /api/v1/hosts/{host}/instances/{name}/yaml` → [`YamlDocument`], read
+/// live. Not cached by browsers: it can hold passwords.
+#[utoipa::path(
+    get,
+    path = "/api/v1/hosts/{host}/instances/{name}/yaml",
+    operation_id = "getInstanceYaml",
+    summary = "Show what of an instance can be changed, as YAML",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
+    ),
+    responses(
+        (status = 200, description = "The instance's own settings and devices", body = YamlDocument),
+        (status = 400, description = "Bad instance name", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`)", body = ErrorResponse),
+        (status = 404, description = "No such host or instance", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or its agent is too old (`agent_too_old`)", body = ErrorResponse),
+        (status = 502, description = "Incus refused (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn get_instance_yaml(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
+) -> Result<impl IntoResponse, ApiError> {
+    target::check(&state, &host, &project, &name).await?;
+    let path = instance_path(&project, &name);
+    let read = incus::get_tagged(&state.registry, &host, &path).await?;
+    let document = YamlDocument {
+        version: version(&read.value, &read.etag),
+        yaml: to_yaml(&Draft::from_record(&read.value)),
+    };
+    Ok((
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(document),
+    ))
+}
+
+/// `PUT .../{name}/yaml` → `202 {job_id}`: what is the instance's own is what
+/// the YAML says.
+#[utoipa::path(
+    put,
+    path = "/api/v1/hosts/{host}/instances/{name}/yaml",
+    operation_id = "setInstanceYaml",
+    summary = "Change an instance by its YAML",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
+    ),
+    request_body = YamlDocument,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad name, body or YAML. The message has the line of the YAML, or the key, and never a value; for a body of the wrong shape or over 2 MiB it says only that", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), a change that gives more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host, instance, profile or network", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, or an update or rollback of it is running", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn set_instance_yaml(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
+    request: Result<Json<YamlDocument>, JsonRejection>,
+) -> Result<Accepted, ApiError> {
+    let req = unquoted(request)?;
+    let caller = Caller::Person(user);
+    let change = |draft: &mut Draft, _: &Map<String, Value>| {
+        let new = from_yaml(&req.yaml).map_err(ApiError::bad_request)?;
+        check_lines(draft, &new).map_err(ApiError::bad_request)?;
+        *draft = new;
+        Ok(())
+    };
+    let version = &req.version;
+    save(&state, &caller, &host, &project, &name, version, change).await
 }

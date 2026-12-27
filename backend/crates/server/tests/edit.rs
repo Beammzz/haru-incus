@@ -1,4 +1,4 @@
-//! Changing an instance's settings and devices, against a scripted Incus.
+//! Changing an instance's settings, devices and YAML, against a scripted Incus.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -9,7 +9,8 @@ use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 use server::app::router;
 use server::clock::Clock;
-use server::instances::edit::api;
+use server::instances::edit::draft::Draft;
+use server::instances::edit::{api, yaml};
 use server::keys::access::{KeyHosts, Level, Permissions, ReadLevel};
 use server::keys::store::{self, NewKey};
 use tower::ServiceExt;
@@ -214,6 +215,27 @@ fn host_path(path: &str) -> Value {
 
 fn nic(network: &str) -> Value {
     json!({"kind": "nic", "network": network, "managed": true})
+}
+
+/// What the hub shows of [`web`] as YAML.
+fn web_yaml() -> String {
+    yaml::to_yaml(&Draft::from_record(&web()))
+}
+
+/// [`web_yaml`] with `from` replaced.
+fn yaml_with(from: &str, to: &str) -> String {
+    let text = web_yaml();
+    assert!(text.contains(from), "{from:?} isn't in:\n{text}");
+    text.replacen(from, to, 1)
+}
+
+/// `PUT .../web/yaml` with the current version.
+async fn put_yaml(env: &Env, text: &str) -> (StatusCode, Value) {
+    let body = json!({"version": version(), "yaml": text});
+    let path = url(env, "web/yaml");
+    env.hub
+        .request(Method::PUT, &path, Some(&env.hub.session), &[], Some(body))
+        .await
 }
 
 /// The requests that change something.
@@ -840,6 +862,193 @@ async fn a_wrongly_typed_body_quotes_nothing() {
 }
 
 #[tokio::test]
+async fn yaml_is_read_with_the_version_and_not_cached() {
+    let env = setup(Script::default()).await;
+    let request = Request::get(url(&env, "web/yaml"))
+        .header(header::AUTHORIZATION, format!("Bearer {}", env.hub.session))
+        .body(Body::empty())
+        .unwrap();
+    let response = router(env.hub.state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+
+    let (status, body) = env.hub.get(&url(&env, "web/yaml")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"version": version(), "yaml": web_yaml()}));
+    let (_, read) = editable(&env).await;
+    assert_eq!(body["version"], read["version"]);
+    let text = body["yaml"].as_str().unwrap();
+    assert!(text.contains("s3cret-token"), "{text}");
+    for hidden in ["volatile.", "image.", "user.incusui."] {
+        assert!(!text.contains(hidden), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn yaml_keeps_hidden_keys() {
+    let env = setup(Script::default()).await;
+    // Unquoted, as typed by hand.
+    let text = yaml_with(
+        "boot.autostart: \"true\"",
+        "boot.autostart: false\n  limits.cpu: 2",
+    );
+    let reply = put_yaml(&env, &text).await;
+    let call = written(&env, reply).await;
+    assert_eq!(
+        (call.method.as_str(), call.path.as_str()),
+        ("PUT", "/1.0/instances/web")
+    );
+    assert_eq!(call.if_match, ETAG);
+    let read = web();
+    let mut config = read["config"].clone();
+    config["boot.autostart"] = "false".into();
+    config["limits.cpu"] = "2".into();
+    assert_eq!(
+        call.body,
+        json!({
+            "architecture": "aarch64",
+            "config": config,
+            "description": "my site",
+            "devices": read["devices"],
+            "ephemeral": false,
+            "profiles": ["default"],
+            "stateful": false,
+        })
+    );
+}
+
+/// The YAML is the whole of what is the instance's own.
+#[tokio::test]
+async fn yaml_replaces_what_is_editable() {
+    let env = setup(Script::default()).await;
+    let text = "description: \"\"\nephemeral: true\nprofiles: []\nconfig: {}\ndevices: {}\n";
+    let reply = put_yaml(&env, text).await;
+    let call = written(&env, reply).await;
+    let mut config = web()["config"].clone();
+    let kept = config.as_object_mut().unwrap();
+    kept.remove("boot.autostart");
+    kept.remove("environment.TOKEN");
+    assert_eq!(call.body["config"], config);
+    assert_eq!(call.body["devices"], json!({}));
+    assert_eq!(call.body["profiles"], json!([]));
+    assert_eq!(call.body["ephemeral"], true);
+    assert_eq!(call.body["description"], "");
+}
+
+#[tokio::test]
+async fn yaml_needs_the_same_fresh_code() {
+    let env = setup(Script::default()).await;
+    env.hub.clock.advance(STALE);
+    let raw = yaml_with(
+        "config:\n",
+        "config:\n  raw.lxc: lxc.apparmor.profile=unconfined\n",
+    );
+    let folder = yaml_with(
+        "devices:\n",
+        "devices:\n  srv: {type: disk, source: /srv, path: /srv}\n",
+    );
+    let profiles = yaml_with("- default\n", "- default\n- priv\n");
+    let card = yaml_with(
+        "devices:\n",
+        "devices:\n  eth1: {type: nic, network: uplink}\n",
+    );
+    for text in [raw, folder, profiles, card] {
+        needs_a_code(put_yaml(&env, &text).await, &text);
+    }
+    assert!(writes(&env).is_empty());
+
+    let reply = put_yaml(&env, &yaml_with("my site", "our site")).await;
+    written(&env, reply).await;
+}
+
+#[tokio::test]
+async fn yaml_is_saved_for_the_version_that_was_read() {
+    let env = setup(Script::default()).await;
+    let body = json!({"version": "\"v0\"", "yaml": web_yaml()});
+    let path = url(&env, "web/yaml");
+    let session = Some(env.hub.session.as_str());
+    let old = env
+        .hub
+        .request(Method::PUT, &path, session, &[], Some(body))
+        .await;
+    refused(old, StatusCode::CONFLICT, "conflict", CHANGED);
+    assert!(writes(&env).is_empty());
+
+    let env = setup(web_with(|record| {
+        record["config"]["user.incusui.previous_of"] = "shop".into();
+    }))
+    .await;
+    let why = "it is the kept version of shop";
+    refused(
+        put_yaml(&env, &web_yaml()).await,
+        StatusCode::CONFLICT,
+        "conflict",
+        why,
+    );
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn yaml_that_is_refused_quotes_nothing() {
+    let env = setup(Script::default()).await;
+    let in_config = |line: &str| yaml_with("config:\n", &format!("config:\n  {line}\n"));
+    let deep = format!("config: {}", "[".repeat(100_000));
+    for text in [
+        in_config("a: hunter2: x"),
+        in_config("volatile.uuid: hunter2"),
+        in_config("a: &x hunter2\n  b: *x"),
+        deep,
+        in_config("environment.A: \"x\\nhunter2\""),
+    ] {
+        let (status, body) = put_yaml(&env, &text).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "bad_request", "{body}");
+        assert!(!body.to_string().contains("hunter2"), "{body}");
+    }
+    let bad = put_yaml(&env, &in_config("a: &x hunter2")).await;
+    let why = "line 6: anchors and aliases aren't taken";
+    refused(bad, StatusCode::BAD_REQUEST, "bad_request", why);
+
+    // Over the body limit, and a body of the wrong shape.
+    let why = "body: not what this endpoint takes";
+    let huge = format!("{}#{}", web_yaml(), "x".repeat(2 * 1024 * 1024));
+    let huge = put_yaml(&env, &huge).await;
+    refused(huge, StatusCode::BAD_REQUEST, "bad_request", why);
+    let body = json!({"version": version(), "yaml": {"a": "hunter2"}});
+    let session = Some(env.hub.session.as_str());
+    let path = url(&env, "web/yaml");
+    let wrong = env
+        .hub
+        .request(Method::PUT, &path, session, &[], Some(body))
+        .await;
+    refused(wrong, StatusCode::BAD_REQUEST, "bad_request", why);
+    assert!(writes(&env).is_empty());
+}
+
+/// A line of the instance's that no form could have added stays.
+#[tokio::test]
+async fn yaml_keeps_more_lines_that_were_there() {
+    let env = setup(web_with(|record| {
+        record["config"]["environment.KEY"] = "one\ntwo".into();
+    }))
+    .await;
+    let (_, read) = env.hub.get(&url(&env, "web/yaml")).await;
+    let text = read["yaml"].as_str().unwrap();
+    let body = json!({"version": read["version"], "yaml": text.replace("my site", "new")});
+    let session = Some(env.hub.session.as_str());
+    let path = url(&env, "web/yaml");
+    let reply = env
+        .hub
+        .request(Method::PUT, &path, session, &[], Some(body))
+        .await;
+    let call = written(&env, reply).await;
+    assert_eq!(call.body["config"]["environment.KEY"], "one\ntwo");
+}
+
+#[tokio::test]
 async fn keys_get_403() {
     let env = setup(Script::default()).await;
     let now = env.hub.clock.now();
@@ -872,6 +1081,12 @@ async fn keys_get_403() {
         ),
         (Method::PUT, "web/devices/eth1", Some(device)),
         (Method::DELETE, "web/devices/odd?version=x", None),
+        (Method::GET, "web/yaml", None),
+        (
+            Method::PUT,
+            "web/yaml",
+            Some(json!({"version": version(), "yaml": web_yaml()})),
+        ),
     ] {
         let path = url(&env, rest);
         let (status, reply) = env
