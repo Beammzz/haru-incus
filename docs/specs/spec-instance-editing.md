@@ -109,8 +109,8 @@ Each Edit opens a dialog, on a phone too.
   those types. If the network can't be read, nothing is saved. Only saves do this; create, shells and files don't.
 
 ## Rules
-- Every save is a job `instance.config`, sent with the version that was read (`If-Match`). If it changed in between, it is refused and read again.
-  An agent without `etag` is `409`, "update incus-ui on this host first".
+- Every save is a job `instance.config`, sent with the version that was read. The hub reads it again and compares that version itself:
+  if it changed in between, the save is refused and read again. An agent without `etag` is `409`, "update incus-ui on this host first".
 - The version the app holds is a digest of what can be edited: description, ephemeral, profiles, own devices and own config without
   the keys that aren't shown. It isn't Incus's ETag (7.0.2, `ETag()` in `driver_common.go`): that also covers `volatile.*`, so a start,
   a stop or a VM agent coming up would refuse a save, and it leaves out the description, so another's would be overwritten.

@@ -25,6 +25,10 @@ const _formKeys = {
   networkConfigKey,
 };
 
+/// What a profile's forms have besides: an instance's limits have a form of
+/// their own.
+const limitKeys = {'limits.memory', 'limits.cpu'};
+
 bool hasForm(String key) =>
     _formKeys.contains(key) ||
     key.startsWith(environment) && key.length > environment.length;
@@ -50,7 +54,9 @@ class SettingsDraft {
       profiles = [...now.profiles],
       config = {
         for (final entry in now.config)
-          if (hasForm(entry.key)) entry.key: entry.value,
+          if (hasForm(entry.key) ||
+              now.kind == 'profile' && limitKeys.contains(entry.key))
+            entry.key: entry.value,
       };
 
   String description;

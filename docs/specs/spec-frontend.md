@@ -60,6 +60,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/hosts/:h/instances/:n/yaml?project=` | The instance as YAML ([Editing an instance](#editing-an-instance)). |
 | `/storage?tab=&host=` | Volumes, ISOs and buckets of every host ([Storage and networks](#storage-and-networks)). |
 | `/networks?host=` | The networks of every host. |
+| `/profiles?host=` | The profiles of every host ([Profiles](#profiles)). |
+| `/hosts/:h/profiles/:p?project=` | One profile; with `/yaml` behind the name, as YAML. |
 | `/projects?host=` | The Incus projects of every host ([Projects](#projects)). |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
 | `/settings` | Account and sign out, how long the history of the Dashboard is kept and the export for Prometheus, app info. Leads to the [API keys](#api-keys) and [Snippets page](#snippets-page). |
@@ -68,7 +70,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/settings/snippets` | Saved cloud-init snippets, by name. |
 | `/settings/snippets/new`, `/settings/snippets/:id` | A new or a saved snippet in the editor. |
 - Host page: opened from the name in the table or the whole card on a phone; Hosts stays highlighted, and Android's Back goes to the Hosts page.
-  On a phone its Overview has rows to Storage, Networks and Projects, with this host picked.
+  On a phone its Overview has rows to Storage, Networks, Profiles and Projects, with this host picked.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Instances table: a press on a column's name sorts by it, a second one turns it round. Names, addresses and images are in the monospace font. The main IPv4 address shows (without one, the first that isn't internal), the rest as "+n" with a tooltip; internal ones aren't counted. A search for another address shows that one, with its interface.
   Phone rows have no buttons, so none is pressed while scrolling. When nothing matches, "Clear filters" resets the search and all filters.
@@ -118,8 +120,23 @@ Why and how: [spec-instance-editing](spec-instance-editing.md). `lib/features/ed
   A switch whose value is neither on nor off is shown as it is (`last-state` as "Last state", which Autostart also offers).
 - YAML page: the field is what the hub gave, Save is there for a changed text. A refusal shows above the text, which is kept.
   After "changed meanwhile", "Keep my text" takes the new version and shows it read only beside the field (under it below 720 px), so that
-  the next Save replaces it; "Read again" replaces the typed text, after asking.
+  the next Save replaces it; "Read again" replaces the typed text, after asking. Refused as changed again, what stood beside the field goes, to be asked for anew.
   Leaving with changes asks, on the web also a close or reload of the page.
+
+## Profiles
+Why and how: [spec-profiles](spec-profiles.md). `lib/features/profiles/`.
+- List: as that of networks, read per host (`profilesProvider`), again on `profiles.changed` and when a `profile.*` job of the host ends.
+  Name, host, project (once one isn't `default`), description, devices, used by. The name, or the card on a phone, opens the profile.
+- "Create profile": host, project, name, description. A project is offered if the list has a profile of it, as one with profiles of its own has its `default`.
+  Then the new profile's page. A name the hub refuses is said in the dialog.
+- A profile's page: "Used by" with the instances of every project, each leading to its page, then the [editor](#editing-an-instance) over a `ProfileTarget`.
+  Off the editor's rules for an instance: no profiles under General; Resources has an Edit for memory and CPU limit (free text) instead of "Change limits" and "Change disk size";
+  volumes and the root disk have no buttons (YAML); settings of containers and VMs are both there; a `none` device "takes away one of an earlier profile".
+- Before any save of a profile that instances have (form, device, removal, YAML) who has it is read again, they are listed and it is asked. Cancel sends nothing and keeps what was typed; if they can't be read, nothing is sent.
+- Menu: Copy (a new name), and, but for `default`, Rename and Delete. Delete is off while an instance has it, and asks to type the name. The code is asked for when the hub wants one.
+  After a copy or rename the page of the new name opens, after a delete the list; not if another page is open by then.
+- Offline host: everything is off, what was read stays. One that was deleted or renamed elsewhere says "This profile no longer exists."
+- The sidebar has Profiles under Networks. A phone reaches it from a host's Overview, and marks Hosts in the bottom bar; Back leads to the list.
 
 ## Projects
 Why and how: [spec-projects](spec-projects.md). `lib/features/projects/`. The list works as those of Storage and networks: read per host (`projectsProvider`), again on `projects.changed`, and when a `project.*` or `instance.move` job of the host ends.
@@ -302,12 +319,12 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation with Dashboard in the centre, rows of two lines instead of tables.
-- Sidebar (204 px): the pages (Storage, Networks and Projects under Hosts, not in the bottom bar) with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
+- Sidebar (204 px): the pages (Storage, Networks, Profiles and Projects under Hosts, not in the bottom bar) with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
   - A host shows how many instances run and its CPU (the last 15 s), memory and disk, from `host_info` and live from `host.stats`; from 85% the bar is amber. Offline: the last contact and no bars. With five hosts or more each is one line with its highest value.
   - Pins are kept on the device (web `localStorage`, Android's app storage) for each server, by host id, project and name. A pin goes when its instance is removed, or when a list read from the hub (not one built from events) no longer has it on an online host; it stays while the host is offline or sends no instances yet, and while an update or roll back has the instance under another name.
 - Tasks: a bar below every page with what people did, from `GET /tasks` and live from `job.updated` and `update.run` ([spec-redesign](spec-redesign.md#tasks)). What an API key started isn't there.
   - Open, a wide screen lists time, what, on what, host, state and result; folded, the latest one. That choice is kept on the device. On a phone it is a line with the latest, which opens to a list; none while there are no tasks.
-  - A row opens the instance, the host, or the host's Updates tab; a volume, ISO, bucket, S3 or network task opens its list with the host picked (attach and detach: the instance). None if it is gone.
+  - A row opens the instance, the host, or the host's Updates tab; a volume, ISO, bucket, S3, network or profile task opens its list with the host picked (attach and detach: the instance). None if it is gone.
   - A running task of a job with `progress` shows it: "2.1 of 5.8 GiB". An ended task never goes back to running because of a list read earlier. After a gap longer than the first page, the list starts afresh.
   - Not shown: beside a full-screen terminal, on a wide screen lower than 480 px, and with a hub that has no `/tasks`.
 - Detail tabs become a scrollable tab bar on phones.

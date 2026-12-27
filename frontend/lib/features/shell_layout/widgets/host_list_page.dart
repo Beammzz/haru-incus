@@ -263,6 +263,7 @@ class ListedRows extends StatelessWidget {
     required this.rows,
     this.bar,
     this.menu,
+    this.onOpen,
   });
 
   final List<ListedColumn> columns;
@@ -274,6 +275,9 @@ class ListedRows extends StatelessWidget {
 
   /// What can be done with the row of this number.
   final Widget Function(int row)? menu;
+
+  /// Opens the page of the row of this number, from its name or its card.
+  final void Function(int row)? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -304,6 +308,9 @@ class ListedRows extends StatelessWidget {
                     cells: [
                       for (final (i, cell) in row.cells.indexed)
                         DataCell(
+                          onTap: i == 0 && onOpen != null
+                              ? () => onOpen!(at)
+                              : null,
                           _Cell(
                             cell,
                             width: columns[i].width,
@@ -329,39 +336,45 @@ class ListedRows extends StatelessWidget {
 
   Widget _card(int at, ListedRow row) => Card(
     key: ValueKey(row.id),
-    child: Padding(
-      padding: const EdgeInsets.all(Space.lg),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: Space.xs,
-        children: [
-          Row(
-            spacing: Space.sm,
-            children: [
-              Expanded(
-                child: Text(
-                  row.cells.first,
-                  style: codeStyle.copyWith(
-                    fontSize: FontSizes.body,
-                    fontWeight: Weights.strong,
-                  ),
+    clipBehavior: Clip.antiAlias,
+    child: InkWell(
+      onTap: onOpen == null ? null : () => onOpen!(at),
+      child: _cardBody(at, row),
+    ),
+  );
+
+  Widget _cardBody(int at, ListedRow row) => Padding(
+    padding: const EdgeInsets.all(Space.lg),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.xs,
+      children: [
+        Row(
+          spacing: Space.sm,
+          children: [
+            Expanded(
+              child: Text(
+                row.cells.first,
+                style: codeStyle.copyWith(
+                  fontSize: FontSizes.body,
+                  fontWeight: Weights.strong,
                 ),
               ),
-              ?menu?.call(at),
-            ],
-          ),
-          for (final (i, cell) in row.cells.indexed.skip(1))
-            if (bar?.call(at, i) case (final part, final label)?)
-              UsageRow(
-                label: columns[i].title,
-                value: cell,
-                part: part,
-                barLabel: label,
-              )
-            else
-              Fact(columns[i].title, cell, mono: columns[i].mono),
-        ],
-      ),
+            ),
+            ?menu?.call(at),
+          ],
+        ),
+        for (final (i, cell) in row.cells.indexed.skip(1))
+          if (bar?.call(at, i) case (final part, final label)?)
+            UsageRow(
+              label: columns[i].title,
+              value: cell,
+              part: part,
+              barLabel: label,
+            )
+          else
+            Fact(columns[i].title, cell, mono: columns[i].mono),
+      ],
     ),
   );
 }

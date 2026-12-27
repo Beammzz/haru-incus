@@ -15,9 +15,8 @@ import '../../storage/widgets/job_dialog.dart';
 import '../data/edit_form.dart';
 import '../data/editor_target.dart';
 import '../providers/editor_provider.dart';
+import 'reach_question.dart';
 import 'settings_dialog.dart' show ReadAgainNote;
-
-const _codeReason = 'This gives the instance more access to the host.';
 
 /// What a new device of the kind is called in the menu and the titles, and
 /// what its name starts with.
@@ -224,7 +223,8 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
           : '${widget.overrides ? 'Override' : 'Edit'} ${widget.name}',
       action: verb,
       hostId: target.hostId,
-      codeReason: _codeReason,
+      codeReason: target.codeReason,
+      ask: () => mayWrite(context, target),
       ready: !gone && _changes,
       start: () {
         setState(() => _tried = true);
@@ -342,11 +342,8 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
     bool enabled,
   ) {
     final target = widget.target;
-    final project = target is InstanceTarget
-        ? target.instance.project
-        : defaultProject;
     final read = ref.watch(
-      cardNetworksProvider((hostId: target.hostId, project: project)),
+      cardNetworksProvider((hostId: target.hostId, project: target.project)),
     );
     final networks = [
       for (final n in read.value ?? const <Network>[])

@@ -11,7 +11,6 @@ import '../../../core/section.dart';
 import '../../../core/tokens.dart';
 import '../../hosts/data/host_view.dart';
 import '../../hosts/providers/hosts_provider.dart';
-import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instance_detail_provider.dart';
 import '../../instances/widgets/detail/detail_placeholder.dart';
 import '../../instances/widgets/detail/volumes_card.dart' show detachAsking;
@@ -21,6 +20,7 @@ import '../data/edit_form.dart';
 import '../data/editor_target.dart';
 import '../providers/editor_provider.dart';
 import 'device_dialog.dart';
+import 'reach_question.dart';
 import 'settings_dialog.dart';
 
 /// What [target] is set to, section by section, each with the way to change
@@ -154,15 +154,20 @@ class EditorSections extends ConsumerWidget {
               'Description',
               now.description.isEmpty ? 'None' : now.description,
             ),
-            Fact(
-              'Profiles',
-              now.profiles.isEmpty ? 'None' : now.profiles.join(', '),
-              mono: true,
-            ),
+            if (now.kind != 'profile')
+              Fact(
+                'Profiles',
+                now.profiles.isEmpty ? 'None' : now.profiles.join(', '),
+                mono: true,
+              ),
           ],
         ),
         Section(
           title: 'Resources',
+          // An instance's limits have their own form, below.
+          action: target is InstanceTarget
+              ? null
+              : editButton(SettingsSection.resources, 'resources'),
           children: [
             fact('Memory limit', 'limits.memory'),
             fact('CPU limit', 'limits.cpu'),
@@ -173,11 +178,13 @@ class EditorSections extends ConsumerWidget {
                   : '${root.props['size'] ?? 'No size limit'}'
                         '${root.own ? '' : ' (from profile ${root.profile})'}',
             ),
-            Wrap(
-              spacing: Space.sm,
-              runSpacing: Space.sm,
-              children: [
-                if (target is InstanceTarget)
+            if (target is! InstanceTarget)
+              const Text('The root disk is changed in YAML.')
+            else
+              Wrap(
+                spacing: Space.sm,
+                runSpacing: Space.sm,
+                children: [
                   OutlinedButton(
                     key: const ValueKey('instance-limits'),
                     onPressed: enabled
@@ -185,23 +192,23 @@ class EditorSections extends ConsumerWidget {
                         : null,
                     child: const Text('Change limits'),
                   ),
-                OutlinedButton(
-                  key: const ValueKey('edit-root'),
-                  onPressed: enabled && root != null
-                      ? () => showDialog<void>(
-                          context: context,
-                          builder: (_) => DeviceDialog(
-                            target: target,
-                            kind: DeviceKind.rootDisk,
-                            name: root.name,
-                            overrides: !root.own,
-                          ),
-                        )
-                      : null,
-                  child: const Text('Change disk size'),
-                ),
-              ],
-            ),
+                  OutlinedButton(
+                    key: const ValueKey('edit-root'),
+                    onPressed: enabled && root != null
+                        ? () => showDialog<void>(
+                            context: context,
+                            builder: (_) => DeviceDialog(
+                              target: target,
+                              kind: DeviceKind.rootDisk,
+                              name: root.name,
+                              overrides: !root.own,
+                            ),
+                          )
+                        : null,
+                    child: const Text('Change disk size'),
+                  ),
+                ],
+              ),
           ],
         ),
         Section(
@@ -268,9 +275,7 @@ class EditorSections extends ConsumerWidget {
           alignment: Alignment.centerLeft,
           child: OutlinedButton.icon(
             key: const ValueKey('edit-yaml'),
-            onPressed: enabled && target is InstanceTarget
-                ? () => context.go(instanceYamlPath(target.instance))
-                : null,
+            onPressed: enabled ? () => context.go(target.yamlPath) : null,
             icon: const Icon(Icons.code),
             label: const Text('Edit as YAML'),
           ),
@@ -560,7 +565,11 @@ class _DevicesState extends ConsumerState<_Devices> {
       ),
     );
 
-    final buttons = [
+    // The hub's forms don't write these to a profile.
+    final yamlOnly =
+        target is! InstanceTarget &&
+        (kind == DeviceKind.volume || kind == DeviceKind.rootDisk);
+    final buttons = <Widget>[
       if (own && kind.hasForm && kind != DeviceKind.rootDisk)
         button('edit', 'Edit', form),
       if (own && kind == DeviceKind.volume && target is InstanceTarget)
@@ -581,6 +590,7 @@ class _DevicesState extends ConsumerState<_Devices> {
         button('drop', 'Remove from this instance', () => _takeAway(entry)),
       ],
     ];
+    if (yamlOnly) buttons.clear();
 
     return Padding(
       key: ValueKey('device-row:$name'),
@@ -592,8 +602,13 @@ class _DevicesState extends ConsumerState<_Devices> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(name, style: codeStyle),
-          Text(_summary(entry, iso: iso)),
+          Text(
+            kind == DeviceKind.removed && target is! InstanceTarget
+                ? 'Takes away one of an earlier profile'
+                : _summary(entry, iso: iso),
+          ),
           if (origin != null) Text(origin, style: muted),
+          if (yamlOnly) Text('Changed in YAML.', style: muted),
           if (buttons.isNotEmpty)
             Wrap(alignment: WrapAlignment.end, children: buttons),
         ],
@@ -679,7 +694,9 @@ class _DevicesState extends ConsumerState<_Devices> {
         ? 'The instance gets ${entry.name} of profile ${entry.profile} again.'
         : entry.profile != null
         ? 'The one of profile ${entry.profile} applies again.'
-        : 'The instance no longer has this device.',
+        : widget.target is InstanceTarget
+        ? 'The instance no longer has this device.'
+        : 'The profile no longer has this device.',
     action: restores ? 'Restore' : 'Remove',
     send: (version) => widget.target.removeDevice(entry.name, version),
   );
@@ -711,10 +728,26 @@ class _DevicesState extends ConsumerState<_Devices> {
     final say = failureSayer(context);
     final actions = ref.read(editorActionsProvider);
     final target = widget.target;
+    void failed(Object error) => say(
+      "Couldn't ${action.toLowerCase()} ${entry.name}: "
+      '${errorMessage(error)}',
+    );
+    // Held while the instances that it changes are read.
+    setState(() => _busy = entry.name);
+    final List<String> instances;
+    try {
+      instances = await target.affected();
+    } on Object catch (error) {
+      failed(error);
+      if (mounted) setState(() => _busy = null);
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _busy = null);
     final sure = await confirm(
       context,
       title: title,
-      text: text,
+      text: instances.isEmpty ? text : '$text\n\n${reachText(instances)}',
       action: action,
     );
     if (!sure || !mounted) return;
@@ -735,13 +768,10 @@ class _DevicesState extends ConsumerState<_Devices> {
         context,
         ref,
         () => actions.run(target, () => send(now.version)),
-        reason: 'This gives the instance more access to the host.',
+        reason: target.codeReason,
       );
     } on Object catch (error) {
-      say(
-        "Couldn't ${action.toLowerCase()} ${entry.name}: "
-        '${errorMessage(error)}',
-      );
+      failed(error);
     }
     if (mounted) setState(() => _busy = null);
   }

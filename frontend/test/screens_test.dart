@@ -13,7 +13,11 @@ import 'support/sample_hub.dart';
 /// The Config tab of an instance.
 const _config = '/hosts/h-a/instances/web?tab=config';
 
-/// The dialogs of Storage, Networks, Projects and an instance's editor, and the
+/// A profile that nothing uses, and one that instances do.
+const _spare = '/hosts/h-a/profiles/spare';
+const _media = '/hosts/h-a/profiles/media-server-with-a-rather-long-name';
+
+/// The dialogs of Storage, Networks, Profiles, Projects and an editor, and the
 /// VM from an ISO: the page, and the taps that open them.
 const _dialogs = <(String, List<String>)>[
   ('/storage', ['create-volume']),
@@ -39,6 +43,14 @@ const _dialogs = <(String, List<String>)>[
   ('/networks', ['create-network']),
   ('/networks', ['more-network:h-a/incusbr0', 'edit-network']),
   ('/networks', ['more-network:h-a/lab', 'delete-network']),
+  ('/profiles', ['create-profile']),
+  (_spare, ['profile-actions', 'copy-profile']),
+  (_spare, ['profile-actions', 'rename-profile']),
+  (_spare, ['profile-actions', 'delete-profile']),
+  (_media, ['edit-resources']),
+  (_media, ['add-device', 'add-nic']),
+  // With the instances that it changes.
+  (_media, ['remove:eth0']),
   (_config, ['edit-general']),
   (_config, ['edit-boot']),
   (_config, ['edit-security']),

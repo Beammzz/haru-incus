@@ -16,6 +16,7 @@ import '../../hosts/providers/hosts_provider.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../data/editor_target.dart';
 import '../providers/editor_provider.dart';
+import 'reach_question.dart';
 
 /// The question while it is on screen: a second way out waits for the same
 /// answer.
@@ -78,6 +79,9 @@ class _YamlPageState extends ConsumerState<YamlPage> {
   String? _current;
 
   bool _busy = false;
+
+  /// Who a save changes is read or asked about.
+  bool _asking = false;
 
   /// Why there is nothing to edit.
   Object? _loadError;
@@ -171,23 +175,28 @@ class _YamlPageState extends ConsumerState<YamlPage> {
   }
 
   Future<void> _save() async {
-    if (_busy) return;
+    if (_busy || _asking) return;
     final messenger = ScaffoldMessenger.of(context);
     final actions = ref.read(editorActionsProvider);
     final target = widget.target;
     final title = widget.title;
     final document = YamlDocument(version: _read!.version, yaml: _text.text);
     setState(() {
-      _busy = true;
+      _asking = true;
       _failure = null;
       _old = false;
     });
     try {
+      final sure = await mayWrite(context, target);
+      if (!mounted) return;
+      setState(() => _asking = false);
+      if (!sure) return;
+      setState(() => _busy = true);
       final saved = await withFreshCode(
         context,
         ref,
         () => actions.run(target, () => target.writeYaml(document)),
-        reason: 'This gives the instance more access to the host.',
+        reason: target.codeReason,
       );
       if (saved) {
         messenger.showSnackBar(SnackBar(content: Text('Saved $title.')));
@@ -203,8 +212,11 @@ class _YamlPageState extends ConsumerState<YamlPage> {
     } on Object catch (error) {
       final why = errorMessage(error);
       if (mounted) {
+        _asking = false;
         _failure = "Couldn't save: $why";
         _old = why.startsWith(_changedMeanwhile);
+        // What stands beside the text is from before that change.
+        if (_old) _current = null;
       } else {
         messenger.showSnackBar(
           SnackBar(content: Text("Couldn't save $title: $why")),
@@ -244,7 +256,7 @@ class _YamlPageState extends ConsumerState<YamlPage> {
                     listenable: _unsaved,
                     builder: (context, _) => FilledButton(
                       key: const ValueKey('save'),
-                      onPressed: online && !_busy && _unsaved.value
+                      onPressed: online && !_busy && !_asking && _unsaved.value
                           ? _save
                           : null,
                       child: const Text('Save'),
@@ -328,7 +340,7 @@ class _YamlPageState extends ConsumerState<YamlPage> {
   Widget _field() => TextField(
     key: const ValueKey('yaml-text'),
     controller: _text,
-    readOnly: _busy,
+    readOnly: _busy || _asking,
     expands: true,
     maxLines: null,
     textAlignVertical: TextAlignVertical.top,

@@ -17,6 +17,9 @@ import 'features/instances/data/instance_view.dart';
 import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
 import 'features/networks/widgets/networks_page.dart';
+import 'features/profiles/data/profile_target.dart';
+import 'features/profiles/widgets/profile_page.dart';
+import 'features/profiles/widgets/profiles_page.dart';
 import 'features/projects/widgets/projects_page.dart';
 import 'features/storage/widgets/storage_page.dart';
 import 'features/keys/widgets/key_page.dart';
@@ -33,7 +36,8 @@ import 'features/updates/widgets/updates_page.dart';
 
 const _home = '/instances';
 
-/// `/login`, `/instances`, `/create`, `/hosts`, `/storage`, `/networks`, `/projects`, `/hosts/:h`,
+/// `/login`, `/instances`, `/create`, `/hosts`, `/storage`, `/networks`, `/profiles`,
+/// `/hosts/:h/profiles/:p` (with `/yaml`), `/projects`, `/hosts/:h`,
 /// `/hosts/:h/instances/:n` (`?project=` outside of `default`), both with `/edit` for a file, `/dashboard`, `/updates`, `/settings`, `/settings/snippets` with
 /// `/new` and `/:id`. Signed out, everything goes to `/login` (remembering where it was
 /// going); `/splash` while auth loads, and while the hub can't be asked.
@@ -130,6 +134,23 @@ final routerProvider = Provider<GoRouter>((ref) {
             pageBuilder: (_, state) => NoTransitionPage(
               child: NetworksPage(hostId: state.uri.queryParameters['host']),
             ),
+          ),
+          GoRoute(
+            path: '/profiles',
+            pageBuilder: (_, state) => NoTransitionPage(
+              child: ProfilesPage(hostId: state.uri.queryParameters['host']),
+            ),
+          ),
+          GoRoute(
+            path: '/hosts/:h/profiles/:p',
+            pageBuilder: (_, state) {
+              final profile = _profile(state);
+              return NoTransitionPage(
+                key: ValueKey('profile:$profile'),
+                child: ProfilePage(profile: profile),
+              );
+            },
+            routes: [_profileYaml],
           ),
           GoRoute(
             path: '/projects',
@@ -243,6 +264,34 @@ final _yaml = GoRoute(
   },
 );
 
+/// The YAML editor of a profile, above its page.
+final _profileYaml = GoRoute(
+  path: 'yaml',
+  onExit: mayExitYamlPage,
+  pageBuilder: (_, state) {
+    final profile = _profile(state);
+    return NoTransitionPage(
+      key: ValueKey('yaml:$profile'),
+      child: Consumer(
+        builder: (_, ref, _) => YamlPage(
+          target: ProfileTarget(ref.watch(apiProvider).profiles, profile),
+          title: profile.profile,
+          backPath: profilePath(profile),
+        ),
+      ),
+    );
+  },
+);
+
+ProfileRef _profile(GoRouterState state) => (
+  hostId: state.pathParameters['h']!,
+  project: switch (state.uri.queryParameters['project']) {
+    null || '' => defaultProject,
+    final name => name,
+  },
+  profile: state.pathParameters['p']!,
+);
+
 /// The project of an instance's page, null for `default`.
 String? _project(GoRouterState state) {
   if (!state.pathParameters.containsKey('n')) return null;
@@ -258,6 +307,7 @@ bool _hasTerminal(GoRouterState state) {
       state.uri.queryParameters.containsKey('file')) {
     return false;
   }
+  if (state.pathParameters.containsKey('p')) return false;
   final List<PageTab> tabs;
   if (state.pathParameters.containsKey('n')) {
     tabs = DetailTab.values;

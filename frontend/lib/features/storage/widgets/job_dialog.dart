@@ -20,6 +20,7 @@ class JobDialog extends ConsumerStatefulWidget {
     required this.start,
     required this.children,
     this.ready = true,
+    this.ask,
     this.codeReason,
     this.onDone,
     this.onFailed,
@@ -36,6 +37,9 @@ class JobDialog extends ConsumerStatefulWidget {
 
   /// Whether what is typed can be sent; the fields say why not.
   final bool ready;
+
+  /// Asked before the request is sent; false leaves the form as it is.
+  final Future<bool> Function()? ask;
 
   /// Said where a fresh code is asked for.
   final String? codeReason;
@@ -56,14 +60,41 @@ class JobDialog extends ConsumerStatefulWidget {
 class _JobDialogState extends ConsumerState<JobDialog> {
   bool _busy = false;
 
+  /// [JobDialog.ask] hasn't answered yet.
+  bool _asking = false;
+
   /// The hub has taken it, and its job runs.
   bool _accepted = false;
   Object? _failure;
 
+  /// Whether to send, as [JobDialog.ask] says. Its failure stays in the form.
+  Future<bool> _mayStart() async {
+    final ask = widget.ask;
+    if (ask == null) return true;
+    setState(() {
+      _asking = true;
+      _failure = null;
+    });
+    var sure = false;
+    Object? failure;
+    try {
+      sure = await ask();
+    } on Object catch (error) {
+      failure = error;
+    }
+    if (!mounted) return false;
+    setState(() {
+      _asking = false;
+      _failure = failure;
+    });
+    return sure;
+  }
+
   Future<void> _submit() async {
-    if (_busy) return;
+    if (_busy || _asking) return;
     final call = widget.start();
     if (call == null) return;
+    if (!await _mayStart() || !mounted) return;
     final actions = ref.read(volumeActionsProvider);
     final say = failureSayer(context);
     final navigator = Navigator.of(context);
@@ -132,7 +163,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: Space.md,
             children: [
-              ...widget.children(!_busy),
+              ...widget.children(!_busy && !_asking),
               if (_failure case final failure?) Problem(failure),
               if (_busy) const LinearProgressIndicator(),
             ],
@@ -145,7 +176,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
           ),
           FilledButton(
             key: const ValueKey('confirm'),
-            onPressed: _busy || !widget.ready ? null : _submit,
+            onPressed: _busy || _asking || !widget.ready ? null : _submit,
             child: Text(widget.action),
           ),
         ],

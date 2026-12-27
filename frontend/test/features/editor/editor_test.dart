@@ -1221,6 +1221,35 @@ void main() {
       expect(_key('yaml-now'), findsNothing);
     });
 
+    testWidgets('drops what was there once that too is refused as changed', (
+      tester,
+    ) async {
+      final hub = _hub()
+        ..reply('PUT', _yaml, FakeReply.error(409, 'conflict', _changed));
+      await _open(tester, hub, path: page);
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _tap(tester, 'save');
+      hub.reply(
+        'GET',
+        _yaml,
+        const FakeReply(200, {'version': 'v2', 'yaml': 'theirs\n'}),
+      );
+      await _tap(tester, 'keep-text');
+      expect(find.text('theirs\n'), findsOneWidget);
+      // Changed once more: what stands beside the text is no longer it.
+      await _tap(tester, 'save');
+      expect(find.text("Couldn't save: $_changed"), findsOneWidget);
+      expect(_key('yaml-now'), findsNothing);
+      hub.reply(
+        'GET',
+        _yaml,
+        const FakeReply(200, {'version': 'v3', 'yaml': 'newer\n'}),
+      );
+      await _tap(tester, 'keep-text');
+      expect(find.text('newer\n'), findsOneWidget);
+      expect(find.text('mine\n'), findsOneWidget);
+    });
+
     testWidgets('offers to keep the text again when it cannot read', (
       tester,
     ) async {

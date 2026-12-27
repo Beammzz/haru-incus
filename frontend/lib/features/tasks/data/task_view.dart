@@ -3,6 +3,7 @@ import '../../../core/format.dart';
 import '../../hosts/data/host_view.dart';
 import '../../instances/data/instance_view.dart';
 import '../../networks/providers/networks_provider.dart' show networksPath;
+import '../../profiles/providers/profiles_provider.dart' show profilesPath;
 import '../../projects/providers/projects_provider.dart' show projectsPath;
 import '../../storage/data/storage_view.dart';
 import '../../updates/data/update_view.dart';
@@ -60,6 +61,10 @@ extension TaskView on Task {
     ('network.create', _) => 'Create network',
     ('network.update', _) => 'Edit network',
     ('network.delete', _) => 'Delete network',
+    ('profile.create', _) => 'Create profile',
+    ('profile.update', _) => 'Edit profile',
+    ('profile.rename', _) => 'Rename profile',
+    ('profile.delete', _) => 'Delete profile',
     ('project.create', _) => 'Create project',
     ('project.update', _) => 'Edit project',
     ('project.limits', _) => 'Set limits',
@@ -108,6 +113,7 @@ extension TaskView on Task {
       'iso' => storagePath(tab: StorageTab.isos, host: hostId),
       'bucket' || 's3' => storagePath(tab: StorageTab.buckets, host: hostId),
       'network' => networksPath(host: hostId),
+      'profile' => profilesPath(host: hostId),
       'project' => projectsPath(host: hostId),
       _ => null,
     };

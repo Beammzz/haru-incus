@@ -10,10 +10,6 @@ import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instance_detail_provider.dart';
 import '../data/editor_target.dart';
 
-/// Jobs that change what can be edited from elsewhere in the app. What the
-/// editor writes is read again by [EditorActions.changed].
-const _changing = {'instance.update', 'instance.rollback'};
-
 /// What of one target can be changed. It can hold passwords, so it is in
 /// memory only, while something shows it.
 class EditorController extends HostReadController<Editable> {
@@ -25,14 +21,7 @@ class EditorController extends HostReadController<Editable> {
   Future<Editable> read() => target.read();
 
   @override
-  bool changes(AppEvent event) => switch (event) {
-    // The event of the change can get lost.
-    AppEventJobUpdated(:final job) =>
-      job.hostId == hostId &&
-          job.state != JobState.running &&
-          _changing.contains(job.kind),
-    _ => false,
-  };
+  bool changes(AppEvent event) => target.changedBy(event);
 }
 
 final editorProvider = AsyncNotifierProvider.autoDispose

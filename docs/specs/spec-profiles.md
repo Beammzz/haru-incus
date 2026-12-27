@@ -34,8 +34,11 @@ summary: List, create, edit, copy, rename and delete the profiles of every host,
 - Wide: "Profiles" in the sidebar under Networks, over all hosts with a host filter. Phone: a row on a host's Overview.
 - List: name, host, project (once one isn't in `default`), description, devices, used by. An offline host is named as not shown.
 - A profile's page: what uses it, then the editor's sections and "Edit as YAML". General has only the description.
+  Resources takes the memory and CPU limit as Incus writes them (`2GiB`, `0-3`). Volumes and the root disk are changed in the YAML.
   Settings for containers and for VMs are both shown, as a profile can serve either.
-- New: host, project, name, description, then the same editor. Copy: a new name, on the same host and project.
+- New: host, project (only those with profiles of their own), name, description, then the same editor.
+  Copy and Rename are in the page's menu, with Delete. A copy is on the same host and project.
+- How the app does it: [spec-frontend](spec-frontend.md#profiles).
 
 ## Rules
 - A save changes every instance that uses the profile, at once. Before it, the app lists them and asks.
@@ -45,7 +48,8 @@ summary: List, create, edit, copy, rename and delete the profiles of every host,
 - Fresh code for anything that reaches the host, by the rule of [spec-instance-editing](spec-instance-editing.md#access-to-the-host).
 - Renaming or deleting a profile that sets anything (config or devices) asks for a fresh code; an empty one needs none.
   Incus looks a profile's name up only after a create or an update has been checked, so another profile must not get it unnoticed.
-- Saves are jobs sent with the version read (`If-Match`).
+- Saves are jobs sent with the version read, which the hub compares with what it reads itself, as for an instance
+  ([spec-instance-editing](spec-instance-editing.md#rules)).
 - A save is refused if Incus can't show what an instance that has the profile gets from it, as it can't be checked.
   A profile save and a save, restore or move of an instance on the same host take turns. A save that would wait more than
   10 s is refused with nothing applied; try again.

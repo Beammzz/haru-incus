@@ -23,6 +23,13 @@ enum Destination {
     Icons.lan,
     onPhone: false,
   ),
+  profiles(
+    'Profiles',
+    '/profiles',
+    Icons.tune_outlined,
+    Icons.tune,
+    onPhone: false,
+  ),
   projects(
     'Projects',
     '/projects',
@@ -63,6 +70,11 @@ enum Destination {
   /// The one the page at [location] belongs to.
   static Destination of(String location) {
     // An instance's page, /hosts/:h/instances/:n, belongs to Instances.
+    // A profile's page, /hosts/:h/profiles/:p, belongs to Profiles: asked
+    // first, as one may be named `instances`.
+    if (Uri.parse(location).pathSegments case ['hosts', _, 'profiles', ...]) {
+      return profiles;
+    }
     if (location.contains('/instances/')) return instances;
     return values.firstWhere(
       (d) => location.startsWith(d.path),

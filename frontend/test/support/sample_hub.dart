@@ -273,6 +273,89 @@ Map<String, Object?> sampleReplies() {
       '$base/hosts/$id/storage': storage,
       '$base/hosts/$id/networks': networks,
     },
+    '$base/hosts/h-a/profiles': [
+      {
+        'name': 'default',
+        'project': 'default',
+        'description': 'Default Incus profile',
+        'devices': ['eth0', 'root'],
+        'used_by': [
+          for (final name in ['web', 'db', 'desktop'])
+            {'project': 'default', 'name': name},
+        ],
+      },
+      {
+        'name': 'media-server-with-a-rather-long-name',
+        'project': 'default',
+        'description': 'The folders and the GPU that the media apps share',
+        'devices': ['films', 'gpu0', 'music', 'photos'],
+        'used_by': [
+          {'project': 'media', 'name': 'jellyfin'},
+          {'project': 'default', 'name': 'web'},
+        ],
+      },
+      {
+        'name': 'spare',
+        'project': 'default',
+        'description': '',
+        'devices': <String>[],
+        'used_by': <Object>[],
+      },
+      {
+        'name': 'default',
+        'project': 'lab',
+        'description': '',
+        'devices': <String>[],
+        'used_by': <Object>[],
+      },
+    ],
+    '$base/hosts/h-c/profiles': [
+      {
+        'name': 'default',
+        'project': 'default',
+        'description': '',
+        'devices': ['root'],
+        'used_by': <Object>[],
+      },
+    ],
+    for (final (name, users) in [
+      (
+        'media-server-with-a-rather-long-name',
+        [('media', 'jellyfin'), ('default', 'web')],
+      ),
+      ('spare', <(String, String)>[]),
+    ])
+      '$base/hosts/h-a/profiles/$name': {
+        'editable': editable(
+          kind: 'profile',
+          description: 'The folders and the GPU that the media apps share',
+          profiles: const [],
+          config: {
+            'limits.memory': '2GiB',
+            'limits.cpu': '0-3',
+            'environment.A_RATHER_LONG_VARIABLE_NAME_FOR_A_PHONE': 'example',
+          },
+          devices: {
+            'eth0': {'type': 'nic', 'network': 'incusbr0'},
+            'films': {
+              'type': 'disk',
+              'pool': 'default',
+              'source': 'films',
+              'path': '/films',
+            },
+            'root': {'type': 'disk', 'path': '/', 'pool': 'default'},
+            'lan': {'type': 'none'},
+          },
+        ),
+        'used_by': [
+          for (final (project, name) in users)
+            {'project': project, 'name': name},
+        ],
+      },
+    '$base/hosts/h-a/profiles/spare/yaml': {
+      'version': 'v1',
+      'yaml': 'description: ""\nconfig: {}\ndevices: {}\n',
+    },
     '$base/hosts/h-a/projects': [
       hostProject('default', instances: 5, others: 9),
       hostProject(
@@ -557,6 +640,10 @@ const samplePages = {
   'storage-isos': '/storage?tab=isos',
   'storage-buckets': '/storage?tab=buckets',
   'networks': '/networks',
+  'profiles': '/profiles',
+  'profile': '/hosts/h-a/profiles/media-server-with-a-rather-long-name',
+  'profile-yaml': '/hosts/h-a/profiles/spare/yaml',
+  'profile-offline': '/hosts/h-b/profiles/default',
   'projects': '/projects',
   'dashboard': '/dashboard',
   'updates': '/updates',
@@ -572,12 +659,11 @@ const samplePages = {
 
 /// A hub, signed in, with [sampleReplies].
 FakeHub sampleHub() {
+  final offline = FakeReply.error(409, 'host_offline', 'the host is offline');
   final hub = signedInHub()
-    ..reply(
-      'GET',
-      '/api/v1/hosts/h-b/instances/backup',
-      FakeReply.error(409, 'host_offline', 'the host is offline'),
-    );
+    ..reply('GET', '/api/v1/hosts/h-b/instances/backup', offline)
+    ..reply('GET', '/api/v1/hosts/h-b/profiles', offline)
+    ..reply('GET', '/api/v1/hosts/h-b/profiles/default', offline);
   // As the wire has them: only what JSON can say.
   final replies = jsonDecode(jsonEncode(sampleReplies())) as Map;
   for (final MapEntry(:key, :value) in replies.entries) {

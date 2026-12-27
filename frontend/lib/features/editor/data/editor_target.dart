@@ -6,6 +6,23 @@ import '../../instances/data/instance_view.dart';
 /// kept by it.
 abstract interface class EditorTarget {
   String get hostId;
+
+  /// Where its networks are.
+  String get project;
+
+  /// Said where a fresh code is asked for.
+  String get codeReason;
+
+  /// The app route of its YAML.
+  String get yamlPath;
+
+  /// Whether [event] says that it was changed from elsewhere in the app.
+  bool changedBy(AppEvent event);
+
+  /// The instances that a write changes besides, as they are now: the person
+  /// is asked first.
+  Future<List<String>> affected();
+
   Future<Editable> read();
   Future<String> settings(SettingsUpdate update);
   Future<String> setDevice(String name, DeviceUpdate update);
@@ -22,6 +39,30 @@ class InstanceTarget implements EditorTarget {
 
   @override
   String get hostId => instance.hostId;
+
+  @override
+  String get project => instance.project;
+
+  @override
+  String get codeReason => 'This gives the instance more access to the host.';
+
+  @override
+  String get yamlPath => instanceYamlPath(instance);
+
+  /// Jobs that change what can be edited. What the editor writes is read again
+  /// by `EditorActions.changed`.
+  @override
+  bool changedBy(AppEvent event) => switch (event) {
+    // The event of the change can get lost.
+    AppEventJobUpdated(:final job) =>
+      job.hostId == hostId &&
+          job.state != JobState.running &&
+          const {'instance.update', 'instance.rollback'}.contains(job.kind),
+    _ => false,
+  };
+
+  @override
+  Future<List<String>> affected() async => const [];
 
   String get _name => instance.name;
   String? get _project => instance.queryProject;

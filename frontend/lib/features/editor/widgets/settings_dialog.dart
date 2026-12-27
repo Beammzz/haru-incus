@@ -10,16 +10,19 @@ import '../../cloud_init/data/user_data.dart';
 import '../../create/data/create_form.dart';
 import '../../create/providers/create_provider.dart' show hostOptionsProvider;
 import '../../create/widgets/rows.dart';
-import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instance_detail_provider.dart';
 import '../../storage/widgets/job_dialog.dart';
 import '../data/edit_form.dart';
 import '../data/editor_target.dart';
 import '../providers/editor_provider.dart';
+import 'reach_question.dart';
 
 /// The parts of the settings that have a form of their own.
 enum SettingsSection {
   general('General'),
+
+  /// Of a profile: an instance's limits have a form of their own.
+  resources('Resources'),
   boot('Boot'),
   security('Security'),
   environment('Environment'),
@@ -33,6 +36,8 @@ enum SettingsSection {
 /// What the fields of the config are called, on the forms and where a change is
 /// told. A variable is called by its name.
 const _labels = {
+  'limits.memory': 'Memory limit',
+  'limits.cpu': 'CPU limit',
   'boot.autostart': 'Autostart',
   'boot.autostart.priority': 'Start order',
   'boot.autostart.delay': 'Delay after it (s)',
@@ -191,7 +196,10 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     }
 
     switch (_section) {
-      case SettingsSection.general || SettingsSection.security:
+      // Incus says what it takes for a limit.
+      case SettingsSection.general ||
+          SettingsSection.resources ||
+          SettingsSection.security:
         break;
       case SettingsSection.boot:
         final priority = changed('boot.autostart.priority');
@@ -311,7 +319,8 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
       title: 'Edit ${_section.label.toLowerCase()}',
       action: 'Save',
       hostId: target.hostId,
-      codeReason: 'This gives the instance more access to the host.',
+      codeReason: target.codeReason,
+      ask: () => mayWrite(context, target),
       ready: !settingsDiff(_base, _edited).changesNothing || errors.isNotEmpty,
       start: () {
         setState(() => _tried = true);
@@ -330,6 +339,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
             spacing: Space.md,
             children: switch (_section) {
               SettingsSection.general => _general(enabled),
+              SettingsSection.resources => _resources(enabled),
               SettingsSection.boot => _boot(errors, enabled),
               SettingsSection.security => _security(enabled),
               SettingsSection.environment => [_environment(errors, enabled)],
@@ -358,11 +368,8 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   /// The profiles, in the order they apply.
   List<Widget> _profiles(bool enabled) {
     final target = widget.target;
-    final project = target is InstanceTarget
-        ? target.instance.project
-        : defaultProject;
     final options = ref.watch(
-      hostOptionsProvider((hostId: target.hostId, project: project)),
+      hostOptionsProvider((hostId: target.hostId, project: target.project)),
     );
     final picked = _draft.profiles;
     final others = [
@@ -485,6 +492,27 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
         decoration: fieldDecoration(_labels[key]!, errors[key]),
         onChanged: (text) => setState(() => _draft.config[key] = text),
       );
+
+  /// As Incus writes them, as a profile can have more than a number.
+  List<Widget> _resources(bool enabled) => [
+    for (final (key, help) in const [
+      ('limits.memory', 'Such as 512MiB or 2GiB. Empty is no limit.'),
+      ('limits.cpu', 'Such as 2, or the cores 0-3. Empty is no limit.'),
+    ])
+      TextFormField(
+        key: ValueKey('set:$key'),
+        initialValue: _draft.config[key],
+        enabled: enabled,
+        autocorrect: false,
+        enableSuggestions: false,
+        inputFormatters: [FilteringTextInputFormatter.deny(RegExp(r'\s'))],
+        decoration: fieldDecoration(
+          _labels[key]!,
+          null,
+        ).copyWith(helperText: help, helperMaxLines: 3),
+        onChanged: (text) => setState(() => _draft.config[key] = text),
+      ),
+  ];
 
   List<Widget> _boot(Map<String, String> errors, bool enabled) => [
     _choice('boot.autostart', enabled),
