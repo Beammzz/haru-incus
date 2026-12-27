@@ -16,9 +16,7 @@ const MAX_DEPTH: usize = 100;
 
 /// Whether cloud-init would take the text. The error is fit for the user.
 pub fn check(text: &str) -> Result<(), String> {
-    if text.len() > MAX {
-        return Err("at most 64 KiB".into());
-    }
+    check_length(text)?;
     let first = text
         .split('\n')
         .next()
@@ -31,6 +29,20 @@ pub fn check(text: &str) -> Result<(), String> {
         return Err("has to start with #cloud-config or #!".into());
     }
     check_yaml(text)
+}
+
+/// Whether cloud-init would take the text as network config: YAML like the
+/// user data, without the header. The error is fit for the user.
+pub fn check_network(text: &str) -> Result<(), String> {
+    check_length(text)?;
+    check_yaml(text)
+}
+
+fn check_length(text: &str) -> Result<(), String> {
+    if text.len() > MAX {
+        return Err("at most 64 KiB".into());
+    }
+    Ok(())
 }
 
 /// Whether the YAML is one mapping without a key given twice, or empty. Only its

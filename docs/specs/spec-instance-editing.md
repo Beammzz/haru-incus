@@ -58,7 +58,7 @@ On a phone each Edit is a bottom sheet.
 - General: description, which profiles and in which order.
 - Resources: memory and CPUs (as the limits form of [spec-projects](spec-projects.md)), root disk size (a VM's only grows).
 - Boot: autostart, its order and delay. Security: nesting, privileged, delete protection; Secure Boot for a VM.
-- Environment: `environment.*`, hidden until shown. Cloud-init: user data and network config, checked as on create; it says that cloud-init acts on the first start.
+- Environment: `environment.*`, hidden until shown. Cloud-init: user data and network config, checked as on create (network config is YAML without the `#cloud-config` line); it says that cloud-init acts on the first start.
 
 ## Devices
 | Device | The form has |

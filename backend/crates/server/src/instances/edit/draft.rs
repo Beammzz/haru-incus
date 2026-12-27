@@ -24,7 +24,7 @@ pub fn hidden(key: &str) -> bool {
 }
 
 /// A config or device of Incus, where every value is a string.
-fn strings(map: &Value) -> impl Iterator<Item = (String, String)> {
+pub(super) fn strings(map: &Value) -> impl Iterator<Item = (String, String)> {
     let map = map.as_object().into_iter().flatten();
     map.filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
 }

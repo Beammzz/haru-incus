@@ -125,8 +125,8 @@ pub struct VolumeMount {
     path: String,
 }
 
-/// The names of volumes and pools.
-fn valid_volume_name(name: &str) -> bool {
+/// The names of volumes, pools and devices.
+pub(crate) fn valid_volume_name(name: &str) -> bool {
     (1..=63).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
@@ -134,7 +134,7 @@ fn valid_volume_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-fn valid_env_key(key: &str) -> bool {
+pub(crate) fn valid_env_key(key: &str) -> bool {
     key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && key
             .chars()
@@ -143,12 +143,12 @@ fn valid_env_key(key: &str) -> bool {
 
 /// Incus writes these strings into the container's LXC config, which liblxc
 /// reads line by line: a line break would add directives, hooks included.
-fn has_control(text: &str, tab_ok: bool) -> bool {
+pub(crate) fn has_control(text: &str, tab_ok: bool) -> bool {
     text.chars()
         .any(|c| c.is_control() && !(tab_ok && c == '\t'))
 }
 
-fn absolute(path: &str) -> bool {
+pub(crate) fn absolute(path: &str) -> bool {
     path.starts_with('/') && !path.split('/').any(|part| part == "..")
 }
 
