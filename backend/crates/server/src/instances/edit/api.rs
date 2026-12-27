@@ -10,6 +10,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::agents::registry::Registry;
@@ -30,11 +31,25 @@ use crate::keys::extract::Caller;
 use crate::oci::steps::{NEW_FOR, PREVIOUS_OF, Target, config_value, is_version};
 use crate::projects::{InProject, Project, ProjectQuery};
 use crate::storage::missing;
-use crate::storage::volumes::body;
 
 type Accepted = (StatusCode, Json<ActionResponse>);
 
 const CHANGED: &str = "it was changed meanwhile; read it again";
+
+/// The `version` the hub hands out and compares. Incus's ETag, which goes back
+/// as `If-Match`, doesn't cover the description, so this adds it.
+pub fn version(record: &Value, etag: &str) -> String {
+    let description = record["description"].as_str().unwrap_or_default();
+    let digest = Sha256::digest(description.as_bytes());
+    format!("{etag}-{}", hex::encode(digest))
+}
+
+/// The body, or an error without serde's text: that can quote what was sent, a
+/// password too.
+fn unquoted<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(body)| body)
+        .map_err(|_| ApiError::bad_request("body: not what this endpoint takes"))
+}
 
 /// What of an instance can be changed. It can hold passwords.
 #[derive(Serialize, ToSchema)]
@@ -243,7 +258,7 @@ async fn save_with(
     host: &str,
     project: &Project,
     name: &str,
-    version: &str,
+    expected: &str,
     change: impl FnOnce(&mut Draft, &Map<String, Value>, &Value) -> Result<(), ApiError>,
 ) -> Result<Accepted, ApiError> {
     target::check(state, host, project, name).await?;
@@ -254,7 +269,7 @@ async fn save_with(
     if let Some(why) = refusal(name, &record) {
         return Err(ApiError::conflict(why));
     }
-    if version != read.etag {
+    if expected != self::version(&record, &read.etag) {
         return Err(ApiError::conflict(CHANGED));
     }
 
@@ -344,7 +359,7 @@ pub async fn editable(
         props: entries(&json!(props)),
     });
     let editable = Editable {
-        version: read.etag,
+        version: version(&record, &read.etag),
         kind: kind.into(),
         running: record["status"] == "Running",
         description: draft.description,
@@ -379,7 +394,7 @@ pub async fn editable(
     request_body = SettingsUpdate,
     responses(
         (status = 202, description = "Started", body = ActionResponse),
-        (status = 400, description = "Bad name or body; the message names the field or key", body = ErrorResponse),
+        (status = 400, description = "Bad name or body. The message names a refused field or key; for a body of the wrong shape it says only that", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a change that gives more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, instance, profile or network", body = ErrorResponse),
@@ -394,7 +409,7 @@ pub async fn update_settings(
     InProject(project): InProject,
     request: Result<Json<SettingsUpdate>, JsonRejection>,
 ) -> Result<Accepted, ApiError> {
-    let req = body(request)?;
+    let req = unquoted(request)?;
     let caller = Caller::Person(user);
     let change = |draft: &mut Draft, _: &Map<String, Value>| {
         apply_settings(draft, &req.settings).map_err(ApiError::bad_request)
@@ -421,7 +436,7 @@ pub async fn update_settings(
     request_body = DeviceUpdate,
     responses(
         (status = 202, description = "Started", body = ActionResponse),
-        (status = 400, description = "Bad name or body; the message names the field", body = ErrorResponse),
+        (status = 400, description = "Bad name or body. The message names a refused field; for a body of the wrong shape it says only that", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a change that gives more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, instance, profile or network", body = ErrorResponse),
@@ -436,7 +451,7 @@ pub async fn set_instance_device(
     InProject(project): InProject,
     request: Result<Json<DeviceUpdate>, JsonRejection>,
 ) -> Result<Accepted, ApiError> {
-    let req = body(request)?;
+    let req = unquoted(request)?;
     let caller = Caller::Person(user);
     let change = |draft: &mut Draft, given: &Map<String, Value>, record: &Value| {
         let new_folder = adds_folder(draft, &device, &req.device, given);

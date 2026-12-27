@@ -150,12 +150,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `GET .../{name}/editable?project=` → `{version, kind: container|vm|oci, running, description, ephemeral, profiles, config: [{key, value}], devices, inherited, gpus: [{pci, name}]}`,
   read live, `Cache-Control: no-store`. `config` and `devices` are the instance's own, without `volatile.*`, `image.*` and `user.incusui.*`.
   `inherited` are the devices its profiles give, each with its `profile`, also those an own device takes the place of. `gpus` are the PCI cards of
-  Incus's `/1.0/resources`, empty if that read fails. `version` is Incus's ETag.
+  Incus's `/1.0/resources`, empty if that read fails. `version` is Incus's ETag with a digest of the description, which the ETag doesn't cover;
+  `If-Match` gets the plain ETag.
 - Writes, each `202 {job_id}` with job kind `instance.config`:
   - `PATCH .../{name}/settings` `SettingsUpdate {version, description?, profiles?, set, unset}`: only the keys that have a form.
   - `PUT .../{name}/devices/{device}` `DeviceUpdate {version, device: {kind: root_disk|host_path|nic|port_forward|gpu|removed, ...}}`.
     A new `host_path` in a container gets `shift=true`.
   - `DELETE .../{name}/devices/{device}?version=`: an own device only (`400`).
+  - A `PATCH` or `PUT` body of the wrong shape is `400` "body: not what this endpoint takes": nothing of it is quoted, as it can hold passwords.
 - A save reads the instance, changes the editable part and `PUT`s the whole instance with `If-Match`, hidden keys kept.
   `409 conflict` before the `202` if `version` differs ("it was changed meanwhile; read it again"; Incus's `412` fails the job with the same text),
   if it is a kept or unfinished version of an OCI update, or while an update or rollback runs. An agent without `etag` is `409 agent_too_old`.

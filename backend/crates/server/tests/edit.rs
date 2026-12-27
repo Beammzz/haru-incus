@@ -1,6 +1,7 @@
 //! Changing an instance's settings and devices, against a scripted Incus.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -8,6 +9,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 use server::app::router;
 use server::clock::Clock;
+use server::instances::edit::api;
 use server::keys::access::{KeyHosts, Level, Permissions, ReadLevel};
 use server::keys::store::{self, NewKey};
 use tower::ServiceExt;
@@ -16,7 +18,7 @@ mod common;
 
 use common::incus::{Call, Env, env, incus, operation, sync};
 
-const VERSION: &str = "\"v1\"";
+const ETAG: &str = "\"v1\"";
 const CHANGED: &str = "it was changed meanwhile; read it again";
 /// Longer than a session stays fresh.
 const STALE: Duration = Duration::from_secs(11 * 60);
@@ -65,6 +67,11 @@ fn web() -> Value {
             "odd": {"type": "usb", "vendorid": "1d6b"},
         },
     })
+}
+
+/// What the hub hands out for [`web`].
+fn version() -> String {
+    api::version(&web(), ETAG)
 }
 
 /// [`web`] with a change.
@@ -134,7 +141,7 @@ fn answer(script: &Script, call: &Call) -> (u16, Value) {
         ("GET", ["instances", "web"]) => {
             let (status, mut body) = sync(expanded(&script.record));
             if script.etag {
-                body["etag"] = json!(VERSION);
+                body["etag"] = json!(ETAG);
             }
             (status, body)
         }
@@ -182,13 +189,13 @@ async fn editable(env: &Env) -> (StatusCode, Value) {
 /// `PATCH .../web/settings` with the current version.
 async fn settings(env: &Env, mut body: Value) -> (StatusCode, Value) {
     if body.get("version").is_none() {
-        body["version"] = VERSION.into();
+        body["version"] = version().into();
     }
     env.hub.patch(&url(env, "web/settings"), body).await
 }
 
 async fn put_device(env: &Env, device: &str, spec: Value) -> (StatusCode, Value) {
-    let body = json!({"version": VERSION, "device": spec});
+    let body = json!({"version": version(), "device": spec});
     let path = url(env, &format!("web/devices/{device}"));
     env.hub
         .request(Method::PUT, &path, Some(&env.hub.session), &[], Some(body))
@@ -263,7 +270,7 @@ async fn the_editor_reads_what_can_be_changed() {
     assert_eq!(
         body,
         json!({
-            "version": VERSION,
+            "version": version(),
             "kind": "container",
             "running": true,
             "description": "my site",
@@ -360,7 +367,7 @@ async fn a_save_writes_everything_back_with_its_version() {
         (call.method.as_str(), call.path.as_str()),
         ("PUT", "/1.0/instances/web")
     );
-    assert_eq!(call.if_match, VERSION);
+    assert_eq!(call.if_match, ETAG);
     let read = web();
     let mut config = read["config"].clone();
     config["boot.autostart"] = "false".into();
@@ -389,10 +396,10 @@ async fn a_device_is_set_and_removed() {
     devices["web"] = json!({"type": "proxy", "listen": "tcp:0.0.0.0:8080",
                             "connect": "tcp:127.0.0.1:80"});
     assert_eq!(call.body["devices"], devices);
-    assert_eq!(call.if_match, VERSION);
+    assert_eq!(call.if_match, ETAG);
 
     let env = setup(Script::default()).await;
-    let reply = delete_device(&env, "odd", VERSION).await;
+    let reply = delete_device(&env, "odd", &version()).await;
     let call = written(&env, reply).await;
     let mut devices = web()["devices"].clone();
     devices.as_object_mut().unwrap().remove("odd");
@@ -404,7 +411,7 @@ async fn a_device_is_set_and_removed() {
 async fn a_save_stays_in_its_project() {
     let env = setup(web_with(|record| record["profiles"] = json!(["default"]))).await;
     let path = url(&env, "web/devices/eth1?project=media");
-    let body = json!({"version": VERSION, "device": nic("br1")});
+    let body = json!({"version": version(), "device": nic("br1")});
     let reply = env
         .hub
         .request(Method::PUT, &path, Some(&env.hub.session), &[], Some(body))
@@ -444,6 +451,44 @@ async fn an_old_version_is_refused() {
     let job = job(&env, reply).await;
     assert_eq!(job["state"], "failure");
     assert_eq!(job["message"], CHANGED);
+}
+
+/// The ETag of Incus doesn't cover the description: the version does.
+#[tokio::test]
+async fn a_description_changed_meanwhile_is_refused() {
+    let description = Arc::new(Mutex::new("my site"));
+    let now = description.clone();
+    let env = env(incus(move |call| {
+        let mut script = Script::default();
+        script.record["description"] = (*now.lock().unwrap()).into();
+        answer(&script, call)
+    }))
+    .await;
+    let (_, read) = editable(&env).await;
+    let version = read["version"].as_str().unwrap();
+    *description.lock().unwrap() = "someone else's";
+
+    let body = json!({"version": version, "description": "mine"});
+    let device = json!({"version": version, "device": nic("br1")});
+    let path = url(&env, "web/devices/eth1");
+    let put = env
+        .hub
+        .request(
+            Method::PUT,
+            &path,
+            Some(&env.hub.session),
+            &[],
+            Some(device),
+        )
+        .await;
+    for reply in [
+        settings(&env, body).await,
+        put,
+        delete_device(&env, "odd", version).await,
+    ] {
+        refused(reply, StatusCode::CONFLICT, "conflict", CHANGED);
+    }
+    assert!(writes(&env).is_empty());
 }
 
 #[tokio::test]
@@ -503,7 +548,7 @@ async fn taking_an_override_away_can_need_a_fresh_code() {
         settings(&env, json!({"unset": ["security.privileged"]})).await,
         "privileged",
     );
-    needs_a_code(delete_device(&env, "media", VERSION).await, "media");
+    needs_a_code(delete_device(&env, "media", &version()).await, "media");
     assert!(writes(&env).is_empty());
 }
 
@@ -515,7 +560,7 @@ async fn what_reaches_no_further_needs_no_code() {
     }))
     .await;
     env.hub.clock.advance(STALE);
-    let reply = delete_device(&env, "srv", VERSION).await;
+    let reply = delete_device(&env, "srv", &version()).await;
     written(&env, reply).await;
 
     // Another setting of an instance that already reaches the host.
@@ -650,7 +695,7 @@ async fn a_kept_or_unfinished_version_is_not_saved() {
         for reply in [
             settings(&env, json!({"description": "new"})).await,
             put_device(&env, "eth1", nic("br1")).await,
-            delete_device(&env, "odd", VERSION).await,
+            delete_device(&env, "odd", &version()).await,
         ] {
             refused(reply, StatusCode::CONFLICT, "conflict", why);
         }
@@ -666,7 +711,7 @@ async fn during_an_update() {
     for reply in [
         settings(&env, json!({"description": "new"})).await,
         put_device(&env, "eth1", nic("br1")).await,
-        delete_device(&env, "odd", VERSION).await,
+        delete_device(&env, "odd", &version()).await,
     ] {
         let why = "an update or rollback of it is running";
         refused(reply, StatusCode::CONFLICT, "conflict", why);
@@ -724,7 +769,7 @@ async fn refused_bodies_and_names() {
         "bad_request",
         "size_gib: 1 to 65536",
     );
-    let (status, body) = delete_device(&env, "root", VERSION).await;
+    let (status, body) = delete_device(&env, "root", &version()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     let (status, body) = env.hub.delete(&url(&env, "web/devices/odd")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -739,6 +784,59 @@ async fn refused_bodies_and_names() {
     let gone = settings(&env, body).await;
     refused(gone, StatusCode::NOT_FOUND, "not_found", "no such profile");
     assert!(writes(&env).is_empty());
+}
+
+/// serde's text for a wrong type quotes the value, which can be a password.
+#[tokio::test]
+async fn a_wrongly_typed_body_quotes_nothing() {
+    const SECRET: &str = "environment.TOKEN=hunter2";
+    let env = setup(Script::default()).await;
+    let device = |spec: Value| json!({"version": version(), "device": spec});
+    for (method, rest, body) in [
+        (
+            Method::PATCH,
+            "web/settings",
+            json!({"version": version(), "set": SECRET}),
+        ),
+        (
+            Method::PATCH,
+            "web/settings",
+            json!({"version": version(), "unset": SECRET}),
+        ),
+        (Method::PATCH, "web/settings", json!(SECRET)),
+        (Method::PUT, "web/devices/eth1", device(json!(SECRET))),
+        (
+            Method::PUT,
+            "web/devices/eth1",
+            device(json!({"kind": SECRET})),
+        ),
+        (
+            Method::PUT,
+            "web/devices/eth1",
+            device(json!({"kind": "nic", "network": "br0", "managed": SECRET})),
+        ),
+    ] {
+        let path = url(&env, rest);
+        let session = Some(env.hub.session.as_str());
+        let sent = body.to_string();
+        let reply = env
+            .hub
+            .request(method, &path, session, &[], Some(body))
+            .await;
+        assert!(
+            !reply.1.to_string().contains("hunter2"),
+            "{sent}: {}",
+            reply.1
+        );
+        let why = "body: not what this endpoint takes";
+        refused(reply, StatusCode::BAD_REQUEST, "bad_request", why);
+    }
+    assert!(
+        env.fake
+            .calls()
+            .iter()
+            .all(|c| c.path.contains("all-projects"))
+    );
 }
 
 #[tokio::test]
@@ -764,13 +862,13 @@ async fn keys_get_403() {
         expires_at: now + 86_400,
     };
     let (_, token) = store::create(&env.hub.state.db, &key, now).await.unwrap();
-    let device = json!({"version": VERSION, "device": nic("br1")});
+    let device = json!({"version": version(), "device": nic("br1")});
     for (method, rest, body) in [
         (Method::GET, "web/editable", None),
         (
             Method::PATCH,
             "web/settings",
-            Some(json!({"version": VERSION})),
+            Some(json!({"version": version()})),
         ),
         (Method::PUT, "web/devices/eth1", Some(device)),
         (Method::DELETE, "web/devices/odd?version=x", None),

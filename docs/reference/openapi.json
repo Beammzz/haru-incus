@@ -2442,7 +2442,7 @@
             }
           },
           "400": {
-            "description": "Bad name or body; the message names the field",
+            "description": "Bad name or body. The message names a refused field; for a body of the wrong shape it says only that",
             "content": {
               "application/json": {
                 "schema": {
@@ -4445,7 +4445,7 @@
             }
           },
           "400": {
-            "description": "Bad name or body; the message names the field or key",
+            "description": "Bad name or body. The message names a refused field or key; for a body of the wrong shape it says only that",
             "content": {
               "application/json": {
                 "schema": {

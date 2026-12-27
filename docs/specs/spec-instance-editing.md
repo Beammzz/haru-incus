@@ -93,6 +93,10 @@ On a phone each Edit is a bottom sheet.
 ## Rules
 - Every save is a job `instance.config`, sent with the version that was read (`If-Match`). If it changed in between, it is refused and read again.
   An agent without `etag` is `409`, "update incus-ui on this host first".
+- The version the app holds is more than Incus's ETag: that covers architecture, ephemeral, profiles and own devices and config,
+  not the description (7.0.2, `ETag()` in `driver_common.go`), so a description changed by someone else would be overwritten.
+  The hub adds a digest of it and compares both; Incus gets its own ETag. A description changed between the hub's read and its write,
+  a moment later, still goes unnoticed.
 - Refused on a kept or unfinished version of an OCI update, and while an update or rollback runs.
 - A running instance takes what Incus can apply live; where it refuses, its message is shown, secrets as `***`.
   The form says which changes wait for a restart, for those that were seen to.
