@@ -666,3 +666,42 @@ Map<String, Object?> hostNetwork(
     'profiles': profiles,
   };
 }
+
+/// `GET .../instances/{name}/editable`: the instance's own [config] and
+/// [devices], and what its profiles give as [inherited], a device's properties
+/// with the profile it comes from.
+Map<String, Object?> editable({
+  String version = 'v1',
+  String kind = 'container',
+  String description = '',
+  List<String> profiles = const ['default'],
+  Map<String, String> config = const {},
+  Map<String, Map<String, String>> devices = const {},
+  Map<String, (String profile, Map<String, String> props)> inherited = const {},
+  List<(String pci, String name)> gpus = const [],
+}) {
+  List<Map<String, Object?>> entries(Map<String, String> map) => [
+    for (final MapEntry(:key, :value) in map.entries)
+      {'key': key, 'value': value},
+  ];
+  return {
+    'version': version,
+    'kind': kind,
+    'running': true,
+    'description': description,
+    'ephemeral': false,
+    'profiles': profiles,
+    'config': entries(config),
+    'devices': [
+      for (final MapEntry(:key, :value) in devices.entries)
+        {'name': key, 'props': entries(value)},
+    ],
+    'inherited': [
+      for (final MapEntry(:key, value: (profile, props)) in inherited.entries)
+        {'name': key, 'profile': profile, 'props': entries(props)},
+    ],
+    'gpus': [
+      for (final (pci, name) in gpus) {'pci': pci, 'name': name},
+    ],
+  };
+}

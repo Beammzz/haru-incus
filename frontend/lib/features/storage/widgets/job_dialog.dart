@@ -22,6 +22,7 @@ class JobDialog extends ConsumerStatefulWidget {
     this.ready = true,
     this.codeReason,
     this.onDone,
+    this.onFailed,
   });
 
   final String title;
@@ -41,6 +42,9 @@ class JobDialog extends ConsumerStatefulWidget {
 
   /// The job has succeeded; also after this was closed.
   final VoidCallback? onDone;
+
+  /// The hub refused it or the job failed; also after this was closed.
+  final VoidCallback? onFailed;
 
   /// The fields; off while the job runs.
   final List<Widget> Function(bool enabled) children;
@@ -66,6 +70,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
     final route = ModalRoute.of(context)!;
     final title = widget.title;
     final onDone = widget.onDone;
+    final onFailed = widget.onFailed;
     setState(() {
       _busy = true;
       _accepted = false;
@@ -106,6 +111,7 @@ class _JobDialogState extends ConsumerState<JobDialog> {
       } else {
         say('$title: ${errorMessage(error)}');
       }
+      onFailed?.call();
     }
   }
 

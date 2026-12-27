@@ -10,8 +10,11 @@ import 'support/harness.dart';
 import 'support/fake_events.dart';
 import 'support/sample_hub.dart';
 
-/// The dialogs of Storage and Networks, and the VM from an ISO: the page, and
-/// the taps that open them.
+/// The Config tab of an instance.
+const _config = '/hosts/h-a/instances/web?tab=config';
+
+/// The dialogs of Storage, Networks, Projects and an instance's editor, and the
+/// VM from an ISO: the page, and the taps that open them.
 const _dialogs = <(String, List<String>)>[
   ('/storage', ['create-volume']),
   ('/storage', ['more-volume:h-a/default/data', 'resize-volume']),
@@ -36,6 +39,20 @@ const _dialogs = <(String, List<String>)>[
   ('/networks', ['create-network']),
   ('/networks', ['more-network:h-a/incusbr0', 'edit-network']),
   ('/networks', ['more-network:h-a/lab', 'delete-network']),
+  (_config, ['edit-general']),
+  (_config, ['edit-boot']),
+  (_config, ['edit-security']),
+  (_config, ['edit-environment']),
+  (_config, ['edit-cloud-init']),
+  (_config, ['edit-root']),
+  (_config, ['add-device', 'add-volume']),
+  (_config, ['add-device', 'add-folder']),
+  (_config, ['add-device', 'add-nic']),
+  (_config, ['add-device', 'add-port']),
+  (_config, ['add-device', 'add-gpu']),
+  (_config, ['edit:gpu0']),
+  (_config, ['override:eth0']),
+  (_config, ['drop:eth0']),
 ];
 
 Future<void> _settle(WidgetTester tester) async {

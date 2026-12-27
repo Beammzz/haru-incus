@@ -22,6 +22,8 @@ import 'features/storage/widgets/storage_page.dart';
 import 'features/keys/widgets/key_page.dart';
 import 'features/keys/widgets/keys_page.dart';
 import 'features/dashboard/widgets/dashboard_page.dart';
+import 'features/editor/data/editor_target.dart';
+import 'features/editor/widgets/yaml_page.dart';
 import 'features/files/data/file_paths.dart';
 import 'features/files/widgets/file_page.dart';
 import 'features/shell_layout/widgets/route_tabs.dart';
@@ -95,18 +97,24 @@ final routerProvider = Provider<GoRouter>((ref) {
                 project: _project(state) ?? defaultProject,
                 name: state.pathParameters['n']!,
               );
+              // The YAML editor lies on the Config tab, to which it goes back:
+              // tabs can't be changed under a page that covers them.
+              final underYaml = switch (state.uri.pathSegments) {
+                [_, _, _, _, 'yaml'] => true,
+                _ => false,
+              };
               return NoTransitionPage(
                 // One page per instance; changing its tab keeps the state.
                 key: ValueKey('instance:${instance.key}'),
                 child: InstanceDetailPage(
                   instance: instance,
-                  tab: state.uri.queryParameters['tab'],
+                  tab: underYaml ? 'config' : state.uri.queryParameters['tab'],
                   view: state.uri.queryParameters['view'],
                   folder: state.uri.queryParameters['path'],
                 ),
               );
             },
-            routes: [_editor],
+            routes: [_editor, _yaml],
           ),
           GoRoute(
             path: '/storage',
@@ -208,6 +216,29 @@ final _editor = GoRoute(
     return NoTransitionPage(
       key: ValueKey('file:$owner:${joinPath(folder, file)}'),
       child: FilePage(owner: owner, folder: folder, name: file),
+    );
+  },
+);
+
+/// The YAML editor of an instance, above its page.
+final _yaml = GoRoute(
+  path: 'yaml',
+  onExit: mayExitYamlPage,
+  pageBuilder: (_, state) {
+    final instance = (
+      hostId: state.pathParameters['h']!,
+      project: _project(state) ?? defaultProject,
+      name: state.pathParameters['n']!,
+    );
+    return NoTransitionPage(
+      key: ValueKey('yaml:${instance.key}'),
+      child: Consumer(
+        builder: (_, ref, _) => YamlPage(
+          target: InstanceTarget(ref.watch(apiProvider).instances, instance),
+          title: instance.name,
+          backPath: instancePath(instance, tab: 'config'),
+        ),
+      ),
     );
   },
 );

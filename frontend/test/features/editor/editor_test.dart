@@ -1,0 +1,845 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../support/fake_events.dart';
+import '../../support/fake_hub.dart';
+import '../../support/harness.dart';
+
+const _web = '/api/v1/hosts/h-a/instances/web1';
+const _editable = '$_web/editable';
+const _settings = '$_web/settings';
+const _yaml = '$_web/yaml';
+const _changed = 'it was changed meanwhile; read it again';
+const _accepted = FakeReply(202, {'job_id': 'j1'});
+
+const _text = 'description: ""\nephemeral: false\n';
+
+final _eth0 = (
+  'default',
+  {'type': 'nic', 'network': 'incusbr0', 'name': 'eth0'},
+);
+
+Map<String, Object?> _one({
+  String version = 'v1',
+  String kind = 'container',
+  String description = 'the web server',
+  Map<String, String> config = const {
+    'environment.DB_PASSWORD': 'hunter2',
+    'boot.autostart': 'true',
+  },
+  Map<String, Map<String, String>> devices = const {},
+  Map<String, (String, Map<String, String>)>? inherited,
+  List<(String, String)> gpus = const [],
+}) => editable(
+  version: version,
+  kind: kind,
+  description: description,
+  config: config,
+  devices: devices,
+  inherited: inherited ?? {'eth0': _eth0},
+  gpus: gpus,
+);
+
+FakeHub _hub([Map<String, Object?>? read]) => signedInHub()
+  ..reply(
+    'GET',
+    _web,
+    FakeReply(200, instanceDetail(instance('h-a', 'alpha', 'web1'))),
+  )
+  ..reply('GET', _editable, FakeReply(200, read ?? _one()))
+  ..reply(
+    'GET',
+    '/api/v1/hosts/h-a/networks',
+    FakeReply(200, [
+      hostNetwork('incusbr0', ipv4: '192.0.2.1/24'),
+      hostNetwork('br0', managed: false),
+    ]),
+  )
+  ..reply(
+    'GET',
+    '/api/v1/hosts/h-a/storage',
+    FakeReply(
+      200,
+      hostStorage(
+        pools: [storagePool('default')],
+        volumes: [storedVolume('data')],
+      ),
+    ),
+  )
+  ..reply('POST', '/api/v1/auth/reauth', const FakeReply(204))
+  ..reply('PATCH', _settings, _accepted)
+  ..reply('PUT', '$_web/devices/eth0', _accepted)
+  ..reply('GET', _yaml, const FakeReply(200, {'version': 'v1', 'yaml': _text}))
+  ..reply('PUT', _yaml, _accepted);
+
+Finder _key(String key) => find.byKey(ValueKey(key));
+
+Future<void> _tap(WidgetTester tester, String key) async {
+  await tester.ensureVisible(_key(key));
+  await tester.pumpAndSettle();
+  await tester.tap(_key(key));
+  await tester.pumpAndSettle();
+}
+
+/// The same while a job runs, whose bar never stands still.
+Future<void> _press(WidgetTester tester, String key) async {
+  await tester.ensureVisible(_key(key));
+  await tester.pump();
+  await tester.tap(_key(key));
+  for (var i = 0; i < 4; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+Future<void> _type(WidgetTester tester, String key, String text) async {
+  await tester.ensureVisible(_key(key));
+  await tester.enterText(_key(key), text);
+  await tester.pump();
+}
+
+Future<void> _pick(WidgetTester tester, String key, String item) async {
+  await _tap(tester, key);
+  await tester.tap(find.text(item).last);
+  await tester.pumpAndSettle();
+}
+
+GoRouter _router(WidgetTester tester) =>
+    GoRouter.of(tester.element(find.byType(Scaffold).first));
+
+String _location(WidgetTester tester) =>
+    _router(tester).routerDelegate.currentConfiguration.uri.toString();
+
+Future<FakeEvents> _open(
+  WidgetTester tester,
+  FakeHub hub, {
+  Size size = wide,
+  String path = '/hosts/h-a/instances/web1?tab=config',
+}) async {
+  final events = FakeEvents();
+  await pumpApp(tester, hub: hub, events: events, size: size);
+  _router(tester).go(path);
+  await tester.pumpAndSettle();
+  return events;
+}
+
+Future<void> _end(
+  WidgetTester tester,
+  FakeEvents events, {
+  String kind = 'instance.config',
+  String? failure,
+}) async {
+  events.emit({
+    'type': 'job.updated',
+    'job': {
+      'id': 'j1',
+      'kind': kind,
+      'host_id': 'h-a',
+      'state': failure == null ? 'success' : 'failure',
+      'message': ?failure,
+    },
+  });
+  await deliver(tester);
+  await tester.pumpAndSettle();
+}
+
+bool _enabled(WidgetTester tester, String key) =>
+    switch (tester.widget(_key(key))) {
+      final ButtonStyleButton button => button.onPressed != null,
+      final PopupMenuButton<Object?> menu => menu.enabled,
+      final other => throw StateError('$other'),
+    };
+
+Object? _sent(FakeHub hub, String method, String path) =>
+    hub.sent(method, path).last.json;
+
+void main() {
+  group('the Config tab', () {
+    for (final size in [wide, narrow]) {
+      testWidgets('shows every section (${size.width})', (tester) async {
+        await _open(tester, _hub(), size: size);
+        for (final title in [
+          'General',
+          'Resources',
+          'Boot',
+          'Security',
+          'Environment',
+          'Cloud-init',
+          'Devices',
+        ]) {
+          expect(find.text(title), findsOneWidget, reason: title);
+        }
+        expect(_key('edit-yaml'), findsOneWidget);
+        expect(find.text('the web server'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('hides environment values until shown', (tester) async {
+      await _open(tester, _hub());
+      expect(find.textContaining('hunter2'), findsNothing);
+      await _tap(tester, 'reveal:environment.DB_PASSWORD');
+      expect(find.text('hunter2'), findsOneWidget);
+    });
+
+    testWidgets('has Secure Boot only for a VM', (tester) async {
+      await _open(tester, _hub());
+      expect(find.text('Secure Boot'), findsNothing);
+      expect(find.text('Privileged'), findsOneWidget);
+      await _tap(tester, 'edit-security');
+      expect(_key('set:security.secureboot'), findsNothing);
+      expect(_key('set:security.nesting'), findsOneWidget);
+    });
+
+    testWidgets('has Secure Boot for a VM', (tester) async {
+      await _open(tester, _hub(_one(kind: 'vm')));
+      expect(find.text('Secure Boot'), findsOneWidget);
+      expect(find.text('Privileged'), findsNothing);
+      await _tap(tester, 'edit-security');
+      expect(_key('set:security.secureboot'), findsOneWidget);
+      expect(_key('set:security.privileged'), findsNothing);
+    });
+
+    testWidgets('is all off while the host is offline', (tester) async {
+      final root = {'type': 'disk', 'path': '/', 'pool': 'default'};
+      final events = await _open(
+        tester,
+        _hub(
+          _one(
+            devices: {
+              'gpu0': {'type': 'gpu'},
+            },
+            inherited: {'eth0': _eth0, 'root': ('default', root)},
+          ),
+        ),
+      );
+      const buttons = [
+        'edit-general',
+        'instance-limits',
+        'edit-root',
+        'edit-boot',
+        'edit-security',
+        'edit-environment',
+        'edit-cloud-init',
+        'add-device',
+        'override:eth0',
+        'drop:eth0',
+        'edit:gpu0',
+        'remove:gpu0',
+        'edit-yaml',
+      ];
+      for (final key in buttons) {
+        expect(_enabled(tester, key), isTrue, reason: key);
+      }
+      events.emit({
+        'type': 'host.status',
+        'host_id': 'h-a',
+        'status': {'state': 'offline', 'last_seen': fiveMinutesAgo()},
+      });
+      await deliver(tester);
+      await tester.pumpAndSettle();
+      for (final key in buttons) {
+        expect(_enabled(tester, key), isFalse, reason: key);
+      }
+    });
+
+    testWidgets('says when what it shows is out of date', (tester) async {
+      final hub = _hub();
+      final events = await _open(tester, hub);
+      hub.reply('GET', _editable, FakeReply.error(504, 'timeout', 'too slow'));
+      events.emit({
+        'type': 'instance.changed',
+        'host_id': 'h-a',
+        'name': 'web1',
+      });
+      await deliver(tester);
+      await tester.pumpAndSettle();
+      expect(
+        find.text("Couldn't read the settings again: too slow"),
+        findsOneWidget,
+      );
+      expect(find.text('the web server'), findsOneWidget);
+      hub.reply('GET', _editable, FakeReply(200, _one()));
+      await _tap(tester, 'read-settings');
+      expect(find.textContaining("Couldn't"), findsNothing);
+    });
+
+    testWidgets('says why it has nothing to edit', (tester) async {
+      final hub = _hub()
+        ..reply(
+          'GET',
+          _editable,
+          FakeReply.error(409, 'agent_too_old', 'update incus-ui first'),
+        );
+      await _open(tester, hub);
+      expect(find.text('update incus-ui first'), findsOneWidget);
+      hub.reply('GET', _editable, FakeReply(200, _one()));
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('General'), findsOneWidget);
+    });
+  });
+
+  group('a device of a profile', () {
+    testWidgets('is marked and can be taken away', (tester) async {
+      final hub = _hub();
+      final events = await _open(tester, hub);
+      expect(find.text('from profile default'), findsOneWidget);
+      expect(_key('override:eth0'), findsOneWidget);
+      expect(find.text('Remove from this instance'), findsOneWidget);
+      await _tap(tester, 'drop:eth0');
+      expect(hub.sent('PUT', '$_web/devices/eth0'), isEmpty);
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PUT', '$_web/devices/eth0'), {
+        'device': {'kind': 'removed'},
+        'version': 'v1',
+      });
+      expect(hub.sent('GET', _editable), hasLength(1));
+      await _end(tester, events);
+      expect(hub.sent('GET', _editable), hasLength(2));
+    });
+
+    testWidgets('asks for a code when the hub does', (tester) async {
+      final hub = _hub();
+      hub.on(
+        'PUT',
+        '$_web/devices/eth0',
+        (_) => hub.sent('POST', '/api/v1/auth/reauth').isEmpty
+            ? FakeReply.error(403, 'reauth_required', 'a fresh code is needed')
+            : _accepted,
+      );
+      final events = await _open(tester, hub);
+      await _tap(tester, 'drop:eth0');
+      await _press(tester, 'confirm');
+      await tester.enterText(_key('code'), '123456');
+      await _press(tester, 'confirm-code');
+      expect(hub.sent('PUT', '$_web/devices/eth0'), hasLength(2));
+      await _end(tester, events);
+    });
+
+    testWidgets('is overridden from its own values', (tester) async {
+      final hub = _hub();
+      final events = await _open(tester, hub);
+      await _tap(tester, 'override:eth0');
+      expect(find.text('Override eth0'), findsOneWidget);
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PUT', '$_web/devices/eth0'), {
+        'device': {'kind': 'nic', 'managed': true, 'network': 'incusbr0'},
+        'version': 'v1',
+      });
+      await _end(tester, events);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('taken away, it can be brought back', (tester) async {
+      final hub = _hub(
+        _one(
+          devices: {
+            'eth0': {'type': 'none'},
+          },
+        ),
+      )..reply('DELETE', '$_web/devices/eth0', _accepted);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'restore:eth0');
+      await _press(tester, 'confirm');
+      expect(hub.sent('DELETE', '$_web/devices/eth0').single.query, {
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+  });
+
+  group('a device of its own', () {
+    testWidgets('is removed after asking', (tester) async {
+      final hub = _hub(
+        _one(
+          devices: {
+            'gpu0': {'type': 'gpu'},
+          },
+        ),
+      )..reply('DELETE', '$_web/devices/gpu0', _accepted);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'remove:gpu0');
+      await _press(tester, 'confirm');
+      expect(hub.sent('DELETE', '$_web/devices/gpu0').single.query, {
+        'version': 'v1',
+      });
+      await _end(tester, events, failure: 'no such luck');
+      expect(find.textContaining('no such luck'), findsOneWidget);
+      expect(hub.sent('GET', _editable), hasLength(2));
+    });
+
+    testWidgets('a proxy inside the instance is no port forward', (
+      tester,
+    ) async {
+      final inside = {
+        'type': 'proxy',
+        'bind': 'instance',
+        'listen': 'tcp:127.0.0.1:80',
+        'connect': 'tcp:192.0.2.1:80',
+      };
+      await _open(tester, _hub(_one(devices: {'in': inside})));
+      expect(_key('edit:in'), findsNothing);
+      expect(_key('remove:in'), findsOneWidget);
+      expect(find.textContaining('proxy'), findsOneWidget);
+    });
+
+    testWidgets('is added, but not under a name that is taken', (tester) async {
+      final hub = _hub()..reply('PUT', '$_web/devices/web', _accepted);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'add-device');
+      await _tap(tester, 'add-port');
+      await _type(tester, 'device-name', 'eth0');
+      await _type(tester, 'device:listen', '8080');
+      await _type(tester, 'device:connect', '80');
+      await _tap(tester, 'confirm');
+      expect(find.textContaining('already a device'), findsOneWidget);
+      expect(hub.sent('PUT', '$_web/devices/eth0'), isEmpty);
+      await _type(tester, 'device-name', 'web');
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PUT', '$_web/devices/web'), {
+        'device': {
+          'connect_port': 80,
+          'kind': 'port_forward',
+          'listen_address': '0.0.0.0',
+          'listen_port': 8080,
+          'protocol': 'tcp',
+        },
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+
+    testWidgets('a network card is picked from the host', (tester) async {
+      final hub = _hub()..reply('PUT', '$_web/devices/eth1', _accepted);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'add-device');
+      await _tap(tester, 'add-nic');
+      await _pick(tester, 'device:network', 'br0 (host bridge)');
+      // Only a managed bridge gives a fixed address.
+      expect(_key('device:ipv4'), findsNothing);
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PUT', '$_web/devices/eth1'), {
+        'device': {'kind': 'nic', 'managed': false, 'network': 'br0'},
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+
+    testWidgets('a GPU that is picked by vendor says so', (tester) async {
+      final hub = _hub(
+        _one(
+          devices: {
+            'gpu0': {'type': 'gpu', 'vendorid': '10de'},
+          },
+          gpus: [('0000:01:00.0', 'Example GPU')],
+        ),
+      );
+      await _open(tester, hub);
+      await _tap(tester, 'edit:gpu0');
+      expect(find.textContaining('vendor'), findsWidgets);
+      await _pick(tester, 'device:pci', 'Example GPU (0000:01:00.0)');
+      expect(_enabled(tester, 'confirm'), isTrue);
+    });
+
+    testWidgets('a volume is attached', (tester) async {
+      final hub = _hub()..reply('POST', '$_web/volumes', _accepted);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'add-device');
+      await _tap(tester, 'add-volume');
+      await _pick(tester, 'attach-volume', 'default/data');
+      await _type(tester, 'mount-path', '/data');
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'POST', '$_web/volumes'), {
+        'path': '/data',
+        'pool': 'default',
+        'volume': 'data',
+      });
+      await _end(tester, events, kind: 'volume.attach');
+      expect(hub.sent('GET', _editable), hasLength(2));
+    });
+
+    testWidgets('a volume is detached', (tester) async {
+      final volume = {
+        'type': 'disk',
+        'pool': 'default',
+        'source': 'data',
+        'path': '/data',
+      };
+      final hub = _hub(_one(devices: {'vol-0': volume}))
+        ..reply('DELETE', '$_web/volumes/vol-0', _accepted);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'detach:vol-0');
+      await _press(tester, 'confirm');
+      expect(hub.sent('DELETE', '$_web/volumes/vol-0'), hasLength(1));
+      await _end(tester, events, kind: 'volume.detach');
+      expect(hub.sent('GET', _editable), hasLength(2));
+    });
+
+    testWidgets('the root disk only grows on a VM', (tester) async {
+      final root = {
+        'type': 'disk',
+        'path': '/',
+        'pool': 'default',
+        'size': '20GiB',
+      };
+      final hub = _hub(_one(kind: 'vm', inherited: {'root': ('default', root)}))
+        ..reply('PUT', '$_web/devices/root', _accepted);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit-root');
+      await _type(tester, 'device:size', '10');
+      expect(find.textContaining('only grows'), findsOneWidget);
+      await _type(tester, 'device:size', '30');
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PUT', '$_web/devices/root'), {
+        'device': {'kind': 'root_disk', 'size_gib': 30},
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+  });
+
+  group('what is left alone', () {
+    testWidgets('a disk of a profile stays its own without a new size', (
+      tester,
+    ) async {
+      final root = {
+        'type': 'disk',
+        'path': '/',
+        'pool': 'default',
+        'size': '20GiB',
+      };
+      await _open(tester, _hub(_one(inherited: {'root': ('default', root)})));
+      await _tap(tester, 'edit-root');
+      expect(_enabled(tester, 'confirm'), isFalse);
+      await _type(tester, 'device:size', '30');
+      expect(_enabled(tester, 'confirm'), isTrue);
+    });
+
+    testWidgets('a profile that takes a device away has nothing to drop', (
+      tester,
+    ) async {
+      await _open(
+        tester,
+        _hub(
+          _one(
+            inherited: {
+              'eth0': ('lan', {'type': 'none'}),
+            },
+          ),
+        ),
+      );
+      expect(find.text('from profile lan'), findsOneWidget);
+      expect(_key('drop:eth0'), findsNothing);
+      expect(_key('override:eth0'), findsNothing);
+    });
+
+    testWidgets('a version that an update keeps', (tester) async {
+      final hub = _hub()
+        ..reply(
+          'GET',
+          _web,
+          FakeReply(
+            200,
+            instanceDetail(instance('h-a', 'alpha', 'web1', previousOf: 'web')),
+          ),
+        );
+      await _open(tester, hub);
+      expect(find.textContaining('an update keeps'), findsOneWidget);
+      for (final key in ['edit-general', 'add-device', 'edit-yaml']) {
+        expect(_enabled(tester, key), isFalse, reason: key);
+      }
+    });
+  });
+
+  group('a settings form', () {
+    testWidgets('sends what changed, and reads again', (tester) async {
+      final hub = _hub();
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit-general');
+      expect(_enabled(tester, 'confirm'), isFalse);
+      await _type(tester, 'set:description', 'the new one');
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PATCH', _settings), {
+        'description': 'the new one',
+        'version': 'v1',
+      });
+      hub.reply(
+        'GET',
+        _editable,
+        FakeReply(200, _one(version: 'v2', description: 'the new one')),
+      );
+      await _end(tester, events);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('the new one'), findsOneWidget);
+      // The next one is sent for what was read after the write.
+      await _tap(tester, 'edit-general');
+      await _type(tester, 'set:description', 'a third');
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PATCH', _settings), {
+        'description': 'a third',
+        'version': 'v2',
+      });
+      await _end(tester, events);
+    });
+
+    testWidgets('of limits reads again after a save', (tester) async {
+      final hub = _hub()
+        ..reply(
+          'GET',
+          '/api/v1/hosts/h-a/projects/default/limits',
+          const FakeReply(200, {
+            'memory_mib': null,
+            'cpus': null,
+            'disk_gib': null,
+            'kept_cpus': 0,
+            'other_disk_mib': 0,
+            'instances': [
+              {
+                'name': 'web1',
+                'vm': false,
+                'memory_mib': 1024,
+                'cpus': null,
+                'disk_gib': null,
+              },
+            ],
+          }),
+        )
+        ..reply('PATCH', '$_web/limits', _accepted);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'instance-limits');
+      await _type(tester, 'limit:web1/memory', '512');
+      await _press(tester, 'confirm');
+      expect(hub.sent('PATCH', '$_web/limits'), hasLength(1));
+      await _end(tester, events, kind: 'instance.limits');
+      expect(hub.sent('GET', _editable), hasLength(2));
+    });
+
+    testWidgets('asks for a code and sends again', (tester) async {
+      final hub = _hub();
+      hub.on(
+        'PATCH',
+        _settings,
+        (_) => hub.sent('POST', '/api/v1/auth/reauth').isEmpty
+            ? FakeReply.error(403, 'reauth_required', 'a fresh code is needed')
+            : _accepted,
+      );
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit-security');
+      await _pick(tester, 'set:security.privileged', 'On');
+      await _press(tester, 'confirm');
+      await tester.enterText(_key('code'), '123456');
+      await _press(tester, 'confirm-code');
+      expect(hub.sent('PATCH', _settings), hasLength(2));
+      expect(_sent(hub, 'PATCH', _settings), {
+        'set': {'security.privileged': 'true'},
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+
+    for (final (name, byJob) in [('409', false), ('a failed job', true)]) {
+      testWidgets('after $name reads again and keeps what was typed', (
+        tester,
+      ) async {
+        final hub = _hub();
+        if (!byJob) {
+          hub.reply(
+            'PATCH',
+            _settings,
+            FakeReply.error(409, 'conflict', _changed),
+          );
+        }
+        final events = await _open(tester, hub);
+        await _tap(tester, 'edit-boot');
+        await _type(tester, 'set:boot.autostart.delay', '7');
+        hub.reply(
+          'GET',
+          _editable,
+          FakeReply(200, _one(version: 'v2', config: {})),
+        );
+        if (byJob) {
+          await _press(tester, 'confirm');
+          await _end(tester, events, failure: _changed);
+        } else {
+          await _tap(tester, 'confirm');
+        }
+        expect(find.textContaining('changed meanwhile'), findsWidgets);
+        expect(hub.sent('GET', _editable), hasLength(2));
+        hub.reply('PATCH', _settings, _accepted);
+        await _press(tester, 'confirm');
+        expect(_sent(hub, 'PATCH', _settings), {
+          'set': {'boot.autostart.delay': '7'},
+          'version': 'v2',
+        });
+        await _end(tester, events);
+      });
+    }
+
+    testWidgets('sets and takes away variables', (tester) async {
+      final hub = _hub();
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit-environment');
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(of: dialog, matching: find.text('hunter2')),
+        findsNothing,
+      );
+      await _tap(tester, 'env.0.show');
+      expect(
+        find.descendant(of: dialog, matching: find.text('hunter2')),
+        findsOneWidget,
+      );
+      await _tap(tester, 'env.0.remove');
+      await _tap(tester, 'env-add');
+      await _type(tester, 'env.0.key', 'TZ');
+      await _type(tester, 'env.0.value', 'Etc/UTC');
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PATCH', _settings), {
+        'set': {'environment.TZ': 'Etc/UTC'},
+        'unset': ['environment.DB_PASSWORD'],
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+
+    testWidgets('says that cloud-init acts on the first start', (tester) async {
+      final hub = _hub();
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit-cloud-init');
+      expect(find.textContaining('first start'), findsOneWidget);
+      await _type(tester, 'set:cloud-init.user-data', 'packages: [htop]');
+      expect(find.textContaining('#cloud-config'), findsWidgets);
+      await _tap(tester, 'confirm');
+      expect(hub.sent('PATCH', _settings), isEmpty);
+      await _type(
+        tester,
+        'set:cloud-init.user-data',
+        '#cloud-config\npackages: [htop]\n',
+      );
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PATCH', _settings), {
+        'set': {'cloud-init.user-data': '#cloud-config\npackages: [htop]\n'},
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+  });
+
+  group('the YAML page', () {
+    const page = '/hosts/h-a/instances/web1/yaml';
+
+    testWidgets('is opened from the Config tab', (tester) async {
+      await _open(tester, _hub());
+      await _tap(tester, 'edit-yaml');
+      expect(_location(tester), page);
+      expect(find.textContaining('ephemeral: false'), findsOneWidget);
+    });
+
+    testWidgets('asks before changes are left', (tester) async {
+      await _open(tester, _hub(), path: page);
+      // Without changes, nothing is asked.
+      await _tap(tester, 'back');
+      expect(_location(tester), '/hosts/h-a/instances/web1?tab=config');
+      await _tap(tester, 'edit-yaml');
+      await _type(tester, 'yaml-text', '${_text}profiles: []\n');
+      await _tap(tester, 'back');
+      expect(find.text('Leave without saving?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(_location(tester), page);
+      expect(find.textContaining('profiles: []'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await _tap(tester, 'confirm');
+      expect(_location(tester), '/hosts/h-a/instances/web1?tab=config');
+    });
+
+    testWidgets('keeps the text the hub refuses, with its line', (
+      tester,
+    ) async {
+      final hub = _hub()
+        ..reply(
+          'PUT',
+          _yaml,
+          FakeReply.error(400, 'bad_request', 'line 3: not YAML'),
+        );
+      await _open(tester, hub, path: page);
+      await _type(tester, 'yaml-text', '${_text}oops: [\n');
+      await _tap(tester, 'save');
+      expect(find.text("Couldn't save: line 3: not YAML"), findsOneWidget);
+      expect(find.textContaining('oops: ['), findsOneWidget);
+      expect(_sent(hub, 'PUT', _yaml), {
+        'version': 'v1',
+        'yaml': '${_text}oops: [\n',
+      });
+    });
+
+    testWidgets('reads again after a save', (tester) async {
+      final hub = _hub();
+      final events = await _open(tester, hub, path: page);
+      expect(_enabled(tester, 'save'), isFalse);
+      await _type(tester, 'yaml-text', '${_text}config: {}\n');
+      await _press(tester, 'save');
+      hub.reply(
+        'GET',
+        _yaml,
+        const FakeReply(200, {'version': 'v2', 'yaml': 'as stored\n'}),
+      );
+      await _end(tester, events);
+      expect(find.text('as stored\n'), findsOneWidget);
+      expect(find.text('Saved web1.'), findsOneWidget);
+      expect(_enabled(tester, 'save'), isFalse);
+    });
+
+    testWidgets('asks for a code and saves', (tester) async {
+      final hub = _hub();
+      hub.on(
+        'PUT',
+        _yaml,
+        (_) => hub.sent('POST', '/api/v1/auth/reauth').isEmpty
+            ? FakeReply.error(403, 'reauth_required', 'a fresh code is needed')
+            : _accepted,
+      );
+      final events = await _open(tester, hub, path: page);
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _press(tester, 'save');
+      await tester.enterText(_key('code'), '123456');
+      await _press(tester, 'confirm-code');
+      expect(_sent(hub, 'PUT', _yaml), {'version': 'v1', 'yaml': 'mine\n'});
+      expect(hub.sent('PUT', _yaml), hasLength(2));
+      await _end(tester, events);
+    });
+
+    testWidgets('says when it could not read a save back', (tester) async {
+      final hub = _hub();
+      final events = await _open(tester, hub, path: page);
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _press(tester, 'save');
+      hub.reply('GET', _yaml, FakeReply.error(504, 'timeout', 'too slow'));
+      await _end(tester, events);
+      expect(find.text("Couldn't read it again: too slow"), findsOneWidget);
+      expect(find.text('mine\n'), findsOneWidget);
+      expect(_key('read-again'), findsOneWidget);
+    });
+
+    testWidgets('keeps the text when it was changed meanwhile', (tester) async {
+      final hub = _hub()
+        ..reply('PUT', _yaml, FakeReply.error(409, 'conflict', _changed));
+      await _open(tester, hub, path: page);
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _tap(tester, 'save');
+      expect(find.text("Couldn't save: $_changed"), findsOneWidget);
+      expect(find.text('mine\n'), findsOneWidget);
+      hub.reply(
+        'GET',
+        _yaml,
+        const FakeReply(200, {'version': 'v2', 'yaml': 'theirs\n'}),
+      );
+      await _tap(tester, 'read-again');
+      await _tap(tester, 'confirm');
+      expect(find.text('theirs\n'), findsOneWidget);
+      expect(find.textContaining("Couldn't"), findsNothing);
+    });
+  });
+}

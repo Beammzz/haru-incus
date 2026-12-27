@@ -37,6 +37,7 @@ extension TaskView on Task {
     ('instance.action', 'stop') => 'Stop',
     ('instance.action', 'restart') => 'Restart',
     ('instance.create', _) => 'Create',
+    ('instance.config', _) => 'Change settings',
     ('instance.delete', _) => 'Delete',
     ('instance.update', _) => 'Update image',
     ('instance.rollback', _) => 'Roll back',

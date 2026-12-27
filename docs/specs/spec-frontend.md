@@ -55,8 +55,9 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/hosts/:h?tab=` | Host detail: Overview (the host's instances; CPU, memory, disk and CPU load while it is online; the Hosts page's facts; and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
 | `/dashboard` | What needs attention, each leading to its page; CPU, memory and network of every host as graphs or a table, over 5 minutes to 90 days; the instances that use the most ([spec-redesign-metrics](spec-redesign-metrics.md#dashboard)). |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
-| `/hosts/:h/instances/:n?project=&tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, Config (read-only in v1). The tab is in the URL; `tab=terminal&view=screen` starts on a VM's screen. |
+| `/hosts/:h/instances/:n?project=&tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, [Config](#editing-an-instance). The tab is in the URL; `tab=terminal&view=screen` starts on a VM's screen. |
 | `/hosts/:h/edit`, `/hosts/:h/instances/:n/edit` | The editor of a text file (`?tab=files&path=<folder>&file=<name>`), see [Files](#files). |
+| `/hosts/:h/instances/:n/yaml?project=` | The instance as YAML ([Editing an instance](#editing-an-instance)). |
 | `/storage?tab=&host=` | Volumes, ISOs and buckets of every host ([Storage and networks](#storage-and-networks)). |
 | `/networks?host=` | The networks of every host. |
 | `/projects?host=` | The Incus projects of every host ([Projects](#projects)). |
@@ -86,7 +87,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
     Usage has no events, so it reads the detail every 5 s, only while the tab is on screen, the app in the foreground, the host online and the instance running.
   - Snapshots: create (name optional, typed on the page; it stays there when the create fails), restore and delete, both after asking. The list is read again on `instance.changed` and after every operation here.
   - Log: escape sequences stripped, opens at its end, Copy and Refresh. It loads when opened and on Refresh, never on events: reading a log can raise an event itself.
-  - Config: values of `environment.*`, `cloud-init.*`, `user.user-data` and `user.vendor-data` are hidden until tapped, since they often hold passwords.
+  - Config: see [Editing an instance](#editing-an-instance).
   - When a read fails, the old data stays under "Out of date" with the reason and Try again. Android's Back goes to the instance list.
   - Force stop is offered for every status but `Stopped`; a paused (`Frozen`) instance is force-stopped before a delete, like a running one.
   - Force stop asks first. Delete asks to type the name; a running instance is force-stopped first, and an ephemeral one is then already gone.
@@ -94,6 +95,22 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   One confirmed while another runs isn't sent; a snack bar says so.
 - Write buttons show a spinner until their job's `job.updated` arrives. Failures show the message.
 - An offline host's rows are greyed out, show "last seen", and their actions are disabled. The rest works.
+
+## Editing an instance
+Why and how: [spec-instance-editing](spec-instance-editing.md). `lib/features/editor/`. The Config tab is `EditorSections` over an `EditorTarget`, so the pages of profiles can use it.
+- Sections: General, Resources, Boot, Security, Environment, Cloud-init, Devices, "Other settings" (keys without a form) and "Edit as YAML".
+  A value that only a profile gives says "from a profile". Values of `environment.*`, `cloud-init.*`, `systemd.credential*`, `smbios11.*`, `user.user-data` and `user.vendor-data`
+  are hidden until tapped, since they often hold passwords; so are the variables in the Environment form.
+- What is read for the editor, and the YAML, can hold passwords: it stays in memory, only while the tab or page is open, and is never logged or stored.
+- Everything is off while the host is offline, and on a kept or unfinished version of an OCI update.
+- A form sends only what was changed, with the version it started from, and follows its job like the storage dialogs; the code is asked for when the hub wants one.
+  After every write, also the limits form and volume attach and detach, the instance is read again.
+  Refused because it changed meanwhile, or a failed job: the message stays in the form, which reads again and keeps what was typed, so Save can be pressed again.
+- Devices: one row each with the profile it is from. Own: Edit, Remove (a volume: Detach, an ISO: Eject). Of a profile: "Override" and "Remove from this instance".
+  Taken away, it can be restored. A type without a form is listed with its properties; so is a proxy that listens inside the instance.
+  The root disk is changed under Resources, and can't be taken away. Add refuses a name that any device has.
+- YAML page: the field is what the hub gave, Save is there for a changed text. A refusal shows above the text, which is kept; after "changed meanwhile", "Read again" replaces it, after asking.
+  Leaving with changes asks, on the web also a close or reload of the page.
 
 ## Projects
 Why and how: [spec-projects](spec-projects.md). `lib/features/projects/`. The list works as those of Storage and networks: read per host (`projectsProvider`), again on `projects.changed`, and when a `project.*` or `instance.move` job of the host ends.

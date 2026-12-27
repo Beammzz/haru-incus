@@ -24,7 +24,6 @@ import '../../../shell_layout/widgets/page_header.dart';
 import '../../../shell_layout/widgets/route_tabs.dart';
 import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
 import 'config_tab.dart';
-import 'detail_placeholder.dart';
 import 'log_tab.dart';
 import 'out_of_date.dart';
 import 'overview_tab.dart';
@@ -182,7 +181,6 @@ class InstanceDetailPage extends ConsumerWidget {
     InstanceSummary? summary,
     bool online,
   ) {
-    final detail = state.detail;
     return switch (tab) {
       DetailTab.overview => OverviewTab(
         instance: instance,
@@ -202,13 +200,7 @@ class InstanceDetailPage extends ConsumerWidget {
         online: online,
       ),
       DetailTab.log => LogTab(instance: instance, online: online),
-      DetailTab.config when detail != null => ConfigTab(detail: detail),
-      DetailTab.config => DetailPlaceholder(
-        what: 'Details',
-        online: online,
-        error: state.error,
-        onRetry: ref.read(instanceDetailProvider(instance).notifier).refresh,
-      ),
+      DetailTab.config => ConfigTab(instance: instance),
     };
   }
 

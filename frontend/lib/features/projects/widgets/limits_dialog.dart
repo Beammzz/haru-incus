@@ -13,10 +13,13 @@ import '../providers/projects_provider.dart';
 /// The limits of a project with those of its instances, or with [instance] of
 /// that one only.
 class LimitsDialog extends ConsumerStatefulWidget {
-  const LimitsDialog(this.project, {super.key, this.instance});
+  const LimitsDialog(this.project, {super.key, this.instance, this.onDone});
 
   final ProjectRef project;
   final String? instance;
+
+  /// The limits were changed.
+  final VoidCallback? onDone;
 
   @override
   ConsumerState<LimitsDialog> createState() => _LimitsDialogState();
@@ -48,6 +51,7 @@ class _LimitsDialogState extends ConsumerState<LimitsDialog> {
       title: 'Limits of ${instance ?? project}',
       action: 'Save',
       hostId: hostId,
+      onDone: widget.onDone,
       ready: form != null && _isReady(form),
       start: () {
         final api = ref.read(apiProvider).projects;

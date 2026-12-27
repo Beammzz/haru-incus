@@ -359,6 +359,53 @@ Map<String, Object?> sampleReplies() {
           {'nic': nic, 'family': family, 'address': address, 'role': role},
       ],
     },
+    '$web/editable': editable(
+      kind: 'oci',
+      description: 'The reverse proxy in front of the other services',
+      config: {
+        'boot.autostart': 'true',
+        'environment.DB_PASSWORD': 'example',
+        'environment.A_RATHER_LONG_VARIABLE_NAME_FOR_A_PHONE': 'example',
+        'cloud-init.user-data': '#cloud-config\npackages: [htop]\n',
+        'limits.memory': '1GiB',
+        'raw.lxc': 'lxc.cap.drop =',
+      },
+      devices: {
+        'data': {
+          'type': 'disk',
+          'pool': 'default',
+          'source': 'data',
+          'path': '/var/lib/data',
+        },
+        'media': {
+          'type': 'disk',
+          'source': '/srv/media/with/a/rather/long/path/on/the/host',
+          'path': '/media',
+          'readonly': 'true',
+        },
+        'web': {
+          'type': 'proxy',
+          'listen': 'tcp:0.0.0.0:8080',
+          'connect': 'tcp:127.0.0.1:80',
+        },
+        'gpu0': {'type': 'gpu', 'vendorid': '10de'},
+      },
+      inherited: {
+        'eth0': ('default', {'type': 'nic', 'network': 'incusbr0'}),
+        'root': (
+          'default',
+          {'type': 'disk', 'path': '/', 'pool': 'default', 'size': '20GiB'},
+        ),
+      },
+      gpus: [('0000:01:00.0', 'Example GPU')],
+    ),
+    '$web/yaml': {
+      'version': 'v1',
+      'yaml':
+          'description: The reverse proxy\nephemeral: false\n'
+          'profiles:\n  - default\nconfig:\n  limits.memory: 1GiB\n'
+          'devices: {}\n',
+    },
     '$web/snapshots': [
       for (final (name, size) in [('before-upgrade', 96608256), ('snap0', 0)])
         {
@@ -499,6 +546,7 @@ const samplePages = {
   'instance-files': '/hosts/h-a/instances/web?tab=files',
   'instance-log': '/hosts/h-a/instances/web?tab=log',
   'instance-config': '/hosts/h-a/instances/web?tab=config',
+  'instance-yaml': '/hosts/h-a/instances/web/yaml',
   'instance-offline': '/hosts/h-b/instances/backup',
   'hosts': '/hosts',
   'host': '/hosts/h-a',
