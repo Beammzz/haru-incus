@@ -1173,6 +1173,20 @@ async fn yaml_keeps_more_lines_that_were_there() {
     assert_eq!(call.body["config"]["environment.KEY"], "one\ntwo");
 }
 
+/// Incus takes `:`, `#` and `%` in a device name. Such a device is changed under
+/// that very name, which is a key of the body to Incus and never part of a path.
+#[tokio::test]
+async fn a_device_with_a_name_the_forms_would_not_give() {
+    let script = web_with(|record| {
+        record["devices"]["web:80#%2F"] = json!({"type": "gpu"});
+    });
+    let env = setup(script).await;
+    let reply = put_device(&env, "web%3A80%23%252F", json!({"kind": "removed"})).await;
+    let call = written(&env, reply).await;
+    assert_eq!(call.path, "/1.0/instances/web");
+    assert_eq!(call.body["devices"]["web:80#%2F"], json!({"type": "none"}));
+}
+
 #[tokio::test]
 async fn keys_get_403() {
     let env = setup(Script::default()).await;

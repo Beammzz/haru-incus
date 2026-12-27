@@ -5866,6 +5866,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5878,6 +5887,16 @@
                   "items": {
                     "$ref": "#/components/schemas/Network"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad project name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }

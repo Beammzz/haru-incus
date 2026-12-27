@@ -75,6 +75,9 @@ FakeHub _hub([Map<String, Object?>? read]) => signedInHub()
 
 Finder _key(String key) => find.byKey(ValueKey(key));
 
+Finder inDialog(Finder finder) =>
+    find.descendant(of: find.byType(AlertDialog), matching: finder);
+
 Future<void> _tap(WidgetTester tester, String key) async {
   await tester.ensureVisible(_key(key));
   await tester.pumpAndSettle();
@@ -180,6 +183,44 @@ void main() {
       expect(find.textContaining('hunter2'), findsNothing);
       await _tap(tester, 'reveal:environment.DB_PASSWORD');
       expect(find.text('hunter2'), findsOneWidget);
+    });
+
+    testWidgets('shows a last-state autostart, and can turn it off', (
+      tester,
+    ) async {
+      final hub = _hub(_one(config: {'boot.autostart': 'last-state'}));
+      final events = await _open(tester, hub);
+      expect(find.text('Last state'), findsOneWidget);
+      await _tap(tester, 'edit-boot');
+      expect(inDialog(find.text('Last state')), findsOneWidget);
+      await _pick(tester, 'set:boot.autostart', 'Off');
+      expect(_enabled(tester, 'confirm'), isTrue);
+      await _pick(tester, 'set:boot.autostart', 'Last state');
+      expect(_enabled(tester, 'confirm'), isFalse);
+      await _pick(tester, 'set:boot.autostart', 'Off');
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PATCH', _settings), {
+        'set': {'boot.autostart': 'false'},
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+
+    testWidgets('shows a switch that is neither on nor off as it is', (
+      tester,
+    ) async {
+      final hub = _hub(_one(config: {'security.nesting': 'maybe'}));
+      final events = await _open(tester, hub);
+      expect(find.text('maybe'), findsOneWidget);
+      await _tap(tester, 'edit-security');
+      expect(inDialog(find.text('maybe')), findsOneWidget);
+      await _pick(tester, 'set:security.nesting', 'Off');
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PATCH', _settings), {
+        'set': {'security.nesting': 'false'},
+        'version': 'v1',
+      });
+      await _end(tester, events);
     });
 
     testWidgets('has Secure Boot only for a VM', (tester) async {
@@ -409,6 +450,19 @@ void main() {
         'version': 'v1',
       });
       await _end(tester, events);
+    });
+
+    testWidgets('a network card is picked from its project', (tester) async {
+      const networks = '/api/v1/hosts/h-a/networks';
+      final hub = _hub();
+      await _open(
+        tester,
+        hub,
+        path: '/hosts/h-a/instances/web1?project=media&tab=config',
+      );
+      await _tap(tester, 'add-device');
+      await _tap(tester, 'add-nic');
+      expect(hub.sent('GET', networks).last.query, {'project': 'media'});
     });
 
     testWidgets('a GPU that is picked by vendor says so', (tester) async {
@@ -747,9 +801,6 @@ void main() {
 
   group('refused, a form', () {
     FakeReply refused() => FakeReply.error(409, 'conflict', _changed);
-    Finder inDialog(Finder finder) =>
-        find.descendant(of: find.byType(AlertDialog), matching: finder);
-
     testWidgets('shows the profiles that Save would replace', (tester) async {
       final hub = _hub()
         ..reply(

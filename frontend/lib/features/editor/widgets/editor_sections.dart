@@ -75,7 +75,7 @@ class EditorSections extends ConsumerWidget {
       final text = value == null
           ? 'Not set'
           : yesNo
-          ? (isOn(value) ? 'On' : 'Off')
+          ? switchText(value)
           : value;
       final given = value != null && !own.containsKey(key);
       return Fact(label, given ? '$text (from a profile)' : text);

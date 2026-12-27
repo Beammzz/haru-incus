@@ -22,6 +22,7 @@ use crate::incus::{self, segment};
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
+use crate::projects::{InProject, ProjectQuery};
 use crate::storage::{self, s3};
 
 type Accepted = (StatusCode, Json<ActionResponse>);
@@ -167,9 +168,10 @@ fn network(record: &Value) -> Option<Network> {
     summary = "The networks of a host",
     tag = "networks",
     security(("bearer" = []), ("cookie" = [])),
-    params(("host" = String, Path, description = "Host id")),
+    params(("host" = String, Path, description = "Host id"), ProjectQuery),
     responses(
         (status = 200, description = "By name, without loopback", body = Vec<Network>),
+        (status = 400, description = "Bad project name", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "API keys may not use it (`key_forbidden`)", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
@@ -181,10 +183,11 @@ pub async fn list(
     State(state): State<AppState>,
     _user: AuthUser,
     Path(host): Path<String>,
+    InProject(project): InProject,
 ) -> Result<Json<Vec<Network>>, ApiError> {
     target::check_host(&state, &host).await?;
-    let path = "/1.0/networks?recursion=1";
-    let records = incus::get(&state.registry, &host, path).await?;
+    let path = project.path("/1.0/networks?recursion=1");
+    let records = incus::get(&state.registry, &host, &path).await?;
     let records = records.as_array().into_iter().flatten();
     let mut all: Vec<Network> = records.filter_map(network).collect();
     all.sort_by(|a, b| a.name.cmp(&b.name));

@@ -153,6 +153,17 @@ void main() {
     expect(isSecretKey('boot.autostart'), isFalse);
   });
 
+  test('a switch is told as it is when it is neither on nor off', () {
+    for (final on in ['true', 'True', '1', 'yes', 'on']) {
+      expect(switchText(on), 'On', reason: on);
+    }
+    for (final off in ['false', 'False', '0', 'no', 'off']) {
+      expect(switchText(off), 'Off', reason: off);
+    }
+    expect(switchText('last-state'), 'Last state');
+    expect(switchText('maybe'), 'maybe');
+  });
+
   group('devices', () {
     test('each is told apart by its properties', () {
       for (final (props, kind) in <(Map<String, String>, DeviceKind)>[
@@ -166,6 +177,9 @@ void main() {
           DeviceKind.folder,
         ),
         ({'type': 'disk', 'source': 'cloud-init:config'}, DeviceKind.other),
+        // An ISO or a block device of the host: the folder form has a path.
+        ({'type': 'disk', 'source': '/srv/disc.iso'}, DeviceKind.other),
+        ({'type': 'disk', 'source': '/dev/sdb', 'path': ''}, DeviceKind.other),
         ({'type': 'nic', 'network': 'incusbr0'}, DeviceKind.nic),
         (
           {'type': 'nic', 'nictype': 'bridged', 'parent': 'br0'},
@@ -225,6 +239,12 @@ void main() {
           DeviceKind.other,
         ),
         ({'type': 'gpu'}, DeviceKind.gpu),
+        ({'type': 'gpu', 'gputype': ''}, DeviceKind.gpu),
+        ({'type': 'gpu', 'gputype': 'physical'}, DeviceKind.gpu),
+        // A part of a card, not one or all of them.
+        ({'type': 'gpu', 'gputype': 'mdev'}, DeviceKind.other),
+        ({'type': 'gpu', 'gputype': 'mig'}, DeviceKind.other),
+        ({'type': 'gpu', 'gputype': 'sriov'}, DeviceKind.other),
         ({'type': 'none'}, DeviceKind.removed),
         ({'type': 'usb', 'vendorid': '1234'}, DeviceKind.other),
       ]) {

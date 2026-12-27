@@ -187,10 +187,16 @@ DeviceKind deviceKind(Map<String, String> props) {
     case 'none':
       return DeviceKind.removed;
     case 'gpu':
-      return DeviceKind.gpu;
+      // The form picks whole cards: a part of one has settings of its own.
+      return const {'', 'physical'}.contains(text('gputype'))
+          ? DeviceKind.gpu
+          : DeviceKind.other;
     case 'disk':
       if (text('path') == '/') return DeviceKind.rootDisk;
-      if (text('source').startsWith('/')) return DeviceKind.folder;
+      // An ISO or a block device of the host has no path in the instance.
+      if (text('source').startsWith('/') && text('path').isNotEmpty) {
+        return DeviceKind.folder;
+      }
       return text('pool').isNotEmpty && text('source').isNotEmpty
           ? DeviceKind.volume
           : DeviceKind.other;
@@ -226,9 +232,25 @@ int? gibOf(String? size) {
   return match == null ? null : int.parse(match.group(1)!);
 }
 
+/// What Incus takes [text] for, if for true or false at all.
+bool? boolOf(String? text) => switch (text?.toLowerCase()) {
+  'true' || '1' || 'yes' || 'on' => true,
+  'false' || '0' || 'no' || 'off' => false,
+  _ => null,
+};
+
 /// Whether Incus takes [text] for true.
-bool isOn(String? text) =>
-    const {'true', '1', 'yes', 'on'}.contains(text?.toLowerCase());
+bool isOn(String? text) => boolOf(text) ?? false;
+
+/// `boot.autostart` that starts an instance which was running.
+const lastState = 'last-state';
+
+/// A switch as it is told: what is neither on nor off is shown as it is.
+String switchText(String value) => switch (boolOf(value)) {
+  true => 'On',
+  false => 'Off',
+  null => value == lastState ? 'Last state' : value,
+};
 
 /// Whether a GPU device picks cards in a way that the form doesn't have, and
 /// drops.

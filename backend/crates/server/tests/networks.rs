@@ -53,6 +53,23 @@ async fn managed_and_unmanaged() {
     );
 }
 
+/// A card of an instance is checked in the instance's project, so that is
+/// where its form reads them.
+#[tokio::test]
+async fn the_networks_of_a_project() {
+    let env = env(incus(move |call| {
+        assert_eq!(call.path, "/1.0/networks?recursion=1&project=media");
+        sync(json!([{"name": "lan", "type": "ovn", "managed": true}]))
+    }))
+    .await;
+    let path = format!("/api/v1/hosts/{}/networks", env.host);
+    let (status, body) = env.hub.get(&format!("{path}?project=media")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body[0]["name"], "lan");
+    let (status, body) = env.hub.get(&format!("{path}?project=a%2Fb")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
 #[tokio::test]
 async fn other_settings_are_listed() {
     let body = networks(json!([

@@ -8,7 +8,6 @@ import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../../create/data/create_form.dart' show mountPathError;
 import '../../instances/data/instance_view.dart';
-import '../../networks/providers/networks_provider.dart';
 import '../../projects/providers/projects_provider.dart';
 import '../../storage/data/storage_view.dart';
 import '../../storage/providers/storage_provider.dart';
@@ -342,7 +341,13 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
     String? Function(String) error,
     bool enabled,
   ) {
-    final read = ref.watch(networksProvider(widget.target.hostId));
+    final target = widget.target;
+    final project = target is InstanceTarget
+        ? target.instance.project
+        : defaultProject;
+    final read = ref.watch(
+      cardNetworksProvider((hostId: target.hostId, project: project)),
+    );
     final networks = [
       for (final n in read.value ?? const <Network>[])
         if (n.managed || n.kind == 'bridge') n,

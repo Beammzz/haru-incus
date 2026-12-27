@@ -54,24 +54,29 @@ web1 › Config
   Devices      eth0 (from default) · port 80→8080        [+ Add]
   [Edit as YAML]
 ```
-On a phone each Edit is a bottom sheet.
+Each Edit opens a dialog, on a phone too.
 
 ## Settings
 - General: description, which profiles and in which order.
 - Resources: memory and CPUs (as the limits form of [spec-projects](spec-projects.md)), root disk size (a VM's only grows).
-- Boot: autostart, its order and delay. Security: nesting, privileged, delete protection; Secure Boot for a VM.
+- Boot: autostart (on, off or Incus's `last-state`, which starts an instance that was running), its order and delay.
+  Security: nesting, privileged, delete protection; Secure Boot for a VM.
+- A switch with a value that is neither on nor off, set outside the app, is shown as it is and can be turned on or off.
 - Environment: `environment.*`, hidden until shown. Cloud-init: user data and network config, checked as on create (network config is YAML without the `#cloud-config` line); it says that cloud-init acts on the first start.
 
 ## Devices
 | Device | The form has |
 |---|---|
 | Disk | root disk size; a volume (today's attach); a folder of the host at a path |
-| Network card | network or host bridge, fixed IPv4 on a managed bridge, MAC |
+| Network card | network of the instance's project or host bridge, fixed IPv4 on a managed bridge, MAC |
 | Port forward | TCP or UDP, host address and port, port inside (the shape the OCI form makes) |
 | GPU | all, or one by its PCI address |
 - A device from a profile is marked with its name. "Override" copies it to the instance; removing the copy brings the profile's back.
   "Remove from this instance" adds a `none` device of the same name.
-- Other types (USB, unix, TPM, PCI, …) are listed and can be removed; adding or changing one is in YAML.
+- Other types (USB, unix, TPM, PCI, …) are listed and can be removed; adding or changing one is in YAML. So are a disk of a
+  file or block device of the host, which has no path (a VM's ISO), and a GPU with a `gputype` of `mdev`, `mig` or `sriov`.
+- A new device's name is 1 to 63 letters, digits, `.`, `_` and `-`. One that is there may have what Incus takes besides
+  (`web:80`) and is changed under it; a control character is refused.
 - A new folder of the host gets `shift=true` in a container, as an OCI create does, not in a VM. An edit of a folder,
   or an override of a profile's, keeps what it has.
 

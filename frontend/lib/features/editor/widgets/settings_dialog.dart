@@ -290,7 +290,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
       final value = now.config[field];
       return '$name: now ${switch (value) {
         null => 'Not set',
-        _ when field.startsWith('security.') || field == 'boot.autostart' => isOn(value) ? 'On' : 'Off',
+        _ when field.startsWith('security.') || field == 'boot.autostart' => switchText(value),
         _ => value,
       }}';
     }
@@ -431,15 +431,22 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     ];
   }
 
-  /// A switch that can also be left to the profiles.
+  /// A switch that can also be left to the profiles. A value that is neither
+  /// on nor off has an item of its own.
   Widget _choice(String key, bool enabled) {
     final value = _draft.config[key] ?? '';
     final was = SettingsDraft.of(_base).config[key];
     // What applies while it isn't set, if that can be told.
     final given = was != null ? null : effectiveConfig(ref, widget.target)[key];
+    String item(String value) => '${boolOf(value) ?? value}';
+    final others = {
+      if (key == 'boot.autostart') lastState,
+      for (final other in [was, value])
+        if (other != null && other.isNotEmpty && boolOf(other) == null) other,
+    };
     return DropdownButtonFormField<String>(
       key: ValueKey('set:$key'),
-      initialValue: value.isEmpty ? '' : '${isOn(value)}',
+      initialValue: value.isEmpty ? '' : item(value),
       isExpanded: true,
       decoration: fieldDecoration(_labels[key]!, null),
       items: [
@@ -448,17 +455,19 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
           child: Text(
             given == null
                 ? 'Not set'
-                : 'Not set: ${isOn(given) ? 'on' : 'off'}, from a profile',
+                : 'Not set: ${switchText(given).toLowerCase()}, from a profile',
             overflow: TextOverflow.ellipsis,
           ),
         ),
         const DropdownMenuItem(value: 'true', child: Text('On')),
         const DropdownMenuItem(value: 'false', child: Text('Off')),
+        for (final other in others)
+          DropdownMenuItem(value: other, child: Text(switchText(other))),
       ],
       onChanged: enabled
           ? (picked) => setState(() {
               // Back to what it was is no change, however that was written.
-              _draft.config[key] = was != null && picked == '${isOn(was)}'
+              _draft.config[key] = was != null && picked == item(was)
                   ? was
                   : picked!;
             })

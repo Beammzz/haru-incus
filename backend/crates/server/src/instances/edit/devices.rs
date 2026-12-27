@@ -155,15 +155,19 @@ impl DeviceSpec {
 
     /// Whether the form can start from `device`. A disk is three things, the
     /// root, a volume and a folder of the host, and none is changed into another.
-    /// A proxy that listens inside the instance goes the other way than a port
-    /// forward, so it isn't one.
+    /// One of a host's file or block device has no path, and is none of them. A
+    /// proxy that listens inside the instance goes the other way than a port
+    /// forward, so it isn't one. A GPU form is of whole cards.
     fn edits(&self, device: &Device) -> bool {
         let text = |key: &str| device.get(key).map_or("", String::as_str);
         text("type") == self.device_type()
             && match self {
                 Self::RootDisk { .. } => text("path") == "/",
-                Self::HostPath { .. } => text("source").starts_with('/') && text("path") != "/",
+                Self::HostPath { .. } => {
+                    text("source").starts_with('/') && !matches!(text("path"), "" | "/")
+                }
                 Self::PortForward { .. } => matches!(text("bind"), "" | "host"),
+                Self::Gpu { .. } => matches!(text("gputype"), "" | "physical"),
                 _ => true,
             }
     }
@@ -269,7 +273,10 @@ pub fn set_device(
     spec: &DeviceSpec,
     inherited: &Map<String, Value>,
 ) -> Result<(), String> {
-    if !valid_volume_name(name) {
+    // Incus takes more in a name (`web:80`) than a new one gets here. Never a
+    // line end: it is part of keys that Incus writes.
+    let there = draft.devices.contains_key(name) || inherited.contains_key(name);
+    if has_control(name, false) || !(there || valid_volume_name(name)) {
         return Err("name: not a device name".into());
     }
     spec.check()?;
@@ -486,6 +493,60 @@ mod tests {
         for path in ["a", "/", "/a/../b", "/a\nx"] {
             refused("srv", &host_path("/srv", path, false), "path");
         }
+    }
+
+    /// An ISO or a block device of the host is a disk with no path: the folder
+    /// form can't hold it, so it doesn't start from it.
+    #[test]
+    fn a_disk_without_a_path_is_no_folder() {
+        for source in ["/srv/disc.iso", "/dev/sdb"] {
+            let disk = json!({"type": "disk", "source": source, "boot.priority": "10"});
+            let mut draft = draft(json!({ "cd": disk }));
+            let spec = host_path("/srv", "/data", false);
+            assert!(adds_folder(&draft, "cd", &spec, &Map::new()), "{source}");
+            assert_eq!(set_device(&mut draft, "cd", &spec, &Map::new()), Ok(()));
+            assert_eq!(
+                own(&draft, "cd"),
+                json!({"type": "disk", "source": "/srv", "path": "/data"}),
+                "{source}"
+            );
+        }
+    }
+
+    /// The GPU form is that of whole cards: a slice or a virtual function has
+    /// settings that only mean something with its `gputype`.
+    #[test]
+    fn a_part_of_a_gpu_is_not_edited_by_the_form() {
+        let all = DeviceSpec::Gpu { pci: None };
+        for gputype in ["mdev", "mig", "sriov"] {
+            let part = json!({"type": "gpu", "gputype": gputype, "mdev": "x"});
+            let mut draft = draft(json!({ "gpu": part }));
+            assert_eq!(set_device(&mut draft, "gpu", &all, &Map::new()), Ok(()));
+            assert_eq!(own(&draft, "gpu"), json!({"type": "gpu"}), "{gputype}");
+        }
+        let whole = json!({"type": "gpu", "gputype": "physical", "mode": "0660"});
+        let mut draft = draft(json!({"gpu": whole.clone()}));
+        assert_eq!(set_device(&mut draft, "gpu", &all, &Map::new()), Ok(()));
+        assert_eq!(own(&draft, "gpu"), whole);
+    }
+
+    /// Incus takes names that a new device can't be given here: one that is
+    /// there can still be changed, overridden and taken away.
+    #[test]
+    fn a_device_that_is_there_keeps_its_name() {
+        let gpu = DeviceSpec::Gpu { pci: None };
+        let given = json!({"web:80": {"type": "gpu"}});
+        let given = given.as_object().unwrap();
+        for spec in [&gpu, &DeviceSpec::Removed] {
+            let mut mine = draft(json!({"web:80": {"type": "gpu"}}));
+            assert_eq!(set_device(&mut mine, "web:80", spec, &Map::new()), Ok(()));
+            let mut theirs = Draft::default();
+            assert_eq!(set_device(&mut theirs, "web:80", spec, given), Ok(()));
+            assert_eq!(theirs.devices.keys().collect::<Vec<_>>(), ["web:80"]);
+        }
+        // Never one that ends a line, whoever has it.
+        let mut odd = draft(json!({"a\nb": {"type": "gpu"}}));
+        assert!(set_device(&mut odd, "a\nb", &gpu, &Map::new()).is_err());
     }
 
     #[test]

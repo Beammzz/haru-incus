@@ -2,8 +2,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/api.dart';
 import '../../../core/host_read.dart';
 import '../../../core/jobs.dart';
+import '../../../core/session.dart';
+import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instance_detail_provider.dart';
 import '../data/editor_target.dart';
 
@@ -34,6 +37,17 @@ class EditorController extends HostReadController<Editable> {
 
 final editorProvider = AsyncNotifierProvider.autoDispose
     .family<EditorController, Editable, EditorTarget>(EditorController.new);
+
+/// The networks that a network card can be on, as a project has them: the hub
+/// checks the card there.
+final cardNetworksProvider = FutureProvider.autoDispose
+    .family<List<Network>, ProjectRef>((ref, of) {
+      ref.watch(sessionEpochProvider);
+      return ref
+          .read(apiProvider)
+          .networks
+          .listNetworks(host: of.hostId, project: of.queryProject);
+    });
 
 /// Runs what changes a target. It outlives the pages, so a job can be followed
 /// after its dialog or page is gone.

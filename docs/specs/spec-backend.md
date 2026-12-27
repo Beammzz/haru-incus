@@ -156,7 +156,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Writes, each `202 {job_id}` with job kind `instance.config`:
   - `PATCH .../{name}/settings` `SettingsUpdate {version, description?, profiles?, set, unset}`: only the keys that have a form.
   - `PUT .../{name}/devices/{device}` `DeviceUpdate {version, device: {kind: root_disk|host_path|nic|port_forward|gpu|removed, ...}}`.
-    A new `host_path` in a container gets `shift=true`.
+    A new `host_path` in a container gets `shift=true`. A new device's name is 1 to 63 letters, digits, `.`, `_`, `-`; one the instance or a
+    profile has may be any Incus took, without control characters (percent-encoded in the path). `host_path` starts only from a disk with a
+    `path`, `gpu` only from one whose `gputype` is unset or `physical`; else the device is replaced whole.
   - `DELETE .../{name}/devices/{device}?version=`: an own device only (`400`).
   - `PUT .../{name}/yaml` `YamlDocument {version, yaml}`: what is the instance's own becomes what the YAML says
     ([what it takes](spec-instance-editing.md#edit-as-yaml)). `400` has the line or the key, never a value.
@@ -278,7 +280,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `s3`: `{mode, address, network, certificate, server_name}` from `core.storage_buckets_address`. `mode` is `off` (none), `everywhere` (no host part, `0.0.0.0`, `[::]`),
     `bridge` (the address of a managed bridge) or `broken` (anything else). No port means `9000`, Incus's own default.
   - A bucket's `url` uses the bridge's address, or `server_name` when everywhere; null when off or broken.
-- `GET /api/v1/hosts/{host}/networks` → `[{name, kind, managed, description, ipv4, ipv6, other, instances, profiles}]`, without `loopback`.
+- `GET /api/v1/hosts/{host}/networks?project=` → `[{name, kind, managed, description, ipv4, ipv6, other, instances, profiles}]`, without `loopback`:
+  what an instance of that project can use, `default` if it isn't given.
   - `ipv4` and `ipv6`: `{address, nat, dhcp, ranges}`; `address` is null for `none` or unset. Unset `nat` is false and unset `dhcp` true. `other` is every other config key.
 - Network writes are jobs (`network.create|update|delete`), `target` the network. They take no instance's lock.
   - `POST /hosts/{host}/networks {name, description?, ipv4, ipv6}` makes a `bridge`. A new name is 2 to 15 of letters, digits, `.`, `_`, `-`, starting with a letter.
