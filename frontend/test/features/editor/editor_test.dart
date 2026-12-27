@@ -1202,6 +1202,25 @@ void main() {
       });
     }
 
+    testWidgets('drops what was there once the text is saved over it', (
+      tester,
+    ) async {
+      final hub = _hub()
+        ..reply('PUT', _yaml, FakeReply.error(409, 'conflict', _changed));
+      final events = await _open(tester, hub, path: page);
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _tap(tester, 'save');
+      await _tap(tester, 'keep-text');
+      await _type(tester, 'yaml-text', 'ours\n');
+      hub.reply('PUT', _yaml, _accepted);
+      await _press(tester, 'save');
+      // Saved, but not read back: what it was before the save is no longer it.
+      hub.reply('GET', _yaml, FakeReply.error(504, 'timeout', 'too slow'));
+      await _end(tester, events);
+      expect(find.text("Couldn't read it again: too slow"), findsOneWidget);
+      expect(_key('yaml-now'), findsNothing);
+    });
+
     testWidgets('offers to keep the text again when it cannot read', (
       tester,
     ) async {

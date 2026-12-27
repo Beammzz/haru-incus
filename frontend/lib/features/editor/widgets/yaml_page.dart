@@ -193,6 +193,7 @@ class _YamlPageState extends ConsumerState<YamlPage> {
         messenger.showSnackBar(SnackBar(content: Text('Saved $title.')));
         if (mounted) {
           _saved = document.yaml;
+          _current = null;
           _changed();
           // As Incus has it now, and its new version.
           await _load();
