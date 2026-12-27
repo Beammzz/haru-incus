@@ -10,11 +10,13 @@ summary: Change an instance after it is made: settings and devices through forms
 # Instance editing
 
 ## Context
-- Today only memory and CPU limits, the project and attached volumes can be changed, and the Config tab is read-only.
-  For the rest Harumi still needs `incus-ui-canonical` or a shell on the host.
+- Before this, only memory and CPU limits, the project and attached volumes could be changed, and the Config tab was read-only.
+  For the rest Harumi needed `incus-ui-canonical` or a shell on the host.
 - First of the four biggest gaps in [reference-feature-gaps](../reference/reference-feature-gaps.md), then [spec-profiles](spec-profiles.md),
   [spec-images](spec-images.md) and [spec-copy-backup](spec-copy-backup.md). Profiles use this editor, so it comes first.
-- Facts about Incus here were read in its 7.0.2 source, not tried on a host.
+- Facts about Incus here were read in its 7.0.2 source. The VM test (`nix/tests/modules.nix`) tries on a real Incus that
+  it refuses a write for another `If-Match`, that a change by form or YAML is written and survives an OCI update,
+  and that a port forward added to a running OCI container serves at once. Nothing is tried on a host yet.
 
 ## Goals
 - Change an instance's settings, devices, cloud-init, profiles and description, on the web and the phone.
@@ -107,6 +109,8 @@ On a phone each Edit is a bottom sheet.
   The hub adds a digest of it and compares both; Incus gets its own ETag. A description changed between the hub's read and its write,
   a moment later, still goes unnoticed.
 - Refused on a kept or unfinished version of an OCI update, and while an update or rollback runs.
+- Incus brings up the loopback and network cards of an OCI container when it starts (seen in a VM). Without a card the
+  loopback stays down and a port forward reaches nothing; a card added while it runs was down until a restart.
 - A running instance takes what Incus can apply live; where it refuses, its message is shown, secrets as `***`:
   env values, cloud-init text, `systemd.credential*` and `smbios11.*`, also as Incus quotes them.
   The form says which changes wait for a restart, for those that were seen to.
@@ -127,7 +131,9 @@ On a phone each Edit is a bottom sheet.
 - Endpoints, names of widgets, wording.
 
 ## Open
-- Which changes a running container and a VM take live: try on `homelab`.
+- Which changes a running container and a VM take live: try on `homelab`, then say it here and in the form's hints.
+- With delete protection on an OCI container, a second update should fail: it has to delete the kept version, which
+  Incus refuses (read in the source, not tried).
 
 ## See also
 - [spec-backend](spec-backend.md), [spec-create-linux](spec-create-linux.md), [spec-frontend](spec-frontend.md), [spec-storage-networks](spec-storage-networks.md)

@@ -5,8 +5,9 @@
 # container, and open shells on both, as the app does (shells.py). Turn on S3 at a
 # bridge's address, and see that an object stays readable when the address changes
 # and when Incus restarts. Move the container between projects, with limits that are
-# given out in full, and roll it back there. Last, turn on updates and start one of a flake that
-# can't be built, in the git repository of a normal user.
+# given out in full, and roll it back there. Change an OCI container from a registry of the VM's own
+# as the editor does, and update it: what was changed stays. Last, turn on updates and start one of
+# a flake that can't be built, in the git repository of a normal user.
 self:
 { ... }:
 let
@@ -102,6 +103,39 @@ in
           tar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@1 \
             -czf $out metadata.yaml rootfs
         '';
+      # An OCI image made of busybox alone: a web server whose page says which
+      # build of the one tag it is.
+      webImage =
+        page:
+        pkgs.dockerTools.buildImage {
+          name = "web";
+          tag = page;
+          extraCommands = ''
+            mkdir -p bin dev etc proc sys tmp www
+            cp ${pkgs.pkgsStatic.busybox}/bin/busybox bin/busybox
+            echo ${page} > www/index.html
+          '';
+          config.Entrypoint = [
+            "/bin/busybox"
+            "httpd"
+            "-f"
+            "-p"
+            "80"
+            "-h"
+            "/www"
+          ];
+        };
+      # A CA and a certificate for `localhost`, for the registry: the hub and
+      # skopeo, which Incus pulls with, only take HTTPS.
+      registryCert = pkgs.runCommand "registry-cert" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+        mkdir $out
+        new="openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes"
+        $new -x509 -days 36500 -subj /CN=test-ca -keyout ca.key -out $out/ca.crt
+        $new -subj /CN=localhost -keyout $out/key.pem -out server.csr
+        printf 'subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n' > extensions
+        openssl x509 -req -days 36500 -in server.csr -CA $out/ca.crt -CAkey ca.key \
+          -CAcreateserial -extfile extensions -out $out/cert.pem
+      '';
     in
     {
       imports = [
@@ -144,6 +178,16 @@ in
       };
       networking.nftables.enable = true;
 
+      # For the OCI container. It is at `localhost:5000`.
+      services.dockerRegistry = {
+        enable = true;
+        extraConfig.http.tls = {
+          certificate = "${registryCert}/cert.pem";
+          key = "${registryCert}/key.pem";
+        };
+      };
+      security.pki.certificateFiles = [ "${registryCert}/ca.crt" ];
+
       services.incus-ui-hub = {
         enable = true;
         settings = {
@@ -183,6 +227,8 @@ in
       # `login` prints it before it starts the shell.
       users.motd = "motd of the test";
       environment.etc."tiny-image.tar.gz".source = tinyImage;
+      environment.etc."web-one.tar.gz".source = webImage "one";
+      environment.etc."web-two.tar.gz".source = webImage "two";
 
       environment.systemPackages = [
         adminInit
@@ -190,6 +236,7 @@ in
         pkgs.curl
         pkgs.git
         pkgs.jq
+        pkgs.skopeo
         pkgs.sqlite
         pkgs.tmux
         shellTest
@@ -369,7 +416,7 @@ in
         return int(status), json.loads(text) if text else None
 
     # The end of the job that a request starts.
-    def job(method, path, body=None):
+    def job(method, path, body=None, timeout=120):
         status, reply = request(method, path, body)
         assert status == 202, (status, reply)
         jobs = []
@@ -380,11 +427,11 @@ in
             ))
             return jobs[-1]["state"] != "running"
 
-        retry(is_done, timeout_seconds=120)
+        retry(is_done, timeout_seconds=timeout)
         return jobs[-1]
 
-    def succeeds(method, path, body=None):
-        ended = job(method, path, body)
+    def succeeds(method, path, body=None, timeout=120):
+        ended = job(method, path, body, timeout)
         assert ended["state"] == "success", ended
 
     def s3_status():
@@ -615,6 +662,143 @@ in
         succeeds("DELETE", "/pools/default/volumes/films?project=lab")
         volumes = request("GET", "/storage?all_projects=true")[1]["volumes"]
         assert [v["project"] for v in volumes] == ["default"], volumes
+
+    def push(page):
+        machine.succeed(
+            f"skopeo --insecure-policy copy docker-archive:/etc/web-{page}.tar.gz "
+            "docker://localhost:5000/test/web:1"
+        )
+
+    def serves(page):
+        machine.wait_until_succeeds(
+            f"curl -sf http://127.0.0.1:8080/ | grep -x {page}", timeout=60
+        )
+
+    def record():
+        return json.loads(machine.succeed("incus query /1.0/instances/app"))
+
+    def read(path, name="app"):
+        status, reply = request("GET", f"/instances/{name}/{path}")
+        assert status == 200, (status, reply)
+        return reply
+
+    def settings(version, values, name="app"):
+        body = {"version": version, "set": values, "unset": []}
+        return "PATCH", f"/instances/{name}/settings", body
+
+    def put_yaml(version, text):
+        return "PUT", "/instances/app/yaml", {"version": version, "yaml": text}
+
+    with subtest("an OCI container from a registry"):
+        machine.wait_for_open_port(5000)
+        push("one")
+        # A card from the default profile, as hosts have it. Without one Incus
+        # leaves the loopback of an OCI container down, and no port is reached.
+        machine.succeed("incus profile device add default eth0 nic network=incusbr0 name=eth0")
+        # The hub has no endpoint that adds a registry.
+        machine.succeed(
+            "runuser -u incus-ui -- sqlite3 -cmd '.timeout 10000' /var/lib/incus-ui/incus-ui.db "
+            "\"INSERT INTO registries VALUES ('localhost:5000', 'https://localhost:5000')\""
+        )
+        succeeds("POST", "/instances", {
+            "kind": "oci", "name": "app", "registry": "localhost:5000",
+            "image": "test/web", "tag": "1", "env": [], "ports": [], "volumes": [],
+        }, timeout=600)
+
+    with subtest("settings and a port forward, by their forms"):
+        first = read("editable")
+        assert (first["kind"], first["running"]) == ("oci", True), first
+        made = record()["config"]
+        succeeds(*settings(first["version"], {"boot.autostart": "true"}))
+        succeeds("PUT", "/instances/app/devices/web", {
+            "version": read("editable")["version"],
+            "device": {
+                "kind": "port_forward", "protocol": "tcp", "listen_address": "127.0.0.1",
+                "listen_port": 8080, "connect_port": 80,
+            },
+        })
+        # The running container takes it at once.
+        serves("one")
+
+    with subtest("a change by YAML"):
+        document = read("yaml")
+        text = document["yaml"]
+        assert "volatile." not in text and "user.incusui." not in text, text
+        text = text.replace('description: ""', "description: the web server")
+        text = text.replace("config:\n", "config:\n  environment.GREETING: hello there\n")
+        succeeds(*put_yaml(document["version"], text))
+        changed = record()
+        assert changed["description"] == "the web server", changed
+        config = changed["config"]
+        assert config["environment.GREETING"] == "hello there", config
+        assert config["boot.autostart"] == "true", config
+        # What the editor doesn't show is still there.
+        for kept_key in ["volatile.uuid", "user.incusui.image", "user.incusui.digest"]:
+            assert config[kept_key] == made[kept_key], (kept_key, config)
+
+    with subtest("a line end in a value is refused"):
+        document = read("yaml")
+        line = "environment.GREETING: hello there"
+        for value in ['"x\\nlxc.hook.pre-start = /bin/true"', "|\n    x\n    lxc.x = 1"]:
+            text = document["yaml"].replace(line, f"environment.GREETING: {value}")
+            assert text != document["yaml"], text
+            status, reply = request(*put_yaml(document["version"], text))
+            assert status == 400, (status, reply)
+            assert "has control characters" in reply["error"]["message"], reply
+        assert record()["config"]["environment.GREETING"] == "hello there"
+
+    with subtest("a save for an old version is refused"):
+        status, reply = request(*settings(first["version"], {"boot.autostart": "false"}))
+        assert (status, reply["error"]["code"]) == (409, "conflict"), (status, reply)
+        status, reply = request(*put_yaml(first["version"], document["yaml"]))
+        assert status == 409, (status, reply)
+
+        # A description changed on the host: Incus's own ETag may not show it.
+        instance = "--unix-socket /var/lib/incus/unix.socket http://incus/1.0/instances/app"
+
+        def etag():
+            return machine.succeed(f"curl -sf -D - -o /dev/null {instance} | grep -i '^etag:'")
+
+        seen = read("editable")
+        old_etag = etag()
+        machine.succeed(
+            "incus query --wait -X PATCH -d '{\"description\": \"by hand\"}' /1.0/instances/app"
+        )
+        print(f"Incus's ETag before and after the description changed: {old_etag} {etag()}")
+        status, reply = request(*settings(seen["version"], {"boot.autostart": "false"}))
+        assert status == 409, (status, reply)
+        kept = record()
+        assert kept["description"] == "by hand", kept
+        assert kept["config"]["boot.autostart"] == "true", kept
+        # The write rests on this: Incus refuses one for another version.
+        answered = machine.succeed(
+            f"curl -s -o /dev/null -w '%{{http_code}}' -X PUT -H 'If-Match: other' -d '{{}}' {instance}"
+        )
+        assert answered == "412", answered
+
+    with subtest("an update keeps what was changed"):
+        old, seen = record(), read("editable")
+        push("two")
+        succeeds("POST", "/instances/app/oci/update", timeout=600)
+        new = record()
+        assert new["config"]["volatile.uuid"] != old["config"]["volatile.uuid"], new
+        assert new["config"]["user.incusui.digest"] != old["config"]["user.incusui.digest"], new
+        for part in ["devices", "profiles", "description"]:
+            assert new[part] == old[part], (part, old, new)
+        for setting in ["boot.autostart", "environment.GREETING"]:
+            assert new["config"][setting] == old["config"][setting], (setting, new)
+        # The new image, through the port forward.
+        serves("two")
+        # What was read before the update is of the version that was swapped out.
+        status, reply = request(*settings(seen["version"], {"boot.autostart": "false"}))
+        assert status == 409, (status, reply)
+        assert record()["config"]["boot.autostart"] == "true"
+
+    with subtest("the kept version isn't changed"):
+        version = read("editable", "app-old")["version"]
+        status, reply = request(*settings(version, {"boot.autostart": "true"}, "app-old"))
+        assert status == 409, (status, reply)
+        assert "kept version of app" in reply["error"]["message"], reply
 
     with subtest("the flake is in the repository of a normal user"):
         def alice(command):

@@ -1,7 +1,7 @@
 ---
 id: plan-instance-editing
 type: plan
-status: draft
+status: active
 tags: [plan, backend, frontend, incus-api, auth]
 updated: 2026-12-27
 summary: Build plan for instance editing: a versioned draft, typed settings and devices, YAML, and the Config tab.
@@ -205,8 +205,8 @@ SettingsUpdate settingsDiff(Editable now, SettingsDraft edited);   // only what 
 
 **Files:** Modify `nix/tests/modules.nix`, `docs/specs/{spec-instance-editing,spec-frontend}.md`, `docs/reference/reference-feature-gaps.md`, `docs/INDEX.md`.
 
-- [ ] **Step 1:** In the VM test: on the OCI container, set `boot.autostart`, add a port forward, save a change by YAML, run an update, and assert the forward and the setting are still there. Then send a save with an old version and assert `409`.
-- [ ] **Step 2: Run** `nix build .#checks.x86_64-linux.modules -L` → the test passes.
-- [ ] **Step 3:** Remove the closed gaps from the gap list, set the spec `status: active`, run `docs/index.sh`.
+- [x] **Step 1:** In the VM test: on the OCI container, set `boot.autostart`, add a port forward, save a change by YAML, run an update, and assert the forward and the setting are still there. Then send a save with an old version and assert `409`.
+- [x] **Step 2: Run** `nix build .#checks.x86_64-linux.modules -L` → the test passes.
+- [x] **Step 3:** Remove the closed gaps from the gap list, set the spec `status: active`, run `docs/index.sh`.
 - [ ] **Step 4:** With Harumi's go-ahead, on `homelab` with a throwaway instance: note which keys and devices apply live for a container and a VM, and write them in the spec and the form's hints.
-- [ ] **Step 5: Commit** `test(nix): editing on a real Incus`.
+- [x] **Step 5: Commit** `test(nix): editing on a real Incus`.

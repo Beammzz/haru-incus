@@ -15,8 +15,8 @@ summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; rea
 - When a gap is closed, remove its line here in the same commit.
 
 ## Instances
-- Editing after creation: only memory and CPU limits, the project, and volume attach and eject. The Config tab is read-only.
-  Missing: disk, network, GPU, proxy (port forward) and other devices; security policies, boot options, cloud-init, profiles, YAML.
+- Editing: other devices (USB, unix, TPM, PCI, …) and config keys without a form (such as I/O and network limits,
+  syscall interception, `raw.*`) can only be changed as YAML ([spec-instance-editing](../specs/spec-instance-editing.md)).
 - Rename, copy, freeze and pause.
 - Export and import a backup, rebuild, publish as an image.
 - Move to another storage pool.
@@ -31,7 +31,8 @@ summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; rea
 - Create an instance or an image from a snapshot.
 
 ## Profiles
-- The whole section: list, detail, create, edit, copy, delete. A profile can only be picked at create time.
+- The whole section: list, detail, create, edit, copy, delete. A profile can only be picked, at create time or for an
+  instance under Config.
 
 ## Storage
 - Pools: create, edit, delete, detail page.
