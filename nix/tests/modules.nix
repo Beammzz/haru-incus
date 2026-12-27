@@ -495,7 +495,8 @@ in
 
     with subtest("a container moves to a project with its volume"):
         # The check of the shells took its `sh` away.
-        machine.succeed("incus delete -f web")
+        # Incus was just restarted and may still be busy with the instance.
+        machine.wait_until_succeeds("incus delete -f web", timeout=60)
         machine.succeed("incus launch tiny web")
         succeeds("POST", "/projects", {"name": "media", "separate": False})
         succeeds("POST", "/volumes", {"pool": "default", "name": "films", "kind": "filesystem"})
