@@ -1,10 +1,12 @@
 //! `/api/v1/hosts/{host}/profiles`: the profiles of a host, read live. They are
 //! for people: a profile can hold passwords and reach the host.
 
+pub mod write;
+
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, header};
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, patch, put};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::Value;
@@ -20,10 +22,25 @@ use crate::instances::target;
 use crate::projects::{DEFAULT, InProject, Project, ProjectQuery};
 use crate::storage::{instance_users, missing};
 
+/// The records of every project.
+const ALL: &str = "/1.0/profiles?recursion=1&all-projects=true";
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/hosts/{host}/profiles", get(list))
         .route("/api/v1/hosts/{host}/profiles/{profile}", get(show))
+        .route(
+            "/api/v1/hosts/{host}/profiles/{profile}/settings",
+            patch(write::update_profile_settings),
+        )
+        .route(
+            "/api/v1/hosts/{host}/profiles/{profile}/devices/{device}",
+            put(write::set_profile_device).delete(write::remove_profile_device),
+        )
+        .route(
+            "/api/v1/hosts/{host}/profiles/{profile}/yaml",
+            get(write::get_profile_yaml).put(write::set_profile_yaml),
+        )
 }
 
 /// An instance that has the profile.
@@ -91,6 +108,19 @@ fn profile_path(project: &Project, name: &str) -> Result<String, ApiError> {
     Ok(project.path(&format!("/1.0/profiles/{}", segment(name))))
 }
 
+/// [`profile_path`] on a host that is online and can tell the project.
+async fn checked_path(
+    state: &AppState,
+    host: &str,
+    project: &Project,
+    name: &str,
+) -> Result<String, ApiError> {
+    let path = profile_path(project, name)?;
+    target::check_host(state, host).await?;
+    target::check_project(state, host, project)?;
+    Ok(path)
+}
+
 /// `GET /api/v1/hosts/{host}/profiles` → `[ProfileSummary]`.
 #[utoipa::path(
     get,
@@ -115,8 +145,7 @@ pub async fn list(
     Path(host): Path<String>,
 ) -> Result<Json<Vec<ProfileSummary>>, ApiError> {
     target::check_host(&state, &host).await?;
-    let path = "/1.0/profiles?recursion=1&all-projects=true";
-    let records = incus::get(&state.registry, &host, path).await?;
+    let records = incus::get(&state.registry, &host, ALL).await?;
     let records = records.as_array().into_iter().flatten();
     let mut all: Vec<ProfileSummary> = records.filter_map(summary).collect();
     all.sort_by(|a, b| {
@@ -156,9 +185,7 @@ pub async fn show(
     Path((host, name)): Path<(String, String)>,
     InProject(project): InProject,
 ) -> Result<impl IntoResponse, ApiError> {
-    let path = profile_path(&project, &name)?;
-    target::check_host(&state, &host).await?;
-    target::check_project(&state, &host, &project)?;
+    let path = checked_path(&state, &host, &project, &name).await?;
     // With its ETag, as a save needs one: an agent that gives none can't edit.
     let read = incus::get_tagged(&state.registry, &host, &path)
         .await

@@ -61,9 +61,10 @@ impl Locks {
     }
 
     /// Held by a job on `host` that sets where S3 listens, creates, changes or
-    /// deletes a network, or makes a bucket, from its first read to its last write: S3
-    /// follows the address of a bridge, and a bucket's name is free on the whole
-    /// host or not at all.
+    /// deletes a network, makes a bucket or changes a profile, from its first
+    /// read to its last write: S3 follows the address of a bridge, a bucket's
+    /// name is free on the whole host or not at all, and what a change of a
+    /// profile reaches depends on the other profiles.
     ///
     /// Such a job takes no other lock, neither before nor while it has this one,
     /// so there is no order to keep. One that needs more takes this one last,

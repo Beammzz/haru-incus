@@ -85,6 +85,11 @@ const RULES: &[(&str, Rule)] = &[
     // Never: profiles
     ("listProfiles", Rule::Never),
     ("getProfile", Rule::Never),
+    ("updateProfileSettings", Rule::Never),
+    ("setProfileDevice", Rule::Never),
+    ("removeProfileDevice", Rule::Never),
+    ("getProfileYaml", Rule::Never),
+    ("setProfileYaml", Rule::Never),
     // Never: changing an instance
     ("getEditableInstance", Rule::Never),
     ("updateInstanceSettings", Rule::Never),

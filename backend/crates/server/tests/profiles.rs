@@ -8,7 +8,8 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use server::app::router;
 use server::clock::Clock;
-use server::instances::edit::api;
+use server::instances::edit::draft::Draft;
+use server::instances::edit::{api, yaml};
 use server::keys::access::{KeyHosts, Level, Permissions, ReadLevel};
 use server::keys::store::{self, NewKey};
 use tokio_tungstenite::tungstenite::Message;
@@ -17,9 +18,14 @@ use tower::ServiceExt;
 mod common;
 
 use common::hub::{Auth, Ws, serve, try_connect_to};
-use common::incus::{Env, env, incus, sync};
+use common::incus::{Call, Env, env, incus, sync};
 
 const ALL: &str = "/1.0/profiles?recursion=1&all-projects=true";
+const INSTANCES: &str = "/1.0/instances?recursion=1&all-projects=true";
+const ETAG: &str = "\"p1\"";
+const CHANGED: &str = "it was changed meanwhile; read it again";
+/// Longer than a session stays fresh.
+const STALE: Duration = Duration::from_secs(11 * 60);
 
 fn default_profile() -> Value {
     json!({
@@ -297,4 +303,706 @@ async fn profile_events() {
         next_of(&mut keyed, &kinds).await["type"],
         "instance.changed"
     );
+}
+
+// Editing.
+
+/// The profiles and instances of a host that can be written to.
+#[derive(Clone)]
+struct World {
+    profiles: Vec<Value>,
+    instances: Vec<Value>,
+    etag: bool,
+    /// How a `PUT` goes: its status and, for an error, Incus's text.
+    put: (u16, &'static str),
+}
+
+fn made(project: &str, name: &str, config: Value, devices: Value) -> Value {
+    json!({
+        "name": name, "project": project, "description": "",
+        "config": config, "devices": devices,
+    })
+}
+
+fn instance(project: &str, name: &str, profiles: &[&str]) -> Value {
+    json!({
+        "name": name, "project": project, "profiles": profiles,
+        "config": {}, "devices": {},
+    })
+}
+
+fn card(network: &str) -> Value {
+    json!({"type": "nic", "network": network})
+}
+
+fn folder() -> Value {
+    json!({"type": "disk", "source": "/srv/media", "path": "/media"})
+}
+
+/// `base` is what `web` and, in another project, `db` have; `open` reaches the
+/// host and nothing has it.
+fn world() -> World {
+    let base = made(
+        "default",
+        "base",
+        json!({
+            "boot.autostart": "true",
+            "environment.TOKEN": "s3cret-token",
+            "user.incusui.note": "kept",
+            "volatile.note": "kept",
+        }),
+        json!({"eth0": card("incusbr0")}),
+    );
+    let open = made(
+        "default",
+        "open",
+        json!({"environment.OTHER": "0th3r-s3cret", "security.privileged": "true"}),
+        json!({"srv": folder(), "eth1": card("uplink")}),
+    );
+    World {
+        profiles: vec![base, open],
+        instances: vec![
+            instance("default", "web", &["base"]),
+            instance("media", "db", &["base"]),
+        ],
+        etag: true,
+        put: (200, ""),
+    }
+}
+
+impl World {
+    fn profile(&mut self, name: &str) -> &mut Value {
+        let mut all = self.profiles.iter_mut();
+        all.find(|profile| profile["name"] == name).unwrap()
+    }
+
+    fn instance(&mut self, name: &str) -> &mut Value {
+        let mut all = self.instances.iter_mut();
+        all.find(|instance| instance["name"] == name).unwrap()
+    }
+
+    /// The profile of that name that the project sees: its own, else
+    /// `default`'s.
+    fn seen(&self, project: &str, name: &str) -> Option<&Value> {
+        let of = |project: &str| {
+            let mut all = self.profiles.iter();
+            all.find(|p| p["project"] == project && p["name"] == name)
+        };
+        of(project).or_else(|| of("default"))
+    }
+
+    /// With who has it, as Incus says.
+    fn used(&self, profile: &Value) -> Value {
+        let has = |instance: &&Value| {
+            let project = instance["project"].as_str().unwrap();
+            let mut names = instance["profiles"].as_array().unwrap().iter();
+            names.any(|name| {
+                let seen = self.seen(project, name.as_str().unwrap()).unwrap();
+                seen["name"] == profile["name"] && seen["project"] == profile["project"]
+            })
+        };
+        let urls: Vec<String> = self
+            .instances
+            .iter()
+            .filter(has)
+            .map(|instance| {
+                let name = instance["name"].as_str().unwrap();
+                match instance["project"].as_str().unwrap() {
+                    "default" => format!("/1.0/instances/{name}"),
+                    project => format!("/1.0/instances/{name}?project={project}"),
+                }
+            })
+            .collect();
+        let mut profile = profile.clone();
+        profile["used_by"] = json!(urls);
+        profile
+    }
+
+    /// The instance with what its profiles add, as Incus gives it.
+    fn expanded(&self, instance: &Value) -> Value {
+        let project = instance["project"].as_str().unwrap();
+        let mut full = instance.clone();
+        for (key, own) in [
+            ("expanded_config", "config"),
+            ("expanded_devices", "devices"),
+        ] {
+            let mut all = serde_json::Map::new();
+            for name in instance["profiles"].as_array().unwrap() {
+                let given = self.seen(project, name.as_str().unwrap()).unwrap();
+                all.extend(given[own].as_object().unwrap().clone());
+            }
+            all.extend(instance[own].as_object().unwrap().clone());
+            full[key] = all.into();
+        }
+        full
+    }
+
+    fn answer(&self, call: &Call) -> (u16, Value) {
+        let error = |status: u16, text: &str| {
+            let body = json!({"type": "error", "error": text, "error_code": status});
+            (status, body)
+        };
+        let (path, query) = call.path.split_once('?').unwrap_or((&call.path, ""));
+        let project = query.strip_prefix("project=").unwrap_or("default");
+        if call.path == ALL {
+            let all: Vec<Value> = self.profiles.iter().map(|p| self.used(p)).collect();
+            return sync(json!(all));
+        }
+        if call.path == INSTANCES {
+            let all: Vec<Value> = self.instances.iter().map(|i| self.expanded(i)).collect();
+            return sync(json!(all));
+        }
+        let parts: Vec<&str> = path.split('/').skip(2).collect();
+        match (call.method.as_str(), parts.as_slice()) {
+            ("GET", ["profiles", name]) => {
+                let Some(profile) = self.seen(project, &name.replace("%20", " ")) else {
+                    return error(404, "Profile not found");
+                };
+                let (status, mut body) = sync(self.used(profile));
+                if self.etag {
+                    body["etag"] = json!(ETAG);
+                }
+                (status, body)
+            }
+            ("PUT", ["profiles", _]) => match self.put {
+                (200, _) => sync(json!({})),
+                (status, text) => error(status, text),
+            },
+            ("GET", ["networks", name]) => {
+                let kind = match *name {
+                    "incusbr0" | "br1" => "bridge",
+                    "uplink" => "physical",
+                    _ => return error(404, "Network not found"),
+                };
+                sync(json!({"name": name, "type": kind, "managed": true}))
+            }
+            ("GET", ["resources"]) => sync(json!({"gpu": {"cards": []}})),
+            _ => error(404, "not found"),
+        }
+    }
+}
+
+async fn scripted(world: World) -> Env {
+    env(incus(move |call| world.answer(call))).await
+}
+
+/// `default/yaml?project=media` is `.../default/yaml?project=media`.
+async fn version_of(env: &Env, profile: &str) -> String {
+    let (name, query) = profile.split_once('?').unwrap_or((profile, ""));
+    let path = url(env, &format!("/{name}/yaml?{query}"));
+    let (_, document) = env.hub.get(&path).await;
+    document["version"].as_str().unwrap_or("none").to_owned()
+}
+
+/// `.../profiles/{profile}/{rest}`, where the profile may name its project.
+fn part(env: &Env, profile: &str, rest: &str) -> String {
+    let (name, query) = profile.split_once('?').unwrap_or((profile, ""));
+    url(env, &format!("/{name}/{rest}?{query}"))
+}
+
+async fn send(env: &Env, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
+    let session = Some(env.hub.session.as_str());
+    env.hub
+        .request(method, path, session, &[], Some(body))
+        .await
+}
+
+/// `PATCH .../settings` with the current version.
+async fn settings(env: &Env, profile: &str, mut body: Value) -> (StatusCode, Value) {
+    if body.get("version").is_none() {
+        body["version"] = version_of(env, profile).await.into();
+    }
+    env.hub.patch(&part(env, profile, "settings"), body).await
+}
+
+async fn put_device(env: &Env, profile: &str, device: &str, spec: Value) -> (StatusCode, Value) {
+    let body = json!({"version": version_of(env, profile).await, "device": spec});
+    let path = part(env, profile, &format!("devices/{device}"));
+    send(env, Method::PUT, &path, body).await
+}
+
+async fn delete_device(env: &Env, profile: &str, device: &str) -> (StatusCode, Value) {
+    let version = version_of(env, profile).await;
+    let (name, _) = profile.split_once('?').unwrap_or((profile, ""));
+    let path = url(env, &format!("/{name}/devices/{device}?version={version}"));
+    env.hub.delete(&path).await
+}
+
+async fn put_yaml(env: &Env, profile: &str, text: &str) -> (StatusCode, Value) {
+    let body = json!({"version": version_of(env, profile).await, "yaml": text});
+    send(env, Method::PUT, &part(env, profile, "yaml"), body).await
+}
+
+/// What the hub shows of the profile as YAML, with `from` replaced.
+fn yaml_with(world: &mut World, profile: &str, from: &str, to: &str) -> String {
+    let draft = Draft::from_record(world.profile(profile));
+    let text = yaml::to_yaml(&draft, yaml::PROFILE);
+    assert!(text.contains(from), "{from:?} isn't in:\n{text}");
+    text.replacen(from, to, 1)
+}
+
+fn writes(env: &Env) -> Vec<Call> {
+    let calls = env.fake.calls().into_iter();
+    calls.filter(|c| c.method != "GET").collect()
+}
+
+/// The job that a `202` started, once it has ended.
+async fn job(env: &Env, (status, body): (StatusCode, Value)) -> Value {
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    env.finished(body["job_id"].as_str().unwrap()).await
+}
+
+/// The one write of a job that succeeds.
+async fn written(env: &Env, reply: (StatusCode, Value)) -> Call {
+    let job = job(env, reply).await;
+    assert_eq!(job["state"], "success", "{job}");
+    assert_eq!(job["kind"], "profile.update");
+    let mut writes = writes(env);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    writes.remove(0)
+}
+
+fn refused((status, body): (StatusCode, Value), want: StatusCode, code: &str, message: &str) {
+    assert_eq!(status, want, "{body}");
+    assert_eq!(body["error"]["code"], code, "{body}");
+    assert_eq!(body["error"]["message"], message, "{body}");
+}
+
+fn bad((status, body): (StatusCode, Value), message: &str) {
+    refused(
+        (status, body),
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        message,
+    );
+}
+
+fn needs_a_code((status, body): (StatusCode, Value), what: &str) {
+    assert_eq!(status, StatusCode::FORBIDDEN, "{what}: {body}");
+    assert_eq!(body["error"]["code"], "reauth_required", "{what}: {body}");
+}
+
+#[tokio::test]
+async fn a_save_sends_config_devices_description_with_if_match() {
+    let env = scripted(world()).await;
+    let body = json!({
+        "description": "new",
+        "set": {"limits.cpu": "2", "limits.memory": "1GiB", "environment.NEW": "1"},
+        "unset": ["boot.autostart"],
+    });
+    let reply = settings(&env, "base", body).await;
+    let call = written(&env, reply).await;
+    assert_eq!(call.method, "PUT");
+    assert_eq!(call.path, "/1.0/profiles/base");
+    assert_eq!(call.if_match, ETAG);
+    assert_eq!(
+        call.body,
+        json!({
+            "description": "new",
+            "config": {
+                "environment.NEW": "1",
+                "environment.TOKEN": "s3cret-token",
+                "limits.cpu": "2",
+                "limits.memory": "1GiB",
+                "user.incusui.note": "kept",
+                "volatile.note": "kept",
+            },
+            "devices": {"eth0": card("incusbr0")},
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_device_is_set_and_removed() {
+    let env = scripted(world()).await;
+    let forward = json!({"kind": "port_forward", "protocol": "tcp",
+                         "listen_address": "0.0.0.0", "listen_port": 8080, "connect_port": 80});
+    let reply = put_device(&env, "base", "web", forward).await;
+    let call = written(&env, reply).await;
+    assert_eq!(call.body["devices"]["web"]["listen"], "tcp:0.0.0.0:8080");
+    assert_eq!(call.body["devices"]["eth0"], card("incusbr0"));
+    assert_eq!(call.if_match, ETAG);
+
+    let env = scripted(world()).await;
+    let reply = delete_device(&env, "base", "eth0").await;
+    let call = written(&env, reply).await;
+    assert_eq!(call.body["devices"], json!({}));
+
+    let env = scripted(world()).await;
+    let gone = delete_device(&env, "base", "root").await;
+    bad(gone, "name: not a device of the profile");
+    assert!(writes(&env).is_empty());
+}
+
+/// As in a container: a profile can serve one, and a VM takes no notice.
+#[tokio::test]
+async fn a_new_folder_is_shifted() {
+    let env = scripted(world()).await;
+    let folder = json!({"kind": "host_path", "source": "/srv/web", "path": "/web",
+                        "readonly": false});
+    let reply = put_device(&env, "base", "srv", folder.clone()).await;
+    let call = written(&env, reply).await;
+    assert_eq!(call.body["devices"]["srv"]["shift"], "true");
+
+    // An edited one keeps what it has.
+    let env = scripted(world()).await;
+    let reply = put_device(&env, "open", "srv", folder).await;
+    let call = written(&env, reply).await;
+    assert_eq!(call.body["devices"]["srv"].get("shift"), None);
+}
+
+#[tokio::test]
+async fn yaml_is_read_and_written() {
+    let mut world = world();
+    let text = yaml_with(
+        &mut world,
+        "base",
+        "autostart: \"true\"",
+        "autostart: \"false\"",
+    );
+    let env = scripted(world).await;
+    let request = Request::get(part(&env, "base", "yaml"))
+        .header(header::AUTHORIZATION, format!("Bearer {}", env.hub.session))
+        .body(Body::empty())
+        .unwrap();
+    let response = router(env.hub.state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let (_, read) = env.hub.get(&part(&env, "base", "yaml")).await;
+    assert_eq!(
+        read["yaml"],
+        "description: \"\"\n\
+         config:\n  \
+         boot.autostart: \"true\"\n  \
+         environment.TOKEN: s3cret-token\n\
+         devices:\n  \
+         eth0:\n    \
+         network: incusbr0\n    \
+         type: nic\n"
+    );
+
+    let reply = put_yaml(&env, "base", &text).await;
+    let call = written(&env, reply).await;
+    assert_eq!(
+        call.body,
+        json!({
+            "description": "",
+            "config": {
+                "boot.autostart": "false",
+                "environment.TOKEN": "s3cret-token",
+                "user.incusui.note": "kept",
+                "volatile.note": "kept",
+            },
+            "devices": {"eth0": card("incusbr0")},
+        })
+    );
+}
+
+#[tokio::test]
+async fn only_description() {
+    let mut world = world();
+    let taken = "line 1: unknown key; only `description`, `config` and `devices` are taken";
+    let ephemeral = yaml_with(
+        &mut world,
+        "base",
+        "description",
+        "ephemeral: false\ndescription",
+    );
+    let profiles = yaml_with(
+        &mut world,
+        "base",
+        "description",
+        "profiles: []\ndescription",
+    );
+    let env = scripted(world).await;
+    for (body, why) in [
+        (json!({"profiles": []}), "profiles: a profile has none"),
+        (
+            json!({"profiles": ["open"], "description": "new"}),
+            "profiles: a profile has none",
+        ),
+        (
+            json!({"set": {"raw.lxc": "x"}}),
+            "raw.lxc: can't be changed here",
+        ),
+        (
+            json!({"unset": ["volatile.note"]}),
+            "volatile.note: can't be changed here",
+        ),
+        (
+            json!({"set": {"limits.cpu": "1\nhunter2"}}),
+            "limits.cpu: has control characters",
+        ),
+    ] {
+        bad(settings(&env, "base", body).await, why);
+    }
+    bad(put_yaml(&env, "base", &ephemeral).await, taken);
+    bad(put_yaml(&env, "base", &profiles).await, taken);
+    bad(
+        put_yaml(&env, "base", "description: \"\"\ndevices: {}\n").await,
+        "`config` is missing; write `config: {}` to remove all",
+    );
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn a_fresh_code() {
+    let mut world = world();
+    // The instance's own keeps it off `web`, but not off the profile.
+    world.instance("web")["config"]["security.privileged"] = "false".into();
+    let yaml_privileged = yaml_with(
+        &mut world,
+        "base",
+        "config:\n",
+        "config:\n  security.privileged: \"true\"\n",
+    );
+    let yaml_folder = yaml_with(
+        &mut world,
+        "base",
+        "devices:\n",
+        "devices:\n  srv: {type: disk, source: /srv, path: /srv}\n",
+    );
+    // Nothing has this one.
+    world
+        .profiles
+        .push(made("default", "lonely", json!({}), json!({})));
+    let env = scripted(world).await;
+    env.hub.clock.advance(STALE);
+    let privileged = json!({"set": {"security.privileged": "true"}});
+    needs_a_code(
+        settings(&env, "base", privileged.clone()).await,
+        "privileged",
+    );
+    needs_a_code(settings(&env, "lonely", privileged).await, "unused");
+    let host_path = json!({"kind": "host_path", "source": "/srv", "path": "/srv",
+                           "readonly": true});
+    needs_a_code(put_device(&env, "base", "srv", host_path).await, "a folder");
+    needs_a_code(
+        put_device(&env, "lonely", "gpu", json!({"kind": "gpu"})).await,
+        "gpu",
+    );
+    needs_a_code(put_yaml(&env, "base", &yaml_privileged).await, "yaml");
+    needs_a_code(put_yaml(&env, "base", &yaml_folder).await, "yaml folder");
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn a_fresh_session_may_open_the_host() {
+    let env = scripted(world()).await;
+    let body = json!({"set": {"security.privileged": "true"}});
+    let reply = settings(&env, "base", body).await;
+    let call = written(&env, reply).await;
+    assert_eq!(call.body["config"]["security.privileged"], "true");
+}
+
+/// A world where `base`, which comes after `open` on `db`, keeps all of
+/// `open`'s access away.
+fn held_back() -> World {
+    let mut world = world();
+    let base = world.profile("base");
+    base["config"]["security.privileged"] = "false".into();
+    base["devices"]["srv"] = json!({"type": "none"});
+    base["devices"]["eth1"] = card("br1");
+    world.instance("db")["profiles"] = json!(["open", "base"]);
+    world
+}
+
+#[tokio::test]
+async fn a_removal_that_reveals_another_profiles_access_needs_a_code() {
+    let mut world = held_back();
+    let gone = yaml_with(&mut world, "base", "  security.privileged: \"false\"\n", "");
+    let env = scripted(world).await;
+    env.hub.clock.advance(STALE);
+    let unset = json!({"unset": ["security.privileged"]});
+    needs_a_code(settings(&env, "base", unset.clone()).await, "privileged");
+    // Incus stores no empty value: `open`'s applies.
+    let empty = json!({"set": {"security.privileged": ""}});
+    needs_a_code(settings(&env, "base", empty).await, "an empty value");
+    needs_a_code(delete_device(&env, "base", "srv").await, "a folder");
+    // Only its network tells that `open`'s card is one of the host.
+    needs_a_code(delete_device(&env, "base", "eth1").await, "a card");
+    needs_a_code(put_yaml(&env, "base", &gone).await, "yaml");
+    assert!(writes(&env).is_empty());
+
+    let env = scripted(held_back()).await;
+    let reply = settings(&env, "base", unset).await;
+    written(&env, reply).await;
+}
+
+#[tokio::test]
+async fn what_reaches_no_further_needs_no_code() {
+    // Each instance's own keeps away what the removal would reveal.
+    let mut world = held_back();
+    world.instance("db")["config"]["security.privileged"] = "false".into();
+    let env = scripted(world).await;
+    env.hub.clock.advance(STALE);
+    let reply = settings(&env, "base", json!({"unset": ["security.privileged"]})).await;
+    written(&env, reply).await;
+
+    // Taking away, and another setting of what already reaches the host.
+    let env = scripted(self::world()).await;
+    env.hub.clock.advance(STALE);
+    let reply = delete_device(&env, "open", "srv").await;
+    written(&env, reply).await;
+
+    let env = scripted(self::world()).await;
+    env.hub.clock.advance(STALE);
+    let reply = settings(&env, "open", json!({"description": "new"})).await;
+    written(&env, reply).await;
+}
+
+#[tokio::test]
+async fn a_card_of_the_host_needs_a_fresh_code() {
+    let env = scripted(world()).await;
+    env.hub.clock.advance(STALE);
+    let uplink = json!({"kind": "nic", "network": "uplink", "managed": true});
+    needs_a_code(put_device(&env, "base", "eth1", uplink).await, "a card");
+    let nowhere = json!({"kind": "nic", "network": "nowhere", "managed": true});
+    let gone = put_device(&env, "base", "eth1", nowhere).await;
+    refused(gone, StatusCode::NOT_FOUND, "not_found", "no such network");
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn partly_failed() {
+    const WHY: &str = "The following instances failed to update (profile change still saved):\n \
+                       - Project: media, Instance: db: Failed to start device \"eth0\"\n";
+    let env = scripted(World {
+        put: (500, WHY),
+        ..world()
+    })
+    .await;
+    let reply = settings(&env, "base", json!({"description": "new"})).await;
+    let job = job(&env, reply).await;
+    assert_eq!(job["state"], "failure", "{job}");
+    assert_eq!(job["message"], WHY);
+}
+
+#[tokio::test]
+async fn secrets_stay_out_of_errors() {
+    let mut world = world();
+    world.put = (
+        500,
+        "Invalid: s3cret-token, n3w-s3cret, 0wn-s3cret and 0th3r-s3cret",
+    );
+    world.instance("db")["config"]["environment.OWN"] = "0wn-s3cret".into();
+    world.instance("web")["profiles"] = json!(["open", "base"]);
+    let lines = yaml_with(
+        &mut world,
+        "base",
+        "config:\n",
+        "config:\n  environment.A: \"x\\nhunter2\"\n",
+    );
+    let env = scripted(world).await;
+    // The old value goes, and is still in what Incus has.
+    let body = json!({"set": {"environment.NEW": "n3w-s3cret"}, "unset": ["environment.TOKEN"]});
+    let reply = settings(&env, "base", body).await;
+    let job = job(&env, reply).await;
+    assert_eq!(job["state"], "failure", "{job}");
+    assert_eq!(job["message"], "Invalid: ***, ***, *** and ***");
+
+    bad(
+        put_yaml(&env, "base", &lines).await,
+        "config: environment.A: has control characters",
+    );
+    let why = "body: not what this endpoint takes";
+    let typed = json!({"version": "v", "set": "environment.TOKEN=hunter2"});
+    bad(settings(&env, "base", typed).await, why);
+    let typed = json!({"kind": "environment.TOKEN=hunter2"});
+    bad(put_device(&env, "base", "eth1", typed).await, why);
+    let body = json!({"version": "v", "yaml": ["hunter2"]});
+    bad(
+        send(&env, Method::PUT, &part(&env, "base", "yaml"), body).await,
+        why,
+    );
+}
+
+#[tokio::test]
+async fn a_stale_version_is_refused() {
+    let env = scripted(world()).await;
+    let body = json!({"version": "old", "description": "new"});
+    let stale = settings(&env, "base", body).await;
+    refused(stale, StatusCode::CONFLICT, "conflict", CHANGED);
+    assert!(writes(&env).is_empty());
+
+    // Changed between the read and the write.
+    let env = scripted(World {
+        put: (412, "ETag doesn't match"),
+        ..world()
+    })
+    .await;
+    let reply = settings(&env, "base", json!({"description": "new"})).await;
+    let job = job(&env, reply).await;
+    assert_eq!(job["message"], CHANGED, "{job}");
+}
+
+#[tokio::test]
+async fn what_cannot_be_edited() {
+    let env = scripted(World {
+        etag: false,
+        ..world()
+    })
+    .await;
+    let body = json!({"version": "v", "description": "new"});
+    let why = "update incus-ui on this host first";
+    let old = settings(&env, "base", body.clone()).await;
+    refused(old, StatusCode::CONFLICT, "agent_too_old", why);
+    let old = env.hub.get(&part(&env, "base", "yaml")).await;
+    refused(old, StatusCode::CONFLICT, "agent_too_old", why);
+
+    let env = scripted(world()).await;
+    let gone = settings(&env, "gone", body.clone()).await;
+    refused(gone, StatusCode::NOT_FOUND, "not_found", "no such profile");
+    for name in ["%2E", "%2E%2E", "a%2Fb"] {
+        let (status, reply) = settings(&env, name, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {reply}");
+    }
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn a_name_with_a_space_is_edited() {
+    let mut world = world();
+    world
+        .profiles
+        .push(made("default", "my profile", json!({}), json!({})));
+    let env = scripted(world).await;
+    let reply = settings(&env, "my%20profile", json!({"description": "new"})).await;
+    let call = written(&env, reply).await;
+    assert_eq!(call.path, "/1.0/profiles/my%20profile");
+}
+
+#[tokio::test]
+async fn a_save_stays_in_its_project() {
+    let mut world = world();
+    world
+        .profiles
+        .push(made("media", "base", json!({}), json!({})));
+    let env = scripted(world).await;
+    let reply = settings(&env, "base?project=media", json!({"description": "new"})).await;
+    let job = job(&env, reply).await;
+    assert_eq!(job["state"], "success", "{job}");
+    assert_eq!(job["target"], "base");
+    assert_eq!(job["project"], "media");
+    assert_eq!(writes(&env)[0].path, "/1.0/profiles/base?project=media");
+}
+
+/// One change of a host's profiles at a time, from what is read to the write.
+#[tokio::test]
+async fn a_save_takes_the_hosts_turn() {
+    let env = scripted(world()).await;
+    let body = json!({"version": version_of(&env, "base").await, "description": "new"});
+    let turn = env.hub.state.locks.host_wide(&env.host);
+    let held = turn.lock().await;
+    let asked_before = env.fake.calls().len();
+    let save = settings(&env, "base", body);
+    let mut save = std::pin::pin!(save);
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut save).await;
+    assert!(early.is_err(), "{early:?}");
+    assert_eq!(env.fake.calls().len(), asked_before);
+    drop(held);
+    written(&env, save.await).await;
 }

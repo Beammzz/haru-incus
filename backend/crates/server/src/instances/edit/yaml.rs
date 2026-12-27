@@ -36,40 +36,88 @@ const NULLS: [&str; 5] = ["", "~", "null", "Null", "NULL"];
 
 const EMPTY: &str = "a value is empty; write \"\" for an empty text";
 
-const SECTIONS: &str = "`description`, `ephemeral`, `profiles`, `config` and `devices`";
+/// A top-level key of the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Description,
+    Ephemeral,
+    Profiles,
+    Config,
+    Devices,
+}
 
-/// The text of a draft. [`from_yaml`] gives back the same draft.
-pub fn to_yaml(draft: &Draft) -> String {
+impl Section {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Description => "description",
+            Self::Ephemeral => "ephemeral",
+            Self::Profiles => "profiles",
+            Self::Config => "config",
+            Self::Devices => "devices",
+        }
+    }
+}
+
+/// What the text of an instance has.
+pub const INSTANCE: &[Section] = &[
+    Section::Description,
+    Section::Ephemeral,
+    Section::Profiles,
+    Section::Config,
+    Section::Devices,
+];
+
+/// What the text of a profile has.
+pub const PROFILE: &[Section] = &[Section::Description, Section::Config, Section::Devices];
+
+/// The names of the sections, for a message.
+fn listed(sections: &[Section]) -> String {
+    let names: Vec<String> = sections
+        .iter()
+        .map(|section| format!("`{}`", section.name()))
+        .collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// The text of a draft, with these sections of it. [`from_yaml`] gives them
+/// back as they were.
+pub fn to_yaml(draft: &Draft, sections: &[Section]) -> String {
     // Not yaml-rust2's emitter: its block strings lose line ends at the end
     // and break on a leading space.
     let mut out = String::new();
-    entry(&mut out, "", "description", &draft.description);
-    out += &format!("ephemeral: {}\n", draft.ephemeral);
-    if draft.profiles.is_empty() {
-        out += "profiles: []\n";
-    } else {
-        out += "profiles:\n";
-        for name in &draft.profiles {
-            out += &format!("- {}\n", scalar(name));
-        }
-    }
-    if draft.config.is_empty() {
-        out += "config: {}\n";
-    } else {
-        out += "config:\n";
-        for (key, value) in &draft.config {
-            entry(&mut out, "  ", key, value);
-        }
-    }
-    if draft.devices.is_empty() {
-        out += "devices: {}\n";
-    } else {
-        out += "devices:\n";
-        for (name, device) in &draft.devices {
-            out += &key("  ", name);
-            out.push('\n');
-            for (name, value) in device {
-                entry(&mut out, "    ", name, value);
+    for section in sections {
+        match section {
+            Section::Description => {
+                entry(&mut out, "", "description", &draft.description);
+            }
+            Section::Ephemeral => out += &format!("ephemeral: {}\n", draft.ephemeral),
+            Section::Profiles if draft.profiles.is_empty() => out += "profiles: []\n",
+            Section::Profiles => {
+                out += "profiles:\n";
+                for name in &draft.profiles {
+                    out += &format!("- {}\n", scalar(name));
+                }
+            }
+            Section::Config if draft.config.is_empty() => out += "config: {}\n",
+            Section::Config => {
+                out += "config:\n";
+                for (key, value) in &draft.config {
+                    entry(&mut out, "  ", key, value);
+                }
+            }
+            Section::Devices if draft.devices.is_empty() => out += "devices: {}\n",
+            Section::Devices => {
+                out += "devices:\n";
+                for (name, device) in &draft.devices {
+                    out += &key("  ", name);
+                    out.push('\n');
+                    for (name, value) in device {
+                        entry(&mut out, "    ", name, value);
+                    }
+                }
             }
         }
     }
@@ -319,9 +367,37 @@ fn device(node: Node) -> Result<BTreeMap<String, String>, String> {
     Ok(device)
 }
 
-/// The draft that the text says. The message has the line, and is fit for the
-/// user.
-pub fn from_yaml(yaml: &str) -> Result<Draft, String> {
+/// `ephemeral`, which is nothing but `true` or `false`.
+fn flag(node: Node) -> Result<bool, String> {
+    match &node.value {
+        Value::Text(text) if ["true", "True", "TRUE"].contains(&text.as_str()) => Ok(true),
+        Value::Text(text) if ["false", "False", "FALSE"].contains(&text.as_str()) => Ok(false),
+        _ => Err(at(node.line, "`ephemeral` is `true` or `false`")),
+    }
+}
+
+fn names(node: Node) -> Result<Vec<String>, String> {
+    let Value::List(items) = node.value else {
+        return Err(at(node.line, "`profiles` is a list of names"));
+    };
+    items.into_iter().map(text).collect()
+}
+
+/// The entries of `config` or `devices`.
+fn settings(node: Node, name: &str) -> Result<Vec<(String, Node)>, String> {
+    match node.value {
+        Value::Map(entries) => Ok(entries),
+        _ => {
+            let why = format!("`{name}` is a list of settings (key: value)");
+            Err(at(node.line, &why))
+        }
+    }
+}
+
+/// The draft that the text says, which has each of these `sections` and no
+/// other; what has no section is empty. The message has the line, and is fit
+/// for the user.
+pub fn from_yaml(yaml: &str, sections: &[Section]) -> Result<Draft, String> {
     let mut reader = Reader {
         text: yaml,
         parser: Parser::new_from_str(yaml),
@@ -335,78 +411,64 @@ pub fn from_yaml(yaml: &str) -> Result<Draft, String> {
             value: Value::Map(entries),
             ..
         }) => entries,
-        Some(node) => return Err(at(node.line, &format!("has to be {SECTIONS}"))),
+        Some(node) => {
+            let why = format!("has to be {}", listed(sections));
+            return Err(at(node.line, &why));
+        }
     };
-    let mut sections: BTreeMap<String, Node> = entries.into_iter().collect();
-    let names = ["description", "ephemeral", "profiles", "config", "devices"];
-    let unknown = sections
+    let mut entries: BTreeMap<String, Node> = entries.into_iter().collect();
+    let unknown = entries
         .iter()
-        .filter(|(key, _)| !names.contains(&key.as_str()))
+        .filter(|(key, _)| sections.iter().all(|section| section.name() != *key))
         .map(|(_, node)| node.line)
         .min();
     if let Some(line) = unknown {
-        let why = format!("unknown key; only {SECTIONS} are taken");
+        let why = format!("unknown key; only {} are taken", listed(sections));
         return Err(at(line, &why));
     }
-    // A section left out, or left empty by accident, doesn't say "none".
-    let mut section = |name: &str, hint: &str| match sections.remove(name) {
-        None => Err(format!("`{name}` is missing; {hint}")),
-        Some(Node {
-            line,
-            value: Value::Null,
-        }) if name != "ephemeral" => Err(at(line, &format!("`{name}` is empty; {hint}"))),
-        Some(node) => Ok(node),
-    };
 
-    let description = text(section(
-        "description",
-        "write `description: \"\"` for none",
-    )?)?;
-    let node = section("ephemeral", "write `ephemeral: false`")?;
-    let ephemeral = match &node.value {
-        Value::Text(text) if ["true", "True", "TRUE"].contains(&text.as_str()) => true,
-        Value::Text(text) if ["false", "False", "FALSE"].contains(&text.as_str()) => false,
-        _ => return Err(at(node.line, "`ephemeral` is `true` or `false`")),
-    };
-
-    let node = section("profiles", "write `profiles: []` to remove all")?;
-    let Value::List(items) = node.value else {
-        return Err(at(node.line, "`profiles` is a list of names"));
-    };
-    let profiles = items.into_iter().map(text).collect::<Result<_, _>>()?;
-
-    let mut map = |name: &str| {
-        let hint = format!("write `{name}: {{}}` to remove all");
-        let node = section(name, &hint)?;
-        match node.value {
-            Value::Map(entries) => Ok(entries),
-            _ => {
-                let why = format!("`{name}` is a list of settings (key: value)");
-                Err(at(node.line, &why))
+    let mut draft = Draft::default();
+    for &section in sections {
+        let name = section.name();
+        let hint = match section {
+            Section::Description => "write `description: \"\"` for none".into(),
+            Section::Ephemeral => "write `ephemeral: false`".into(),
+            Section::Profiles => "write `profiles: []` to remove all".into(),
+            Section::Config | Section::Devices => format!("write `{name}: {{}}` to remove all"),
+        };
+        // A section left out, or left empty by accident, doesn't say "none".
+        let node = match entries.remove(name) {
+            None => return Err(format!("`{name}` is missing; {hint}")),
+            Some(Node {
+                line,
+                value: Value::Null,
+            }) if section != Section::Ephemeral => {
+                return Err(at(line, &format!("`{name}` is empty; {hint}")));
+            }
+            Some(node) => node,
+        };
+        match section {
+            Section::Description => draft.description = text(node)?,
+            Section::Ephemeral => draft.ephemeral = flag(node)?,
+            Section::Profiles => draft.profiles = names(node)?,
+            Section::Config => {
+                for (key, value) in settings(node, name)? {
+                    if hidden(&key) {
+                        let why = "`volatile.`, `image.` and `user.incusui.` keys are the hub's \
+                                   and can't be set";
+                        return Err(at(value.line, why));
+                    }
+                    draft.config.insert(key, text(value)?);
+                }
+            }
+            Section::Devices => {
+                for (name, node) in settings(node, name)? {
+                    draft.devices.insert(name, device(node)?);
+                }
             }
         }
-    };
-    let mut config = BTreeMap::new();
-    for (key, value) in map("config")? {
-        if hidden(&key) {
-            let why = "`volatile.`, `image.` and `user.incusui.` keys are the hub's and \
-                       can't be set";
-            return Err(at(value.line, why));
-        }
-        config.insert(key, text(value)?);
     }
-    let mut devices = BTreeMap::new();
-    for (name, node) in map("devices")? {
-        devices.insert(name, device(node)?);
-    }
-
-    Ok(Draft {
-        description,
-        ephemeral,
-        profiles,
-        config,
-        devices,
-    })
+    Ok(draft)
 }
 
 /// A key for a message. It can be a value typed into the name, so only what can
@@ -503,15 +565,15 @@ mod tests {
             )]
             .into(),
         };
-        let text = to_yaml(&draft);
-        assert_eq!(from_yaml(&text), Ok(draft), "{text}");
+        let text = to_yaml(&draft, INSTANCE);
+        assert_eq!(from_yaml(&text, INSTANCE), Ok(draft), "{text}");
 
         let empty = Draft::default();
         assert_eq!(
-            to_yaml(&empty),
+            to_yaml(&empty, INSTANCE),
             "description: \"\"\nephemeral: false\nprofiles: []\nconfig: {}\ndevices: {}\n"
         );
-        assert_eq!(from_yaml(&to_yaml(&empty)), Ok(empty));
+        assert_eq!(from_yaml(&to_yaml(&empty, INSTANCE), INSTANCE), Ok(empty));
     }
 
     /// What is shown to the user: block strings for text of more lines, quotes
@@ -533,7 +595,7 @@ mod tests {
             ..Draft::default()
         };
         assert_eq!(
-            to_yaml(&draft),
+            to_yaml(&draft, INSTANCE),
             "description: my site\n\
              ephemeral: false\n\
              profiles:\n\
@@ -640,8 +702,8 @@ mod tests {
                     .map(|text| (text.clone(), device.clone()))
                     .collect(),
             };
-            let text = to_yaml(&draft);
-            let back = from_yaml(&text).unwrap_or_else(|why| panic!("{why}\n{text:?}"));
+            let text = to_yaml(&draft, INSTANCE);
+            let back = from_yaml(&text, INSTANCE).unwrap_or_else(|why| panic!("{why}\n{text:?}"));
             for (key, value) in &draft.config {
                 assert_eq!(back.config.get(key), Some(value), "{key:?}");
             }
@@ -653,7 +715,11 @@ mod tests {
                 devices: [("d".to_owned(), map(&[("type", "none"), ("z", text)]))].into(),
                 ..Draft::default()
             };
-            assert_eq!(from_yaml(&to_yaml(&draft)), Ok(draft), "{text:?}");
+            assert_eq!(
+                from_yaml(&to_yaml(&draft, INSTANCE), INSTANCE),
+                Ok(draft),
+                "{text:?}"
+            );
         }
     }
 
@@ -673,7 +739,7 @@ mod tests {
                     f: yes\n\
                     devices:\n  \
                     web: {type: proxy, port: 80}\n";
-        let draft = from_yaml(text).unwrap();
+        let draft = from_yaml(text, INSTANCE).unwrap();
         assert_eq!(draft.description, "2024");
         assert!(draft.ephemeral);
         assert_eq!(draft.profiles, ["1"]);
@@ -702,7 +768,7 @@ mod tests {
         let text = "# mine\r\n---\r\ndescription: 'it''s'\r\nephemeral: \"false\"\r\n\
                     profiles:\r\n  - default # first\r\nconfig:\r\n  a: >-\r\n    one\r\n    two\r\n  \
                     b: |\r\n    x\r\n    y\r\ndevices: {}\r\n...\r\n";
-        let draft = from_yaml(text).unwrap();
+        let draft = from_yaml(text, INSTANCE).unwrap();
         assert_eq!(draft.description, "it's");
         assert_eq!(draft.config, map(&[("a", "one two"), ("b", "x\ny\n")]));
     }
@@ -732,17 +798,17 @@ mod tests {
             let others = all.iter().filter(|(other, ..)| *other != name);
             let text: Vec<&str> = others.map(|(_, line, _)| *line).collect();
             let why = format!("`{name}` is missing; {hint}");
-            assert_eq!(from_yaml(&text.join("\n")), Err(why));
+            assert_eq!(from_yaml(&text.join("\n"), INSTANCE), Err(why));
             // Its content deleted by accident isn't "remove all" either.
             let why = match name {
                 "ephemeral" => "line 5: `ephemeral` is `true` or `false`".into(),
                 _ => format!("line 5: `{name}` is empty; {hint}"),
             };
-            assert_eq!(from_yaml(&with(&format!("{name}:"))), Err(why));
+            assert_eq!(from_yaml(&with(&format!("{name}:")), INSTANCE), Err(why));
         }
         let first = "`description` is missing; write `description: \"\"` for none";
         for text in ["", "# nothing\n", "---\n", "~"] {
-            assert_eq!(from_yaml(text), Err(first.to_owned()), "{text:?}");
+            assert_eq!(from_yaml(text, INSTANCE), Err(first.to_owned()), "{text:?}");
         }
     }
 
@@ -855,7 +921,7 @@ mod tests {
                 "line 6: not valid YAML".into(),
             ),
         ] {
-            assert_eq!(from_yaml(&text), Err(why), "{text:?}");
+            assert_eq!(from_yaml(&text, INSTANCE), Err(why), "{text:?}");
         }
     }
 
@@ -878,7 +944,7 @@ mod tests {
             ),
             (with("config: !x {}"), format!("line 5: {tags}")),
         ] {
-            assert_eq!(from_yaml(&text), Err(why), "{text:?}");
+            assert_eq!(from_yaml(&text, INSTANCE), Err(why), "{text:?}");
         }
         // Ten times ten aliases: refused at the first anchor, nothing expanded.
         let mut bomb = "a0: &a0 [x]\n".to_owned();
@@ -886,7 +952,10 @@ mod tests {
             let ten = vec![format!("*a{}", i - 1); 10].join(", ");
             bomb += &format!("a{i}: &a{i} [{ten}]\n");
         }
-        assert_eq!(from_yaml(&bomb), Err(format!("line 1: {anchors}")));
+        assert_eq!(
+            from_yaml(&bomb, INSTANCE),
+            Err(format!("line 1: {anchors}"))
+        );
     }
 
     /// As much text as a request can have.
@@ -897,17 +966,20 @@ mod tests {
         for open in ["[", "{", "- ", "? ", "{a: ", "[{"] {
             let many = open.repeat(SIZE / open.len());
             for text in [many.clone(), format!("config: {many}"), with(&many)] {
-                let why = from_yaml(&text).unwrap_err();
+                let why = from_yaml(&text, INSTANCE).unwrap_err();
                 assert!(why.starts_with("line "), "{open:?}: {why}");
             }
         }
         let indented: String = (0..2000)
             .map(|i| format!("{}a:\n", " ".repeat(i)))
             .collect();
-        let why = from_yaml(&indented).unwrap_err();
+        let why = from_yaml(&indented, INSTANCE).unwrap_err();
         assert_eq!(why, "line 4: nested too deeply");
         let nested = with("devices:\n  a:\n    type:\n      b: 1");
-        assert_eq!(from_yaml(&nested), Err("line 8: nested too deeply".into()));
+        assert_eq!(
+            from_yaml(&nested, INSTANCE),
+            Err("line 8: nested too deeply".into())
+        );
         assert!(began.elapsed() < Duration::from_secs(20));
     }
 
@@ -932,13 +1004,46 @@ mod tests {
             many("\n"),
         ] {
             let began = Instant::now();
-            assert!(from_yaml(&text).is_err());
+            assert!(from_yaml(&text, INSTANCE).is_err());
             assert!(
                 began.elapsed() < Duration::from_secs(10),
                 "{:?}",
                 &text[..20]
             );
         }
+    }
+
+    #[test]
+    fn a_profile_has_three_sections() {
+        let draft = Draft {
+            description: "web".into(),
+            config: map(&[("limits.cpu", "2")]),
+            devices: [("d".to_owned(), map(&[("type", "none")]))].into(),
+            ..Draft::default()
+        };
+        let text = to_yaml(&draft, PROFILE);
+        assert_eq!(
+            text,
+            "description: web\nconfig:\n  limits.cpu: \"2\"\ndevices:\n  d:\n    type: none\n"
+        );
+        assert_eq!(from_yaml(&text, PROFILE), Ok(draft));
+
+        let taken = "`description`, `config` and `devices`";
+        let unknown = format!("unknown key; only {taken} are taken");
+        for more in ["ephemeral: false", "profiles: []"] {
+            let why = format!("line 4: {unknown}");
+            let text = format!("description: \"\"\nconfig: {{}}\ndevices: {{}}\n{more}\n");
+            assert_eq!(from_yaml(&text, PROFILE), Err(why), "{more}");
+        }
+        assert_eq!(
+            from_yaml("- a", PROFILE),
+            Err(format!("line 1: has to be {taken}"))
+        );
+        let why = "`devices` is missing; write `devices: {}` to remove all";
+        assert_eq!(
+            from_yaml("description: \"\"\nconfig: {}", PROFILE),
+            Err(why.into())
+        );
     }
 
     #[test]

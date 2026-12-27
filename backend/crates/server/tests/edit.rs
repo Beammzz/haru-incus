@@ -227,7 +227,7 @@ fn nic(network: &str) -> Value {
 
 /// What the hub shows of [`web`] as YAML.
 fn web_yaml() -> String {
-    yaml::to_yaml(&Draft::from_record(&web()))
+    yaml::to_yaml(&Draft::from_record(&web()), yaml::INSTANCE)
 }
 
 /// [`web_yaml`] with `from` replaced.

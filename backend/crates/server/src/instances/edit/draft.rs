@@ -51,19 +51,34 @@ impl Draft {
 
     /// The body of the `PUT` that writes it. What isn't editable is that of
     /// `record`, the version that was read.
-    pub fn into_put(self, record: &Value) -> Value {
-        let mut config = self.config;
-        config.retain(|key, _| !hidden(key));
-        config.extend(strings(&record["config"]).filter(|(key, _)| hidden(key)));
+    pub fn into_put(mut self, record: &Value) -> Value {
+        self.keep_hidden(record);
         json!({
             "architecture": record["architecture"],
-            "config": config,
+            "config": self.config,
             "description": self.description,
             "devices": self.devices,
             "ephemeral": self.ephemeral,
             "profiles": self.profiles,
             "stateful": record["stateful"],
         })
+    }
+
+    /// [`Draft::into_put`] for a profile, which has no more than these.
+    pub fn into_profile_put(mut self, record: &Value) -> Value {
+        self.keep_hidden(record);
+        json!({
+            "config": self.config,
+            "description": self.description,
+            "devices": self.devices,
+        })
+    }
+
+    /// The hidden keys are those of `record`.
+    fn keep_hidden(&mut self, record: &Value) {
+        self.config.retain(|key, _| !hidden(key));
+        let kept = strings(&record["config"]).filter(|(key, _)| hidden(key));
+        self.config.extend(kept);
     }
 }
 

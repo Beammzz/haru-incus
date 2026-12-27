@@ -1,7 +1,7 @@
 //! Reading what can be changed of an instance, and writing it back for the
 //! version that was read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -24,7 +24,7 @@ use crate::instances::detail::{ConfigEntry, Device, entries};
 use crate::instances::edit::devices::{DeviceSpec, adds_folder, remove_device, set_device};
 use crate::instances::edit::draft::Draft;
 use crate::instances::edit::settings::{Settings, apply_settings};
-use crate::instances::edit::yaml::{check_lines, from_yaml, to_yaml};
+use crate::instances::edit::yaml::{INSTANCE, check_lines, from_yaml, to_yaml};
 use crate::instances::model::{Kind, kind_of};
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
@@ -35,7 +35,7 @@ use crate::storage::missing;
 
 type Accepted = (StatusCode, Json<ActionResponse>);
 
-const CHANGED: &str = "it was changed meanwhile; read it again";
+pub(crate) const CHANGED: &str = "it was changed meanwhile; read it again";
 
 /// The `version` the hub hands out and compares: a digest of what can be edited.
 /// Incus's ETag also covers what it keeps for itself (`volatile.*`), which a
@@ -55,7 +55,7 @@ pub fn version(record: &Value) -> String {
 
 /// The body, or an error without serde's text: that can quote what was sent, a
 /// password too.
-fn unquoted<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+pub(crate) fn unquoted<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     body.map(|Json(body)| body)
         .map_err(|_| ApiError::bad_request("body: not what this endpoint takes"))
 }
@@ -95,33 +95,36 @@ pub struct Gpu {
 #[derive(Deserialize, ToSchema)]
 pub struct SettingsUpdate {
     /// The `version` that was read.
-    version: String,
+    pub(crate) version: String,
     #[serde(flatten)]
-    settings: Settings,
+    pub(crate) settings: Settings,
 }
 
 /// `PUT .../devices/{device}`.
 #[derive(Deserialize, ToSchema)]
 pub struct DeviceUpdate {
     /// The `version` that was read.
-    version: String,
-    device: DeviceSpec,
+    pub(crate) version: String,
+    pub(crate) device: DeviceSpec,
 }
 
-/// The instance's own as YAML, read or written back. It can hold passwords.
+/// The instance's own, or a profile, as YAML, read or written back. It can
+/// hold passwords.
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct YamlDocument {
     /// The `version` that was read.
-    version: String,
-    /// `description`, `ephemeral`, `profiles`, `config` and `devices`, all five.
-    yaml: String,
+    pub(crate) version: String,
+    /// Of an instance `description`, `ephemeral`, `profiles`, `config` and
+    /// `devices`, all five; of a profile `description`, `config` and
+    /// `devices`.
+    pub(crate) yaml: String,
 }
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct Version {
     /// The `version` that was read.
-    version: String,
+    pub(crate) version: String,
 }
 
 fn instance_path(project: &Project, name: &str) -> String {
@@ -145,26 +148,41 @@ fn members(map: &Value) -> impl Iterator<Item = (String, Value)> {
     map.map(|(key, value)| (key.clone(), value.clone()))
 }
 
-/// Expanded config and devices of a draft: its profiles in order, then its own.
+/// Expanded config and devices as Incus makes them: those of the profiles'
+/// records in order, then the own.
+pub(crate) fn merged<'a>(
+    profiles: impl IntoIterator<Item = &'a Value>,
+    config: &BTreeMap<String, String>,
+    devices: &BTreeMap<String, BTreeMap<String, String>>,
+) -> (Value, Value) {
+    let mut all_config = Map::new();
+    let mut all_devices = Map::new();
+    for given in profiles {
+        // Incus stores no empty value.
+        let set = members(&given["config"]).filter(|(_, value)| value != "");
+        all_config.extend(set);
+        all_devices.extend(members(&given["devices"]));
+    }
+    // Nor one of its own: the profile's applies then.
+    let own = config.iter().filter(|(_, value)| !value.is_empty());
+    all_config.extend(own.map(|(key, value)| (key.clone(), value.clone().into())));
+    let own = devices.iter();
+    all_devices.extend(own.map(|(name, device)| (name.clone(), json!(device))));
+    (all_config.into(), all_devices.into())
+}
+
+/// [`merged`] of a draft, with its profiles as the host has them.
 pub async fn expanded(
     registry: &Registry,
     host: &str,
     project: &Project,
     draft: &Draft,
 ) -> Result<(Value, Value), ApiError> {
-    let mut config = Map::new();
-    let mut devices = Map::new();
+    let mut profiles = Vec::new();
     for name in &draft.profiles {
-        let given = profile(registry, host, project, name).await?;
-        config.extend(members(&given["config"]));
-        devices.extend(members(&given["devices"]));
+        profiles.push(profile(registry, host, project, name).await?);
     }
-    // Incus stores no empty value: the profile's applies then.
-    let own = draft.config.iter().filter(|(_, value)| !value.is_empty());
-    config.extend(own.map(|(key, value)| (key.clone(), value.clone().into())));
-    let own = draft.devices.iter();
-    devices.extend(own.map(|(name, device)| (name.clone(), json!(device))));
-    Ok((config.into(), devices.into()))
+    Ok(merged(&profiles, &draft.config, &draft.devices))
 }
 
 /// What the profiles give, each device with the profile it comes from.
@@ -258,20 +276,24 @@ fn refusal(name: &str, record: &Value) -> Option<String> {
 
 /// Whether a network card that is new or altered is on a network of Incus that
 /// hands a card of the host to the instance, which the device doesn't say.
-async fn takes_a_host_card(
+/// `changes` are devices before and after, each with the project its networks
+/// are asked for in.
+pub(crate) async fn takes_a_host_card<'a>(
     registry: &Registry,
     host: &str,
-    project: &Project,
-    before: &Value,
-    after: &Value,
+    changes: impl IntoIterator<Item = (&'a Project, &'a Value, &'a Value)>,
 ) -> Result<bool, ApiError> {
-    for (name, device) in after.as_object().into_iter().flatten() {
-        if device["type"] != "nic" || before.get(name) == Some(device) {
-            continue;
+    let mut networks = BTreeSet::new();
+    for (project, before, after) in changes {
+        for (name, device) in after.as_object().into_iter().flatten() {
+            if device["type"] != "nic" || before.get(name) == Some(device) {
+                continue;
+            }
+            let network = device["network"].as_str().filter(|n| !n.is_empty());
+            networks.extend(network.map(|network| (project, network)));
         }
-        let Some(network) = device["network"].as_str().filter(|n| !n.is_empty()) else {
-            continue;
-        };
+    }
+    for (project, network) in networks {
         let path = project.path(&format!("/1.0/networks/{}", segment(network)));
         let record = incus::get(registry, host, &path)
             .await
@@ -336,7 +358,7 @@ async fn save_with(
     let before = &record["expanded_devices"];
     let openings = host_openings(&record["expanded_config"], before);
     let opens_more = !host_openings(&config, &devices).is_subset(&openings)
-        || takes_a_host_card(registry, host, project, before, &devices).await?;
+        || takes_a_host_card(registry, host, [(project, before, &devices)]).await?;
     if opens_more {
         caller.host_access(host, unix(state.clock.now()))?;
     }
@@ -578,7 +600,7 @@ pub async fn get_instance_yaml(
     let read = incus::get_tagged(&state.registry, &host, &path).await?;
     let document = YamlDocument {
         version: version(&read.value),
-        yaml: to_yaml(&Draft::from_record(&read.value)),
+        yaml: to_yaml(&Draft::from_record(&read.value), INSTANCE),
     };
     Ok((
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
@@ -621,7 +643,7 @@ pub async fn set_instance_yaml(
     let req = unquoted(request)?;
     let caller = Caller::Person(user);
     let change = |draft: &mut Draft, _: &Map<String, Value>| {
-        let new = from_yaml(&req.yaml).map_err(ApiError::bad_request)?;
+        let new = from_yaml(&req.yaml, INSTANCE).map_err(ApiError::bad_request)?;
         check_lines(draft, &new).map_err(ApiError::bad_request)?;
         *draft = new;
         Ok(())

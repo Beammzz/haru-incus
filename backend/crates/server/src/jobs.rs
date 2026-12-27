@@ -468,6 +468,7 @@ mod tests {
             "bucket.delete",
             "s3.set",
             "network.update",
+            "profile.update",
             "host.other",
             "something",
         ] {

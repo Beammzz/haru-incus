@@ -14,7 +14,7 @@ const NETWORK_CONFIG: &str = "cloud-init.network-config";
 const ENVIRONMENT: &str = "environment.";
 
 /// The config keys that have a form, besides `environment.*`. Memory and CPUs
-/// are changed with the limits.
+/// of an instance are changed with the limits.
 const KEYS: [&str; 9] = [
     "boot.autostart",
     "boot.autostart.priority",
@@ -26,6 +26,10 @@ const KEYS: [&str; 9] = [
     USER_DATA,
     NETWORK_CONFIG,
 ];
+
+/// What the form of a profile has besides: it has no limits of its own to
+/// change them with.
+const LIMITS: [&str; 2] = ["limits.cpu", "limits.memory"];
 
 /// What the settings forms change. What is left out stays as it is. No `Debug`
 /// output, as `set` can hold passwords.
@@ -47,8 +51,9 @@ pub struct Settings {
     pub unset: Vec<String>,
 }
 
-fn has_form(key: &str) -> bool {
+fn has_form(key: &str, more: &[&str]) -> bool {
     KEYS.contains(&key)
+        || more.contains(&key)
         || key
             .strip_prefix(ENVIRONMENT)
             .is_some_and(|name| !name.is_empty())
@@ -89,8 +94,21 @@ fn check_value(key: &str, value: &str) -> Result<(), String> {
 /// Make the changes, or, if one of them is refused, none. The message is fit for
 /// the user.
 pub fn apply_settings(draft: &mut Draft, settings: &Settings) -> Result<(), String> {
+    apply(draft, settings, &[])
+}
+
+/// [`apply_settings`] to a profile, which has no profiles and takes the limits.
+pub fn apply_profile_settings(draft: &mut Draft, settings: &Settings) -> Result<(), String> {
+    if settings.profiles.is_some() {
+        return Err("profiles: a profile has none".into());
+    }
+    apply(draft, settings, &LIMITS)
+}
+
+/// The changes, where `more` keys have a form too.
+fn apply(draft: &mut Draft, settings: &Settings, more: &[&str]) -> Result<(), String> {
     let mut keys = settings.set.keys().chain(&settings.unset);
-    if let Some(key) = keys.find(|key| !has_form(key)) {
+    if let Some(key) = keys.find(|key| !has_form(key, more)) {
         return Err(no_form(key));
     }
     for (key, value) in &settings.set {
@@ -176,6 +194,23 @@ mod tests {
                 assert_eq!(draft, before, "{key}");
             }
         }
+    }
+
+    #[test]
+    fn a_profile_takes_the_limits_and_no_profiles() {
+        let limits = [("limits.cpu", "2"), ("limits.memory", "1GiB")];
+        let mut draft = Draft::default();
+        let change = settings(&limits, &[]);
+        assert_eq!(apply_profile_settings(&mut draft, &change), Ok(()));
+        assert_eq!(draft.config, map(&limits));
+
+        let change = Settings {
+            profiles: Some(Vec::new()),
+            ..settings(&[], &["limits.cpu"])
+        };
+        let why = "profiles: a profile has none".to_owned();
+        assert_eq!(apply_profile_settings(&mut draft, &change), Err(why));
+        assert_eq!(draft.config, map(&limits));
     }
 
     #[test]

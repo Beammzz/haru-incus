@@ -694,6 +694,9 @@ async fn keys_hear_nothing_of_storage_networks_and_profiles() {
         .jobs
         .spawn(NewJob::new("volume.create", &host), async { Ok(()) });
     hub.state
+        .jobs
+        .spawn(NewJob::new("profile.update", &host), async { Ok(()) });
+    hub.state
         .changes
         .send(AppEvent::HostRemoved {
             host_id: host.clone(),

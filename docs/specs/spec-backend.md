@@ -184,6 +184,23 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   and `version` is made the same way. An agent without `etag` is `409 agent_too_old`; no such profile is `404 not_found`.
 - A profile that is there may have any name without `/` or control characters (spaces too), percent-encoded into Incus's path.
   `.` and `..` are `400 bad_request`, as they change what is asked for.
+- Editing takes the bodies of [Instance editing](#instance-editing), with `?project=`, and each write is `202 {job_id}` with job kind
+  `profile.update` (`profiles/write.rs`):
+  - `PATCH .../{profile}/settings`: `profiles` is `400`, as a profile has none. `limits.cpu` and `limits.memory` can be set besides
+    the keys an instance's form has, as a profile has no limits endpoint.
+  - `PUT` and `DELETE .../{profile}/devices/{device}`: nothing is inherited. A new `host_path` gets `shift=true`, as in a container:
+    a profile can serve one, and a VM takes no notice.
+  - `GET` and `PUT .../{profile}/yaml`: `description`, `config` and `devices`, all three; `ephemeral` and `profiles` are unknown keys.
+- A save is that of an instance: the version, `If-Match` (`412` fails the job), the hidden keys kept, a new line end refused in YAML,
+  nothing quoted of a body of the wrong shape, `409 agent_too_old`. Incus gets `{config, description, devices}`.
+- It changes every instance that has the profile. Fresh TOTP (`403 reauth_required`) if the profile itself, or any of those
+  instances, then reaches into the host in a way it didn't, a `physical` or `sriov` network of an added or altered card included.
+  For the instances the hub reads all instances and all profiles (`?recursion=1&all-projects=true`): taking something from a profile
+  can bring what another of an instance's profiles gives.
+- Incus saves the profile even when some instances can't take the change: the job then fails with Incus's text, which names them and
+  says so. `***` replaces the secrets as for an instance, those of the profile and of every instance that has it.
+- One save at a time on a host, from its first read to the end of its job (`Locks::host_wide`). It takes no instance's lock, so
+  it isn't refused while an OCI update or rollback of one that has the profile runs.
 
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI
@@ -358,6 +375,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET, POST | `/hosts/{host}/projects` | the host's Incus projects / create one ([Projects](#projects)). Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/projects/{project}` | change / delete one. Not for API keys |
 | GET | `/hosts/{host}/profiles`, `.../{profile}` | the host's profiles / one, with what uses it ([Profiles](#profiles)). Not for API keys |
+| PATCH, PUT, DELETE, GET | `.../profiles/{profile}/settings`, `.../devices/{device}`, `.../yaml` | change a profile ([Profiles](#profiles)). Not for API keys |
 | GET, PUT | `/hosts/{host}/projects/{project}/limits` | the limits of a project and its instances. Not for API keys |
 | PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/move` | move an instance to another project. Not for API keys |
