@@ -240,6 +240,8 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
       },
       onDone: () => actions.changed(target),
       onFailed: () => _readAfresh(actions),
+      // A new one that is saved would find its own name taken.
+      savedAnyway: _adds ? savedAnyway : null,
       children: (enabled) => [
         if (gone)
           Text('${widget.name} is no longer there.')

@@ -24,6 +24,7 @@ class JobDialog extends ConsumerStatefulWidget {
     this.codeReason,
     this.onDone,
     this.onFailed,
+    this.savedAnyway,
   });
 
   final String title;
@@ -49,6 +50,10 @@ class JobDialog extends ConsumerStatefulWidget {
 
   /// The hub refused it or the job failed; also after this was closed.
   final VoidCallback? onFailed;
+
+  /// Whether a failure says that it was done all the same: the form then closes
+  /// as after a success, and the failure is said below the pages.
+  final bool Function(Object error)? savedAnyway;
 
   /// The fields; off while the job runs.
   final List<Widget> Function(bool enabled) children;
@@ -102,6 +107,17 @@ class _JobDialogState extends ConsumerState<JobDialog> {
     final title = widget.title;
     final onDone = widget.onDone;
     final onFailed = widget.onFailed;
+    final savedAnyway = widget.savedAnyway;
+    // Not one that is closing: a pop then would take the page with it. With
+    // something else on top, only this one goes.
+    void close() {
+      if (route.isCurrent) {
+        navigator.pop();
+      } else if (route.isActive) {
+        navigator.removeRoute(route);
+      }
+    }
+
     setState(() {
       _busy = true;
       _accepted = false;
@@ -125,15 +141,15 @@ class _JobDialogState extends ConsumerState<JobDialog> {
         if (mounted) setState(() => _busy = false);
         return;
       }
-      // Not one that is closing: a pop then would take the page with it.
-      // With something else on top, only this one goes.
-      if (route.isCurrent) {
-        navigator.pop();
-      } else if (route.isActive) {
-        navigator.removeRoute(route);
-      }
+      close();
       onDone?.call();
     } on Object catch (error) {
+      if (savedAnyway?.call(error) ?? false) {
+        close();
+        say(errorMessage(error));
+        onDone?.call();
+        return;
+      }
       if (mounted && route.isActive) {
         setState(() {
           _busy = false;

@@ -15,6 +15,17 @@ const _accepted = FakeReply(202, {'job_id': 'j1'});
 const _changed = 'it was changed meanwhile; read it again';
 const _busy = 'something else is being changed on this host; try again';
 
+/// The job's message when Incus saved the profile and then failed.
+const _partly =
+    'The following instances failed to update (profile change still saved):\n'
+    ' - Project: default, Instance: web1: no room';
+
+/// With a line for each of many instances.
+final _manyFailed = [
+  'The following instances failed to update (profile change still saved):',
+  for (var i = 0; i < 40; i++) ' - Project: default, Instance: web$i: no room',
+].join('\n');
+
 const _text = 'description: web servers\nconfig: {}\ndevices: {}\n';
 
 /// `web1` in `default` and `api` in `media`.
@@ -560,27 +571,6 @@ void main() {
       await _end(tester, events);
     });
 
-    testWidgets('says which instances could not take a saved change', (
-      tester,
-    ) async {
-      const why =
-          'the following instances failed to update (profile change still '
-          'saved): web1';
-      final hub = _hub();
-      final events = await _open(tester, hub);
-      await _tap(tester, 'edit-general');
-      await _type(tester, 'set:description', 'mine');
-      await _tap(tester, 'confirm');
-      await _press(tester, 'confirm');
-      hub.reply(
-        'GET',
-        _web,
-        FakeReply(200, _detail(version: 'v2', description: 'mine')),
-      );
-      await _end(tester, events, failure: why);
-      expect(find.text(why), findsOneWidget);
-    });
-
     testWidgets('reads again on profiles.changed and a profile job', (
       tester,
     ) async {
@@ -688,6 +678,253 @@ void main() {
       expect(find.text("Couldn't save: $_busy"), findsOneWidget);
       expect(find.text('mine\n'), findsOneWidget);
       expect(_enabled(tester, 'save'), isTrue);
+    });
+  });
+
+  group('a change that some instances could not take', () {
+    /// Never "Couldn't save" or "Couldn't remove": the profile is saved.
+    void expectNoDenial() =>
+        expect(find.textContaining("Couldn't"), findsNothing);
+
+    testWidgets('keeps the settings form, with nothing left to save', (
+      tester,
+    ) async {
+      final hub = _hub();
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit-general');
+      await _type(tester, 'set:description', 'mine');
+      await _tap(tester, 'confirm');
+      await _press(tester, 'confirm');
+      hub.reply(
+        'GET',
+        _web,
+        FakeReply(200, _detail(version: 'v2', description: 'mine')),
+      );
+      await _end(tester, events, failure: _partly);
+      expect(_inDialog(find.text(_partly)), findsOneWidget);
+      expect(_inDialog(find.text('mine')), findsOneWidget);
+      expect(_enabled(tester, 'confirm'), isFalse);
+      expectNoDenial();
+    });
+
+    testWidgets('keeps the form of a device, with nothing left to save', (
+      tester,
+    ) async {
+      const mac = '00:16:3e:00:00:01';
+      final hub = _hub();
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit:eth0');
+      await _type(tester, 'device:mac', mac);
+      await _tap(tester, 'confirm');
+      await _press(tester, 'confirm');
+      hub.reply(
+        'GET',
+        _web,
+        FakeReply(
+          200,
+          _detail(
+            version: 'v2',
+            devices: {
+              'eth0': {'type': 'nic', 'network': 'incusbr0', 'hwaddr': mac},
+            },
+          ),
+        ),
+      );
+      await _end(tester, events, failure: _partly);
+      expect(_inDialog(find.text(_partly)), findsOneWidget);
+      expect(_inDialog(find.text(mac)), findsOneWidget);
+      expect(_enabled(tester, 'confirm'), isFalse);
+      expectNoDenial();
+    });
+
+    testWidgets('closes the form of a new device, which is there', (
+      tester,
+    ) async {
+      final hub = _hub()..reply('PUT', '$_web/devices/eth1', _accepted);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'add-device');
+      await _tap(tester, 'add-nic');
+      await _tap(tester, 'device:network');
+      await tester.tap(find.text('incusbr0').last);
+      await tester.pumpAndSettle();
+      await _tap(tester, 'confirm');
+      await _press(tester, 'confirm');
+      hub.reply(
+        'GET',
+        _web,
+        FakeReply(
+          200,
+          _detail(
+            version: 'v2',
+            devices: {
+              'eth0': {'type': 'nic', 'network': 'incusbr0'},
+              'eth1': {'type': 'nic', 'network': 'incusbr0'},
+            },
+          ),
+        ),
+      );
+      await _end(tester, events, failure: _partly);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.textContaining('already a device'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.text(_partly),
+        ),
+        findsOneWidget,
+      );
+      expect(_key('device-row:eth1'), findsOneWidget);
+      expectNoDenial();
+    });
+
+    testWidgets('does not say that a removed device could not be', (
+      tester,
+    ) async {
+      final hub = _hub(users: const []);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'remove:eth0');
+      await _press(tester, 'confirm');
+      hub.reply(
+        'GET',
+        _web,
+        FakeReply(200, _detail(version: 'v2', devices: {}, users: const [])),
+      );
+      await _end(tester, events, failure: _partly);
+      expect(find.text(_partly), findsOneWidget);
+      expectNoDenial();
+    });
+
+    testWidgets('has its YAML read again, and nothing left to save', (
+      tester,
+    ) async {
+      final hub = _hub(users: const []);
+      final events = await _open(tester, hub, path: '$_page/yaml');
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _press(tester, 'save');
+      hub.reply(
+        'GET',
+        '$_web/yaml',
+        const FakeReply(200, {'version': 'v2', 'yaml': 'as saved\n'}),
+      );
+      await _end(tester, events, failure: _partly);
+      expect(find.text(_partly), findsOneWidget);
+      expect(find.text('as saved\n'), findsOneWidget);
+      expect(_enabled(tester, 'save'), isFalse);
+      expect(_key('keep-text'), findsNothing);
+      expectNoDenial();
+      // Nothing is lost by leaving.
+      await _tap(tester, 'back');
+      expect(find.text('Leave without saving?'), findsNothing);
+      expect(_location(tester), _page);
+    });
+
+    testWidgets('says both when its YAML cannot be read again', (tester) async {
+      final hub = _hub(users: const []);
+      final events = await _open(tester, hub, path: '$_page/yaml');
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _press(tester, 'save');
+      hub.reply(
+        'GET',
+        '$_web/yaml',
+        FakeReply.error(504, 'timeout', 'too slow'),
+      );
+      await _end(tester, events, failure: _partly);
+      expect(
+        find.text("$_partly\n\nCouldn't read it again: too slow"),
+        findsOneWidget,
+      );
+      expect(find.textContaining("Couldn't save"), findsNothing);
+      expect(_key('read-again'), findsOneWidget);
+      expect(find.text('mine\n'), findsOneWidget);
+      // It is saved, so leaving loses nothing.
+      await _tap(tester, 'back');
+      expect(_location(tester), _page);
+    });
+
+    testWidgets('says it also after the YAML page was left', (tester) async {
+      final hub = _hub(users: const []);
+      final events = await _open(tester, hub, path: '$_page/yaml');
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _press(tester, 'save');
+      _router(tester).go('/profiles');
+      await tester.pump(const Duration(milliseconds: 500));
+      await _press(tester, 'confirm');
+      expect(_location(tester), '/profiles');
+      await _end(tester, events, failure: _partly);
+      expect(find.text('web: $_partly'), findsOneWidget);
+      expectNoDenial();
+    });
+
+    testWidgets('keeps a long message of the YAML page low on a phone', (
+      tester,
+    ) async {
+      final hub = _hub(users: const []);
+      final events = await _open(
+        tester,
+        hub,
+        path: '$_page/yaml',
+        size: narrow,
+      );
+      await _type(tester, 'yaml-text', 'mine\n');
+      await _press(tester, 'save');
+      await _end(tester, events, failure: _manyFailed);
+      expect(tester.takeException(), isNull);
+      final box = find.ancestor(
+        of: find.text(_manyFailed),
+        matching: find.byType(SingleChildScrollView),
+      );
+      expect(tester.getSize(box.first).height, lessThanOrEqualTo(160));
+      expect(tester.getSize(_key('yaml-text')).height, greaterThan(300));
+    });
+
+    testWidgets('keeps a long message below the pages low on a phone', (
+      tester,
+    ) async {
+      final hub = _hub(users: const []);
+      final events = await _open(tester, hub, size: narrow);
+      await _tap(tester, 'remove:eth0');
+      await _press(tester, 'confirm');
+      await _end(tester, events, failure: _manyFailed);
+      expect(tester.takeException(), isNull);
+      expect(find.text(_manyFailed), findsOneWidget);
+      expect(tester.getSize(find.byType(SnackBar)).height, lessThan(250));
+    });
+  });
+
+  group('left while who uses it is read', () {
+    testWidgets('a cancelled form sends nothing, also with no users', (
+      tester,
+    ) async {
+      final hub = _hub(users: const []);
+      await _open(tester, hub);
+      await _tap(tester, 'edit-general');
+      await _type(tester, 'set:description', 'mine');
+      final answer = Completer<void>();
+      hub.hold('GET', _web, answer.future);
+      await tester.tap(_key('confirm'));
+      await tester.pump();
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      answer.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(_writes(hub), isEmpty);
+    });
+
+    testWidgets('a removal is not asked about over another page', (
+      tester,
+    ) async {
+      final hub = _hub();
+      await _open(tester, hub);
+      final answer = Completer<void>();
+      hub.hold('GET', _web, answer.future);
+      await _press(tester, 'remove:eth0');
+      await _press(tester, 'edit-yaml');
+      expect(_location(tester), '$_page/yaml');
+      answer.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(_writes(hub), isEmpty);
     });
   });
 

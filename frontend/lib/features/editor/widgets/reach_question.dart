@@ -12,11 +12,11 @@ String reachText(List<String> instances) =>
 /// listed and it is asked; else it is just done. Throws if they can't be read.
 Future<bool> mayWrite(BuildContext context, EditorTarget target) async {
   final instances = await target.affected();
-  if (instances.isEmpty) return true;
   // The form or page was left while they were read: nothing is to be sent.
   if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) {
     return false;
   }
+  if (instances.isEmpty) return true;
   final count = instances.length == 1
       ? '1 instance'
       : '${instances.length} instances';

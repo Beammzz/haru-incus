@@ -133,6 +133,10 @@ Why and how: [spec-profiles](spec-profiles.md). `lib/features/profiles/`.
   Off the editor's rules for an instance: no profiles under General; Resources has an Edit for memory and CPU limit (free text) instead of "Change limits" and "Change disk size";
   volumes and the root disk have no buttons (YAML); settings of containers and VMs are both there; a `none` device "takes away one of an earlier profile".
 - Before any save of a profile that instances have (form, device, removal, YAML) who has it is read again, they are listed and it is asked. Cancel sends nothing and keeps what was typed; if they can't be read, nothing is sent.
+- A job that fails with "profile change still saved" (Incus saved the profile, some instances couldn't take it) is never told as not saved.
+  A form stays with the message and nothing left to save; that of a new device closes and the message is said below the pages. The YAML page reads the YAML again,
+  as after a save, and shows the message; a removal shows it as it is. On the YAML page and below the pages a long message is at most a fifth of the screen high and scrolls.
+- Left while who has it is read (a cancelled form, another page), nothing is sent or asked.
 - Menu: Copy (a new name), and, but for `default`, Rename and Delete. Delete is off while an instance has it, and asks to type the name. The code is asked for when the hub wants one.
   After a copy or rename the page of the new name opens, after a delete the list; not if another page is open by then.
 - Offline host: everything is off, what was read stays. One that was deleted or renamed elsewhere says "This profile no longer exists."

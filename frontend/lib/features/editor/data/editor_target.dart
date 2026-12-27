@@ -1,5 +1,13 @@
 import '../../../api/incus_ui_api.dart';
+import '../../../core/jobs.dart';
 import '../../instances/data/instance_view.dart';
+
+/// Whether [error] is of a write that was made all the same: Incus saves a
+/// profile before it updates the instances, and fails the job naming those that
+/// couldn't take it.
+bool savedAnyway(Object error) =>
+    error is ActionFailed &&
+    error.message.contains('profile change still saved');
 
 /// What the editor changes. The writes give the id of the job that makes them.
 /// Two targets are equal when they name the same thing: what was read of it is

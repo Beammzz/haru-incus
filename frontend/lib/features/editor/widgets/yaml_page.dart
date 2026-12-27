@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/app_messenger.dart';
 import '../../../core/confirm.dart';
 import '../../../core/reauth.dart';
 import '../../../core/theme.dart';
@@ -211,16 +212,29 @@ class _YamlPageState extends ConsumerState<YamlPage> {
       }
     } on Object catch (error) {
       final why = errorMessage(error);
-      if (mounted) {
+      final saved = savedAnyway(error);
+      if (!mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: LongMessage(
+              saved ? '$title: $why' : "Couldn't save $title: $why",
+            ),
+          ),
+        );
+      } else if (saved) {
+        _saved = document.yaml;
+        _current = null;
+        _changed();
+        await _load();
+        if (!mounted) return;
+        // Under it, why it couldn't be read, if it couldn't.
+        _failure = [why, ?_failure].join('\n\n');
+      } else {
         _asking = false;
         _failure = "Couldn't save: $why";
         _old = why.startsWith(_changedMeanwhile);
         // What stands beside the text is from before that change.
         if (_old) _current = null;
-      } else {
-        messenger.showSnackBar(
-          SnackBar(content: Text("Couldn't save $title: $why")),
-        );
       }
     }
     if (mounted) setState(() => _busy = false);
@@ -282,7 +296,7 @@ class _YamlPageState extends ConsumerState<YamlPage> {
                   children: [
                     Semantics(
                       liveRegion: true,
-                      child: Text(
+                      child: LongMessage(
                         failure,
                         style: TextStyle(color: theme.colorScheme.error),
                       ),

@@ -729,8 +729,10 @@ class _DevicesState extends ConsumerState<_Devices> {
     final actions = ref.read(editorActionsProvider);
     final target = widget.target;
     void failed(Object error) => say(
-      "Couldn't ${action.toLowerCase()} ${entry.name}: "
-      '${errorMessage(error)}',
+      savedAnyway(error)
+          ? errorMessage(error)
+          : "Couldn't ${action.toLowerCase()} ${entry.name}: "
+                '${errorMessage(error)}',
     );
     // Held while the instances that it changes are read.
     setState(() => _busy = entry.name);
@@ -744,6 +746,8 @@ class _DevicesState extends ConsumerState<_Devices> {
     }
     if (!mounted) return;
     setState(() => _busy = null);
+    // Another page was opened meanwhile: the question isn't asked over it.
+    if (ModalRoute.of(context)?.isCurrent == false) return;
     final sure = await confirm(
       context,
       title: title,
