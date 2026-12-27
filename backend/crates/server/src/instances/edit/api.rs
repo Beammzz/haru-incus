@@ -323,6 +323,10 @@ pub async fn save(
 }
 
 /// [`save`] of a change that also looks at the record that was read.
+///
+/// The host's turn is held from the first read to the end of the job, as for a
+/// save of a profile: what a change reaches depends on the profiles, and what a
+/// change of a profile reaches depends on this instance.
 #[allow(clippy::too_many_arguments)]
 async fn save_with(
     state: &AppState,
@@ -334,6 +338,9 @@ async fn save_with(
     change: impl FnOnce(&mut Draft, &Map<String, Value>, &Value) -> Result<(), ApiError>,
 ) -> Result<Accepted, ApiError> {
     target::check(state, host, project, name).await?;
+    let guard = state.locks.write(host, &project.key(name))?;
+    // Last, as `Locks::host_wide` asks.
+    let turn = state.locks.host_wide(host).lock_owned().await;
     let registry = &state.registry;
     let path = instance_path(project, name);
     let read = incus::get_tagged(registry, host, &path).await?;
@@ -372,6 +379,7 @@ async fn save_with(
     }
     let put = draft.into_put(&record);
     let job = async move {
+        let _held = (guard, turn);
         incus::put_tagged(&target.state.registry, &target.host, &path, put, &read.etag)
             .await
             .map_err(|e| match e.http {
@@ -379,8 +387,10 @@ async fn save_with(
                 _ => target.hide_in(&e.message),
             })
     };
-    let new = NewJob::new("instance.config", host);
-    target::spawn_write(state, caller, new, host, project, name, job)
+    let new = NewJob::new("instance.config", host)
+        .target(name)
+        .project(project);
+    Ok(target::spawn_host_job(state, caller, new, job))
 }
 
 /// `GET /api/v1/hosts/{host}/instances/{name}/editable` → [`Editable`], read

@@ -44,6 +44,8 @@ summary: List, create, edit, copy, rename and delete the profiles of every host,
 - Delete only when nothing uses it, and type the name. `default` can't be deleted or renamed.
 - Fresh code for anything that reaches the host, by the rule of [spec-instance-editing](spec-instance-editing.md#access-to-the-host).
 - Saves are jobs sent with the version read (`If-Match`).
+- A save is refused if Incus can't show what an instance that has the profile gets from it, as it can't be checked.
+  A profile save and a save, restore or move of an instance on the same host wait for each other.
 - Lifecycle events `profile-*` make the app read the list again.
 
 ## Order of work

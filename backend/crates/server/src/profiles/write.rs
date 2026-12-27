@@ -21,17 +21,17 @@ use crate::instances::edit::api::{
     CHANGED, DeviceUpdate, SettingsUpdate, Version, YamlDocument, merged, takes_a_host_card,
     unquoted, version,
 };
-use crate::instances::edit::devices::{adds_folder, remove_device, set_device};
+use crate::instances::edit::devices::{DeviceSpec, adds_folder, remove_device, set_device};
 use crate::instances::edit::draft::Draft;
 use crate::instances::edit::settings::apply_profile_settings;
 use crate::instances::edit::yaml::{PROFILE, check_lines, from_yaml, to_yaml};
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
-use crate::oci::steps::Target;
+use crate::oci::steps::{Target, is_lost};
 use crate::profiles::{ALL, checked_path};
-use crate::projects::{InProject, Project, ProjectQuery};
-use crate::storage::{instance_users, missing};
+use crate::projects::{DEFAULT, InProject, Project, ProjectQuery};
+use crate::storage::{InstanceUser, instance_users, missing};
 
 type Accepted = (StatusCode, Json<ActionResponse>);
 
@@ -51,6 +51,19 @@ impl Reach {
         let openings = |(config, devices): &(Value, Value)| host_openings(config, devices);
         !openings(&self.after).is_subset(&openings(&self.before))
     }
+}
+
+/// Why nothing is saved when what `user` gets from the profile can't be read.
+fn unreadable(user: &InstanceUser) -> ApiError {
+    let there = match user.project.as_str() {
+        DEFAULT => String::new(),
+        project => format!(" in project {project}"),
+    };
+    ApiError::conflict(format!(
+        "{}{there} has the profile, but Incus doesn't show what it gets from it, so the \
+         change can't be checked",
+        user.name
+    ))
 }
 
 /// The instances that have the profile `was`, before and after it is `now`.
@@ -76,17 +89,24 @@ async fn users_reach(
         let mut all = profiles.as_array().into_iter().flatten();
         all.find(|other| other["name"] == name && Project::of(other) == project)
     };
-    let has_it = |record: &&Value| {
-        let project = Project::of(record);
-        let mut users = users.iter();
-        users.any(|user| record["name"] == user.name.as_str() && project.name() == user.project)
-    };
-    let instances = instances.as_array().into_iter().flatten();
-    instances
-        .filter(has_it)
-        .map(|record| {
-            let names = record["profiles"].as_array().into_iter().flatten();
+    users
+        .iter()
+        .map(|user| {
+            let mut all = instances.as_array().into_iter().flatten();
+            let record = all.find(|record| {
+                record["name"] == user.name.as_str() && Project::of(record).name() == user.project
+            });
+            // Incus lists one that it can't load without its profiles and
+            // config: what it would get can't be told.
+            let read = record.and_then(|record| {
+                let names = record["profiles"].as_array()?;
+                names.contains(&was["name"]).then_some((record, names))
+            });
+            let Some((record, names)) = read else {
+                return Err(unreadable(user));
+            };
             let layers = names
+                .iter()
                 .map(|name| name.as_str().and_then(given))
                 .collect::<Option<Vec<_>>>()
                 // Gone since the instance was read.
@@ -166,6 +186,11 @@ async fn save(
             .await
             .map_err(|e| match e.http {
                 Some(412) => CHANGED.into(),
+                // Incus saves the profile before it updates the instances.
+                _ if is_lost(&e) => format!(
+                    "{} (the profile may still have been saved)",
+                    target.hide_in(&e.message)
+                ),
                 // Also when only some instances couldn't take it: its text
                 // names them and says that the profile is saved.
                 _ => target.hide_in(&e.message),
@@ -194,7 +219,7 @@ async fn save(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a change that gives the profile or an instance that has it more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -230,11 +255,11 @@ pub async fn update_profile_settings(
     request_body = DeviceUpdate,
     responses(
         (status = 202, description = "Started", body = ActionResponse),
-        (status = 400, description = "Bad name or body. The message names a refused field; for a body of the wrong shape it says only that", body = ErrorResponse),
+        (status = 400, description = "Bad name or body, or `root_disk`, which is changed in the YAML. The message names a refused field; for a body of the wrong shape it says only that", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a change that gives the profile or an instance that has it more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -247,6 +272,10 @@ pub async fn set_profile_device(
 ) -> Result<Accepted, ApiError> {
     let req = unquoted(request)?;
     let change = |draft: &mut Draft| {
+        if matches!(req.device, DeviceSpec::RootDisk { .. }) {
+            let why = "device: the root disk of a profile is changed in its YAML";
+            return Err(ApiError::bad_request(why));
+        }
         // A profile inherits nothing.
         let none = Map::new();
         let new_folder = adds_folder(draft, &device, &req.device, &none);
@@ -282,7 +311,7 @@ pub async fn set_profile_device(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a removal that gives an instance that has the profile more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -368,7 +397,7 @@ pub async fn get_profile_yaml(
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a change that gives the profile or an instance that has it more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, profile or network", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]

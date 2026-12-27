@@ -64,11 +64,16 @@ impl Locks {
     /// deletes a network, makes a bucket or changes a profile, from its first
     /// read to its last write: S3 follows the address of a bridge, a bucket's
     /// name is free on the whole host or not at all, and what a change of a
-    /// profile reaches depends on the other profiles.
+    /// profile reaches depends on the other profiles and on the instances.
     ///
-    /// Such a job takes no other lock, neither before nor while it has this one,
-    /// so there is no order to keep. One that needs more takes this one last,
-    /// after a [`WriteGuard`] and [`Locks::attaching`].
+    /// So it is also held by what changes which profiles an instance has or
+    /// what it sets itself: a save of it, from its first read on, a restore and
+    /// a move to another project.
+    ///
+    /// The jobs named first take no other lock, neither before nor while they
+    /// have this one. What needs more takes this one last, after a
+    /// [`WriteGuard`], a [`Claim`] or [`Locks::attaching`], so nothing that has
+    /// this one waits for one of those.
     pub fn host_wide(&self, host: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut hosts = self.host_wide.lock().unwrap();
         hosts.entry(host.to_owned()).or_default().clone()

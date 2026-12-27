@@ -1,5 +1,7 @@
 //! `/api/v1/hosts/{host}/projects`, and moving an instance to another project.
 
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -253,6 +255,22 @@ async fn an_instance_moves_with_its_kept_version() {
     assert_eq!(job["state"], "success", "{job}");
     assert_eq!(job["project"], "media");
     assert_eq!(t.incus.instances(), before);
+}
+
+/// In another project the names of the profiles can mean other profiles, which
+/// a change of a profile goes by.
+#[tokio::test]
+async fn a_move_waits_for_the_hosts_turn() {
+    let mut t = with_media().await;
+    let turn = t.env.hub.state.locks.host_wide(&t.env.host);
+    let held = turn.lock().await;
+    let reply = move_web(&t, "default", "media").await;
+    assert_eq!(reply.0, StatusCode::ACCEPTED, "{}", reply.1);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(t.env.fake.calls().iter().all(|c| c.method == "GET"));
+    drop(held);
+    let job = ended(&mut t, reply).await;
+    assert_eq!(job["state"], "success", "{job}");
 }
 
 #[tokio::test]

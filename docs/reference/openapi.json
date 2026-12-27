@@ -7811,7 +7811,7 @@
             }
           },
           "400": {
-            "description": "Bad name or body. The message names a refused field; for a body of the wrong shape it says only that",
+            "description": "Bad name or body, or `root_disk`, which is changed in the YAML. The message names a refused field; for a body of the wrong shape it says only that",
             "content": {
               "application/json": {
                 "schema": {
@@ -7851,7 +7851,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it",
             "content": {
               "application/json": {
                 "schema": {
@@ -7985,7 +7985,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it",
             "content": {
               "application/json": {
                 "schema": {
@@ -8113,7 +8113,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it",
             "content": {
               "application/json": {
                 "schema": {
@@ -8357,7 +8357,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile",
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, or Incus doesn't show what an instance that has it gets from it",
             "content": {
               "application/json": {
                 "schema": {

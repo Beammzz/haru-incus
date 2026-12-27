@@ -172,6 +172,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   An empty value of an own key counts as not set, so the profile's applies.
 - The job's message has `***` for env values, cloud-init text, `systemd.credential*` and `smbios11.*`, old and new, the
   profiles' too, also as Go's `%q` escapes them, which is how Incus quotes a value.
+- A save has the host's turn (`Locks::host_wide`, after the instance's write guard) from its first read to the end of its job,
+  so no profile is changed between its check and its write ([Profiles](#profiles)). It waits in the request for whatever else
+  has it. A snapshot restore and a move to another project, which change the profiles that apply, take the turn in their jobs.
 
 ## Profiles
 - What and why: [spec-profiles](spec-profiles.md). Code: `profiles/`. People only (`403 key_forbidden`).
@@ -189,7 +192,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `PATCH .../{profile}/settings`: `profiles` is `400`, as a profile has none. `limits.cpu` and `limits.memory` can be set besides
     the keys an instance's form has, as a profile has no limits endpoint.
   - `PUT` and `DELETE .../{profile}/devices/{device}`: nothing is inherited. A new `host_path` gets `shift=true`, as in a container:
-    a profile can serve one, and a VM takes no notice.
+    a profile can serve one, and a VM takes no notice. `root_disk` is `400`: it is changed in the YAML.
   - `GET` and `PUT .../{profile}/yaml`: `description`, `config` and `devices`, all three; `ephemeral` and `profiles` are unknown keys.
 - A save is that of an instance: the version, `If-Match` (`412` fails the job), the hidden keys kept, a new line end refused in YAML,
   nothing quoted of a body of the wrong shape, `409 agent_too_old`. Incus gets `{config, description, devices}`.
@@ -197,10 +200,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   instances, then reaches into the host in a way it didn't, a `physical` or `sriov` network of an added or altered card included.
   For the instances the hub reads all instances and all profiles (`?recursion=1&all-projects=true`): taking something from a profile
   can bring what another of an instance's profiles gives.
+- `409 conflict`, naming it, if the list doesn't show one of them with its profiles, this one among them: Incus lists an instance
+  that it can't load without profiles and config.
 - Incus saves the profile even when some instances can't take the change: the job then fails with Incus's text, which names them and
   says so. `***` replaces the secrets as for an instance, those of the profile and of every instance that has it.
-- One save at a time on a host, from its first read to the end of its job (`Locks::host_wide`). It takes no instance's lock, so
-  it isn't refused while an OCI update or rollback of one that has the profile runs.
+  A write that got no answer fails with "(the profile may still have been saved)".
+- One save at a time on a host, from its first read to the end of its job, and none while an instance is saved, restored or moved
+  (`Locks::host_wide`). It takes no instance's lock, so it isn't refused while an OCI update or rollback of one that has the
+  profile runs.
 
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI

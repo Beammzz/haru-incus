@@ -1,5 +1,7 @@
 //! Snapshots and deleting an instance, over the real agent listener.
 
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -139,6 +141,23 @@ async fn restore_puts_the_snapshot_name() {
         ("PUT", "/1.0/instances/web")
     );
     assert_eq!(sent.body, json!({"restore": "snap0"}));
+}
+
+/// A restore brings back the snapshot's profiles, which a change of a profile
+/// goes by.
+#[tokio::test]
+async fn a_restore_waits_for_the_hosts_turn() {
+    let env = env(incus(writes_work)).await;
+    let turn = env.hub.state.locks.host_wide(&env.host);
+    let held = turn.lock().await;
+    let (status, reply) = write(&env, Method::POST, "/snapshots/snap0/restore", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let calls = env.fake.calls();
+    assert!(calls.iter().all(|c| c.path != "/1.0/instances/web"));
+    drop(held);
+    let job = env.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
 }
 
 #[tokio::test]

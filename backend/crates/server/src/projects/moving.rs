@@ -210,8 +210,12 @@ pub async fn move_instance(
         .target(&name)
         .project(&project);
     let caller = Caller::Person(user);
+    let turn = state.locks.host_wide(&host);
     Ok(target::spawn_host_job(&state, &caller, job, async move {
         let _claims = claims;
+        // In the other project the names of its profiles can mean other ones,
+        // which a change of a profile goes by.
+        let _turn = turn.lock().await;
         run(&from, &there, &names).await
     }))
 }

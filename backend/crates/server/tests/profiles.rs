@@ -1,5 +1,6 @@
 //! The profiles of a host, against a scripted Incus.
 
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -12,13 +13,14 @@ use server::instances::edit::draft::Draft;
 use server::instances::edit::{api, yaml};
 use server::keys::access::{KeyHosts, Level, Permissions, ReadLevel};
 use server::keys::store::{self, NewKey};
+use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
 
 mod common;
 
 use common::hub::{Auth, Ws, serve, try_connect_to};
-use common::incus::{Call, Env, env, incus, sync};
+use common::incus::{Call, Env, LINK_LOST, env, incus, sync};
 
 const ALL: &str = "/1.0/profiles?recursion=1&all-projects=true";
 const INSTANCES: &str = "/1.0/instances?recursion=1&all-projects=true";
@@ -315,6 +317,8 @@ struct World {
     etag: bool,
     /// How a `PUT` goes: its status and, for an error, Incus's text.
     put: (u16, &'static str),
+    /// Once set, a `PUT` without the host's turn is refused.
+    turn: Arc<OnceLock<Arc<Mutex<()>>>>,
 }
 
 fn made(project: &str, name: &str, config: Value, devices: Value) -> Value {
@@ -367,6 +371,7 @@ fn world() -> World {
         ],
         etag: true,
         put: (200, ""),
+        turn: Arc::default(),
     }
 }
 
@@ -418,8 +423,15 @@ impl World {
         profile
     }
 
-    /// The instance with what its profiles add, as Incus gives it.
+    /// The instance with what its profiles add, as Incus gives it. One that
+    /// is `broken` is what Incus lists when it can't load it.
     fn expanded(&self, instance: &Value) -> Value {
+        if instance["broken"] == true {
+            return json!({
+                "name": instance["name"], "project": instance["project"],
+                "status": "Error", "type": "container",
+            });
+        }
         let project = instance["project"].as_str().unwrap();
         let mut full = instance.clone();
         for (key, own) in [
@@ -437,7 +449,20 @@ impl World {
         full
     }
 
-    fn answer(&self, call: &Call) -> (u16, Value) {
+    /// What a `PUT` that goes through leaves.
+    fn write(&mut self, kind: &str, name: &str, project: &str, body: &Value) {
+        let of = |record: &&mut Value| record["name"] == name && record["project"] == project;
+        let all = match kind {
+            "profiles" => &mut self.profiles,
+            _ => &mut self.instances,
+        };
+        let record = all.iter_mut().find(of).unwrap();
+        for (key, value) in body.as_object().unwrap() {
+            record[key] = value.clone();
+        }
+    }
+
+    fn answer(&mut self, call: &Call) -> (u16, Value) {
         let error = |status: u16, text: &str| {
             let body = json!({"type": "error", "error": text, "error_code": status});
             (status, body)
@@ -449,7 +474,8 @@ impl World {
             return sync(json!(all));
         }
         if call.path == INSTANCES {
-            let all: Vec<Value> = self.instances.iter().map(|i| self.expanded(i)).collect();
+            let there = self.instances.iter().filter(|i| i["gone"] != true);
+            let all: Vec<Value> = there.map(|i| self.expanded(i)).collect();
             return sync(json!(all));
         }
         let parts: Vec<&str> = path.split('/').skip(2).collect();
@@ -464,10 +490,34 @@ impl World {
                 }
                 (status, body)
             }
-            ("PUT", ["profiles", _]) => match self.put {
-                (200, _) => sync(json!({})),
-                (status, text) => error(status, text),
-            },
+            ("GET", ["instances", name]) => {
+                let mut all = self.instances.iter();
+                let found = all.find(|i| i["name"] == *name && i["project"] == project);
+                let Some(instance) = found else {
+                    return error(404, "Instance not found");
+                };
+                let (status, mut body) = sync(self.expanded(instance));
+                body["etag"] = json!(ETAG);
+                (status, body)
+            }
+            ("PUT", [kind @ ("profiles" | "instances"), name]) => {
+                if self.turn.get().is_some_and(|turn| turn.try_lock().is_ok()) {
+                    return error(400, "written without the host's turn");
+                }
+                let name = &name.replace("%20", " ");
+                match self.put {
+                    (200, _) => {
+                        let seen = match *kind {
+                            "profiles" => self.seen(project, name).unwrap()["project"].clone(),
+                            _ => project.into(),
+                        };
+                        let seen = seen.as_str().unwrap().to_owned();
+                        self.write(kind, name, &seen, &call.body);
+                        sync(json!({}))
+                    }
+                    (status, text) => error(status, text),
+                }
+            }
             ("GET", ["networks", name]) => {
                 let kind = match *name {
                     "incusbr0" | "br1" => "bridge",
@@ -483,7 +533,8 @@ impl World {
 }
 
 async fn scripted(world: World) -> Env {
-    env(incus(move |call| world.answer(call))).await
+    let world = std::sync::Mutex::new(world);
+    env(incus(move |call| world.lock().unwrap().answer(call))).await
 }
 
 /// `default/yaml?project=media` is `.../default/yaml?project=media`.
@@ -1005,4 +1056,175 @@ async fn a_save_takes_the_hosts_turn() {
     assert_eq!(env.fake.calls().len(), asked_before);
     drop(held);
     written(&env, save.await).await;
+}
+
+/// Incus lists an instance that it can't load without its profiles, and one
+/// deleted meanwhile is not listed: what either would get can't be told.
+#[tokio::test]
+async fn an_instance_that_cannot_be_read_refuses_the_save() {
+    for mark in ["broken", "gone"] {
+        let mut world = held_back();
+        world.instance("db")[mark] = true.into();
+        let env = scripted(world).await;
+        let reply = settings(&env, "base", json!({"unset": ["security.privileged"]})).await;
+        let why = "db in project media has the profile, but Incus doesn't show what it gets \
+                   from it, so the change can't be checked";
+        refused(reply, StatusCode::CONFLICT, "conflict", why);
+        assert!(writes(&env).is_empty(), "{mark}");
+    }
+}
+
+/// Incus saves the profile before it updates the instances.
+#[tokio::test]
+async fn a_write_without_an_answer_may_have_been_saved() {
+    for status in [503, LINK_LOST] {
+        let env = scripted(World {
+            put: (status, "Incus is shutting down"),
+            ..world()
+        })
+        .await;
+        let reply = settings(&env, "base", json!({"description": "new"})).await;
+        let job = job(&env, reply).await;
+        assert_eq!(job["state"], "failure", "{job}");
+        let message = job["message"].as_str().unwrap();
+        assert!(
+            message.ends_with(" (the profile may still have been saved)"),
+            "{status}: {message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_root_disk_is_changed_in_yaml() {
+    let mut world = world();
+    world.profile("base")["devices"]["root"] =
+        json!({"type": "disk", "path": "/", "pool": "default"});
+    let env = scripted(world).await;
+    let disk = json!({"kind": "root_disk", "size_gib": 30});
+    for device in ["root", "other"] {
+        let reply = put_device(&env, "base", device, disk.clone()).await;
+        bad(
+            reply,
+            "device: the root disk of a profile is changed in its YAML",
+        );
+    }
+    assert!(writes(&env).is_empty());
+}
+
+/// A project with profiles of its own can have the same names as `default`:
+/// its instances get its own.
+#[tokio::test]
+async fn a_reveal_among_profiles_of_the_same_names() {
+    let mut world = world();
+    let privileged = json!({"security.privileged": "true"});
+    world.profiles = vec![
+        made("default", "base", json!({}), json!({})),
+        made("default", "open", json!({}), json!({})),
+        made("media", "open", privileged, json!({})),
+        made(
+            "media",
+            "base",
+            json!({"security.privileged": "false"}),
+            json!({}),
+        ),
+    ];
+    world.instance("db")["profiles"] = json!(["open", "base"]);
+    let env = scripted(world).await;
+    env.hub.clock.advance(STALE);
+    let unset = json!({"unset": ["security.privileged"]});
+    needs_a_code(settings(&env, "base?project=media", unset).await, "media's");
+    assert!(writes(&env).is_empty());
+}
+
+/// `q` makes privileged, and `p` holds that back for `web`, which has only `p`.
+fn p_and_q() -> World {
+    let privileged = |value: &str| json!({"security.privileged": value});
+    World {
+        profiles: vec![
+            made("default", "p", privileged("false"), json!({})),
+            made("default", "q", privileged("true"), json!({})),
+        ],
+        instances: vec![instance("default", "web", &["p"])],
+        ..world()
+    }
+}
+
+fn web(env: &Env, rest: &str) -> String {
+    format!("/api/v1/hosts/{}/instances/web/{rest}", env.host)
+}
+
+/// One request takes the key from `p` while another gives `web` also `q`. Each
+/// alone needs no code; whichever comes second does.
+#[tokio::test]
+async fn an_instance_save_and_a_profile_save_take_turns() {
+    let world = p_and_q();
+    let turn = world.turn.clone();
+    let record = world.instances[0].clone();
+    let env = scripted(world).await;
+    turn.set(env.hub.state.locks.host_wide(&env.host)).unwrap();
+    env.hub.clock.advance(STALE);
+    // The cards are two more reads before the write, so that without turns
+    // both saves would be checked against what there was.
+    let without = "description: \"\"\nconfig: {}\ndevices:\n  \
+                   eth0: {type: nic, network: incusbr0}\n  eth1: {type: nic, network: br1}\n";
+    let unset = json!({"version": version_of(&env, "p").await, "yaml": without});
+    let give = json!({"version": api::version(&record), "profiles": ["q", "p"]});
+    let (to_profile, to_instance) = (part(&env, "p", "yaml"), web(&env, "settings"));
+    let (profile, instance) = tokio::join!(
+        send(&env, Method::PUT, &to_profile, unset),
+        env.hub.patch(&to_instance, give),
+    );
+    let (accepted, asked) = match profile.0 {
+        StatusCode::ACCEPTED => (profile, instance),
+        _ => (instance, profile),
+    };
+    needs_a_code(asked, "the second");
+    let job = job(&env, accepted).await;
+    assert_eq!(job["state"], "success", "{job}");
+    assert_eq!(writes(&env).len(), 1);
+}
+
+/// Every save of an instance waits for the host's turn before it reads, and has
+/// it until it has written.
+#[tokio::test]
+async fn an_instance_save_takes_the_hosts_turn() {
+    let mut world = p_and_q();
+    world.instances[0]["devices"] = json!({"odd": {"type": "none"}});
+    let turn = world.turn.clone();
+    let env = scripted(world).await;
+    let locks = env.hub.state.locks.host_wide(&env.host);
+    turn.set(locks.clone()).unwrap();
+    let session = Some(env.hub.session.as_str());
+    let yaml = format!(
+        "description: new\nephemeral: false\nprofiles: [p]\n{}",
+        "config: {}\ndevices: {}\n"
+    );
+    for (method, rest, body) in [
+        (Method::PATCH, "settings", json!({"description": "new"})),
+        (
+            Method::PUT,
+            "devices/eth1",
+            json!({"device": {"kind": "removed"}}),
+        ),
+        (Method::DELETE, "devices/odd", json!({})),
+        (Method::PUT, "yaml", json!({"yaml": yaml})),
+    ] {
+        let (_, read) = env.hub.get(&web(&env, "editable")).await;
+        let mut body = body;
+        body["version"] = read["version"].clone();
+        let mut path = web(&env, rest);
+        if method == Method::DELETE {
+            path = format!("{path}?version={}", read["version"].as_str().unwrap());
+        }
+        let held = locks.lock().await;
+        let asked_before = env.fake.calls().len();
+        let save = env.hub.request(method, &path, session, &[], Some(body));
+        let mut save = std::pin::pin!(save);
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut save).await;
+        assert!(early.is_err(), "{rest}: {early:?}");
+        assert_eq!(env.fake.calls().len(), asked_before, "{rest}");
+        drop(held);
+        let job = job(&env, save.await).await;
+        assert_eq!(job["state"], "success", "{rest}: {job}");
+    }
 }

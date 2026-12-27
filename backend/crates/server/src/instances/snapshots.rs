@@ -241,7 +241,14 @@ pub async fn restore(
     }
     target::check(&state, &host, &project, &name).await?;
     let target = Target::new(state.clone(), host.clone(), project.clone());
-    let job = run_restore(target, name.clone(), snap);
+    let turn = state.locks.host_wide(&host);
+    let instance = name.clone();
+    let job = async move {
+        // It brings back the snapshot's profiles and settings, which a change
+        // of a profile goes by.
+        let _turn = turn.lock().await;
+        run_restore(target, instance, snap).await
+    };
     let new = NewJob::new("snapshot.restore", &host);
     target::spawn_write(&state, &caller, new, &host, &project, &name, job)
 }
