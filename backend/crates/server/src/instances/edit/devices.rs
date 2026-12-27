@@ -155,12 +155,15 @@ impl DeviceSpec {
 
     /// Whether the form can start from `device`. A disk is three things, the
     /// root, a volume and a folder of the host, and none is changed into another.
+    /// A proxy that listens inside the instance goes the other way than a port
+    /// forward, so it isn't one.
     fn edits(&self, device: &Device) -> bool {
         let text = |key: &str| device.get(key).map_or("", String::as_str);
         text("type") == self.device_type()
             && match self {
                 Self::RootDisk { .. } => text("path") == "/",
                 Self::HostPath { .. } => text("source").starts_with('/') && text("path") != "/",
+                Self::PortForward { .. } => matches!(text("bind"), "" | "host"),
                 _ => true,
             }
     }
@@ -218,7 +221,13 @@ impl DeviceSpec {
                 device.insert("listen".into(), format!("{protocol}:{listen}"));
                 device.insert("connect".into(), connect);
             }
-            Self::Gpu { pci } => put(&mut device, "pci", pci.clone()),
+            Self::Gpu { pci } => {
+                // The other ways to pick cards: left, they would still count.
+                for selector in ["id", "vendorid", "productid"] {
+                    device.remove(selector);
+                }
+                put(&mut device, "pci", pci.clone());
+            }
             Self::Removed => {}
         }
         device
@@ -514,6 +523,65 @@ mod tests {
                 json!({"type": "proxy", "listen": "tcp:192.0.2.1:8080",
                        "connect": after, "nat": "true"})
             );
+        }
+    }
+
+    /// A proxy that listens inside the instance goes the other way: nothing of
+    /// it is part of the forward the form describes.
+    #[test]
+    fn a_port_forward_replaces_a_proxy_that_listens_inside() {
+        let forwarded = |bind: &str| {
+            json!({"type": "proxy", "bind": bind, "listen": "unix:/run/agent.sock",
+                   "connect": "tcp:192.0.2.5:22", "uid": "1000", "gid": "1000",
+                   "mode": "0600"})
+        };
+        let spec = forward("0.0.0.0", 8080, 80);
+        let new = json!({"type": "proxy", "listen": "tcp:0.0.0.0:8080",
+                         "connect": "tcp:127.0.0.1:80"});
+        // `guest` and `container` are Incus's old names for `instance`.
+        for bind in ["instance", "guest", "container"] {
+            let mut own_one = draft(json!({"ssh": forwarded(bind)}));
+            assert_eq!(set_device(&mut own_one, "ssh", &spec, &Map::new()), Ok(()));
+            assert_eq!(own(&own_one, "ssh"), new, "own, {bind}");
+
+            let given = json!({"ssh": forwarded(bind)});
+            let mut none = Draft::default();
+            let given = given.as_object().unwrap();
+            assert_eq!(set_device(&mut none, "ssh", &spec, given), Ok(()));
+            assert_eq!(own(&none, "ssh"), new, "inherited, {bind}");
+        }
+
+        // `host` says what no `bind` does: it is edited, and stays.
+        let mut on_host = draft(json!({"ssh": {
+            "type": "proxy", "bind": "host", "listen": "tcp:0.0.0.0:22",
+            "connect": "tcp:192.0.2.5:22",
+        }}));
+        assert_eq!(set_device(&mut on_host, "ssh", &spec, &Map::new()), Ok(()));
+        assert_eq!(
+            own(&on_host, "ssh"),
+            json!({"type": "proxy", "bind": "host", "listen": "tcp:0.0.0.0:8080",
+                   "connect": "tcp:192.0.2.5:80"})
+        );
+    }
+
+    /// `id`, `vendorid` and `productid` pick cards, as `pci` does.
+    #[test]
+    fn a_gpu_form_replaces_how_the_cards_are_picked() {
+        let selected = json!({"type": "gpu", "id": "0", "vendorid": "10de",
+                              "productid": "2204", "mode": "0660"});
+        for (pci, expected) in [
+            (None, json!({"type": "gpu", "mode": "0660"})),
+            (
+                Some("0000:01:00.0"),
+                json!({"type": "gpu", "pci": "0000:01:00.0", "mode": "0660"}),
+            ),
+        ] {
+            let mut draft = draft(json!({ "gpu": selected.clone() }));
+            let spec = DeviceSpec::Gpu {
+                pci: pci.map(str::to_owned),
+            };
+            assert_eq!(set_device(&mut draft, "gpu", &spec, &Map::new()), Ok(()));
+            assert_eq!(own(&draft, "gpu"), expected, "{pci:?}");
         }
     }
 

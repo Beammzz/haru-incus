@@ -54,6 +54,16 @@ fn has_form(key: &str) -> bool {
             .is_some_and(|name| !name.is_empty())
 }
 
+/// The message for a key without a form. It can be a value typed into the name,
+/// or `name=value`, so only what can be a key's name is quoted.
+fn no_form(key: &str) -> String {
+    let name = key
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    let key = if name { key } else { "one of the keys" };
+    format!("{key}: can't be changed here")
+}
+
 /// The message never quotes the value.
 fn check_value(key: &str, value: &str) -> Result<(), String> {
     let checked = match key {
@@ -81,7 +91,7 @@ fn check_value(key: &str, value: &str) -> Result<(), String> {
 pub fn apply_settings(draft: &mut Draft, settings: &Settings) -> Result<(), String> {
     let mut keys = settings.set.keys().chain(&settings.unset);
     if let Some(key) = keys.find(|key| !has_form(key)) {
-        return Err(format!("{key}: can't be changed here"));
+        return Err(no_form(key));
     }
     for (key, value) in &settings.set {
         check_value(key, value)?;
@@ -187,6 +197,26 @@ mod tests {
         assert_eq!(apply_settings(&mut draft, &change), Ok(()));
         assert_eq!(draft.description, "");
         assert_eq!(draft.profiles, ["lan", "default"]);
+    }
+
+    /// A value typed into the name, or a whole `name=value`, is not echoed.
+    #[test]
+    fn a_refused_key_that_is_no_key_name_is_not_quoted() {
+        for key in [
+            "TZ=hunter2",
+            "Environment.A=hunter2",
+            "Environment.A: hunter2",
+            "A hunter2",
+            "A\nhunter2",
+        ] {
+            let mut draft = Draft::default();
+            for change in [settings(&[(key, "x")], &[]), settings(&[], &[key])] {
+                let why = apply_settings(&mut draft, &change).unwrap_err();
+                assert!(!why.contains("hunter2"), "{why}");
+                assert!(why.contains("can't be changed here"), "{why}");
+                assert_eq!(draft, Draft::default());
+            }
+        }
     }
 
     #[test]
