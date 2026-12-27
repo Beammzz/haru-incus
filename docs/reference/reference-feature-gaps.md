@@ -31,8 +31,7 @@ summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; rea
 - Create an instance or an image from a snapshot.
 
 ## Profiles
-- The whole section: list, detail, create, edit, copy, delete. A profile can only be picked, at create time or for an
-  instance under Config.
+- A profile's volumes and root disk can only be changed as YAML ([spec-profiles](../specs/spec-profiles.md)).
 
 ## Storage
 - Pools: create, edit, delete, detail page.
@@ -62,7 +61,7 @@ summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; rea
 - Image registries, placement groups, replicators and load balancer pools: taken to be LXD features, not Incus gaps.
 
 ## Left out on purpose
-- Pools, profiles and several users are non-goals in [spec-v1-overview](../specs/spec-v1-overview.md).
+- Pools and several users are non-goals in [spec-v1-overview](../specs/spec-v1-overview.md).
 - Volume snapshots, ACLs, forwards, peers and OVN are non-goals in [spec-storage-networks](../specs/spec-storage-networks.md).
 - Project restrictions and renaming are non-goals in [spec-projects](../specs/spec-projects.md).
 

@@ -6,8 +6,9 @@
 # bridge's address, and see that an object stays readable when the address changes
 # and when Incus restarts. Move the container between projects, with limits that are
 # given out in full, and roll it back there. Change an OCI container from a registry of the VM's own
-# as the editor does, and update it: what was changed stays. Last, turn on updates and start one of
-# a flake that can't be built, in the git repository of a normal user.
+# as the editor does, and update it: what was changed stays. Change a profile that containers of two
+# projects have, and delete it once none does. Last, turn on updates and start one of a flake that
+# can't be built, in the git repository of a normal user.
 self:
 { ... }:
 let
@@ -813,6 +814,62 @@ in
         status, reply = request(*settings(version, {"boot.autostart": "true"}, "app-old"))
         assert status == 409, (status, reply)
         assert "kept version of app" in reply["error"]["message"], reply
+
+    def profile_of_web(profiles):
+        succeeds("PATCH", "/instances/web/settings", {
+            "version": read("editable", "web")["version"],
+            "set": {}, "unset": [], "profiles": profiles,
+        })
+
+    # What the instance gets, from its profiles too.
+    def priority(project, name):
+        return in_project(project, f"config get {name} boot.autostart.priority --expanded")
+
+    with subtest("a change of a profile reaches the containers of two projects"):
+        succeeds("POST", "/profiles", {"name": "extra"})
+        profile_of_web(["default", "extra"])
+        # This one shares the profiles of `default`.
+        succeeds("POST", "/projects", {"name": "shared", "separate": False})
+        in_project("shared", "init tiny other -p default -p extra")
+        status, extra = request("GET", "/profiles/extra")
+        assert status == 200, (status, extra)
+        assert extra["used_by"] == [
+            {"project": "default", "name": "web"}, {"project": "shared", "name": "other"},
+        ], extra
+        listed = {(p["project"], p["name"]): p for p in request("GET", "/profiles")[1]}
+        # `lab` has profiles of its own.
+        assert sorted(listed) == [
+            ("default", "default"), ("default", "extra"), ("lab", "default")
+        ], listed
+        assert listed[("default", "extra")]["used_by"] == extra["used_by"], listed
+        succeeds("PATCH", "/profiles/extra/settings", {
+            "version": extra["editable"]["version"],
+            "set": {"boot.autostart.priority": "7"}, "unset": [],
+        })
+        assert (priority("default", "web"), priority("shared", "other")) == ("7", "7")
+        assert in_project("default", "config get web boot.autostart.priority") == ""
+        # A save rests on this, as one of an instance does.
+        answered = machine.succeed(
+            "curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'If-Match: other' -d '{}' "
+            "--unix-socket /var/lib/incus/unix.socket http://incus/1.0/profiles/extra"
+        )
+        assert answered == "412", answered
+
+    with subtest("a profile is deleted only once nothing has it"):
+        def is_in_use(by):
+            status, reply = request("DELETE", "/profiles/extra")
+            assert status == 409, (status, reply)
+            assert reply["error"]["message"] == f"{by} has the profile", reply
+
+        is_in_use("web")
+        profile_of_web(["default"])
+        assert priority("default", "web") == ""
+        is_in_use("other in project shared")
+        in_project("shared", "delete other")
+        # It sets something.
+        fresh_code()
+        succeeds("DELETE", "/profiles/extra")
+        machine.fail("incus profile show extra")
 
     with subtest("the flake is in the repository of a normal user"):
         def alice(command):

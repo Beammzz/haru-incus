@@ -12,7 +12,8 @@ summary: List, create, edit, copy, rename and delete the profiles of every host,
 ## Context
 - A profile can only be picked while creating an instance. The whole section of `incus-ui-canonical` is missing.
 - [spec-v1-overview](spec-v1-overview.md) left managing profiles out. Harumi put it back on 2026-12-27.
-- Facts about Incus here were read in its 7.0.2 source, not tried on a host.
+- Facts about Incus here were read in its 7.0.2 source. The VM test (`nix/tests/modules.nix`) tries these on a real
+  one: a profile's users in a project that shares it, a save that reaches them, `If-Match` on a save, and a delete.
 
 ## Goals
 - See, create, edit, copy, rename and delete profiles of every host, and of projects with profiles of their own.
