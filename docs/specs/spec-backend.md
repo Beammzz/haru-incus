@@ -230,7 +230,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 ## Projects
 - Read live from Incus, people only ([spec-projects](spec-projects.md)). Code: `projects/`. Writes are jobs: `project.create|update|delete`, `target` the project, and `instance.move`, `action` the project it goes to.
 - `GET /api/v1/hosts/{host}/projects` → `[{name, description, separate, instances, others, memory, cpus, disk}]`, `default` first. `others` counts what else keeps it from being deleted.
-  - `memory`, `cpus`, `disk`: `{limit, given}` from Incus's `/1.0/projects/{name}/state`, in bytes and CPUs. `given` adds up the limits of its instances, not what they use.
+  - `memory`, `cpus`, `disk`: `{limit, given}` from Incus's `/1.0/projects/{name}/state`, in bytes and CPUs. `given` adds up the limits of its instances, not what they use. The fields there are `Limit` and `Usage` in the 7.0.2 release and in lower case in later builds that call themselves 7.0.2 too, so either is read.
 - `POST` of it: `{name, description?, separate}`. Shared: `features.images|profiles|storage.volumes|storage.buckets` are `"false"`. Separate: `"true"`, then the `default` profile is copied in; if that fails the project is deleted again.
 - `PATCH .../{project} {description}`. `DELETE`: `400` for `default`, `409` naming what is in it; images that Incus only cached are deleted first.
 - Limits (`projects/limits.rs`). `GET .../projects/{project}/limits` → `{memory_mib, cpus, disk_gib, kept_cpus, other_disk_mib, instances: [{name, vm, memory_mib, cpus, disk_gib}]}`, own or from a profile. Kept and unfinished versions aren't in the list.

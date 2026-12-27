@@ -1079,7 +1079,7 @@ impl World {
                 .filter_map(|(_, i)| size_of(&i["config"][key]))
                 .sum();
             let limit = size_of(&config[key]).map_or(-1, |limit| limit as i64);
-            json!({"Limit": limit, "Usage": given})
+            json!({"limit": limit, "usage": given})
         };
         json!({"resources": {
             "memory": of("limits.memory"), "cpu": of("limits.cpu"), "disk": of("limits.disk"),

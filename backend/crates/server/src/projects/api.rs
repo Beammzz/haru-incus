@@ -74,10 +74,12 @@ pub struct Budget {
 }
 
 fn budget(resource: &Value) -> Budget {
+    // `Limit` and `Usage` in the 7.0.2 release, in lower case in later builds of it.
+    let of = |lower: &str, upper: &str| resource[lower].as_u64().or(resource[upper].as_u64());
     Budget {
         // -1 is none.
-        limit: resource["Limit"].as_u64(),
-        given: resource["Usage"].as_u64().unwrap_or(0),
+        limit: of("limit", "Limit"),
+        given: of("usage", "Usage").unwrap_or(0),
     }
 }
 
@@ -428,4 +430,21 @@ pub async fn remove(
         }
         Ok(())
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_budget_in_either_spelling() {
+        for resource in [
+            json!({"Limit": 3, "Usage": 2}),
+            json!({"limit": 3, "usage": 2}),
+        ] {
+            let budget = budget(&resource);
+            assert_eq!((budget.limit, budget.given), (Some(3), 2));
+        }
+        assert_eq!(budget(&json!({"limit": -1, "usage": 0})).limit, None);
+    }
 }
