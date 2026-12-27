@@ -2375,6 +2375,395 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/instances/{name}/devices/{device}": {
+      "put": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Add or change a device of an instance",
+        "operationId": "setInstanceDevice",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device",
+            "in": "path",
+            "description": "Device name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name or body; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), a change that gives more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, instance, profile or network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, or an update or rollback of it is running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Remove a device of an instance's own",
+        "operationId": "removeInstanceDevice",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device",
+            "in": "path",
+            "description": "Device name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "description": "The `version` that was read.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name or query, or not a device of the instance itself",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), a removal that gives more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, instance, profile or network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, or an update or rollback of it is running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/instances/{name}/editable": {
+      "get": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Show what of an instance can be changed",
+        "operationId": "getEditableInstance",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The instance's own settings and devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Editable"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad instance name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, instance or profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or its agent is too old (`agent_too_old`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances/{name}/files": {
       "get": {
         "tags": [
@@ -3979,6 +4368,134 @@
           },
           "502": {
             "description": "No good answer from the registry (`registry_error`) or Incus (`incus_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/instances/{name}/settings": {
+      "patch": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Change an instance's description, profiles and settings",
+        "operationId": "updateInstanceSettings",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name or body; the message names the field or key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), a change that gives more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, instance, profile or network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, or an update or rollback of it is running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10953,6 +11470,186 @@
           }
         }
       },
+      "DeviceSpec": {
+        "oneOf": [
+          {
+            "type": "object",
+            "title": "RootDisk",
+            "description": "The size of the root disk.",
+            "required": [
+              "size_gib",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "root_disk"
+                ]
+              },
+              "size_gib": {
+                "type": "integer",
+                "format": "int32",
+                "description": "1 to 65536. A VM's disk only grows.",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "HostPath",
+            "description": "A folder of the host. Needs a fresh TOTP.",
+            "required": [
+              "source",
+              "path",
+              "readonly",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "host_path"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "Where it is mounted in the instance."
+              },
+              "readonly": {
+                "type": "boolean"
+              },
+              "source": {
+                "type": "string",
+                "description": "The absolute path on the host."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "Nic",
+            "description": "A network card.",
+            "required": [
+              "network",
+              "managed",
+              "kind"
+            ],
+            "properties": {
+              "ipv4": {
+                "type": "string",
+                "description": "A fixed address, on a managed network only."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "nic"
+                ]
+              },
+              "mac": {
+                "type": "string"
+              },
+              "managed": {
+                "type": "boolean",
+                "description": "Whether Incus manages the network."
+              },
+              "network": {
+                "type": "string",
+                "description": "A network of Incus, or a bridge of the host."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "PortForward",
+            "description": "A port of the host that leads to one of the instance.",
+            "required": [
+              "protocol",
+              "listen_address",
+              "listen_port",
+              "connect_port",
+              "kind"
+            ],
+            "properties": {
+              "connect_port": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "port_forward"
+                ]
+              },
+              "listen_address": {
+                "type": "string"
+              },
+              "listen_port": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "protocol": {
+                "$ref": "#/components/schemas/PortProtocol"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "Gpu",
+            "description": "Needs a fresh TOTP.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "gpu"
+                ]
+              },
+              "pci": {
+                "type": "string",
+                "description": "The PCI address of one card; without it all of them."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "Removed",
+            "description": "Takes away a device that a profile gives.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "removed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "A device as a form describes it."
+      },
+      "DeviceUpdate": {
+        "type": "object",
+        "description": "`PUT .../devices/{device}`.",
+        "required": [
+          "version",
+          "device"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/DeviceSpec"
+          },
+          "version": {
+            "type": "string",
+            "description": "The `version` that was read."
+          }
+        }
+      },
       "DiskUsage": {
         "type": "object",
         "required": [
@@ -11003,6 +11700,77 @@
           "url": {
             "type": "string",
             "description": "`http` or `https`. The host fetches it, so it can also be an address\nthat only the host reaches."
+          }
+        }
+      },
+      "Editable": {
+        "type": "object",
+        "description": "What of an instance can be changed. It can hold passwords.",
+        "required": [
+          "version",
+          "kind",
+          "running",
+          "description",
+          "ephemeral",
+          "profiles",
+          "config",
+          "devices",
+          "inherited",
+          "gpus"
+        ],
+        "properties": {
+          "config": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigEntry"
+            },
+            "description": "The instance's own, by key, without what Incus and the hub keep."
+          },
+          "description": {
+            "type": "string"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            },
+            "description": "The instance's own, by name."
+          },
+          "ephemeral": {
+            "type": "boolean",
+            "description": "Incus deletes it when it stops."
+          },
+          "gpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Gpu"
+            },
+            "description": "The graphics cards of the host; empty if Incus can't tell."
+          },
+          "inherited": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            },
+            "description": "What the profiles give, by name, also where an own device takes its\nplace."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`container`, `vm`, `oci` or `profile`."
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "In the order they apply."
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string",
+            "description": "Goes back with a change: one made meanwhile refuses it."
           }
         }
       },
@@ -11186,6 +11954,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "Gpu": {
+        "type": "object",
+        "required": [
+          "pci",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "pci": {
+            "type": "string",
+            "description": "The PCI address."
+          }
+        }
       },
       "HeadersResponse": {
         "type": "object",
@@ -13340,6 +14124,59 @@
             "description": "The bridge, with `bridge`. Not needed if only one can be it."
           }
         }
+      },
+      "Settings": {
+        "type": "object",
+        "description": "What the settings forms change. What is left out stays as it is. No `Debug`\noutput, as `set` can hold passwords.",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "All of them, in order."
+          },
+          "set": {
+            "type": "object",
+            "description": "Config keys and their new values: `boot.autostart` with its `.priority`\nand `.delay`, `security.nesting`, `.privileged`, `.protection.delete`\nand `.secureboot`, `cloud-init.user-data` and `.network-config`, and\n`environment.*`.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "unset": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Keys of the same list to take away."
+          }
+        }
+      },
+      "SettingsUpdate": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Settings"
+          },
+          {
+            "type": "object",
+            "required": [
+              "version"
+            ],
+            "properties": {
+              "version": {
+                "type": "string",
+                "description": "The `version` that was read."
+              }
+            }
+          }
+        ],
+        "description": "`PATCH .../settings`."
       },
       "ShellKind": {
         "type": "string",

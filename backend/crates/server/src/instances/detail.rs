@@ -123,7 +123,7 @@ fn text(value: &Value) -> String {
 }
 
 /// A JSON object of strings, by key.
-fn entries(map: &Value) -> Vec<ConfigEntry> {
+pub(super) fn entries(map: &Value) -> Vec<ConfigEntry> {
     let mut all: Vec<ConfigEntry> = map
         .as_object()
         .into_iter()

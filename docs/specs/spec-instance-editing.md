@@ -70,6 +70,8 @@ On a phone each Edit is a bottom sheet.
 - A device from a profile is marked with its name. "Override" copies it to the instance; removing the copy brings the profile's back.
   "Remove from this instance" adds a `none` device of the same name.
 - Other types (USB, unix, TPM, PCI, …) are listed and can be removed; adding or changing one is in YAML.
+- A new folder of the host gets `shift=true` in a container, as an OCI create does, not in a VM. An edit of a folder,
+  or an override of a profile's, keeps what it has.
 
 ## Edit as YAML
 - `description`, `ephemeral`, `profiles`, `config`, `devices`: the instance's own, not what profiles give.
@@ -84,6 +86,9 @@ On a phone each Edit is a bottom sheet.
 - The builder's call, to add to that rule: a network card of `nictype` `physical` or `sriov` (it takes a card of the host), and a proxy with
   `bind=instance` (it reaches ports only the host sees; `guest` and `container` are Incus's old names for it). This also
   tightens what API keys may open a shell or files on.
+- A network card can take a card of the host without saying so: `network=<name>` of a managed network of type `physical`
+  or `sriov`. A save reads the network of every card that it adds or alters, by a profile too, and asks for the code for
+  those types. If the network can't be read, nothing is saved. Only saves do this; create, shells and files don't.
 
 ## Rules
 - Every save is a job `instance.config`, sent with the version that was read (`If-Match`). If it changed in between, it is refused and read again.

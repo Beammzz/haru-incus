@@ -1,0 +1,498 @@
+//! Reading what can be changed of an instance, and writing it back for the
+//! version that was read.
+
+use std::collections::BTreeMap;
+
+use axum::Json;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::IntoResponse;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use utoipa::{IntoParams, ToSchema};
+
+use crate::agents::registry::Registry;
+use crate::app::AppState;
+use crate::auth::extract::AuthUser;
+use crate::auth::session::unix;
+use crate::error::{ApiError, ErrorResponse};
+use crate::images::create::host_openings;
+use crate::incus::{self, segment};
+use crate::instances::detail::{ConfigEntry, Device, entries};
+use crate::instances::edit::devices::{DeviceSpec, adds_folder, remove_device, set_device};
+use crate::instances::edit::draft::Draft;
+use crate::instances::edit::settings::{Settings, apply_settings};
+use crate::instances::model::{Kind, kind_of};
+use crate::instances::target::{self, ActionResponse};
+use crate::jobs::NewJob;
+use crate::keys::extract::Caller;
+use crate::oci::steps::{NEW_FOR, PREVIOUS_OF, Target, config_value, is_version};
+use crate::projects::{InProject, Project, ProjectQuery};
+use crate::storage::missing;
+use crate::storage::volumes::body;
+
+type Accepted = (StatusCode, Json<ActionResponse>);
+
+const CHANGED: &str = "it was changed meanwhile; read it again";
+
+/// What of an instance can be changed. It can hold passwords.
+#[derive(Serialize, ToSchema)]
+pub struct Editable {
+    /// Goes back with a change: one made meanwhile refuses it.
+    pub version: String,
+    /// `container`, `vm`, `oci` or `profile`.
+    pub kind: String,
+    pub running: bool,
+    pub description: String,
+    /// Incus deletes it when it stops.
+    pub ephemeral: bool,
+    /// In the order they apply.
+    pub profiles: Vec<String>,
+    /// The instance's own, by key, without what Incus and the hub keep.
+    pub config: Vec<ConfigEntry>,
+    /// The instance's own, by name.
+    pub devices: Vec<Device>,
+    /// What the profiles give, by name, also where an own device takes its
+    /// place.
+    pub inherited: Vec<Device>,
+    /// The graphics cards of the host; empty if Incus can't tell.
+    pub gpus: Vec<Gpu>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Gpu {
+    /// The PCI address.
+    pub pci: String,
+    pub name: String,
+}
+
+/// `PATCH .../settings`.
+#[derive(Deserialize, ToSchema)]
+pub struct SettingsUpdate {
+    /// The `version` that was read.
+    version: String,
+    #[serde(flatten)]
+    settings: Settings,
+}
+
+/// `PUT .../devices/{device}`.
+#[derive(Deserialize, ToSchema)]
+pub struct DeviceUpdate {
+    /// The `version` that was read.
+    version: String,
+    device: DeviceSpec,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct Version {
+    /// The `version` that was read.
+    version: String,
+}
+
+fn instance_path(project: &Project, name: &str) -> String {
+    project.path(&format!("/1.0/instances/{name}"))
+}
+
+async fn profile(
+    registry: &Registry,
+    host: &str,
+    project: &Project,
+    name: &str,
+) -> Result<Value, ApiError> {
+    let path = project.path(&format!("/1.0/profiles/{}", segment(name)));
+    let record = incus::get(registry, host, &path).await;
+    record.map_err(missing("no such profile"))
+}
+
+/// The members of a JSON object.
+fn members(map: &Value) -> impl Iterator<Item = (String, Value)> {
+    let map = map.as_object().into_iter().flatten();
+    map.map(|(key, value)| (key.clone(), value.clone()))
+}
+
+/// Expanded config and devices of a draft: its profiles in order, then its own.
+pub async fn expanded(
+    registry: &Registry,
+    host: &str,
+    project: &Project,
+    draft: &Draft,
+) -> Result<(Value, Value), ApiError> {
+    let mut config = Map::new();
+    let mut devices = Map::new();
+    for name in &draft.profiles {
+        let given = profile(registry, host, project, name).await?;
+        config.extend(members(&given["config"]));
+        devices.extend(members(&given["devices"]));
+    }
+    // Incus stores no empty value: the profile's applies then.
+    let own = draft.config.iter().filter(|(_, value)| !value.is_empty());
+    config.extend(own.map(|(key, value)| (key.clone(), value.clone().into())));
+    let own = draft.devices.iter();
+    devices.extend(own.map(|(name, device)| (name.clone(), json!(device))));
+    Ok((config.into(), devices.into()))
+}
+
+/// What the profiles give, each device with the profile it comes from.
+async fn inherited(
+    registry: &Registry,
+    host: &str,
+    project: &Project,
+    profiles: &[String],
+) -> Result<Vec<Device>, ApiError> {
+    let mut devices = BTreeMap::new();
+    for name in profiles {
+        let given = profile(registry, host, project, name).await?;
+        for (device, props) in members(&given["devices"]) {
+            let found = Device {
+                name: device.clone(),
+                profile: Some(name.clone()),
+                props: entries(&props),
+            };
+            devices.insert(device, found);
+        }
+    }
+    Ok(devices.into_values().collect())
+}
+
+/// The graphics cards on PCI, which a `gpu` device can name.
+async fn gpus(registry: &Registry, host: &str) -> Vec<Gpu> {
+    // Without them the editor still loads.
+    let resources = incus::get(registry, host, "/1.0/resources").await;
+    let resources = resources.unwrap_or_default();
+    let cards = resources["gpu"]["cards"].as_array().into_iter().flatten();
+    cards
+        .filter_map(|card| {
+            let text = |key: &str| card[key].as_str().filter(|text| !text.is_empty());
+            let pci = text("pci_address")?;
+            let name = text("product").or_else(|| text("vendor")).unwrap_or(pci);
+            Some(Gpu {
+                pci: pci.to_owned(),
+                name: name.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Why the instance of `record` isn't changed: it is a version of an updated
+/// container, whose marks a rollback or repair goes by.
+fn refusal(name: &str, record: &Value) -> Option<String> {
+    let kept_for = config_value(record, PREVIOUS_OF);
+    let new_for = config_value(record, NEW_FOR);
+    if is_version(record, name) {
+        Some("its last update was cut short; roll back first".into())
+    } else if !kept_for.is_empty() {
+        Some(format!("it is the kept version of {kept_for}"))
+    } else if !new_for.is_empty() {
+        Some(format!("it is the unfinished new version of {new_for}"))
+    } else {
+        None
+    }
+}
+
+/// Whether a network card that is new or altered is on a network of Incus that
+/// hands a card of the host to the instance, which the device doesn't say.
+async fn takes_a_host_card(
+    registry: &Registry,
+    host: &str,
+    project: &Project,
+    before: &Value,
+    after: &Value,
+) -> Result<bool, ApiError> {
+    for (name, device) in after.as_object().into_iter().flatten() {
+        if device["type"] != "nic" || before.get(name) == Some(device) {
+            continue;
+        }
+        let Some(network) = device["network"].as_str().filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let path = project.path(&format!("/1.0/networks/{}", segment(network)));
+        let record = incus::get(registry, host, &path)
+            .await
+            .map_err(missing("no such network"))?;
+        if matches!(record["type"].as_str(), Some("physical" | "sriov")) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Read, check, change, check again, write with If-Match, as a job. `change`
+/// gets the draft and the devices that its profiles give, by name.
+#[allow(clippy::too_many_arguments)]
+pub async fn save(
+    state: &AppState,
+    caller: &Caller,
+    host: &str,
+    project: &Project,
+    name: &str,
+    version: &str,
+    change: impl FnOnce(&mut Draft, &Map<String, Value>) -> Result<(), ApiError>,
+) -> Result<Accepted, ApiError> {
+    let change =
+        |draft: &mut Draft, inherited: &Map<String, Value>, _: &Value| change(draft, inherited);
+    save_with(state, caller, host, project, name, version, change).await
+}
+
+/// [`save`] of a change that also looks at the record that was read.
+#[allow(clippy::too_many_arguments)]
+async fn save_with(
+    state: &AppState,
+    caller: &Caller,
+    host: &str,
+    project: &Project,
+    name: &str,
+    version: &str,
+    change: impl FnOnce(&mut Draft, &Map<String, Value>, &Value) -> Result<(), ApiError>,
+) -> Result<Accepted, ApiError> {
+    target::check(state, host, project, name).await?;
+    let registry = &state.registry;
+    let path = instance_path(project, name);
+    let read = incus::get_tagged(registry, host, &path).await?;
+    let record = read.value;
+    if let Some(why) = refusal(name, &record) {
+        return Err(ApiError::conflict(why));
+    }
+    if version != read.etag {
+        return Err(ApiError::conflict(CHANGED));
+    }
+
+    let mut draft = Draft::from_record(&record);
+    let profiles_only = Draft {
+        profiles: draft.profiles.clone(),
+        ..Draft::default()
+    };
+    let (_, given) = expanded(registry, host, project, &profiles_only).await?;
+    let given = given.as_object().cloned().unwrap_or_default();
+    change(&mut draft, &given, &record)?;
+
+    let (config, devices) = expanded(registry, host, project, &draft).await?;
+    let before = &record["expanded_devices"];
+    let openings = host_openings(&record["expanded_config"], before);
+    let opens_more = !host_openings(&config, &devices).is_subset(&openings)
+        || takes_a_host_card(registry, host, project, before, &devices).await?;
+    if opens_more {
+        caller.host_access(host, unix(state.clock.now()))?;
+    }
+
+    // Incus quotes values in some errors, the old ones and the new.
+    let mut target = Target::new(state.clone(), host.to_owned(), project.clone());
+    for config in [&record["expanded_config"], &config] {
+        if let Some(config) = config.as_object() {
+            target.hide_secrets(config);
+        }
+    }
+    let put = draft.into_put(&record);
+    let job = async move {
+        incus::put_tagged(&target.state.registry, &target.host, &path, put, &read.etag)
+            .await
+            .map_err(|e| match e.http {
+                Some(412) => CHANGED.into(),
+                _ => target.hide_in(&e.message),
+            })
+    };
+    let new = NewJob::new("instance.config", host);
+    target::spawn_write(state, caller, new, host, project, name, job)
+}
+
+/// `GET /api/v1/hosts/{host}/instances/{name}/editable` → [`Editable`], read
+/// live. Not cached by browsers: the config can hold passwords.
+#[utoipa::path(
+    get,
+    path = "/api/v1/hosts/{host}/instances/{name}/editable",
+    operation_id = "getEditableInstance",
+    summary = "Show what of an instance can be changed",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
+    ),
+    responses(
+        (status = 200, description = "The instance's own settings and devices", body = Editable),
+        (status = 400, description = "Bad instance name", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`)", body = ErrorResponse),
+        (status = 404, description = "No such host, instance or profile", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or its agent is too old (`agent_too_old`)", body = ErrorResponse),
+        (status = 502, description = "Incus refused (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn editable(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
+) -> Result<impl IntoResponse, ApiError> {
+    target::check(&state, &host, &project, &name).await?;
+    let registry = &state.registry;
+    let read = incus::get_tagged(registry, &host, &instance_path(&project, &name)).await?;
+    let record = read.value;
+    let kind = match kind_of(&record) {
+        Kind::Container => "container",
+        Kind::Vm => "vm",
+        Kind::Oci => "oci",
+    };
+    let draft = Draft::from_record(&record);
+    let inherited = inherited(registry, &host, &project, &draft.profiles).await?;
+    let config = draft.config.into_iter();
+    let devices = draft.devices.iter().map(|(name, props)| Device {
+        name: name.clone(),
+        profile: None,
+        props: entries(&json!(props)),
+    });
+    let editable = Editable {
+        version: read.etag,
+        kind: kind.into(),
+        running: record["status"] == "Running",
+        description: draft.description,
+        ephemeral: draft.ephemeral,
+        profiles: draft.profiles,
+        config: config
+            .map(|(key, value)| ConfigEntry { key, value })
+            .collect(),
+        devices: devices.collect(),
+        inherited,
+        gpus: gpus(registry, &host).await,
+    };
+    Ok((
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(editable),
+    ))
+}
+
+/// `PATCH .../{name}/settings` → `202 {job_id}`.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/hosts/{host}/instances/{name}/settings",
+    operation_id = "updateInstanceSettings",
+    summary = "Change an instance's description, profiles and settings",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
+    ),
+    request_body = SettingsUpdate,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad name or body; the message names the field or key", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), a change that gives more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host, instance, profile or network", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, or an update or rollback of it is running", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn update_settings(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
+    request: Result<Json<SettingsUpdate>, JsonRejection>,
+) -> Result<Accepted, ApiError> {
+    let req = body(request)?;
+    let caller = Caller::Person(user);
+    let change = |draft: &mut Draft, _: &Map<String, Value>| {
+        apply_settings(draft, &req.settings).map_err(ApiError::bad_request)
+    };
+    let version = &req.version;
+    save(&state, &caller, &host, &project, &name, version, change).await
+}
+
+/// `PUT .../{name}/devices/{device}` → `202 {job_id}`: the instance's own
+/// device of that name is what the body says.
+#[utoipa::path(
+    put,
+    path = "/api/v1/hosts/{host}/instances/{name}/devices/{device}",
+    operation_id = "setInstanceDevice",
+    summary = "Add or change a device of an instance",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Instance name"),
+        ("device" = String, Path, description = "Device name"),
+        ProjectQuery,
+    ),
+    request_body = DeviceUpdate,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad name or body; the message names the field", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), a change that gives more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host, instance, profile or network", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, or an update or rollback of it is running", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn set_instance_device(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((host, name, device)): Path<(String, String, String)>,
+    InProject(project): InProject,
+    request: Result<Json<DeviceUpdate>, JsonRejection>,
+) -> Result<Accepted, ApiError> {
+    let req = body(request)?;
+    let caller = Caller::Person(user);
+    let change = |draft: &mut Draft, given: &Map<String, Value>, record: &Value| {
+        let new_folder = adds_folder(draft, &device, &req.device, given);
+        set_device(draft, &device, &req.device, given).map_err(ApiError::bad_request)?;
+        // As for an OCI create: in a container the files keep their owners.
+        if new_folder
+            && record["type"] != "virtual-machine"
+            && let Some(folder) = draft.devices.get_mut(&device)
+        {
+            folder.insert("shift".into(), "true".into());
+        }
+        Ok(())
+    };
+    let version = &req.version;
+    save_with(&state, &caller, &host, &project, &name, version, change).await
+}
+
+/// `DELETE .../{name}/devices/{device}?version=` → `202 {job_id}`: the
+/// instance's own device goes; one of that name from a profile is back.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/hosts/{host}/instances/{name}/devices/{device}",
+    operation_id = "removeInstanceDevice",
+    summary = "Remove a device of an instance's own",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Instance name"),
+        ("device" = String, Path, description = "Device name"),
+        Version,
+        ProjectQuery,
+    ),
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad name or query, or not a device of the instance itself", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), a removal that gives more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host, instance, profile or network", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or `conflict`: it was changed meanwhile, it is a kept or unfinished version, or an update or rollback of it is running", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn remove_instance_device(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((host, name, device)): Path<(String, String, String)>,
+    InProject(project): InProject,
+    query: Result<Query<Version>, QueryRejection>,
+) -> Result<Accepted, ApiError> {
+    let Ok(Query(Version { version })) = query else {
+        return Err(ApiError::BAD_QUERY);
+    };
+    let caller = Caller::Person(user);
+    let change = |draft: &mut Draft, _: &Map<String, Value>| {
+        remove_device(draft, &device).map_err(ApiError::bad_request)
+    };
+    save(&state, &caller, &host, &project, &name, &version, change).await
+}

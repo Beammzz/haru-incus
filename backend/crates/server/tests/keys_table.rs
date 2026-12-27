@@ -82,6 +82,11 @@ const RULES: &[(&str, Rule)] = &[
     ("getProjectLimits", Rule::Never),
     ("setProjectLimits", Rule::Never),
     ("setInstanceLimits", Rule::Never),
+    // Never: changing an instance
+    ("getEditableInstance", Rule::Never),
+    ("updateInstanceSettings", Rule::Never),
+    ("setInstanceDevice", Rule::Never),
+    ("removeInstanceDevice", Rule::Never),
     // AnyKey
     ("currentKey", Rule::AnyKey),
     ("getJob", Rule::AnyKey),

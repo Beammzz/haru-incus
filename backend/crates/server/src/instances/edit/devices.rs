@@ -234,6 +234,31 @@ impl DeviceSpec {
     }
 }
 
+/// The device `name` that the form of `spec` starts from: the instance's own,
+/// else the profile's, if the form edits that kind.
+fn base(
+    draft: &Draft,
+    name: &str,
+    spec: &DeviceSpec,
+    inherited: &Map<String, Value>,
+) -> Option<Device> {
+    let own = draft.devices.get(name).cloned();
+    let given = inherited.get(name).map(|device| strings(device).collect());
+    let mut bases = own.into_iter().chain(given);
+    bases.find(|device| spec.edits(device))
+}
+
+/// Whether `spec` is a folder of the host where neither the instance nor its
+/// profiles have one of that name, so that [`set_device`] makes it anew.
+pub fn adds_folder(
+    draft: &Draft,
+    name: &str,
+    spec: &DeviceSpec,
+    inherited: &Map<String, Value>,
+) -> bool {
+    matches!(spec, DeviceSpec::HostPath { .. }) && base(draft, name, spec, inherited).is_none()
+}
+
 /// Make the instance's own device `name` what `spec` says. It starts from the
 /// instance's own device, else from the profile's, if the form edits that kind;
 /// else the device is replaced whole. `inherited` are the devices the
@@ -248,10 +273,7 @@ pub fn set_device(
         return Err("name: not a device name".into());
     }
     spec.check()?;
-    let own = draft.devices.get(name).cloned();
-    let given = inherited.get(name).map(|device| strings(device).collect());
-    let mut bases = own.into_iter().chain(given);
-    let base = bases.find(|device| spec.edits(device));
+    let base = base(draft, name, spec, inherited);
     // A size alone is no disk.
     if base.is_none() && matches!(spec, DeviceSpec::RootDisk { .. }) {
         return Err("name: not a root disk of the instance".into());

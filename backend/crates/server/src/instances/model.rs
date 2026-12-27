@@ -60,18 +60,23 @@ pub fn summaries(host_id: &str, host_name: &str, metadata: &Value) -> Vec<Instan
         .collect()
 }
 
-/// One record as a summary; `None` without a name.
-pub fn summary(host_id: &str, host_name: &str, record: &Value) -> Option<InstanceSummary> {
-    let name = record["name"].as_str()?;
-    let config = &record["config"];
+/// What the record of an instance is.
+pub fn kind_of(record: &Value) -> Kind {
     // An OCI instance is a container to Incus: its config tells.
-    let kind = if config["image.type"] == "oci" {
+    if record["config"]["image.type"] == "oci" {
         Kind::Oci
     } else if record["type"] == "virtual-machine" {
         Kind::Vm
     } else {
         Kind::Container
-    };
+    }
+}
+
+/// One record as a summary; `None` without a name.
+pub fn summary(host_id: &str, host_name: &str, record: &Value) -> Option<InstanceSummary> {
+    let name = record["name"].as_str()?;
+    let config = &record["config"];
+    let kind = kind_of(record);
     let networks = network::ipv4(record);
     Some(InstanceSummary {
         host_id: host_id.to_owned(),

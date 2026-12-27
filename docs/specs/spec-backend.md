@@ -145,6 +145,25 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Every per-instance endpoint checks in this order: body, names (`400 bad_request`), known host (`404 not_found`), host online (`409 host_offline`, at once).
 - A read that Incus refuses: its `404` → `404 not_found`; the agent's `timeout` → `504 timeout`; `busy` → `503 busy`; anything else → `502 incus_error` with Incus's text.
 
+## Instance editing
+- What and why: [spec-instance-editing](spec-instance-editing.md). Code: `instances/edit/`. People only (`403 key_forbidden`).
+- `GET .../{name}/editable?project=` → `{version, kind: container|vm|oci, running, description, ephemeral, profiles, config: [{key, value}], devices, inherited, gpus: [{pci, name}]}`,
+  read live, `Cache-Control: no-store`. `config` and `devices` are the instance's own, without `volatile.*`, `image.*` and `user.incusui.*`.
+  `inherited` are the devices its profiles give, each with its `profile`, also those an own device takes the place of. `gpus` are the PCI cards of
+  Incus's `/1.0/resources`, empty if that read fails. `version` is Incus's ETag.
+- Writes, each `202 {job_id}` with job kind `instance.config`:
+  - `PATCH .../{name}/settings` `SettingsUpdate {version, description?, profiles?, set, unset}`: only the keys that have a form.
+  - `PUT .../{name}/devices/{device}` `DeviceUpdate {version, device: {kind: root_disk|host_path|nic|port_forward|gpu|removed, ...}}`.
+    A new `host_path` in a container gets `shift=true`.
+  - `DELETE .../{name}/devices/{device}?version=`: an own device only (`400`).
+- A save reads the instance, changes the editable part and `PUT`s the whole instance with `If-Match`, hidden keys kept.
+  `409 conflict` before the `202` if `version` differs ("it was changed meanwhile; read it again"; Incus's `412` fails the job with the same text),
+  if it is a kept or unfinished version of an OCI update, or while an update or rollback runs. An agent without `etag` is `409 agent_too_old`.
+- Fresh TOTP (`403 reauth_required`) if the profiles and own config and devices together then reach into the host in a way they didn't
+  (`host_openings`, [spec-create-linux](spec-create-linux.md#hub)), or a new or altered network card is on a `physical` or `sriov` network.
+  An empty value of an own key counts as not set, so the profile's applies.
+- The job's message has `***` for env values and cloud-init text, old and new, the profiles' too.
+
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI
   instance its app's output. At most the last 256 KiB, cut at a character (`truncated: true`). Escape sequences are left in; the app strips them.
@@ -339,6 +358,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET, POST | `.../{name}/snapshots` | list / create `{name?}` |
 | POST, DELETE | `.../{name}/snapshots/{snap}[/restore]` | restore / delete |
 | GET | `.../{name}/log` | console log (OCI app output) |
+| GET | `.../{name}/editable` | its own settings and devices, and what its profiles give ([Instance editing](#instance-editing)). Not for API keys |
+| PATCH | `.../{name}/settings` | description, profiles and settings. Not for API keys |
+| PUT, DELETE | `.../{name}/devices/{device}` | set / remove a device. Not for API keys |
 | GET | `.../{name}/oci/update-check` | `{image, running_digest, latest_digest, update_available}` |
 | POST | `.../{name}/oci/update`, `.../{name}/oci/rollback` | swap to the newest image / back to the kept version (see OCI) |
 | GET | `/registries` | configured OCI registries |

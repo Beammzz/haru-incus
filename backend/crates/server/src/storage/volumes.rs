@@ -18,6 +18,7 @@ use crate::app::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::incus::{self, segment};
+use crate::instances::edit::draft::Draft;
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
@@ -549,25 +550,13 @@ pub(crate) async fn detach(
             None => "it comes from a profile".into(),
         }));
     }
-    let mut put: Map<String, Value> = [
-        "architecture",
-        "config",
-        "description",
-        "devices",
-        "ephemeral",
-        "profiles",
-        "stateful",
-    ]
-    .into_iter()
-    .map(|key| (key.to_owned(), instance[key].clone()))
-    .collect();
-    if let Some(devices) = put.get_mut("devices").and_then(Value::as_object_mut) {
-        devices.remove(device);
-    }
+    let mut draft = Draft::from_record(&instance);
+    draft.devices.remove(device);
+    let put = draft.into_put(&instance);
     let registry = state.registry.clone();
     let host_id = host.to_owned();
     let job = async move {
-        incus::put_tagged(&registry, &host_id, &path, put.into(), &read.etag)
+        incus::put_tagged(&registry, &host_id, &path, put, &read.etag)
             .await
             .map_err(|e| match e.http {
                 Some(412) => "it was changed meanwhile; try again".into(),

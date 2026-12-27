@@ -309,6 +309,12 @@ impl Target {
             .sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     }
 
+    /// `text` of Incus with `***` for what was hidden.
+    pub fn hide_in(&self, text: &str) -> String {
+        let secrets = self.secrets.iter();
+        secrets.fold(text.to_owned(), |text, secret| text.replace(secret, "***"))
+    }
+
     /// One request to the host's Incus, in the project, waiting for the
     /// operation if it starts one.
     pub async fn call(
@@ -324,9 +330,7 @@ impl Target {
                 if BUSY_TEXTS.iter().any(|text| e.message.contains(text)) {
                     e.code = INSTANCE_BUSY.to_owned();
                 }
-                for secret in &self.secrets {
-                    e.message = e.message.replace(secret, "***");
-                }
+                e.message = self.hide_in(&e.message);
                 e
             })
     }
