@@ -315,9 +315,11 @@ struct World {
     profiles: Vec<Value>,
     instances: Vec<Value>,
     etag: bool,
-    /// How a `PUT` goes: its status and, for an error, Incus's text.
+    /// How a write goes: its status and, for an error, Incus's text.
     put: (u16, &'static str),
-    /// Once set, a `PUT` without the host's turn is refused.
+    /// An instance that there is from the second read of a profile on.
+    later: Option<Value>,
+    /// Once set, a write without the host's turn is refused.
     turn: Arc<OnceLock<Arc<Mutex<()>>>>,
 }
 
@@ -371,6 +373,7 @@ fn world() -> World {
         ],
         etag: true,
         put: (200, ""),
+        later: None,
         turn: Arc::default(),
     }
 }
@@ -479,7 +482,31 @@ impl World {
             return sync(json!(all));
         }
         let parts: Vec<&str> = path.split('/').skip(2).collect();
+        if call.method != "GET" {
+            if self.turn.get().is_some_and(|turn| turn.try_lock().is_ok()) {
+                return error(400, "written without the host's turn");
+            }
+            if self.put.0 != 200 {
+                return error(self.put.0, self.put.1);
+            }
+        }
         match (call.method.as_str(), parts.as_slice()) {
+            ("POST", ["profiles"]) => {
+                let mut new = call.body.clone();
+                new["project"] = project.into();
+                self.profiles.push(new);
+                sync(json!({}))
+            }
+            ("POST", ["profiles", name]) => {
+                let name = name.replace("%20", " ");
+                self.profile(&name)["name"] = call.body["name"].clone();
+                sync(json!({}))
+            }
+            ("DELETE", ["profiles", name]) => {
+                let name = name.replace("%20", " ");
+                self.profiles.retain(|p| p["name"] != name.as_str());
+                sync(json!({}))
+            }
             ("GET", ["profiles", name]) => {
                 let Some(profile) = self.seen(project, &name.replace("%20", " ")) else {
                     return error(404, "Profile not found");
@@ -488,6 +515,7 @@ impl World {
                 if self.etag {
                     body["etag"] = json!(ETAG);
                 }
+                self.instances.extend(self.later.take());
                 (status, body)
             }
             ("GET", ["instances", name]) => {
@@ -501,22 +529,14 @@ impl World {
                 (status, body)
             }
             ("PUT", [kind @ ("profiles" | "instances"), name]) => {
-                if self.turn.get().is_some_and(|turn| turn.try_lock().is_ok()) {
-                    return error(400, "written without the host's turn");
-                }
                 let name = &name.replace("%20", " ");
-                match self.put {
-                    (200, _) => {
-                        let seen = match *kind {
-                            "profiles" => self.seen(project, name).unwrap()["project"].clone(),
-                            _ => project.into(),
-                        };
-                        let seen = seen.as_str().unwrap().to_owned();
-                        self.write(kind, name, &seen, &call.body);
-                        sync(json!({}))
-                    }
-                    (status, text) => error(status, text),
-                }
+                let seen = match *kind {
+                    "profiles" => self.seen(project, name).unwrap()["project"].clone(),
+                    _ => project.into(),
+                };
+                let seen = seen.as_str().unwrap().to_owned();
+                self.write(kind, name, &seen, &call.body);
+                sync(json!({}))
             }
             ("GET", ["networks", name]) => {
                 let kind = match *name {
@@ -1256,5 +1276,343 @@ async fn an_instance_save_takes_the_hosts_turn() {
         drop(held);
         let job = job(&env, save.await).await;
         assert_eq!(job["state"], "success", "{rest}: {job}");
+    }
+}
+
+// Creating, copying, renaming and deleting.
+
+const TAKEN: &str = "there is already a profile of this name";
+const BAD_NAME: &str =
+    "name: 1 to 63 letters, digits, '-', '_' or '.', starting with a letter or digit";
+
+/// [`world`] with a `default` profile and one that the hub wouldn't make.
+fn more_profiles() -> World {
+    let mut world = world();
+    world
+        .profiles
+        .push(made("default", "default", json!({}), json!({})));
+    let config = json!({"user.note": "kept", "volatile.note": "kept"});
+    let mut spaced = made("default", "my profile", config, json!({}));
+    spaced["description"] = "with a space".into();
+    world.profiles.push(spaced);
+    world
+}
+
+async fn create(env: &Env, query: &str, name: &str) -> (StatusCode, Value) {
+    let body = json!({"name": name, "description": "new one"});
+    env.hub.post(&url(env, query), body).await
+}
+
+/// `.../profiles/{profile}/{action}` with the new `name`.
+async fn named(env: &Env, profile: &str, action: &str, name: &str) -> (StatusCode, Value) {
+    let path = part(env, profile, action);
+    env.hub.post(&path, json!({"name": name})).await
+}
+
+async fn delete(env: &Env, profile: &str) -> (StatusCode, Value) {
+    let (name, query) = profile.split_once('?').unwrap_or((profile, ""));
+    env.hub.delete(&url(env, &format!("/{name}?{query}"))).await
+}
+
+/// The one write of a job of `kind` that succeeds, and the job.
+async fn done(env: &Env, reply: (StatusCode, Value), kind: &str) -> (Call, Value) {
+    let job = job(env, reply).await;
+    assert_eq!(job["state"], "success", "{job}");
+    assert_eq!(job["kind"], kind);
+    let mut writes = writes(env);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    (writes.remove(0), job)
+}
+
+/// Refused before the job: nothing is written.
+fn conflict(env: &Env, reply: (StatusCode, Value), message: &str) {
+    refused(reply, StatusCode::CONFLICT, "conflict", message);
+    assert!(writes(env).is_empty());
+}
+
+#[tokio::test]
+async fn create_and_copy() {
+    let env = scripted(more_profiles()).await;
+    let reply = create(&env, "", "fresh").await;
+    let (call, job) = done(&env, reply, "profile.create").await;
+    assert_eq!(job["target"], "fresh");
+    assert_eq!(call.method, "POST");
+    assert_eq!(call.path, "/1.0/profiles");
+    assert_eq!(
+        call.body,
+        json!({"name": "fresh", "description": "new one", "config": {}, "devices": {}})
+    );
+
+    let env = scripted(more_profiles()).await;
+    let reply = create(&env, "?project=media", "fresh").await;
+    let (call, job) = done(&env, reply, "profile.create").await;
+    assert_eq!(job["project"], "media");
+    assert_eq!(call.path, "/1.0/profiles?project=media");
+
+    // With all that Incus keeps of the source, also what the editor hides.
+    let mut world = more_profiles();
+    let source = world.profile("base").clone();
+    let env = scripted(world).await;
+    let reply = named(&env, "base", "copy", "base-2").await;
+    let (call, job) = done(&env, reply, "profile.create").await;
+    assert_eq!(job["target"], "base-2");
+    assert_eq!(call.method, "POST");
+    assert_eq!(call.path, "/1.0/profiles");
+    assert_eq!(
+        call.body,
+        json!({
+            "name": "base-2",
+            "description": source["description"],
+            "config": source["config"],
+            "devices": source["devices"],
+        })
+    );
+    assert_eq!(call.body["config"]["user.incusui.note"], "kept");
+
+    // In the project of the source.
+    let mut world = more_profiles();
+    world
+        .profiles
+        .push(made("media", "own", json!({"user.note": "a"}), json!({})));
+    let env = scripted(world).await;
+    let reply = named(&env, "own?project=media", "copy", "own-2").await;
+    let (call, job) = done(&env, reply, "profile.create").await;
+    assert_eq!(job["project"], "media");
+    assert_eq!(call.path, "/1.0/profiles?project=media");
+    assert_eq!(call.body["config"], json!({"user.note": "a"}));
+
+    let env = scripted(more_profiles()).await;
+    let reply = named(&env, "my%20profile", "copy", "spaced").await;
+    let (call, _) = done(&env, reply, "profile.create").await;
+    assert_eq!(call.body["description"], "with a space");
+}
+
+#[tokio::test]
+async fn a_taken_name_is_refused_before_the_job() {
+    let env = scripted(more_profiles()).await;
+    conflict(&env, create(&env, "", "base").await, TAKEN);
+    // A project without one of that name sees `default`'s.
+    conflict(&env, create(&env, "?project=media", "base").await, TAKEN);
+    conflict(&env, named(&env, "base", "copy", "open").await, TAKEN);
+    conflict(&env, named(&env, "base", "copy", "base").await, TAKEN);
+    conflict(&env, named(&env, "base", "rename", "open").await, TAKEN);
+    conflict(&env, named(&env, "open", "rename", "open").await, TAKEN);
+}
+
+#[tokio::test]
+async fn a_profile_that_is_not_there_is_not_copied_renamed_or_deleted() {
+    let env = scripted(more_profiles()).await;
+    for reply in [
+        named(&env, "gone", "copy", "new").await,
+        named(&env, "gone", "rename", "new").await,
+        delete(&env, "gone").await,
+    ] {
+        refused(reply, StatusCode::NOT_FOUND, "not_found", "no such profile");
+    }
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn copy_of_a_profile_that_reaches_the_host_needs_a_fresh_code() {
+    let mut world = more_profiles();
+    // Only its network tells that the card is one of the host.
+    let uplink = json!({"eth0": card("uplink")});
+    world
+        .profiles
+        .push(made("default", "wired", json!({}), uplink));
+    let env = scripted(world).await;
+    env.hub.clock.advance(STALE);
+    needs_a_code(named(&env, "open", "copy", "open-2").await, "privileged");
+    needs_a_code(named(&env, "wired", "copy", "wired-2").await, "a card");
+    assert!(writes(&env).is_empty());
+    let reply = named(&env, "base", "copy", "base-2").await;
+    done(&env, reply, "profile.create").await;
+
+    let env = scripted(more_profiles()).await;
+    let reply = named(&env, "open", "copy", "open-2").await;
+    let (call, _) = done(&env, reply, "profile.create").await;
+    assert_eq!(call.body["config"]["security.privileged"], "true");
+}
+
+/// Neither changes what an instance gets.
+#[tokio::test]
+async fn an_empty_profile_a_rename_and_a_delete_need_no_code() {
+    let env = scripted(more_profiles()).await;
+    env.hub.clock.advance(STALE);
+    let reply = create(&env, "", "fresh").await;
+    done(&env, reply, "profile.create").await;
+
+    let env = scripted(more_profiles()).await;
+    env.hub.clock.advance(STALE);
+    let reply = named(&env, "open", "rename", "open-2").await;
+    done(&env, reply, "profile.rename").await;
+
+    let env = scripted(more_profiles()).await;
+    env.hub.clock.advance(STALE);
+    let reply = delete(&env, "open").await;
+    done(&env, reply, "profile.delete").await;
+}
+
+#[tokio::test]
+async fn rename_and_delete() {
+    let env = scripted(more_profiles()).await;
+    let reply = named(&env, "open", "rename", "shut").await;
+    let (call, job) = done(&env, reply, "profile.rename").await;
+    assert_eq!(job["target"], "open");
+    assert_eq!(call.method, "POST");
+    assert_eq!(call.path, "/1.0/profiles/open");
+    assert_eq!(call.body, json!({"name": "shut"}));
+
+    // One that is used keeps its instances under the new name.
+    let env = scripted(more_profiles()).await;
+    let reply = named(&env, "base", "rename", "base-2").await;
+    done(&env, reply, "profile.rename").await;
+
+    let env = scripted(more_profiles()).await;
+    let reply = named(&env, "my%20profile", "rename", "spaced").await;
+    let (call, _) = done(&env, reply, "profile.rename").await;
+    assert_eq!(call.path, "/1.0/profiles/my%20profile");
+
+    let env = scripted(more_profiles()).await;
+    let reply = delete(&env, "my%20profile").await;
+    let (call, job) = done(&env, reply, "profile.delete").await;
+    assert_eq!(job["target"], "my profile");
+    assert_eq!(call.method, "DELETE");
+    assert_eq!(call.path, "/1.0/profiles/my%20profile");
+
+    let mut world = more_profiles();
+    world
+        .profiles
+        .push(made("media", "own", json!({}), json!({})));
+    let env = scripted(world).await;
+    let reply = delete(&env, "own?project=media").await;
+    let (call, job) = done(&env, reply, "profile.delete").await;
+    assert_eq!(job["project"], "media");
+    assert_eq!(call.path, "/1.0/profiles/own?project=media");
+}
+
+#[tokio::test]
+async fn default_is_kept() {
+    let env = scripted(more_profiles()).await;
+    for profile in ["default", "default?project=media", "%64efault"] {
+        let renamed = named(&env, profile, "rename", "other").await;
+        conflict(&env, renamed, "the default profile can't be renamed");
+        let deleted = delete(&env, profile).await;
+        conflict(&env, deleted, "the default profile can't be deleted");
+    }
+    assert!(asked(&env).is_empty());
+
+    let reply = named(&env, "default", "copy", "default-2").await;
+    done(&env, reply, "profile.create").await;
+}
+
+#[tokio::test]
+async fn used_is_not_deleted() {
+    let env = scripted(more_profiles()).await;
+    conflict(&env, delete(&env, "base").await, "web has the profile");
+
+    let mut world = more_profiles();
+    world.instance("web")["profiles"] = json!([]);
+    let env = scripted(world).await;
+    let why = "db in project media has the profile";
+    conflict(&env, delete(&env, "base").await, why);
+}
+
+/// Creating an instance doesn't take the host's turn, so the job looks again.
+#[tokio::test]
+async fn a_user_that_came_meanwhile_stops_the_delete() {
+    let mut world = more_profiles();
+    world.later = Some(instance("default", "api", &["open"]));
+    let env = scripted(world).await;
+    let reply = delete(&env, "open").await;
+    let job = job(&env, reply).await;
+    assert_eq!(job["state"], "failure", "{job}");
+    assert_eq!(job["message"], "api has the profile");
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn bad_names() {
+    let env = scripted(more_profiles()).await;
+    let long = "x".repeat(64);
+    let names = [
+        "", ".", "..", "a b", "a/b", "a\nb", "-a", "_a", ".a", "é", "a?b", &long,
+    ];
+    for name in names {
+        bad(create(&env, "", name).await, BAD_NAME);
+        bad(named(&env, "base", "copy", name).await, BAD_NAME);
+        bad(named(&env, "base", "rename", name).await, BAD_NAME);
+    }
+    let not_one = "profile: not the name of a profile";
+    for profile in ["%2E", "%2E%2E", "a%2Fb", "a%0Ab"] {
+        bad(named(&env, profile, "copy", "new").await, not_one);
+        bad(named(&env, profile, "rename", "new").await, not_one);
+        bad(delete(&env, profile).await, not_one);
+    }
+    let why = "body: not what this endpoint takes";
+    let typed = json!({"name": ["hunter2"]});
+    bad(env.hub.post(&url(&env, ""), typed.clone()).await, why);
+    for action in ["copy", "rename"] {
+        let path = part(&env, "base", action);
+        bad(env.hub.post(&path, typed.clone()).await, why);
+    }
+    assert!(env.fake.calls().iter().all(|c| c.method == "GET"));
+    assert!(asked(&env).is_empty());
+
+    for name in ["a", &"x".repeat(63), "A.b_c-1", "0"] {
+        let env = scripted(more_profiles()).await;
+        let reply = create(&env, "", name).await;
+        done(&env, reply, "profile.create").await;
+    }
+}
+
+/// Incus quotes values in some errors.
+#[tokio::test]
+async fn a_failed_copy_keeps_secrets_out_of_the_job() {
+    let mut world = more_profiles();
+    world.profile("base")["config"]["cloud-init.user-data"] =
+        "#cloud-config\npassword: hunter22\n".into();
+    world.put = (400, "Invalid: s3cret-token and hunter22");
+    let env = scripted(world).await;
+    let reply = named(&env, "base", "copy", "base-2").await;
+    let job = job(&env, reply).await;
+    assert_eq!(job["state"], "failure", "{job}");
+    assert_eq!(job["message"], "Invalid: *** and ***");
+}
+
+/// What a name stands for doesn't change while a save goes by it: each of these
+/// takes the host's turn before it reads, and has it until it has written.
+#[tokio::test]
+async fn names_change_only_in_the_hosts_turn() {
+    for what in ["create", "copy", "rename", "delete"] {
+        let world = more_profiles();
+        let turn = world.turn.clone();
+        let mut env = scripted(world).await;
+        let locks = env.hub.state.locks.host_wide(&env.host);
+        turn.set(locks.clone()).unwrap();
+        let run = async |env: &Env| match what {
+            "create" => create(env, "", "new").await,
+            "copy" => named(env, "open", "copy", "new").await,
+            "rename" => named(env, "open", "rename", "new").await,
+            _ => delete(env, "open").await,
+        };
+
+        let held = locks.lock().await;
+        env.hub.state.turn_wait = Duration::from_millis(50);
+        let why = "something else is being changed on this host; try again";
+        conflict(&env, run(&env).await, why);
+        assert!(env.fake.calls().iter().all(|c| c.method == "GET"), "{what}");
+        assert!(asked(&env).is_empty(), "{what}");
+
+        env.hub.state.turn_wait = Duration::from_secs(5);
+        let save = run(&env);
+        let mut save = std::pin::pin!(save);
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut save).await;
+        assert!(early.is_err(), "{what}: {early:?}");
+        assert!(asked(&env).is_empty(), "{what}");
+        drop(held);
+        // The fake refuses a write without the turn.
+        let job = job(&env, save.await).await;
+        assert_eq!(job["state"], "success", "{what}: {job}");
     }
 }

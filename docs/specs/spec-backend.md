@@ -210,6 +210,17 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - One save at a time on a host, from its first read to the end of its job, and none while an instance is saved, restored or moved
   (`Locks::host_wide`), for which it waits as an instance save does: 10 s, then `409`. It takes no instance's lock, so it isn't
   refused while an OCI update or rollback of one that has the profile runs.
+- Creating, copying, renaming and deleting are `202 {job_id}` too, with `?project=`. They take the same turn as a save, from the first
+  read to the end of the job, as they change what a name stands for.
+  - `POST /hosts/{host}/profiles {name, description?}` → `profile.create`: an empty profile.
+  - `POST .../{profile}/copy {name}` → `profile.create`: the source's `description`, `config` and `devices` as Incus has them, hidden
+    keys too, in the same project. Fresh TOTP if it reaches into the host, a `physical` or `sriov` network included.
+  - `POST .../{profile}/rename {name}` → `profile.rename`, the job's `target` the old name. The instances that have it keep it.
+  - `DELETE .../{profile}` → `profile.delete`. `409 conflict` naming the first instance that has it, checked before the `202` and again
+    right before the delete, as creating an instance takes no turn.
+  - A new name is 1 to 63 of letters, digits, `-`, `_` and `.`, starting with a letter or digit (`400`); Incus also refuses one that
+    ends with none, which fails the job. A name that the project already sees is `409 conflict`. `default` is never renamed or deleted
+    (`409 conflict`). Errors of a copy show `***` for the source's secrets.
 
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI
@@ -384,6 +395,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET, POST | `/hosts/{host}/projects` | the host's Incus projects / create one ([Projects](#projects)). Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/projects/{project}` | change / delete one. Not for API keys |
 | GET | `/hosts/{host}/profiles`, `.../{profile}` | the host's profiles / one, with what uses it ([Profiles](#profiles)). Not for API keys |
+| POST, DELETE | `/hosts/{host}/profiles`, `.../{profile}`, `.../{profile}/copy`, `.../{profile}/rename` | create, delete, copy, rename a profile ([Profiles](#profiles)). Not for API keys |
 | PATCH, PUT, DELETE, GET | `.../profiles/{profile}/settings`, `.../devices/{device}`, `.../yaml` | change a profile ([Profiles](#profiles)). Not for API keys |
 | GET, PUT | `/hosts/{host}/projects/{project}/limits` | the limits of a project and its instances. Not for API keys |
 | PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |

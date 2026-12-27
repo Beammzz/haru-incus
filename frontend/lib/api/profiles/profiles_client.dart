@@ -8,7 +8,9 @@ import '../instances/models/device_update.dart' as models show DeviceUpdate;
 import '../instances/models/settings_update.dart' as models show SettingsUpdate;
 import '../instances/models/yaml_document.dart' as models show YamlDocument;
 import '../storage/models/action_response.dart' as models show ActionResponse;
+import 'models/new_profile.dart' as models show NewProfile;
 import 'models/profile_detail.dart' as models show ProfileDetail;
+import 'models/profile_name.dart' as models show ProfileName;
 import 'models/profile_summary.dart' as models show ProfileSummary;
 
 class ProfilesClient {
@@ -55,6 +57,58 @@ class ProfilesClient {
               models.ProfileSummary.fromJson(item as Map<String, Object?>),
         )
         .toList();
+  }
+
+  /// Create an empty profile
+  Future<models.ActionResponse> createProfile({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+    required models.NewProfile body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "POST",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" + Uri.encodeComponent(host) + "/profiles",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      data: convert.jsonEncode(body),
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
   }
 
   /// Show a profile and what uses it
@@ -106,6 +160,121 @@ class ProfilesClient {
       cancelToken: cancelToken,
     );
     return models.ProfileDetail.fromJson(response.data as Map<String, Object?>);
+  }
+
+  /// Delete a profile that no instance has
+  Future<models.ActionResponse> deleteProfile({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Profile name
+    required String profile,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(profile))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "DELETE",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/json"},
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/profiles/" +
+          Uri.encodeComponent(profile),
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
+  }
+
+  /// Copy a profile
+  Future<models.ActionResponse> copyProfile({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Profile name
+    required String profile,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+    required models.ProfileName body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(profile))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "POST",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/profiles/" +
+          Uri.encodeComponent(profile) +
+          "/copy",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      data: convert.jsonEncode(body),
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
   }
 
   /// Add or change a device of a profile
@@ -235,6 +404,68 @@ class ProfilesClient {
         "version": version,
         if (project != null) "project": project,
       },
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
+  }
+
+  /// Rename a profile
+  Future<models.ActionResponse> renameProfile({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Profile name
+    required String profile,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+    required models.ProfileName body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(profile))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "POST",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/profiles/" +
+          Uri.encodeComponent(profile) +
+          "/rename",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      data: convert.jsonEncode(body),
       cancelToken: cancelToken,
     );
     return models.ActionResponse.fromJson(

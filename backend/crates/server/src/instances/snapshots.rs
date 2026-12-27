@@ -54,8 +54,9 @@ fn valid_new_name(name: &str) -> bool {
         && !matches!(name, "." | "..")
 }
 
-/// The name of a snapshot that may exist: Incus's own patterns and other
-/// tools allow more than [`valid_new_name`], such as spaces and `:`.
+/// The name of a snapshot or a profile that may exist: Incus and other tools
+/// allow more than the hub makes, such as spaces and `:`. It can be a segment
+/// of a path, percent-encoded: no `/`, and not `.` or `..`.
 pub(crate) fn valid_existing_name(name: &str) -> bool {
     (1..=255).contains(&name.len())
         && !name.chars().any(|c| c == '/' || c.is_control())

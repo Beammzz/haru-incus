@@ -65,10 +65,11 @@ impl Locks {
     }
 
     /// Held by a job on `host` that sets where S3 listens, creates, changes or
-    /// deletes a network, makes a bucket or changes a profile, from its first
-    /// read to its last write: S3 follows the address of a bridge, a bucket's
-    /// name is free on the whole host or not at all, and what a change of a
-    /// profile reaches depends on the other profiles and on the instances.
+    /// deletes a network, makes a bucket, or creates, changes, renames or
+    /// deletes a profile, from its first read to its last write: S3 follows the
+    /// address of a bridge, a bucket's name is free on the whole host or not at
+    /// all, and what a change of a profile reaches depends on the other profiles,
+    /// by their names, and on the instances.
     ///
     /// So it is also held by what changes which profiles an instance has or
     /// what it sets itself: a save of it, from its first read on, a restore and

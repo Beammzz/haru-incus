@@ -1,5 +1,7 @@
-//! Editing a profile, as an instance is edited. A change reaches every instance
-//! that has it, so what each of them gets before and after it counts.
+//! Writing profiles. One is edited as an instance is: a change reaches every
+//! instance that has it, so what each of them gets before and after it counts.
+//! Creating, copying, renaming and deleting one change what a name stands for,
+//! which a save goes by, so they take the host's turn too.
 
 use std::iter;
 
@@ -8,7 +10,10 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio::sync::OwnedMutexGuard;
+use utoipa::ToSchema;
 
 use crate::agents::registry::Registry;
 use crate::app::AppState;
@@ -29,7 +34,7 @@ use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
 use crate::oci::steps::{Target, is_lost};
-use crate::profiles::{ALL, checked_path};
+use crate::profiles::{ALL, checked_path, profile_path};
 use crate::projects::{DEFAULT, InProject, Project, ProjectQuery};
 use crate::storage::{InstanceUser, instance_users, missing};
 
@@ -53,16 +58,20 @@ impl Reach {
     }
 }
 
-/// Why nothing is saved when what `user` gets from the profile can't be read.
-fn unreadable(user: &InstanceUser) -> ApiError {
+/// `user` and that it has the profile, as a message starts.
+fn has_it(user: &InstanceUser) -> String {
     let there = match user.project.as_str() {
         DEFAULT => String::new(),
         project => format!(" in project {project}"),
     };
+    format!("{}{there} has the profile", user.name)
+}
+
+/// Why nothing is saved when what `user` gets from the profile can't be read.
+fn unreadable(user: &InstanceUser) -> ApiError {
     ApiError::conflict(format!(
-        "{}{there} has the profile, but Incus doesn't show what it gets from it, so the \
-         change can't be checked",
-        user.name
+        "{}, but Incus doesn't show what it gets from it, so the change can't be checked",
+        has_it(user)
     ))
 }
 
@@ -416,4 +425,313 @@ pub async fn set_profile_yaml(
         Ok(())
     };
     save(&state, user, &host, &project, &name, &req.version, change).await
+}
+
+/// `POST .../profiles`: an empty profile.
+#[derive(Deserialize, ToSchema)]
+pub struct NewProfile {
+    /// 1 to 63 letters, digits, `-`, `_` or `.`, starting with a letter or
+    /// digit.
+    name: String,
+    #[serde(default)]
+    description: String,
+}
+
+/// `POST .../copy` and `.../rename`.
+#[derive(Deserialize, ToSchema)]
+pub struct ProfileName {
+    /// The new name: 1 to 63 letters, digits, `-`, `_` or `.`, starting with a
+    /// letter or digit.
+    name: String,
+}
+
+/// A name that the hub gives a profile. One that is there may have another.
+fn check_new_name(name: &str) -> Result<(), ApiError> {
+    let ok = (1..=63).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !ok {
+        return Err(ApiError::bad_request(
+            "name: 1 to 63 letters, digits, '-', '_' or '.', starting with a letter or digit",
+        ));
+    }
+    Ok(())
+}
+
+/// `409 conflict` if the project sees a profile of that name.
+async fn check_free(
+    registry: &Registry,
+    host: &str,
+    project: &Project,
+    name: &str,
+) -> Result<(), ApiError> {
+    match incus::get(registry, host, &profile_path(project, name)?).await {
+        Ok(_) => Err(ApiError::conflict(
+            "there is already a profile of this name",
+        )),
+        Err(e) if e.http == Some(404) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Why the profile of `record` isn't deleted.
+fn in_use(record: &Value) -> Option<String> {
+    instance_users(&record["used_by"]).first().map(has_it)
+}
+
+/// Send `body` to `path`, as a job that has the host's turn until it ends.
+fn write_job(
+    user: AuthUser,
+    job: NewJob,
+    turn: OwnedMutexGuard<()>,
+    target: Target,
+    method: &'static str,
+    path: String,
+    body: Value,
+) -> Accepted {
+    let state = target.state.clone();
+    let write = async move {
+        let _turn = turn;
+        incus::call(
+            &target.state.registry,
+            &target.host,
+            method,
+            &path,
+            Some(body),
+        )
+        .await
+        .map(drop)
+        .map_err(|e| target.hide_in(&e.message))
+    };
+    target::spawn_host_job(&state, &Caller::Person(user), job, write)
+}
+
+/// `POST /api/v1/hosts/{host}/profiles` → `202 {job_id}`: a new profile with
+/// nothing in it.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hosts/{host}/profiles",
+    operation_id = "createProfile",
+    summary = "Create an empty profile",
+    tag = "profiles",
+    security(("bearer" = []), ("cookie" = [])),
+    params(("host" = String, Path, description = "Host id"), ProjectQuery),
+    request_body = NewProfile,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad name, project or body", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old for the project (`agent_too_old`), or `conflict`: the name is taken, or something else is being changed on this host", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn create_profile(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(host): Path<String>,
+    InProject(project): InProject,
+    request: Result<Json<NewProfile>, JsonRejection>,
+) -> Result<Accepted, ApiError> {
+    let req = unquoted(request)?;
+    check_new_name(&req.name)?;
+    target::check_host(&state, &host).await?;
+    target::check_project(&state, &host, &project)?;
+    let turn = state.locks.host_turn(&host, state.turn_wait).await?;
+    check_free(&state.registry, &host, &project, &req.name).await?;
+
+    let body = json!({
+        "name": req.name, "description": req.description, "config": {}, "devices": {},
+    });
+    let job = NewJob::new("profile.create", &host)
+        .target(&req.name)
+        .project(&project);
+    let path = project.path("/1.0/profiles");
+    let target = Target::new(state, host, project);
+    Ok(write_job(user, job, turn, target, "POST", path, body))
+}
+
+/// `POST .../profiles/{profile}/copy` → `202 {job_id}`: another profile with all
+/// that Incus keeps of this one, in the same project.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hosts/{host}/profiles/{profile}/copy",
+    operation_id = "copyProfile",
+    summary = "Copy a profile",
+    tag = "profiles",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("profile" = String, Path, description = "Profile name"),
+        ProjectQuery,
+    ),
+    request_body = ProfileName,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad name, project or body", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), a copy of a profile that reaches into the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host, profile or network", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old for the project (`agent_too_old`), or `conflict`: the name is taken, or something else is being changed on this host", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn copy_profile(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
+    request: Result<Json<ProfileName>, JsonRejection>,
+) -> Result<Accepted, ApiError> {
+    let req = unquoted(request)?;
+    check_new_name(&req.name)?;
+    let path = checked_path(&state, &host, &project, &name).await?;
+    let turn = state.locks.host_turn(&host, state.turn_wait).await?;
+    let registry = &state.registry;
+    let record = incus::get(registry, &host, &path)
+        .await
+        .map_err(missing("no such profile"))?;
+    let there = Project::of(&record);
+    check_free(registry, &host, &there, &req.name).await?;
+
+    // Nothing has the copy yet, so all it reaches is new.
+    let (config, devices) = (&record["config"], &record["devices"]);
+    let opens = !host_openings(config, devices).is_empty()
+        || takes_a_host_card(registry, &host, [(&there, &json!({}), devices)]).await?;
+    if opens {
+        Caller::Person(user).host_access(&host, unix(state.clock.now()))?;
+    }
+
+    let body = json!({
+        "name": req.name, "description": record["description"],
+        "config": config, "devices": devices,
+    });
+    let job = NewJob::new("profile.create", &host)
+        .target(&req.name)
+        .project(&there);
+    let path = there.path("/1.0/profiles");
+    let mut target = Target::new(state.clone(), host, there);
+    if let Some(config) = config.as_object() {
+        target.hide_secrets(config);
+    }
+    Ok(write_job(user, job, turn, target, "POST", path, body))
+}
+
+/// `POST .../profiles/{profile}/rename` → `202 {job_id}`. The instances that
+/// have it keep it.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hosts/{host}/profiles/{profile}/rename",
+    operation_id = "renameProfile",
+    summary = "Rename a profile",
+    tag = "profiles",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("profile" = String, Path, description = "Profile name"),
+        ProjectQuery,
+    ),
+    request_body = ProfileName,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad name, project or body", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host or profile", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old for the project (`agent_too_old`), or `conflict`: it is `default`, the name is taken, or something else is being changed on this host", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn rename_profile(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
+    request: Result<Json<ProfileName>, JsonRejection>,
+) -> Result<Accepted, ApiError> {
+    let req = unquoted(request)?;
+    check_new_name(&req.name)?;
+    if name == DEFAULT {
+        return Err(ApiError::conflict("the default profile can't be renamed"));
+    }
+    let path = checked_path(&state, &host, &project, &name).await?;
+    let turn = state.locks.host_turn(&host, state.turn_wait).await?;
+    let record = incus::get(&state.registry, &host, &path)
+        .await
+        .map_err(missing("no such profile"))?;
+    let there = Project::of(&record);
+    check_free(&state.registry, &host, &there, &req.name).await?;
+
+    let body = json!({"name": req.name});
+    let job = NewJob::new("profile.rename", &host)
+        .target(&name)
+        .project(&there);
+    let target = Target::new(state, host, there);
+    Ok(write_job(user, job, turn, target, "POST", path, body))
+}
+
+/// `DELETE .../profiles/{profile}` → `202 {job_id}`, if no instance has it.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/hosts/{host}/profiles/{profile}",
+    operation_id = "deleteProfile",
+    summary = "Delete a profile that no instance has",
+    tag = "profiles",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("profile" = String, Path, description = "Profile name"),
+        ProjectQuery,
+    ),
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad profile or project name", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host or profile", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old for the project (`agent_too_old`), or `conflict`: it is `default`, an instance has it (the message names the first), or something else is being changed on this host", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
+    ),
+)]
+pub async fn delete_profile(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
+) -> Result<Accepted, ApiError> {
+    if name == DEFAULT {
+        return Err(ApiError::conflict("the default profile can't be deleted"));
+    }
+    let path = checked_path(&state, &host, &project, &name).await?;
+    let turn = state.locks.host_turn(&host, state.turn_wait).await?;
+    let record = incus::get(&state.registry, &host, &path)
+        .await
+        .map_err(missing("no such profile"))?;
+    if let Some(why) = in_use(&record) {
+        return Err(ApiError::conflict(why));
+    }
+
+    let job = NewJob::new("profile.delete", &host)
+        .target(&name)
+        .project(&Project::of(&record));
+    let registry = state.registry.clone();
+    let write = async move {
+        let _turn = turn;
+        // Creating an instance doesn't take the turn: one may have it by now.
+        let record = incus::get(&registry, &host, &path)
+            .await
+            .map_err(|e| e.message)?;
+        if let Some(why) = in_use(&record) {
+            return Err(why);
+        }
+        incus::call(&registry, &host, "DELETE", &path, None)
+            .await
+            .map(drop)
+            .map_err(|e| e.message)
+    };
+    let caller = Caller::Person(user);
+    Ok(target::spawn_host_job(&state, &caller, job, write))
 }

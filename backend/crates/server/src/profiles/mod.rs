@@ -6,7 +6,7 @@ pub mod write;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, header};
 use axum::response::IntoResponse;
-use axum::routing::{get, patch, put};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::Value;
@@ -27,8 +27,22 @@ const ALL: &str = "/1.0/profiles?recursion=1&all-projects=true";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/hosts/{host}/profiles", get(list))
-        .route("/api/v1/hosts/{host}/profiles/{profile}", get(show))
+        .route(
+            "/api/v1/hosts/{host}/profiles",
+            get(list).post(write::create_profile),
+        )
+        .route(
+            "/api/v1/hosts/{host}/profiles/{profile}",
+            get(show).delete(write::delete_profile),
+        )
+        .route(
+            "/api/v1/hosts/{host}/profiles/{profile}/copy",
+            post(write::copy_profile),
+        )
+        .route(
+            "/api/v1/hosts/{host}/profiles/{profile}/rename",
+            post(write::rename_profile),
+        )
         .route(
             "/api/v1/hosts/{host}/profiles/{profile}/settings",
             patch(write::update_profile_settings),

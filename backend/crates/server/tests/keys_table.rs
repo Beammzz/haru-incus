@@ -90,6 +90,10 @@ const RULES: &[(&str, Rule)] = &[
     ("removeProfileDevice", Rule::Never),
     ("getProfileYaml", Rule::Never),
     ("setProfileYaml", Rule::Never),
+    ("createProfile", Rule::Never),
+    ("copyProfile", Rule::Never),
+    ("renameProfile", Rule::Never),
+    ("deleteProfile", Rule::Never),
     // Never: changing an instance
     ("getEditableInstance", Rule::Never),
     ("updateInstanceSettings", Rule::Never),
