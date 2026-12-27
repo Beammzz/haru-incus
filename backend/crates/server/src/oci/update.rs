@@ -16,6 +16,7 @@ use crate::incus;
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, ReadInstances, WriteInstances};
+use crate::networks::is_true;
 use crate::oci;
 use crate::oci::image::ImageRef;
 use crate::oci::lock::Claim;
@@ -109,8 +110,14 @@ pub async fn check(
     ))
 }
 
-/// Why the container can't be swapped, if so.
-pub(super) fn refusal(name: &str, record: &Value) -> Option<String> {
+/// Whether Incus deletes nothing of this instance, by its own config or a
+/// profile's.
+fn is_protected(record: &Value) -> bool {
+    is_true(record["expanded_config"]["security.protection.delete"].as_str())
+}
+
+/// Why the container can't be swapped, if so. `to` is what the swap is for.
+pub(super) fn refusal(name: &str, record: &Value, to: &str) -> Option<String> {
     let status = record["status"].as_str().unwrap_or_default();
     let kept_for = config_value(record, PREVIOUS_OF);
     let new_for = config_value(record, NEW_FOR);
@@ -126,6 +133,10 @@ pub(super) fn refusal(name: &str, record: &Value) -> Option<String> {
         Some(format!("it is the kept version of {kept_for}"))
     } else if !new_for.is_empty() {
         Some(format!("it is the unfinished new version of {new_for}"))
+    } else if is_protected(record) {
+        // An update deletes the last kept version, which a rollback would make
+        // of this one.
+        Some(format!("delete protection is on; turn it off to {to}"))
     } else {
         None
     }
@@ -186,7 +197,7 @@ async fn read_again(
     let (old, new) = (format!("{name}-old"), format!("{name}-new"));
     target.wait_idle(&[name, &old, &new]).await?;
     let now = target.read(name).await?;
-    now.filter(|now| refusal(name, now).is_none() && is_unchanged(before, now))
+    now.filter(|now| refusal(name, now, "update").is_none() && is_unchanged(before, now))
         .ok_or_else(|| "it was changed during the download; try again".into())
 }
 
@@ -217,7 +228,7 @@ pub(crate) fn hide_secrets(target: &mut Target, record: &Value) {
 /// The `instance.update` job.
 async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> Result<(), String> {
     let record = target.read(&name).await?.ok_or_else(|| missing(&name))?;
-    if let Some(why) = refusal(&name, &record) {
+    if let Some(why) = refusal(&name, &record, "update") {
         return Err(why);
     }
     let digest = target
@@ -238,9 +249,18 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
         {
             return Err(in_the_way(other));
         }
+        let Some(found) = found.filter(|_| mark == PREVIOUS_OF) else {
+            continue;
+        };
         // Kept for a container that is gone: it may be all that is left of it.
-        if mark == PREVIOUS_OF && found.is_some_and(|r| !is_kept_for(&r, &record)) {
+        if !is_kept_for(&found, &record) {
             return Err(in_the_way(other));
+        }
+        // Else the swap would stop the container before Incus refuses.
+        if is_protected(&found) {
+            return Err(format!(
+                "delete protection is on for {other}, which an update deletes; turn it off first"
+            ));
         }
     }
 

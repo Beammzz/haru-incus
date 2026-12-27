@@ -120,6 +120,12 @@ On a phone each Edit is a bottom sheet.
   env values, cloud-init text, `systemd.credential*` and `smbios11.*`, also as Incus quotes them.
   The forms are to say which changes wait for a restart, for those that were seen to; none does yet (see Open).
 - An OCI update copies own config and devices, so edits stay.
+- With delete protection on, by itself or a profile, an OCI update is refused at its start ("delete protection is on; turn it off
+  to update"), and so is a rollback. An update deletes the kept version, which Incus refuses for a protected one, and it couldn't delete
+  the protected new version it had made either: every later update failed until someone used a shell. A rollback only renames,
+  which Incus allows with it on (7.0.2: only deleting checks it), and deletes a leftover new version; it is refused as it would
+  make the protected one the kept version. An update is also refused while the kept version has it on: roll back, turn it off,
+  roll back again. Tried against the fake Incus only.
 - In a capped project Incus refuses to take a limit away; its message is shown.
 - An offline host: everything is off.
 
@@ -138,8 +144,6 @@ On a phone each Edit is a bottom sheet.
 ## Open
 - Which changes a running container and a VM take live: try on `homelab`, then say it here and in the form's hints.
   No form says yet that a change waits for a restart, not even for the network card of an OCI container (see Rules).
-- With delete protection on an OCI container, a second update should fail: it has to delete the kept version, which
-  Incus refuses (read in the source, not tried).
 
 ## See also
 - [spec-backend](spec-backend.md), [spec-create-linux](spec-create-linux.md), [spec-frontend](spec-frontend.md), [spec-storage-networks](spec-storage-networks.md)

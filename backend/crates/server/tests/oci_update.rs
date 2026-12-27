@@ -1215,6 +1215,45 @@ async fn ephemeral_is_refused() {
     );
 }
 
+/// The swap deletes the last `web-old`, and Incus deletes nothing that is
+/// protected: not that, nor the new version that would be left over.
+#[tokio::test]
+async fn delete_protection_refuses_an_update() {
+    let why = "delete protection is on; turn it off to update";
+    for from_profile in [false, true] {
+        let mut t = setup().await;
+        with_a_kept_one(&t.incus);
+        let key = "security.protection.delete";
+        if from_profile {
+            t.incus.set_in_profile("default", key, "1");
+        } else {
+            t.incus
+                .edit("web", |web| web["config"][key] = "true".into());
+        }
+        assert_eq!(t.refused().await, why, "{from_profile}");
+        assert_eq!(t.writes(), [] as [&str; 0]);
+    }
+
+    // Set on the kept version alone, from outside the app.
+    let mut t = setup().await;
+    with_a_kept_one(&t.incus);
+    t.incus.edit("web-old", |old| {
+        old["config"]["security.protection.delete"] = "true".into()
+    });
+    assert_eq!(
+        t.refused().await,
+        "delete protection is on for web-old, which an update deletes; turn it off first"
+    );
+    assert_eq!(t.writes(), [] as [&str; 0]);
+
+    // Off, however it is written, holds nothing up.
+    let mut t = setup().await;
+    t.incus.edit("web", |web| {
+        web["config"]["security.protection.delete"] = "false".into()
+    });
+    t.updated().await;
+}
+
 #[tokio::test]
 async fn containers_that_cannot_be_swapped_are_refused() {
     let mut t = setup().await;

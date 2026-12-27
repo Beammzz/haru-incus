@@ -533,10 +533,12 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - A write job that runs on a name the swap has to lock from the start refuses the swap: "something else is running on it; try again".
 - Update (`instance.update`), a swap ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)):
   1. Refused with nothing changed: ephemeral, neither `Running` nor `Stopped`, a name over 59 characters, "already up to date", the kept or unfinished version of another
-     (`previous_of`, `new_for`), and one that carries such a mark for its own name: "its last update was cut short; roll back first".
+     (`previous_of`, `new_for`), one that carries such a mark for its own name: "its last update was cut short; roll back first",
+     and `security.protection.delete` on in the expanded config: "delete protection is on; turn it off to update".
   2. `<name>-old` must be absent, or stopped with `user.incusui.previous_of = <name>`; `<name>-new` absent, or a stopped leftover with `user.incusui.new_for = <name>`
      (deleted). Else "… is in the way; rename or delete it first". So is a kept version whose `user.incusui.successor` isn't the `volatile.uuid` of `<name>`: it was kept for an earlier container of that name,
      and may be all that is left of it. One without that mark (kept before 1.0.4) must have the same `user.incusui.image`. The other marks are read again right before each of these deletes.
+     A `<name>-old` with delete protection on refuses the update too, before anything is stopped.
   3. Create `<name>-new` from the new digest with the same own config, devices, profiles and description. Left out: `volatile.*`, `image.*`, `user.incusui.*`,
      and `oci.*` values equal to those in `defaults`, so the new image's apply; ones changed by hand stay. It is marked `new_for`, with `boot.autostart = false` and its own value in
      `user.incusui.autostart`: a leftover must not start at boot beside the old version, on the same volumes.
@@ -575,7 +577,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Rollback of an unmarked `<name>` whose `<name>-old` has `previous_of = <name>`: the same swap with `<name>-old`. What was `<name>` is the new `<name>-old`, so a second
   rollback goes forward again. It is started if `<name>` runs or the kept version's `user.incusui.running` is `true`: a new version that crashed is a main reason to roll back.
   Both must have the same `user.incusui.image`, as an update copies it. Else `<name>` is someone else's, made after the container was deleted: "`<name>` is in the way; rename or delete it first".
-  The mark on `<name>-old` alone doesn't prove that `<name>` is ours. State and name are refused as in an update; so is a kept version that isn't stopped. A leftover `<name>-new` is deleted first, as in an update.
+  The mark on `<name>-old` alone doesn't prove that `<name>` is ours. State, name and delete protection are refused as in an update ("… turn it off to roll back"); so is a kept version that isn't stopped. A leftover `<name>-new` is deleted first, as in an update.
   A failed one is undone and deletes nothing.
 - Repair, when `<name>` is missing or carries a mark for itself (the hub restarted in a swap or its undo, or an undo failed). The version to bring back is the first of `<name>`, `<name>-old`,
   `<name>-new` with `previous_of = <name>`; the others are the rest that carry a mark for `<name>`:

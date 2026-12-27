@@ -508,6 +508,18 @@ impl FakeIncus {
         world.profiles.get(project).cloned().unwrap_or_default()
     }
 
+    /// Set a config key in the project's `default` profile, which every
+    /// instance here has.
+    pub fn set_in_profile(&self, project: &str, key: &str, value: &str) {
+        let mut world = self.0.lock().unwrap();
+        let empty = || json!({"name": "default", "config": {}, "devices": {}});
+        let profile = world
+            .profiles
+            .entry(project.to_owned())
+            .or_insert_with(empty);
+        profile["config"][key] = value.into();
+    }
+
     /// Put an image in the project.
     pub fn add_image(&self, project: &str, fingerprint: &str, cached: bool) {
         self.0.lock().unwrap().images.push(json!({
@@ -1314,6 +1326,9 @@ impl World {
         record["status"] = self.status(name);
         record["project"] = split(name).0.into();
         let mut config = json!({"environment.SHARED": PROFILE_SECRET});
+        if let Some(profile) = self.profiles.get(split(name).0) {
+            merge(&mut config, &profile["config"]);
+        }
         merge(&mut config, &record["config"]);
         record["expanded_config"] = config;
         let mut devices = json!({

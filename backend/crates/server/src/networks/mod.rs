@@ -93,7 +93,7 @@ pub(crate) fn own_ip(config: &Value, key: &str) -> Option<IpAddr> {
 }
 
 /// Whether Incus reads the value as true.
-fn is_true(value: Option<&str>) -> bool {
+pub(crate) fn is_true(value: Option<&str>) -> bool {
     value.is_some_and(|v| {
         ["true", "1", "yes", "on"]
             .iter()

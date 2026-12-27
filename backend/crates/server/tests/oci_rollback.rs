@@ -365,7 +365,7 @@ async fn rollback_without_a_kept_version_fails() {
 #[tokio::test]
 async fn rollback_refuses_what_it_cannot_swap() {
     type Edit = fn(&mut Value);
-    let edits: [(&str, Edit, &str); 4] = [
+    let edits: [(&str, Edit, &str); 5] = [
         (
             "web",
             |web| web["status"] = "Frozen".into(),
@@ -375,6 +375,12 @@ async fn rollback_refuses_what_it_cannot_swap() {
             "web",
             |web| web["ephemeral"] = true.into(),
             "an ephemeral container is deleted when it stops",
+        ),
+        // It would become the kept version, which the next update deletes.
+        (
+            "web",
+            |web| web["config"]["security.protection.delete"] = "true".into(),
+            "delete protection is on; turn it off to roll back",
         ),
         (
             "web-old",
