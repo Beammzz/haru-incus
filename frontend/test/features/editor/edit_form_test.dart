@@ -98,13 +98,43 @@ void main() {
           'environment.PUID': '1000',
         },
       );
-      final rebased = rebase(now, later, edited);
-      expect(rebased.description, 'renamed meanwhile');
-      expect(settingsDiff(later, rebased).toJson(), {
+      final (:draft, :alsoChanged) = rebase(now, later, edited);
+      // America/Lima would replace Europe/Paris: the form has to say so.
+      expect(alsoChanged, {'environment.TZ'});
+      expect(draft.description, 'renamed meanwhile');
+      expect(settingsDiff(later, draft).toJson(), {
         'set': {'environment.TZ': 'America/Lima'},
         'unset': ['environment.PUID'],
         'version': 'v2',
       });
+    });
+
+    test('put back, or changed to the same, is no clash', () {
+      final edited = SettingsDraft.of(now)
+        ..description = 'mine'
+        ..config['boot.autostart.delay'] = '9'
+        ..config['environment.PUID'] = '2000';
+      // Typed, then put back.
+      edited.description = now.description;
+      final later = _read(
+        version: 'v2',
+        description: 'theirs',
+        config: {'boot.autostart.delay': '9', 'environment.PUID': '1001'},
+      );
+      final (:draft, :alsoChanged) = rebase(now, later, edited);
+      expect(draft.description, 'theirs');
+      expect(alsoChanged, {'environment.PUID'});
+    });
+
+    test('profiles changed on both sides clash', () {
+      final was = _read();
+      final edited = SettingsDraft.of(was)..profiles = ['default', 'lan'];
+      final later = Editable.fromJson(
+        editable(version: 'v2', profiles: ['default', 'restricted']),
+      );
+      final (:draft, :alsoChanged) = rebase(was, later, edited);
+      expect(alsoChanged, {'profiles'});
+      expect(draft.profiles, ['default', 'lan']);
     });
   });
 
@@ -288,6 +318,7 @@ void main() {
           {'type': 'gpu', 'pci': '0000:01:00.0'},
           {'kind': 'gpu', 'pci': '0000:01:00.0'},
         ),
+        // Sent only once "All GPUs" or one is picked.
         ({'type': 'gpu', 'vendorid': '10de'}, {'kind': 'gpu'}),
         (
           {'type': 'disk', 'path': '/', 'pool': 'default', 'size': '20GiB'},
@@ -332,6 +363,49 @@ void main() {
         contains('size'),
       );
       expect(deviceErrors(DeviceKind.gpu, {'pci': ''}), isEmpty);
+    });
+
+    test('read again, what was typed stays and clashes are told', () {
+      Map<String, String> proxy(int listen, int connect) => {
+        'type': 'proxy',
+        'listen': 'tcp:0.0.0.0:$listen',
+        'connect': 'tcp:127.0.0.1:$connect',
+      };
+      final was = proxy(8080, 80);
+      final typed = {
+        ...deviceFields(DeviceKind.portForward, was),
+        'listen': '9000',
+        // Typed, then put back.
+        'connect': '80',
+      };
+      final (:fields, :alsoChanged) = rebaseDevice(
+        DeviceKind.portForward,
+        was,
+        proxy(9100, 81),
+        typed,
+      );
+      expect((fields['listen'], fields['connect']), ('9000', '81'));
+      expect(alsoChanged, {'listen'});
+    });
+
+    test('a GPU picked in another way clashes with one picked here', () {
+      final was = {'type': 'gpu', 'pci': '0000:01:00.0'};
+      final (:fields, :alsoChanged) = rebaseDevice(
+        DeviceKind.gpu,
+        was,
+        {'type': 'gpu', 'vendorid': '10de'},
+        {'pci': '0000:02:00.0'},
+      );
+      expect(fields['pci'], '0000:02:00.0');
+      expect(alsoChanged, {'pci'});
+    });
+
+    test('a GPU picked by vendor starts with nothing picked', () {
+      final fields = deviceFields(DeviceKind.gpu, {
+        'type': 'gpu',
+        'vendorid': '10de',
+      });
+      expect(fields, isNot(contains('pci')));
     });
 
     test('a size is read only in whole GiB', () {

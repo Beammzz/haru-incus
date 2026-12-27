@@ -89,13 +89,35 @@ extension SettingsUpdateView on SettingsUpdate {
 }
 
 /// What was changed in [edited], which started from [from], on top of [to].
-SettingsDraft rebase(Editable from, Editable to, SettingsDraft edited) {
+/// `alsoChanged` are the fields that [to] has changed too, to something else,
+/// so that saving replaces it: `description`, `profiles` or a config key.
+({SettingsDraft draft, Set<String> alsoChanged}) rebase(
+  Editable from,
+  Editable to,
+  SettingsDraft edited,
+) {
   final change = settingsDiff(from, edited);
-  final next = SettingsDraft.of(to)..config.addAll(change.set2 ?? const {});
-  change.unset?.forEach(next.config.remove);
-  next.description = change.description ?? next.description;
-  next.profiles = change.profiles ?? next.profiles;
-  return next;
+  final was = SettingsDraft.of(from);
+  final draft = SettingsDraft.of(to);
+  const same = ListEquality<String>();
+  final alsoChanged = {
+    if (change.description case final mine?
+        when draft.description != was.description && draft.description != mine)
+      'description',
+    if (change.profiles case final mine?
+        when !same.equals(draft.profiles, was.profiles) &&
+            !same.equals(draft.profiles, mine))
+      'profiles',
+    for (final key in [...?change.set2?.keys, ...?change.unset])
+      if (draft.config[key] != was.config[key] &&
+          draft.config[key] != change.set2?[key])
+        key,
+  };
+  draft.config.addAll(change.set2 ?? const {});
+  change.unset?.forEach(draft.config.remove);
+  draft.description = change.description ?? draft.description;
+  draft.profiles = change.profiles ?? draft.profiles;
+  return (draft: draft, alsoChanged: alsoChanged);
 }
 
 /// What a device is to the forms.
@@ -208,6 +230,11 @@ int? gibOf(String? size) {
 bool isOn(String? text) =>
     const {'true', '1', 'yes', 'on'}.contains(text?.toLowerCase());
 
+/// Whether a GPU device picks cards in a way that the form doesn't have, and
+/// drops.
+bool picksByOther(Map<String, String> props) =>
+    const ['id', 'vendorid', 'productid'].any(props.containsKey);
+
 /// The fields of the form of [kind], started from a device's [props], or those
 /// of a new one.
 Map<String, String> deviceFields(
@@ -234,9 +261,46 @@ Map<String, String> deviceFields(
       'listen': '${_endOf(props['listen'])?.port ?? ''}',
       'connect': '${_endOf(props['connect'])?.port ?? ''}',
     },
-    DeviceKind.gpu => {'pci': text('pci')},
+    // Nothing is picked while cards are picked in another way: saving "All
+    // GPUs" unasked would give the instance more of them.
+    DeviceKind.gpu =>
+      picksByOther(props) && text('pci').isEmpty ? {} : {'pci': text('pci')},
     DeviceKind.volume || DeviceKind.removed || DeviceKind.other => {},
   };
+}
+
+/// The [fields] of a form that started from a device with [wasProps], now that
+/// it has [nowProps]: what was changed stays, the rest is taken over.
+/// `alsoChanged` are the fields that the device has changed too, to something
+/// else.
+({Map<String, String> fields, Set<String> alsoChanged}) rebaseDevice(
+  DeviceKind kind,
+  Map<String, String> wasProps,
+  Map<String, String> nowProps,
+  Map<String, String> fields,
+) {
+  final was = deviceFields(kind, wasProps);
+  final now = deviceFields(kind, nowProps);
+  final mine = {
+    for (final MapEntry(:key, :value) in fields.entries)
+      if (value != was[key]) key: value,
+  };
+  // Which network it is comes with what kind of one.
+  if (mine.containsKey('network')) mine['managed'] = fields['managed']!;
+  // A GPU can be picked in ways that have no field.
+  List<String?> gpu(Map<String, String> props) => [
+    for (final key in const ['pci', 'id', 'vendorid', 'productid']) props[key],
+  ];
+  bool moved(String key) => kind == DeviceKind.gpu
+      ? !const ListEquality<String?>().equals(gpu(wasProps), gpu(nowProps))
+      : now[key] != was[key];
+  return (
+    fields: {...now, ...mine},
+    alsoChanged: {
+      for (final MapEntry(:key, :value) in mine.entries)
+        if (key != 'managed' && moved(key) && now[key] != value) key,
+    },
+  );
 }
 
 final _mac = RegExp(r'^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$');

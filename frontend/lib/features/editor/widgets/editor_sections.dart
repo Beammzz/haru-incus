@@ -37,17 +37,32 @@ class EditorSections extends ConsumerWidget {
     final online =
         ref.watch(hostsByIdProvider)[target.hostId]?.isOnline != false;
     final now = read.value;
-    if (now == null) {
-      return DetailPlaceholder(
-        what: 'Settings',
-        online: online,
-        error: read.error,
-        onRetry: () => ref.invalidate(editorProvider(target)),
-      );
-    }
     final detail = target is InstanceTarget
         ? ref.watch(instanceDetailProvider(target.instance)).detail
         : null;
+    void retry() => ref.invalidate(editorProvider(target));
+    if (now == null) {
+      final error = read.error;
+      final why = !online
+          ? 'the host is not online.'
+          : error == null
+          ? null
+          : errorMessage(error);
+      // What the instance's page has read can still be shown.
+      if (detail != null && why != null) {
+        return _ReadOnly(
+          detail: detail,
+          why: why,
+          onRetry: online ? retry : null,
+        );
+      }
+      return DetailPlaceholder(
+        what: 'Settings',
+        online: online,
+        error: error,
+        onRetry: retry,
+      );
+    }
     // The hub refuses to change what an update keeps.
     final isVersion =
         detail?.summary.previousOf != null || detail?.summary.newFor != null;
@@ -280,6 +295,63 @@ class EditorSections extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// The config and devices, profiles included, while what can be edited isn't
+/// known.
+class _ReadOnly extends StatelessWidget {
+  const _ReadOnly({
+    required this.detail,
+    required this.why,
+    required this.onRetry,
+  });
+
+  final InstanceDetail detail;
+
+  /// Why editing is off.
+  final String why;
+
+  /// Null while a read can't work.
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: Space.lg,
+    children: [
+      Row(
+        spacing: Space.sm,
+        children: [
+          Expanded(child: Text('Editing is off: $why')),
+          if (onRetry != null)
+            TextButton(
+              key: const ValueKey('read-settings'),
+              onPressed: onRetry,
+              child: const Text('Try again'),
+            ),
+        ],
+      ),
+      Section(
+        title: 'Config',
+        rows: true,
+        children: [
+          if (detail.config.isEmpty) const _Note('Nothing set.'),
+          for (final ConfigEntry(:key, :value) in detail.config)
+            isSecretKey(key)
+                ? _Secret(key: ValueKey(key), id: key, name: key, value: value)
+                : _Row(key, Text(value)),
+        ],
+      ),
+      for (final device in detail.devices)
+        Section(
+          title: 'Device ${device.name}',
+          rows: true,
+          children: [
+            for (final prop in device.props) _Row(prop.key, Text(prop.value)),
+          ],
+        ),
+    ],
+  );
 }
 
 /// A line of text in a section of rows.

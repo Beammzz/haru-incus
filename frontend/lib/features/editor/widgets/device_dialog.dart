@@ -16,6 +16,7 @@ import '../../storage/widgets/job_dialog.dart';
 import '../data/edit_form.dart';
 import '../data/editor_target.dart';
 import '../providers/editor_provider.dart';
+import 'settings_dialog.dart' show ReadAgainNote;
 
 const _codeReason = 'This gives the instance more access to the host.';
 
@@ -28,10 +29,21 @@ const deviceLabels = {
   DeviceKind.gpu: ('GPU', 'gpu'),
 };
 
-/// Whether a GPU device picks cards in a way that the form doesn't have, and
-/// drops.
-bool picksByOther(Map<String, String> props) =>
-    const ['id', 'vendorid', 'productid'].any(props.containsKey);
+/// What the fields are called, on the form and where a change is told.
+const _labels = {
+  'size': 'Size (GiB)',
+  'source': 'Folder of the host',
+  'path': 'Path in the instance',
+  'readonly': 'Read only',
+  'network': 'Network',
+  'ipv4': 'Fixed IPv4 address',
+  'mac': 'MAC address',
+  'protocol': 'Protocol',
+  'address': 'Host address',
+  'listen': 'Host port',
+  'connect': 'Port inside',
+  'pci': 'GPU',
+};
 
 /// The form of one device. [name] is null for a new one; [override] copies the
 /// one of a profile to the instance.
@@ -58,8 +70,11 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
   late Editable _base;
   late Map<String, String> _fields;
 
-  /// The fields that were typed in: a newer read doesn't replace them.
+  /// The fields that were typed in, whose errors show.
   final _touched = <String>{};
+
+  /// Fields that were changed here and, meanwhile, by someone else.
+  final _alsoChanged = <String>{};
 
   /// Of a new device.
   String _newName = '';
@@ -92,12 +107,44 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
     for (final entry in deviceEntries(now)) entry.name,
   };
 
-  /// [now] in place of what the form started from, keeping what was typed.
+  Map<String, String> _props(Editable now) => _entry(now)?.props ?? const {};
+
+  /// Whether a field says something else than what the form started from.
+  bool get _edited => !const MapEquality<String, String>().equals(
+    _fields,
+    deviceFields(_kind, _props(_base)),
+  );
+
+  /// [now] in place of what the form started from, keeping what was changed.
   void _start(Editable now) {
+    final (:fields, :alsoChanged) = rebaseDevice(
+      _kind,
+      _props(_base),
+      _props(now),
+      _fields,
+    );
     _base = now;
-    final read = deviceFields(_kind, _entry(now)?.props ?? const {});
-    _fields = {...read, for (final key in _touched) key: ?_fields[key]};
+    _fields = fields;
+    _alsoChanged.addAll(alsoChanged);
     _generation++;
+  }
+
+  /// What someone else changed that Save would replace, as it is now.
+  List<String> _replaced() {
+    final props = _props(_base);
+    final now = deviceFields(_kind, props);
+    String value(String field) => switch ((field, now[field])) {
+      ('pci', null) => 'picked by vendor, product or ID',
+      ('pci', '') => 'All GPUs',
+      ('readonly', final on) => on == 'true' ? 'On' : 'Off',
+      ('protocol', final protocol) => protocol!.toUpperCase(),
+      (_, final text) => text == null || text.isEmpty ? 'not set' : text,
+    };
+    return [
+      for (final field in _alsoChanged)
+        if (_fields[field] != now[field])
+          '${_labels[field]}: now ${value(field)}',
+    ];
   }
 
   Future<void> _readAfresh(EditorActions actions) async {
@@ -144,27 +191,22 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
   /// Whether Save would change anything.
   bool get _changes {
     // A copy of the root disk would stop following the profile's.
-    if (_adds || widget.overrides && _kind != DeviceKind.rootDisk) return true;
-    final props = _entry(_base)?.props;
-    if (props == null) return false;
-    // "All" or the one that is shown drops the other way of picking.
-    if (_kind == DeviceKind.gpu && picksByOther(props)) return true;
-    return !const MapEquality<String, String>().equals(
-      _fields,
-      deviceFields(_kind, props),
-    );
+    if (_adds) return true;
+    if (widget.overrides && _kind != DeviceKind.rootDisk) {
+      // Of GPUs picked in another way, what the copy gets has to be picked.
+      return _kind != DeviceKind.gpu || _fields.containsKey('pci');
+    }
+    return _entry(_base) != null && _edited;
   }
 
   @override
   Widget build(BuildContext context) {
     final target = widget.target;
     final actions = ref.read(editorActionsProvider);
-    // Taken over, but for what was typed; else the hub refuses the old one.
+    // Taken over while nothing is changed; else the hub refuses the old one.
     ref.listen(editorProvider(target), (_, read) {
       final now = read.value;
-      if (now == null || now.version == _base.version || _touched.isNotEmpty) {
-        return;
-      }
+      if (now == null || now.version == _base.version || _edited) return;
       setState(() => _start(now));
     });
     final gone = !_adds && _entry(_base) == null;
@@ -211,11 +253,7 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
               children: _form(errors, enabled),
             ),
           ),
-        if (_readAgain)
-          const Text(
-            'It was read again: the form shows it as it is now, with your '
-            'changes.',
-          ),
+        if (!gone) ReadAgainNote(readAgain: _readAgain, replaced: _replaced()),
       ],
     );
   }
@@ -225,9 +263,9 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
     String? error(String field) =>
         _tried || _touched.contains(field) ? errors[field] : null;
     Widget text(
-      String field,
-      String label, {
+      String field, {
       bool number = false,
+      bool optional = false,
       String? helper,
     }) => TextFormField(
       key: ValueKey('device:$field'),
@@ -238,7 +276,7 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
       keyboardType: number ? TextInputType.number : null,
       inputFormatters: number ? [FilteringTextInputFormatter.digitsOnly] : null,
       decoration: fieldDecoration(
-        label,
+        optional ? '${_labels[field]} (optional)' : _labels[field]!,
         error(field),
       ).copyWith(helperText: helper, helperMaxLines: 3),
       onChanged: (value) => _set({field: value}),
@@ -258,16 +296,14 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
           }),
         ),
       ...switch (_kind) {
-        DeviceKind.rootDisk => [
-          text('size', 'Size (GiB)', number: true, helper: _sizeNow()),
-        ],
+        DeviceKind.rootDisk => [text('size', number: true, helper: _sizeNow())],
         DeviceKind.folder => [
-          text('source', 'Folder of the host'),
-          text('path', 'Path in the instance'),
+          text('source'),
+          text('path'),
           SwitchListTile(
             key: const ValueKey('device:readonly'),
             contentPadding: EdgeInsets.zero,
-            title: const Text('Read only'),
+            title: Text(_labels['readonly']!),
             value: _fields['readonly'] == 'true',
             onChanged: enabled ? (on) => _set({'readonly': '$on'}) : null,
           ),
@@ -278,20 +314,16 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
             key: const ValueKey('device:protocol'),
             initialValue: _fields['protocol'],
             isExpanded: true,
-            decoration: fieldDecoration('Protocol', null),
+            decoration: fieldDecoration(_labels['protocol']!, null),
             items: const [
               DropdownMenuItem(value: 'tcp', child: Text('TCP')),
               DropdownMenuItem(value: 'udp', child: Text('UDP')),
             ],
             onChanged: enabled ? (v) => _set({'protocol': v!}) : null,
           ),
-          text(
-            'address',
-            'Host address',
-            helper: '0.0.0.0 is every IPv4 address of the host.',
-          ),
-          text('listen', 'Host port', number: true),
-          text('connect', 'Port inside', number: true),
+          text('address', helper: '0.0.0.0 is every IPv4 address of the host.'),
+          text('listen', number: true),
+          text('connect', number: true),
         ],
         DeviceKind.gpu => _gpu(enabled),
         DeviceKind.volume || DeviceKind.removed || DeviceKind.other => [],
@@ -306,7 +338,7 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
   }
 
   List<Widget> _nic(
-    Widget Function(String, String, {bool number, String? helper}) text,
+    Widget Function(String, {bool number, bool optional, String? helper}) text,
     String? Function(String) error,
     bool enabled,
   ) {
@@ -326,7 +358,7 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
         key: const ValueKey('device:network'),
         initialValue: current.isEmpty ? null : current,
         isExpanded: true,
-        decoration: fieldDecoration('Network', error('network')),
+        decoration: fieldDecoration(_labels['network']!, error('network')),
         items: [
           for (final n in networks)
             DropdownMenuItem(
@@ -349,20 +381,22 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
           "Couldn't load the networks.",
           style: TextStyle(color: Theme.of(context).colorScheme.error),
         ),
-      if (fixed) text('ipv4', 'Fixed IPv4 address (optional)'),
-      text('mac', 'MAC address (optional)'),
+      if (fixed) text('ipv4', optional: true),
+      text('mac', optional: true),
     ];
   }
 
   List<Widget> _gpu(bool enabled) {
-    final current = _fields['pci']!;
+    // Null while nothing is picked.
+    final current = _fields['pci'];
     final props = _entry(_base)?.props ?? const <String, String>{};
     return [
       DropdownButtonFormField<String>(
         key: const ValueKey('device:pci'),
         initialValue: current,
         isExpanded: true,
-        decoration: fieldDecoration('GPU', null),
+        decoration: fieldDecoration(_labels['pci']!, null),
+        hint: const Text('Pick one'),
         items: [
           const DropdownMenuItem(value: '', child: Text('All GPUs')),
           for (final gpu in _base.gpus)
@@ -373,7 +407,9 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-          if (current.isNotEmpty && !_base.gpus.any((g) => g.pci == current))
+          if (current != null &&
+              current.isNotEmpty &&
+              !_base.gpus.any((g) => g.pci == current))
             DropdownMenuItem(value: current, child: Text(current)),
         ],
         onChanged: enabled ? (pci) => _set({'pci': pci!}) : null,

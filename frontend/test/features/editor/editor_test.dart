@@ -263,21 +263,6 @@ void main() {
       await _tap(tester, 'read-settings');
       expect(find.textContaining("Couldn't"), findsNothing);
     });
-
-    testWidgets('says why it has nothing to edit', (tester) async {
-      final hub = _hub()
-        ..reply(
-          'GET',
-          _editable,
-          FakeReply.error(409, 'agent_too_old', 'update incus-ui first'),
-        );
-      await _open(tester, hub);
-      expect(find.text('update incus-ui first'), findsOneWidget);
-      hub.reply('GET', _editable, FakeReply(200, _one()));
-      await tester.tap(find.text('Try again'));
-      await tester.pumpAndSettle();
-      expect(find.text('General'), findsOneWidget);
-    });
   });
 
   group('a device of a profile', () {
@@ -439,6 +424,40 @@ void main() {
       await _tap(tester, 'edit:gpu0');
       expect(find.textContaining('vendor'), findsWidgets);
       await _pick(tester, 'device:pci', 'Example GPU (0000:01:00.0)');
+      expect(_enabled(tester, 'confirm'), isTrue);
+    });
+
+    testWidgets('a GPU picked by vendor is saved only once one is picked', (
+      tester,
+    ) async {
+      final hub = _hub(
+        _one(
+          devices: {
+            'gpu0': {'type': 'gpu', 'vendorid': '10de'},
+          },
+        ),
+      )..reply('PUT', '$_web/devices/gpu0', _accepted);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit:gpu0');
+      expect(find.text('All GPUs'), findsNothing);
+      expect(_enabled(tester, 'confirm'), isFalse);
+      await _pick(tester, 'device:pci', 'All GPUs');
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PUT', '$_web/devices/gpu0'), {
+        'device': {'kind': 'gpu'},
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+
+    testWidgets('a GPU of a profile picked by vendor is not widened unseen', (
+      tester,
+    ) async {
+      final gpu = {'type': 'gpu', 'productid': '1234'};
+      await _open(tester, _hub(_one(inherited: {'gpu0': ('default', gpu)})));
+      await _tap(tester, 'override:gpu0');
+      expect(_enabled(tester, 'confirm'), isFalse);
+      await _pick(tester, 'device:pci', 'All GPUs');
       expect(_enabled(tester, 'confirm'), isTrue);
     });
 
@@ -723,6 +742,280 @@ void main() {
         'version': 'v1',
       });
       await _end(tester, events);
+    });
+  });
+
+  group('refused, a form', () {
+    FakeReply refused() => FakeReply.error(409, 'conflict', _changed);
+    Finder inDialog(Finder finder) =>
+        find.descendant(of: find.byType(AlertDialog), matching: finder);
+
+    testWidgets('shows the profiles that Save would replace', (tester) async {
+      final hub = _hub()
+        ..reply(
+          'GET',
+          '/api/v1/hosts/h-a/options',
+          const FakeReply(200, {
+            'pools': ['default'],
+            'volumes': <Object>[],
+            'vms': true,
+            'profiles': ['default', 'lan', 'restricted'],
+            'networks': ['incusbr0'],
+          }),
+        )
+        ..reply('PATCH', _settings, refused());
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit-general');
+      await _pick(tester, 'add-profile:default', 'lan');
+      hub.reply(
+        'GET',
+        _editable,
+        FakeReply(
+          200,
+          editable(version: 'v2', profiles: ['default', 'restricted']),
+        ),
+      );
+      await _tap(tester, 'confirm');
+      expect(find.text('Profiles: now default, restricted'), findsOneWidget);
+      expect(_key('profile-remove:lan'), findsOneWidget);
+      expect(hub.sent('PATCH', _settings), hasLength(1));
+      hub.reply('PATCH', _settings, _accepted);
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PATCH', _settings), {
+        'profiles': ['default', 'lan'],
+        'version': 'v2',
+      });
+      await _end(tester, events);
+    });
+
+    testWidgets('names a variable changed meanwhile, not its value', (
+      tester,
+    ) async {
+      final hub = _hub()..reply('PATCH', _settings, refused());
+      await _open(tester, hub);
+      await _tap(tester, 'edit-environment');
+      await _tap(tester, 'env.0.show');
+      await _type(tester, 'env.0.value', 'mine');
+      hub.reply(
+        'GET',
+        _editable,
+        FakeReply(
+          200,
+          _one(version: 'v2', config: {'environment.DB_PASSWORD': 'theirs'}),
+        ),
+      );
+      await _tap(tester, 'confirm');
+      expect(find.text('DB_PASSWORD: changed meanwhile'), findsOneWidget);
+      expect(find.textContaining('theirs'), findsNothing);
+      expect(inDialog(find.text('mine')), findsOneWidget);
+    });
+
+    testWidgets('shows what a switch is now', (tester) async {
+      final hub = _hub()..reply('PATCH', _settings, refused());
+      await _open(tester, hub);
+      await _tap(tester, 'edit-boot');
+      await _pick(tester, 'set:boot.autostart', 'Not set');
+      await _type(tester, 'set:boot.autostart.delay', '7');
+      hub.reply(
+        'GET',
+        _editable,
+        FakeReply(
+          200,
+          _one(
+            version: 'v2',
+            config: {'boot.autostart': 'false', 'boot.autostart.delay': '9'},
+          ),
+        ),
+      );
+      await _tap(tester, 'confirm');
+      expect(find.text('Autostart: now Off'), findsOneWidget);
+      expect(find.text('Delay after it (s): now 9'), findsOneWidget);
+    });
+
+    testWidgets('of a device keeps what was typed and tells the clash', (
+      tester,
+    ) async {
+      Map<String, Map<String, String>> proxy(int listen, int connect) => {
+        'web': {
+          'type': 'proxy',
+          'listen': 'tcp:0.0.0.0:$listen',
+          'connect': 'tcp:127.0.0.1:$connect',
+        },
+      };
+      final hub = _hub(_one(devices: proxy(8080, 80)))
+        ..reply('PUT', '$_web/devices/web', refused());
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit:web');
+      await _type(tester, 'device:listen', '9000');
+      hub.reply(
+        'GET',
+        _editable,
+        FakeReply(200, _one(version: 'v2', devices: proxy(9100, 81))),
+      );
+      await _tap(tester, 'confirm');
+      expect(find.textContaining('changed meanwhile'), findsWidgets);
+      expect(find.text('Host port: now 9100'), findsOneWidget);
+      expect(inDialog(find.text('9000')), findsOneWidget);
+      expect(inDialog(find.text('81')), findsOneWidget);
+      hub.reply('PUT', '$_web/devices/web', _accepted);
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PUT', '$_web/devices/web'), {
+        'device': {
+          'connect_port': 81,
+          'kind': 'port_forward',
+          'listen_address': '0.0.0.0',
+          'listen_port': 9000,
+          'protocol': 'tcp',
+        },
+        'version': 'v2',
+      });
+      await _end(tester, events);
+    });
+
+    testWidgets('of a device takes the newer value of a field put back', (
+      tester,
+    ) async {
+      Map<String, Map<String, String>> proxy(int listen) => {
+        'web': {
+          'type': 'proxy',
+          'listen': 'tcp:0.0.0.0:$listen',
+          'connect': 'tcp:127.0.0.1:80',
+        },
+      };
+      final hub = _hub(_one(devices: proxy(8080)))
+        ..reply('PUT', '$_web/devices/web', refused());
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit:web');
+      await _type(tester, 'device:listen', '9000');
+      await _type(tester, 'device:listen', '8080');
+      await _type(tester, 'device:connect', '82');
+      hub.reply(
+        'GET',
+        _editable,
+        FakeReply(200, _one(version: 'v2', devices: proxy(9100))),
+      );
+      await _tap(tester, 'confirm');
+      expect(inDialog(find.text('9100')), findsOneWidget);
+      expect(find.textContaining('Host port: now'), findsNothing);
+      hub.reply('PUT', '$_web/devices/web', _accepted);
+      await _press(tester, 'confirm');
+      expect(
+        (_sent(hub, 'PUT', '$_web/devices/web') as Map)['device'],
+        containsPair('listen_port', 9100),
+      );
+      await _end(tester, events);
+    });
+
+    testWidgets('has nothing to save for a switch put back', (tester) async {
+      // Written outside the app, not as the app writes it.
+      final hub = _hub(_one(config: {'security.nesting': 'True'}));
+      await _open(tester, hub);
+      await _tap(tester, 'edit-security');
+      await _pick(tester, 'set:security.nesting', 'Off');
+      expect(_enabled(tester, 'confirm'), isTrue);
+      await _pick(tester, 'set:security.nesting', 'On');
+      expect(_enabled(tester, 'confirm'), isFalse);
+    });
+  });
+
+  group('a variable named outside the app', () {
+    const config = {
+      'environment.bad name': 'x',
+      'environment. spaced ': 'y',
+      'environment.OK': '1',
+    };
+
+    testWidgets('leaves an untouched form untouched', (tester) async {
+      await _open(tester, _hub(_one(config: config)));
+      await _tap(tester, 'edit-environment');
+      expect(_enabled(tester, 'confirm'), isFalse);
+    });
+
+    testWidgets('does not hold up a change of another', (tester) async {
+      final hub = _hub(_one(config: config));
+      final events = await _open(tester, hub);
+      await _tap(tester, 'edit-environment');
+      await _tap(tester, 'env-add');
+      await _type(tester, 'env.3.key', 'also bad');
+      await _type(tester, 'env.3.value', '2');
+      await _tap(tester, 'confirm');
+      expect(find.text('Not a variable name.'), findsOneWidget);
+      await _type(tester, 'env.3.key', 'TZ');
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PATCH', _settings), {
+        'set': {'environment.TZ': '2'},
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+  });
+
+  group('without what can be edited', () {
+    FakeHub hub(FakeReply read) => _hub()
+      ..reply(
+        'GET',
+        _web,
+        FakeReply(
+          200,
+          instanceDetail(
+            instance('h-a', 'alpha', 'web1'),
+            config: [
+              {'key': 'environment.DB_PASSWORD', 'value': 'hunter2'},
+              {'key': 'limits.memory', 'value': '384MB'},
+            ],
+            devices: [
+              {
+                'name': 'eth0',
+                'props': [
+                  {'key': 'network', 'value': 'incusbr0'},
+                ],
+              },
+            ],
+          ),
+        ),
+      )
+      ..reply('GET', _editable, read);
+
+    void expectReadOnly(String why) {
+      expect(find.text('Editing is off: $why'), findsOneWidget);
+      expect(find.text('384MB'), findsOneWidget);
+      expect(find.text('incusbr0'), findsOneWidget);
+      expect(find.textContaining('hunter2'), findsNothing);
+      expect(_key('edit-general'), findsNothing);
+      expect(_key('edit-yaml'), findsNothing);
+    }
+
+    testWidgets('an old agent still shows what is set', (tester) async {
+      final fake = hub(
+        FakeReply.error(409, 'agent_too_old', 'update incus-ui first'),
+      );
+      await _open(tester, fake);
+      expectReadOnly('update incus-ui first');
+      await _tap(tester, 'reveal:environment.DB_PASSWORD');
+      expect(find.text('hunter2'), findsOneWidget);
+      fake.reply('GET', _editable, FakeReply(200, _one()));
+      await _tap(tester, 'read-settings');
+      expect(find.text('General'), findsOneWidget);
+      expect(find.textContaining('Editing is off'), findsNothing);
+    });
+
+    testWidgets('an offline host still shows what was read', (tester) async {
+      final events = await _open(
+        tester,
+        hub(FakeReply.error(409, 'host_offline', 'the host is offline')),
+        path: '/hosts/h-a/instances/web1',
+      );
+      events.emit({
+        'type': 'host.status',
+        'host_id': 'h-a',
+        'status': {'state': 'offline', 'last_seen': fiveMinutesAgo()},
+      });
+      await deliver(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Tab, 'Config'));
+      await tester.pumpAndSettle();
+      expectReadOnly('the host is not online.');
+      expect(_key('read-settings'), findsNothing);
     });
   });
 

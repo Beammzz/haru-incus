@@ -103,9 +103,14 @@ Why and how: [spec-instance-editing](spec-instance-editing.md). `lib/features/ed
   are hidden until tapped, since they often hold passwords; so are the variables in the Environment form.
 - What is read for the editor, and the YAML, can hold passwords: it stays in memory, only while the tab or page is open, and is never logged or stored.
 - Everything is off while the host is offline, and on a kept or unfinished version of an OCI update.
+  While what can be edited couldn't be read (an offline host, an agent that is too old), the tab shows the config and devices of the instance's detail, read only, with the reason.
 - A form sends only what was changed, with the version it started from, and follows its job like the storage dialogs; the code is asked for when the hub wants one.
   After every write, also the limits form and volume attach and detach, the instance is read again.
-  Refused because it changed meanwhile, or a failed job: the message stays in the form, which reads again and keeps what was typed, so Save can be pressed again.
+  Refused because it changed meanwhile, or a failed job: the message stays in the form, which reads again and keeps what was changed, so Save can be pressed again.
+  A field that someone else changed too is named under the form with what it is now (profiles: the whole list; a variable or cloud-init: the name only), as Save replaces it.
+  A field put back to what it was counts as unchanged and takes the newer value.
+- The Environment form checks only the names that are added or renamed, so one made outside the app doesn't block it.
+  A GPU that is picked by vendor, product or ID has nothing picked in its form; Save (or Override) is off until "All GPUs" or one is picked.
 - Devices: one row each with the profile it is from. Own: Edit, Remove (a volume: Detach, an ISO: Eject). Of a profile: "Override" and "Remove from this instance".
   Taken away, it can be restored. A type without a form is listed with its properties; so is a proxy that listens inside the instance.
   The root disk is changed under Resources, and can't be taken away. Add refuses a name that any device has.

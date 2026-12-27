@@ -30,6 +30,60 @@ enum SettingsSection {
   final String label;
 }
 
+/// What the fields of the config are called, on the forms and where a change is
+/// told. A variable is called by its name.
+const _labels = {
+  'boot.autostart': 'Autostart',
+  'boot.autostart.priority': 'Start order',
+  'boot.autostart.delay': 'Delay after it (s)',
+  'security.nesting': 'Nesting',
+  'security.privileged': 'Privileged',
+  'security.protection.delete': 'Delete protection',
+  'security.secureboot': 'Secure Boot',
+  userDataKey: 'User data',
+  networkConfigKey: 'Network config',
+};
+
+/// Under a form that was read again after a refusal: [replaced] names what
+/// someone else changed too, which Save would replace.
+class ReadAgainNote extends StatelessWidget {
+  const ReadAgainNote({
+    super.key,
+    required this.readAgain,
+    required this.replaced,
+  });
+
+  final bool readAgain;
+  final List<String> replaced;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!readAgain && replaced.isEmpty) return const SizedBox.shrink();
+    final error = TextStyle(color: Theme.of(context).colorScheme.error);
+    return Semantics(
+      liveRegion: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: Space.xs,
+        children: [
+          if (readAgain)
+            const Text(
+              'It was read again: the form shows it as it is now, with your '
+              'changes.',
+            ),
+          if (replaced.isNotEmpty)
+            Text(
+              'Someone else changed these too. Save replaces them with what '
+              'the form has.',
+              style: error,
+            ),
+          for (final line in replaced) Text(line, style: error),
+        ],
+      ),
+    );
+  }
+}
+
 /// The config that applies to the target, profiles included, as far as it is
 /// known: of an instance, from its page.
 Map<String, String> effectiveConfig(WidgetRef ref, EditorTarget target) {
@@ -40,9 +94,15 @@ Map<String, String> effectiveConfig(WidgetRef ref, EditorTarget target) {
 
 /// One row of the environment. A value that was there is hidden until shown.
 class _Variable extends EnvRow {
-  _Variable({super.name, super.value, this.shown = true});
+  _Variable({super.name, super.value, this.shown = true, this.original});
 
   bool shown;
+
+  /// The name it came with, null for a new row.
+  final String? original;
+
+  /// Its config key. A name that was there is taken as it is, spaces and all.
+  String get key => '$environment${name == original ? name : name.trim()}';
 }
 
 final _variableName = RegExp(r'^[A-Za-z_][A-Za-z0-9_.-]*$');
@@ -77,6 +137,9 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   /// It was read again after a refusal.
   bool _readAgain = false;
 
+  /// Fields that were changed here and, meanwhile, by someone else.
+  final _alsoChanged = <String>{};
+
   SettingsSection get _section => widget.section;
 
   @override
@@ -91,7 +154,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     _draft = draft ?? SettingsDraft.of(now);
     final shown = {
       for (final row in _variables)
-        if (row.shown) row.name.trim(),
+        if (row.shown) row.key,
     };
     _variables
       ..clear()
@@ -100,8 +163,9 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
           if (key.startsWith(environment))
             _Variable(
               name: key.substring(environment.length),
+              original: key.substring(environment.length),
               value: value,
-              shown: shown.contains(key.substring(environment.length)),
+              shown: shown.contains(key),
             ),
       ]);
   }
@@ -113,7 +177,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
       ..config.removeWhere((key, _) => key.startsWith(environment))
       ..config.addAll({
         for (final row in _variables)
-          if (!row.isBlank) '$environment${row.name.trim()}': row.value,
+          if (!row.isBlank) row.key: row.value,
       });
   }
 
@@ -142,15 +206,16 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
         final names = <String>{};
         for (final (i, row) in _variables.indexed) {
           if (row.isBlank) continue;
-          final name = row.name.trim();
-          if (!_variableName.hasMatch(name)) {
+          // One that is there may have a name that couldn't be given here.
+          if (!was.containsKey(row.key) &&
+              !_variableName.hasMatch(row.name.trim())) {
             errors['env.$i.key'] = 'Not a variable name.';
-          } else if (!names.add(name)) {
+          } else if (!names.add(row.key)) {
             errors['env.$i.key'] = 'Given twice.';
           }
           if (row.value.isEmpty) {
             errors['env.$i.value'] = 'Incus keeps no empty value.';
-          } else if (row.value != was['$environment$name'] &&
+          } else if (row.value != was[row.key] &&
               _controlButTab.hasMatch(row.value)) {
             errors['env.$i.value'] = "Line breaks and the like aren't allowed.";
           }
@@ -190,10 +255,50 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     }
     if (!mounted || now.version == _base.version) return;
     setState(() {
-      _start(now, rebase(_base, now, _edited));
+      final (:draft, :alsoChanged) = rebase(_base, now, _edited);
+      _alsoChanged.addAll(alsoChanged);
+      _start(now, draft);
       _generation++;
       _readAgain = true;
     });
+  }
+
+  /// What someone else changed that Save would replace, as it is now: a
+  /// secret by its name only.
+  List<String> _replaced() {
+    final diff = settingsDiff(_base, _edited);
+    final mine = {
+      if (diff.description != null) 'description',
+      if (diff.profiles != null) 'profiles',
+      ...?diff.set2?.keys,
+      ...?diff.unset,
+    };
+    final now = SettingsDraft.of(_base);
+    String line(String field) {
+      if (field == 'description') {
+        final text = now.description;
+        return 'Description: now ${text.isEmpty ? 'empty' : text}';
+      }
+      if (field == 'profiles') {
+        final list = now.profiles.join(', ');
+        return 'Profiles: now ${list.isEmpty ? 'none' : list}';
+      }
+      final name = field.startsWith(environment)
+          ? field.substring(environment.length)
+          : _labels[field]!;
+      if (isSecretKey(field)) return '$name: changed meanwhile';
+      final value = now.config[field];
+      return '$name: now ${switch (value) {
+        null => 'Not set',
+        _ when field.startsWith('security.') || field == 'boot.autostart' => isOn(value) ? 'On' : 'Off',
+        _ => value,
+      }}';
+    }
+
+    return [
+      for (final field in _alsoChanged)
+        if (mine.contains(field)) line(field),
+    ];
   }
 
   @override
@@ -232,11 +337,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
             },
           ),
         ),
-        if (_readAgain)
-          const Text(
-            'It was read again: the form shows it as it is now, with your '
-            'changes.',
-          ),
+        ReadAgainNote(readAgain: _readAgain, replaced: _replaced()),
       ],
     );
   }
@@ -331,16 +432,16 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   }
 
   /// A switch that can also be left to the profiles.
-  Widget _choice(String key, String label, bool enabled) {
+  Widget _choice(String key, bool enabled) {
     final value = _draft.config[key] ?? '';
+    final was = SettingsDraft.of(_base).config[key];
     // What applies while it isn't set, if that can be told.
-    final own = SettingsDraft.of(_base).config.containsKey(key);
-    final given = own ? null : effectiveConfig(ref, widget.target)[key];
+    final given = was != null ? null : effectiveConfig(ref, widget.target)[key];
     return DropdownButtonFormField<String>(
       key: ValueKey('set:$key'),
       initialValue: value.isEmpty ? '' : '${isOn(value)}',
       isExpanded: true,
-      decoration: fieldDecoration(label, null),
+      decoration: fieldDecoration(_labels[key]!, null),
       items: [
         DropdownMenuItem(
           value: '',
@@ -355,41 +456,42 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
         const DropdownMenuItem(value: 'false', child: Text('Off')),
       ],
       onChanged: enabled
-          ? (picked) => setState(() => _draft.config[key] = picked!)
+          ? (picked) => setState(() {
+              // Back to what it was is no change, however that was written.
+              _draft.config[key] = was != null && picked == '${isOn(was)}'
+                  ? was
+                  : picked!;
+            })
           : null,
     );
   }
 
-  Widget _number(
-    String key,
-    String label,
-    Map<String, String> errors,
-    bool enabled,
-  ) => TextFormField(
-    key: ValueKey('set:$key'),
-    initialValue: _draft.config[key],
-    enabled: enabled,
-    keyboardType: const TextInputType.numberWithOptions(signed: true),
-    inputFormatters: [FilteringTextInputFormatter.allow(RegExp('[0-9-]'))],
-    decoration: fieldDecoration(label, errors[key]),
-    onChanged: (text) => setState(() => _draft.config[key] = text),
-  );
+  Widget _number(String key, Map<String, String> errors, bool enabled) =>
+      TextFormField(
+        key: ValueKey('set:$key'),
+        initialValue: _draft.config[key],
+        enabled: enabled,
+        keyboardType: const TextInputType.numberWithOptions(signed: true),
+        inputFormatters: [FilteringTextInputFormatter.allow(RegExp('[0-9-]'))],
+        decoration: fieldDecoration(_labels[key]!, errors[key]),
+        onChanged: (text) => setState(() => _draft.config[key] = text),
+      );
 
   List<Widget> _boot(Map<String, String> errors, bool enabled) => [
-    _choice('boot.autostart', 'Autostart', enabled),
-    _number('boot.autostart.priority', 'Start order', errors, enabled),
+    _choice('boot.autostart', enabled),
+    _number('boot.autostart.priority', errors, enabled),
     const Text('A higher number starts earlier.'),
-    _number('boot.autostart.delay', 'Delay after it (s)', errors, enabled),
+    _number('boot.autostart.delay', errors, enabled),
   ];
 
   List<Widget> _security(bool enabled) => [
     if (_base.kind != 'vm') ...[
-      _choice('security.nesting', 'Nesting', enabled),
-      _choice('security.privileged', 'Privileged', enabled),
+      _choice('security.nesting', enabled),
+      _choice('security.privileged', enabled),
     ],
-    _choice('security.protection.delete', 'Delete protection', enabled),
+    _choice('security.protection.delete', enabled),
     if (_base.kind == 'vm' || _base.kind == 'profile')
-      _choice('security.secureboot', 'Secure Boot', enabled),
+      _choice('security.secureboot', enabled),
   ];
 
   Widget _environment(Map<String, String> errors, bool enabled) {
@@ -457,7 +559,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   }
 
   List<Widget> _cloudInit(Map<String, String> errors, bool enabled) {
-    Widget text(String key, String label) => TextFormField(
+    Widget text(String key) => TextFormField(
       key: ValueKey('set:$key'),
       initialValue: _draft.config[key],
       enabled: enabled,
@@ -470,7 +572,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
       enableSuggestions: false,
       smartDashesType: SmartDashesType.disabled,
       smartQuotesType: SmartQuotesType.disabled,
-      decoration: fieldDecoration(label, errors[key]),
+      decoration: fieldDecoration(_labels[key]!, errors[key]),
       onChanged: (value) => setState(() => _draft.config[key] = value),
     );
     return [
@@ -478,8 +580,8 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
         'Cloud-init acts on the first start: a change here does little to an '
         'instance that has started before.',
       ),
-      text(userDataKey, 'User data'),
-      text(networkConfigKey, 'Network config'),
+      text(userDataKey),
+      text(networkConfigKey),
     ];
   }
 }
