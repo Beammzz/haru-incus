@@ -3,7 +3,7 @@ id: plan-projects
 type: plan
 status: done
 tags: [plan, backend, frontend, agent, incus-api, oci, storage]
-updated: 2026-12-26
+updated: 2026-12-27
 summary: Build plan for Incus projects: identity by project, a Projects page with moving, limits per project and instance.
 ---
 
@@ -147,6 +147,7 @@ pub struct InstanceLimits { name: String, vm: bool, memory_mib, cpus, disk_gib: 
 - [x] Implement; both gates; commit `feat: volumes and buckets of separate projects`.
 
 ### Task 10: Whole
-- [x] Both gates, `docs/index.sh`, screenshots of Projects and Instances, wide and narrow. One review of the whole branch, by the builder.
+- [x] Both gates, `docs/index.sh`, screenshots of Projects and Instances, wide and narrow. One review of the whole branch by the builder, then a separate one; its findings are fixed.
 - [x] Set the plan to `done` but for the test on real hosts, which waits for Harumi. Push the branch.
+- [x] The VM test moves, parks and limits containers on a real Incus.
 - [ ] Test on real hosts: moving, parking and the limits. Waits for Harumi.
