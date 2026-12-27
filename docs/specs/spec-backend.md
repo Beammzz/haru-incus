@@ -168,7 +168,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Fresh TOTP (`403 reauth_required`) if the profiles and own config and devices together then reach into the host in a way they didn't
   (`host_openings`, [spec-create-linux](spec-create-linux.md#hub)), or a new or altered network card is on a `physical` or `sriov` network.
   An empty value of an own key counts as not set, so the profile's applies.
-- The job's message has `***` for env values and cloud-init text, old and new, the profiles' too.
+- The job's message has `***` for env values, cloud-init text, `systemd.credential*` and `smbios11.*`, old and new, the
+  profiles' too, also as Go's `%q` escapes them, which is how Incus quotes a value.
 
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI
@@ -249,7 +250,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   Unknown host `404 not_found`, host not `online` `409 host_offline` at once, bad name (letters, digits, `-`, up to 63) or body `400 bad_request`.
 - A start or restart reads the instance first. If it is marked as a version of another one that exists and has the same `user.incusui.image`, it is refused, as both would write to the same volumes:
   "it is the kept version of `<x>`; restore it as `<x>` instead" or "it is the unfinished new version of `<x>`". A stop is never refused for that.
-- Env values and cloud-init text, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
+- Env values, cloud-init text, `systemd.credential*` and `smbios11.*`, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
 - Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI).
 
 ## Projects

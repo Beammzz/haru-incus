@@ -83,7 +83,8 @@ On a phone each Edit is a bottom sheet.
   nesting deeper than a device's settings, a second document, bad YAML. No error quotes a value.
 - A save refuses a new or changed line end or other control character (tabs in a value are fine), as Incus writes most
   settings line by line into the container's LXC config. More lines are fine in `raw.*`, `cloud-init.*`, `user.*`,
-  `security.syscalls.*` and the description. What the instance already has stays.
+  `security.syscalls.*`, `systemd.credential.*`, `systemd.credential-binary.*`, `smbios11.*` and the description.
+  What the instance already has stays.
 - Cloud-init isn't checked here, unlike in the form.
 - The read is `no-store`, as it can hold passwords. The text sent back fits in a request of 2 MiB.
 
@@ -106,7 +107,8 @@ On a phone each Edit is a bottom sheet.
   The hub adds a digest of it and compares both; Incus gets its own ETag. A description changed between the hub's read and its write,
   a moment later, still goes unnoticed.
 - Refused on a kept or unfinished version of an OCI update, and while an update or rollback runs.
-- A running instance takes what Incus can apply live; where it refuses, its message is shown, secrets as `***`.
+- A running instance takes what Incus can apply live; where it refuses, its message is shown, secrets as `***`:
+  env values, cloud-init text, `systemd.credential*` and `smbios11.*`, also as Incus quotes them.
   The form says which changes wait for a restart, for those that were seen to.
 - An OCI update copies own config and devices, so edits stay.
 - In a capped project Incus refuses to take a limit away; its message is shown.

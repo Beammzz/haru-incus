@@ -14,9 +14,18 @@ use crate::oci::create::has_control;
 /// The root, `devices` and one device: nothing of a draft is deeper.
 const MAX_DEPTH: usize = 3;
 
-/// Keys whose values Incus takes more than one line in. `raw.*` asks for a
-/// fresh code by itself.
-const MORE_LINES: [&str; 4] = ["raw.", "cloud-init.", "user.", "security.syscalls."];
+/// Keys whose values Incus takes more than one line in: none is written line by
+/// line into the LXC config, and `raw.*` asks for a fresh code by itself.
+/// Credentials and SMBIOS data go to files; of base64, line ends are skipped.
+const MORE_LINES: [&str; 7] = [
+    "raw.",
+    "cloud-init.",
+    "user.",
+    "security.syscalls.",
+    "systemd.credential.",
+    "systemd.credential-binary.",
+    "smbios11.",
+];
 
 /// What YAML takes for null, unquoted.
 const NULLS: [&str; 5] = ["", "~", "null", "Null", "NULL"];
@@ -943,6 +952,8 @@ mod tests {
             config("environment.A", "x\nhunter2"),
             config("environment.A", "x\rhunter2"),
             config("environment.A\nlxc.x", "1"),
+            config("systemd.credential.a\nb", "1"),
+            config("smbios11.a\nb", "1"),
             config("linux.sysctl.net.core.somaxconn", "1\nhunter2"),
             config("limits.cpu", "1\n"),
             device("source", "/a\nhunter2"),
@@ -966,6 +977,10 @@ mod tests {
             config("cloud-init.user-data", "#cloud-config\n"),
             config("user.note", "a\nb"),
             config("security.syscalls.deny", "a\nb"),
+            // Files or SMBIOS data, not lines of the LXC config.
+            config("systemd.credential.tls", "-----BEGIN-----\nabc\n"),
+            config("systemd.credential-binary.key", "aGFy\ndW1p\n"),
+            config("smbios11.note", "a\nb"),
             config("environment.A", "a\tb"),
             Draft {
                 description: "a\nb".into(),

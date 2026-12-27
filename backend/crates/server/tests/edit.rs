@@ -774,6 +774,49 @@ async fn secrets_stay_out_of_job_errors() {
     assert_eq!(job["message"], "Invalid: ***");
 }
 
+/// What YAML lets a person type can be a secret too, and Incus quotes it with
+/// Go's `%q`.
+#[tokio::test]
+async fn typed_secrets_stay_out_of_job_errors() {
+    const WHY: &str = concat!(
+        r#"Invalid value for a base64 string "n0t\"b64\nhunter2\x1b\u00a0": bad; "#,
+        r#""0ld\"cred\nline", "sm\"bios\\1" and "en\"v\\1""#,
+    );
+    let env = setup(Script {
+        put: (400, WHY),
+        ..web_with(|record| {
+            record["config"]["systemd.credential.old"] = "0ld\"cred\nline".into();
+        })
+    })
+    .await;
+    let (_, read) = env.hub.get(&url(&env, "web/yaml")).await;
+    let typed = [
+        r#"systemd.credential-binary.db: "n0t\"b64\nhunter2\x1b\xa0""#,
+        r#"smbios11.pin: 'sm"bios\1'"#,
+        r#"environment.Q: 'en"v\1'"#,
+    ];
+    let text = read["yaml"].as_str().unwrap();
+    // The old one is taken away, and still in the instance that Incus has.
+    let old = "  systemd.credential.old: |-\n    0ld\"cred\n    line\n";
+    assert!(text.contains(old), "{text}");
+    let text = text
+        .replace(old, "")
+        .replace("config:\n", &format!("config:\n  {}\n", typed.join("\n  ")));
+    let body = json!({"version": read["version"], "yaml": text});
+    let path = url(&env, "web/yaml");
+    let session = Some(env.hub.session.as_str());
+    let reply = env
+        .hub
+        .request(Method::PUT, &path, session, &[], Some(body))
+        .await;
+    let job = job(&env, reply).await;
+    assert_eq!(job["state"], "failure", "{job}");
+    assert_eq!(
+        job["message"],
+        r#"Invalid value for a base64 string "***": bad; "***", "***" and "***""#
+    );
+}
+
 #[tokio::test]
 async fn refused_bodies_and_names() {
     let env = setup(Script::default()).await;
