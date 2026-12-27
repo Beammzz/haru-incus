@@ -144,6 +144,11 @@ pub fn sync(metadata: Value) -> (u16, Value) {
     )
 }
 
+/// The `etag` of a project: of its description and config, as Incus has it.
+fn version(project: &Value) -> Value {
+    format!("{}{}", project["description"], project["config"]).into()
+}
+
 pub fn fixture() -> Value {
     serde_json::from_str(FIXTURE).unwrap()
 }
@@ -211,7 +216,7 @@ impl Env {
     /// Wait until the list has `n` entries.
     pub async fn wait_instances(&self, n: usize) -> Vec<Value> {
         for _ in 0..500 {
-            let list = self.instances("").await;
+            let list = self.instances("?all_projects=true").await;
             if list.len() == n {
                 return list;
             }
@@ -819,15 +824,47 @@ impl World {
             {
                 refused(404, "Project not found")
             }
-            ("GET", ["projects", name]) => sync(self.project(name)),
+            ("GET", ["projects", name]) => {
+                let project = self.project(name);
+                let (status, mut reply) = sync(project.clone());
+                reply["etag"] = version(&project);
+                (status, reply)
+            }
             ("GET", ["projects", name, "state"]) => sync(self.project_state(name)),
-            ("PATCH", ["projects", name]) => {
+            // A `PATCH` with a config isn't merged into the one there is, so what
+            // it leaves out is gone, as with a `PUT` (7.0.2, `projectPatch`).
+            ("PATCH" | "PUT", ["projects", name]) => {
                 let mut project = self.project(name);
-                if let Some(description) = body.get("description") {
-                    project["description"] = description.clone();
+                if !call.if_match.is_null() && call.if_match != version(&project) {
+                    return refused(412, "Precondition failed");
                 }
-                // Unlike an instance's, one that is empty stays.
-                merge(&mut project["config"], &body["config"]);
+                if call.method == "PUT" || body.get("description").is_some() {
+                    project["description"] = body["description"].as_str().unwrap_or("").into();
+                }
+                if call.method == "PUT" || body.get("config").is_some() {
+                    let mut config = body["config"].clone();
+                    if config.is_null() {
+                        config = json!({});
+                    }
+                    for feature in features(true).as_object().unwrap().keys() {
+                        if config.get(feature) == project["config"].get(feature) {
+                            continue;
+                        }
+                        if *name == "default" {
+                            let text = "You can't change the features of the default project";
+                            return refused(400, text);
+                        }
+                        let profile = format!("/1.0/profiles/default?project={name}");
+                        let mut used_by = project["used_by"].as_array().unwrap().iter();
+                        if used_by.any(|url| *url != *profile) {
+                            let text = format!(
+                                "Project feature {feature:?} cannot be disabled on non-empty projects"
+                            );
+                            return refused(400, &text);
+                        }
+                    }
+                    project["config"] = config;
+                }
                 let before = self.projects.insert(name.to_string(), project);
                 if let Some(text) = self.over_cap(name) {
                     match before {

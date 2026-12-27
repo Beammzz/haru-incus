@@ -637,6 +637,17 @@
         "summary": "Event stream (WebSocket)",
         "description": "Accepts a person's session (a bearer token, or the session cookie whose\n`Origin` must be `public_origin`; a cookie request without an `Origin` is\nrefused with `403 csrf`) or a live API key that has at least one of\n`hosts`, `instances` or `updates` at `read` or above (`403 key_forbidden`\notherwise).",
         "operationId": "connectEvents",
+        "parameters": [
+          {
+            "name": "all_projects",
+            "in": "query",
+            "description": "Also what is in other projects than `default`. Only for a client that\nnames the `project` when it acts on one: without that it is `default`'s.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "101": {
             "description": "Switching protocols: a WebSocket that sends one JSON text message per `AppEvent`, and pings every 20 s. Messages from the client are ignored (at most 4 KiB; more closes the socket)."
@@ -7801,6 +7812,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "all_projects",
+            "in": "query",
+            "description": "Also what is in other projects than `default`. Only for a client that\nnames the `project` when it acts on one: without that it is `default`'s.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -8341,6 +8361,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "all_projects",
+            "in": "query",
+            "description": "Also what is in other projects than `default`. Only for a client that\nnames the `project` when it acts on one: without that it is `default`'s.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],

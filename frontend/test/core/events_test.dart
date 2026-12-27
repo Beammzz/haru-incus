@@ -10,7 +10,10 @@ void main() {
     final events = FakeEvents();
     await pumpApp(tester, hub: signedInHub(), events: events);
     expect(events.connects, 1);
-    expect(events.uris.single.toString(), 'wss://hub.test/api/v1/events');
+    expect(
+      events.uris.single.toString(),
+      'wss://hub.test/api/v1/events?all_projects=true',
+    );
     expect(events.bearers.single, isNull);
 
     events.emit({

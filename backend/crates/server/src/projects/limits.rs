@@ -23,7 +23,7 @@ use super::{InProject, Project, ProjectQuery, api, project_path};
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
-use crate::incus::{self, IncusError};
+use crate::incus::{self, IncusError, Tagged};
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
@@ -305,9 +305,10 @@ impl Found {
     }
 }
 
-/// What Incus counts besides the disk of a VM.
+/// What Incus counts besides the disk of a VM. Only once that has a size, but with
+/// a cap every one has.
 fn vm_state(instance: &Instance) -> u64 {
-    if !instance.vm || instance.has.disk.is_none() {
+    if !instance.vm {
         return 0;
     }
     let root = instance.root.as_ref();
@@ -532,19 +533,101 @@ impl Found {
     }
 }
 
-/// Make the plan; `parks` the kept versions first, which needs their locks. There
-/// is no undo: each step leaves a state that is allowed, and the message says how
-/// far it came.
-async fn run(
-    target: Target,
+/// What was asked for.
+struct Wanted {
+    /// The caps; `None` leaves them, and the versions that aren't in use.
+    caps: Option<Amounts>,
+    changes: Vec<ChangeInstance>,
+}
+
+impl Wanted {
+    fn field(&self, i: usize, field: &str) -> String {
+        match self.caps {
+            Some(_) => format!("instances[{i}].{field}"),
+            None => field.trim_end_matches("_mib").to_owned(),
+        }
+    }
+}
+
+/// What there is, and how to get from it to what is wanted.
+struct Ready {
+    /// The project, to write it back.
+    project: Tagged,
     found: Found,
     caps: Amounts,
     plan: Plan,
-    parks: bool,
-) -> Result<(), String> {
-    // One at a time on a host: another one's numbers would be out of date.
+}
+
+/// `wanted`, or the cap as it is if the app shows both alike: it was set by hand
+/// then, and nobody changed it.
+fn untouched(had: Option<u64>, wanted: Option<u64>, unit: u64) -> Option<u64> {
+    let same = had.map(|had| had / unit) == wanted.map(|wanted| wanted / unit);
+    match had {
+        Some(had) if same && had % unit != 0 => Some(had),
+        _ => wanted,
+    }
+}
+
+async fn prepare(
+    state: &AppState,
+    host: &str,
+    project: &Project,
+    wanted: &Wanted,
+) -> Result<Ready, ApiError> {
+    let path = project_path(project.name());
+    let record = incus::get_tagged(&state.registry, host, &path).await?;
+    let found = Found::read(state, host, project, &record.value).await?;
+    let caps = match wanted.caps {
+        None => found.caps,
+        Some(caps) => Amounts {
+            memory: untouched(found.caps.memory, caps.memory, MIB),
+            cpus: caps.cpus,
+            disk: untouched(found.caps.disk, caps.disk, GIB),
+        },
+    };
+    if wanted.caps.is_some()
+        && (caps.memory.is_some() || caps.cpus.is_some())
+        && let Some(running) = found
+            .versions
+            .iter()
+            .find(|version| version.record["status"] != "Stopped")
+    {
+        let name = &running.name;
+        let of = [PREVIOUS_OF, NEW_FOR]
+            .map(|mark| config_value(&running.record, mark))
+            .into_iter()
+            .find(|of| !of.is_empty())
+            .unwrap_or_default();
+        return Err(ApiError::conflict(format!(
+            "{name} is a version of {of} and runs: roll {of} back or stop {name} first"
+        )));
+    }
+    let plan = found
+        .plan(&caps, &wanted.changes, |i, field| wanted.field(i, field))
+        .map_err(ApiError::bad_request)?;
+    Ok(Ready {
+        project: record,
+        found,
+        caps,
+        plan,
+    })
+}
+
+/// Do what is wanted. There is no undo: each step leaves a state that is allowed,
+/// and the message says how far it came.
+async fn run(target: Target, wanted: Wanted) -> Result<(), String> {
+    // One at a time on a host, and by what there is now: another one may have
+    // changed it since the request was checked.
     let host_wide = target.state.locks.host_wide(&target.host);
     let _one = host_wide.lock().await;
+    let ready = prepare(&target.state, &target.host, &target.project, &wanted);
+    let Ready {
+        project,
+        found,
+        caps,
+        plan,
+    } = ready.await.map_err(|e| e.message.into_owned())?;
+    let parks = wanted.caps.is_some();
     let mut done: Vec<String> = Vec::new();
     let failed = |what: &str, why: String, done: &[String]| {
         let stays = match done {
@@ -575,11 +658,24 @@ async fn run(
     }
     if !plan.caps.is_empty() {
         let path = project_path(target.project.name());
-        let body = json!({"config": plan.caps});
+        // All of it: Incus doesn't merge a config that is sent into the one
+        // there is, not even with a `PATCH`, so its features would be gone.
+        let mut config = project.value["config"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        config.extend(plan.caps);
+        config.retain(|_, value| value != "");
+        let body = json!({"description": project.value["description"], "config": config});
         // Not `target.call`: the path of a project isn't in one.
         let reg = &target.state.registry;
-        if let Err(e) = incus::call(reg, &target.host, "PATCH", &path, Some(body)).await {
-            return Err(failed("the project", e.to_string(), &done));
+        let put = incus::put_tagged(reg, &target.host, &path, body, &project.etag);
+        if let Err(e) = put.await {
+            let why = match e.http {
+                Some(412) => "it was changed meanwhile; try again".to_owned(),
+                _ => e.to_string(),
+            };
+            return Err(failed("the project", why, &done));
         }
         done.push("the project".to_owned());
     }
@@ -652,7 +748,7 @@ pub async fn set_project(
     let record = api::read(&state.registry, &host, &name).await?;
     let project = Project(name);
     target::check_project(&state, &host, &project)?;
-    let mut found = Found::read(&state, &host, &project, &record).await?;
+    let found = Found::read(&state, &host, &project, &record).await?;
     // No update may begin or go on: its new version would be made without
     // knowing of the cap.
     let mut guards = Vec::new();
@@ -662,24 +758,22 @@ pub async fn set_project(
             guards.push(state.locks.write(&host, &name)?);
         }
     }
-    // Read again, now that nothing else writes.
-    found = Found::read(&state, &host, &project, &record).await?;
-    let caps = Amounts {
-        memory: req.memory_mib.map(|mib| mib * MIB + SPARE),
-        cpus: req.cpus,
-        disk: req.disk_gib.map(|gib| gib * GIB),
+    let wanted = Wanted {
+        caps: Some(Amounts {
+            memory: req.memory_mib.map(|mib| mib * MIB + SPARE),
+            cpus: req.cpus,
+            disk: req.disk_gib.map(|gib| gib * GIB),
+        }),
+        changes: req.instances,
     };
-    let plan = found
-        .plan(&caps, &req.instances, |i, field| {
-            format!("instances[{i}].{field}")
-        })
-        .map_err(ApiError::bad_request)?;
+    // Now that nothing else writes, and again in the job.
+    prepare(&state, &host, &project, &wanted).await?;
     let job = NewJob::new("project.limits", &host).target(project.name());
     let target = Target::new(state.clone(), host.clone(), project);
     let caller = Caller::Person(user);
     Ok(target::spawn_host_job(&state, &caller, job, async move {
         let _guards = guards;
-        run(target, found, caps, plan, true).await
+        run(target, wanted).await
     }))
 }
 
@@ -726,21 +820,20 @@ pub async fn set_instance(
     if !found.instances.iter().any(|i| i.name == name) {
         return Err(ApiError::INSTANCE_NOT_FOUND);
     }
-    let change = ChangeInstance {
-        name: name.clone(),
-        memory_mib: req.memory_mib,
-        cpus: req.cpus,
-        disk_gib: None,
+    let wanted = Wanted {
+        caps: None,
+        changes: vec![ChangeInstance {
+            name: name.clone(),
+            memory_mib: req.memory_mib,
+            cpus: req.cpus,
+            disk_gib: None,
+        }],
     };
-    let caps = found.caps;
-    let short = |_, field: &str| field.trim_end_matches("_mib").to_owned();
-    let plan = found
-        .plan(&caps, &[change], short)
-        .map_err(ApiError::bad_request)?;
+    prepare(&state, &host, &project, &wanted).await?;
     let job = NewJob::new("instance.limits", &host);
     let target = Target::new(state.clone(), host.clone(), project.clone());
     let caller = Caller::Person(user);
-    let write = run(target, found, caps, plan, false);
+    let write = run(target, wanted);
     target::spawn_write(&state, &caller, job, &host, &project, &name, write)
 }
 

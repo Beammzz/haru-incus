@@ -21,7 +21,10 @@ class InstancesController extends AsyncNotifier<List<InstanceSummary>> {
     ref.watch(sessionEpochProvider);
     final events = ref.watch(appEventsProvider).listen(_onEvent);
     ref.onDispose(events.cancel);
-    return _read = await ref.read(apiProvider).instances.listInstances();
+    return _read = await ref
+        .read(apiProvider)
+        .instances
+        .listInstances(allProjects: true);
   }
 
   void _onEvent(AppEvent event) {

@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-26
+updated: 2026-12-27
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -359,7 +359,7 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 
 ## Live updates
 - An open instance page reads itself again on `instance.changed`, on `instance.updated` and when its host comes back online.
-- One `/api/v1/events` socket per app session. Events refresh the matching Riverpod providers.
+- One `/api/v1/events` socket per app session, with `all_projects=true` as the lists. Events refresh the matching Riverpod providers.
 - On disconnect: a small "reconnecting" banner (on a wide screen the sidebar's last line), retry with backoff (1 s doubling to 30 s), then refetch lists.
   The app turns a reconnect, and a first connect after failed ones, into a local `resync`; on `resync` it also asks `GET /jobs/{id}` about jobs it still waits for, with the same backoff until the hub has answered
   (a `404` there shows "finished, result unknown"). When a host comes online, the host list is read again: its agent may be another version. After every 3 failed upgrades in a row it asks `GET /auth/me`, so an

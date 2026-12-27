@@ -950,7 +950,15 @@ fn two_projects(call: &Call) -> (u16, Value) {
 #[tokio::test]
 async fn one_name_in_two_projects() {
     let env = env(incus(two_projects)).await;
-    let (status, body) = storage(&env).await;
+    // An app from before projects would delete the one of `default` for it.
+    let (_, body) = storage(&env).await;
+    for kind in ["volumes", "buckets"] {
+        for stored in body[kind].as_array().unwrap() {
+            assert_eq!(stored["project"], "default", "{stored}");
+        }
+    }
+    let path = format!("/api/v1/hosts/{}/storage?all_projects=true", env.host);
+    let (status, body) = env.hub.get(&path).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let volumes: Vec<_> = body["volumes"].as_array().unwrap().iter().collect();
     let far: Vec<_> = volumes.iter().filter(|v| v["pool"] == "far").collect();

@@ -895,6 +895,10 @@ class StorageClient {
 
     /// Host id
     required String host,
+
+    /// Also what is in other projects than `default`. Only for a client that
+    /// names the `project` when it acts on one: without that it is `default`'s.
+    bool? allProjects,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -909,6 +913,9 @@ class StorageClient {
     final response = await _transport.request<dynamic>(
       "/api/v1/hosts/" + Uri.encodeComponent(host) + "/storage",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (allProjects != null) "all_projects": allProjects,
+      },
       cancelToken: cancelToken,
     );
     return models.HostStorage.fromJson(response.data as Map<String, Object?>);

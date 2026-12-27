@@ -123,6 +123,14 @@ void main() {
     });
   }
 
+  testWidgets('it_asks_for_every_project', (tester) async {
+    final hub = _hub();
+    await _open(tester, hub);
+    for (final path in ['$_host/storage', '/api/v1/instances']) {
+      expect(hub.sent('GET', path).last.query['all_projects'], true);
+    }
+  });
+
   testWidgets('no_project_column_with_only_default', (tester) async {
     final hub = _hub()
       ..reply(

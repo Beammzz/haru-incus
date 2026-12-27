@@ -96,7 +96,7 @@ async fn a_cap_comes_after_the_limits_it_needs() {
         [
             "PATCH /1.0/instances/arr?project=media",
             "PATCH /1.0/instances/jelly?project=media",
-            "PATCH /1.0/projects/media",
+            "PUT /1.0/projects/media",
         ]
     );
     // What the hub adds is never shown.
@@ -431,4 +431,101 @@ async fn default_can_be_capped_too() {
     // And its containers can still be updated.
     t.updated().await;
     assert_eq!(read(&t, "default").await["memory_mib"], 1024);
+}
+
+/// Incus takes the config of a project as a whole, with its features.
+#[tokio::test]
+async fn a_cap_leaves_the_rest_of_the_project() {
+    let mut t = capped().await;
+    t.incus.set_cap("media", json!({"user.note": "mine"}));
+    let before = t.incus.project("media");
+    set(&mut t, json!({"memory_mib": 4096, "instances": []})).await;
+    let mut expected = before.clone();
+    expected["config"]["limits.memory"] = (4096 * MIB + SPARE).to_string().into();
+    let after = t.incus.project("media");
+    assert_eq!(after["config"], expected["config"]);
+    assert_eq!(after["description"], before["description"]);
+
+    // An empty one that is separate stays so.
+    t.incus.add_project("lab", true);
+    let reply = send(
+        &t,
+        Method::PUT,
+        &project_url(&t, "lab"),
+        json!({"cpus": 2, "instances": []}),
+    )
+    .await;
+    let job = ended(&mut t, reply, "project.limits").await;
+    assert_eq!(job["state"], "success", "{job}");
+    let config = t.incus.project("lab")["config"].clone();
+    assert_eq!(
+        (&config["features.profiles"], &config["limits.cpu"]),
+        (&json!("true"), &json!("2"))
+    );
+}
+
+/// By hand, in units that the app doesn't show in full.
+#[tokio::test]
+async fn a_cap_that_was_not_touched_stays() {
+    let mut t = capped().await;
+    t.incus.set_cap(
+        "media",
+        json!({"limits.memory": "4GB", "limits.disk": "50GB"}),
+    );
+    let limits = read(&t, "media").await;
+    assert_eq!(
+        (&limits["memory_mib"], &limits["disk_gib"]),
+        (&json!(3814), &json!(46))
+    );
+    let body = json!({"memory_mib": 3814, "disk_gib": null, "instances": []});
+    set(&mut t, body).await;
+    let config = t.incus.project("media")["config"].clone();
+    assert_eq!(config["limits.memory"], "4GB");
+    assert_eq!(config.get("limits.disk"), None);
+}
+
+/// Parked, it would have a byte of memory while it runs.
+#[tokio::test]
+async fn a_version_that_runs_is_never_parked() {
+    let mut t = media().await;
+    t.incus.add_oci("media_arr-old", OLDEST);
+    t.incus.edit("media_arr-old", |old| {
+        old["config"]["user.incusui.previous_of"] = "arr".into();
+    });
+    let instances = json!([
+        {"name": "arr", "memory_mib": 1024}, {"name": "jelly", "memory_mib": 2048},
+    ]);
+    let body = json!({"memory_mib": 3072, "instances": instances});
+    let before = t.writes().len();
+    let url = project_url(&t, "media");
+    let (status, reply) = send(&t, Method::PUT, &url, body.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(
+        reply["error"]["message"],
+        "arr-old is a version of arr and runs: roll arr back or stop arr-old first"
+    );
+    assert_eq!(t.writes().len(), before);
+    t.incus
+        .edit("media_arr-old", |old| old["status"] = "Stopped".into());
+    set(&mut t, body).await;
+}
+
+/// Its state counts as soon as it has a size.
+#[tokio::test]
+async fn a_vm_that_gets_a_size_gets_its_state_too() {
+    let t = media().await;
+    t.incus.edit("media_arr", |vm| {
+        vm["type"] = "virtual-machine".into();
+        vm["devices"]["root"] = json!({"type": "disk", "path": "/", "pool": "default"});
+    });
+    assert_eq!(read(&t, "media").await["other_disk_mib"], 500);
+    refused(
+        &t,
+        json!({"disk_gib": 30, "instances": [
+            {"name": "arr", "disk_gib": 20}, {"name": "jelly", "disk_gib": 10},
+        ]}),
+        "disk: the instances get 30720 MiB, and volumes, kept versions and the state of VMs \
+         500 MiB, but the project has 30720 MiB",
+    )
+    .await;
 }

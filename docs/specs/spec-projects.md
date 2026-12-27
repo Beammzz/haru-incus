@@ -3,7 +3,7 @@ id: spec-projects
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, oci, storage]
-updated: 2026-12-26
+updated: 2026-12-27
 summary: Incus projects: instances of every project in the app, a Projects page, moving, and limits per project and instance.
 ---
 
@@ -28,7 +28,7 @@ summary: Incus projects: instances of every project in the app, a Projects page,
 - An OCI update fails, or loses a limit, because of a project's cap.
 
 ## Approaches
-- **A. The project is a part of an instance's identity; Incus's own project limits (chosen by Harumi, 2026-12-26).** `?project=` on the endpoints of today; without it `default`, so old links and apps go on.
+- **A. The project is a part of an instance's identity; Incus's own project limits (chosen by Harumi, 2026-12-26).** `?project=` on the endpoints of today; without it `default`, so old links and apps go on. Lists and events have the others only with `all_projects=true`: an older app would act on the namesake in `default`.
 - B. Groups that only the hub knows (labels): less to build, but nothing would enforce a cap, and Incus wouldn't show them.
 - C. The project in the URL's path: every endpoint twice, or old apps break.
 
@@ -52,7 +52,7 @@ summary: Incus projects: instances of every project in the app, a Projects page,
 - Of a project: memory, CPU count, disk; each optional. **Incus adds up the limits given to the instances, not what they use.** So it's a fixed split: what one doesn't use, another can't borrow. The page shows how much is given out.
 - Incus refuses a cap while an instance in it has no limit of its own or from a profile, as a plain number. The form lists each instance with its values, and saves all of it as one job.
   Order: the instances' limits that go down or are new, the cap, then those that go up. So no step is over the cap.
-- A disk cap needs a size on every root disk and counts the project's own volumes; shared volumes belong to `default` and don't count. A VM's disk only grows.
+- A disk cap needs a size on every root disk and counts the project's own volumes; shared volumes belong to `default` and don't count. A VM's disk only grows, and Incus adds 500 MiB for its state (`size.state`).
 - An instance outside of a capped project may have no limit. Stopped instances count.
 - **OCI update in a project with a memory or CPU cap:** old and new exist together, and the kept one stays. A version that isn't in use is parked: `limits.memory` `1` (a byte), `limits.cpu` `1`, and its own values in `user.incusui.limits`. It is stopped, so nothing runs with them.
   - Update: the new version is made parked, the current one is parked once it has stopped, then the new one gets its limits.
@@ -60,7 +60,9 @@ summary: Incus projects: instances of every project in the app, a Projects page,
   - Incus takes no memory limit of 0, so the hub sets a memory cap 64 KiB higher than asked: else a cap that is given out in full has no room for a parked version. It is never shown.
   - Without a cap nothing is parked; a version parked earlier gets its own values back.
   - Incus has no CPU limit under 1, so a kept version costs one CPU of a CPU cap, and during an update one more. It costs its disk in full.
-- Setting a cap parks the kept versions in the project first. They aren't in the form.
+- Setting a cap parks the kept versions in the project first. They aren't in the form. A kept version that runs refuses a memory or CPU cap: parked, it would die of its byte of memory.
+- Incus replaces the config of a project as a whole, also with `PATCH` (7.0.2). So the hub sends back all of it with the caps changed, by its `ETag`: without its `features.*` Incus refuses it, or an empty separate project turns into a shared one.
+- A cap set by hand in finer units than the form shows (`4GB`) stays as it is until it is changed.
 
 ## Storage
 - Volumes, ISOs and buckets of a separate project are listed with it. "Used by" names the project of an instance outside of `default`.
@@ -79,7 +81,7 @@ summary: Incus projects: instances of every project in the app, a Projects page,
 - 2026-12-26: not asked, the builder's calls: names of new projects at most 40 characters; new volumes only in `default`; the order of saving limits.
 
 ## Open
-- Not tried on a real host: moving, parking and the limits.
+- Not tried on the real hosts: moving, parking and the limits. The VM test does them on a real Incus, with containers.
 
 ## See also
 - [plan-projects](../plans/plan-projects.md), [spec-backend](spec-backend.md), [spec-agent](spec-agent.md), [spec-storage-networks](spec-storage-networks.md), [decision-oci-update-swap](../decisions/decision-oci-update-swap.md)

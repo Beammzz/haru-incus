@@ -122,6 +122,21 @@ pub struct ProjectQuery {
     project: Option<String>,
 }
 
+/// `?all_projects=`, for what lists things by name.
+#[derive(Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AllProjects {
+    /// Also what is in other projects than `default`. Only for a client that
+    /// names the `project` when it acts on one: without that it is `default`'s.
+    all_projects: Option<bool>,
+}
+
+impl AllProjects {
+    pub fn shows(&self, project: &str) -> bool {
+        project == DEFAULT || self.all_projects == Some(true)
+    }
+}
+
 /// The project that `?project=` names.
 pub struct InProject(pub Project);
 

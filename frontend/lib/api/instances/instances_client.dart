@@ -709,6 +709,10 @@ class InstancesClient {
 
     /// Only this host (its id). An unknown id gives an empty list.
     String? host,
+
+    /// Also what is in other projects than `default`. Only for a client that
+    /// names the `project` when it acts on one: without that it is `default`'s.
+    bool? allProjects,
   }) async {
     final _options = (options ?? Options()).copyWith(
       method: "GET",
@@ -720,7 +724,10 @@ class InstancesClient {
     final response = await _transport.request<dynamic>(
       "/api/v1/instances",
       options: _options,
-      queryParameters: <String, Object?>{if (host != null) "host": host},
+      queryParameters: <String, Object?>{
+        if (host != null) "host": host,
+        if (allProjects != null) "all_projects": allProjects,
+      },
       cancelToken: cancelToken,
     );
     return (response.data as List<Object?>)

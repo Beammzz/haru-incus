@@ -55,9 +55,12 @@ final eventsProvider =
       EventsController.new,
     );
 
-/// `wss://host/api/v1/events` for `https://host` (`ws` for `http`).
-Uri eventsUri(String serverUrl) =>
-    hubSocketUri(serverUrl, Uri(path: '/api/v1/events'));
+/// `wss://host/api/v1/events` for `https://host` (`ws` for `http`), with what
+/// is in other projects than `default`.
+Uri eventsUri(String serverUrl) => hubSocketUri(
+  serverUrl,
+  Uri(path: '/api/v1/events', query: 'all_projects=true'),
+);
 
 /// Backoff before reconnect attempt [attempt] (0-based): 1 s, 2 s, 4 s … 30 s.
 Duration backoff(int attempt) =>

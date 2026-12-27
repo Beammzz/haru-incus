@@ -58,6 +58,8 @@ async fn next(ws: &mut Ws) -> Value {
 }
 
 /// The next message of this type.
+const ALL_EVENTS: &str = "/api/v1/events?all_projects=true";
+
 async fn next_of(ws: &mut Ws, kind: &str) -> Value {
     loop {
         let message = next(ws).await;
@@ -97,12 +99,15 @@ fn a_project_is_added_to_a_path() {
 #[tokio::test]
 async fn the_list_has_every_project() {
     let t = two_webs().await;
-    let list = t.env.instances("").await;
+    let list = t.env.instances("?all_projects=true").await;
     assert_eq!(projects(&list), [("default", "web"), ("media", "web")]);
+    // An app from before projects would act on the `web` of `default` for both.
+    let list = t.env.instances("").await;
+    assert_eq!(projects(&list), [("default", "web")]);
 
     // One that is gone takes nothing of the other's.
     let addr = serve(&t.env.hub).await;
-    let mut ws = try_connect_to(addr, "/api/v1/events", Auth::Bearer(&t.env.hub.session))
+    let mut ws = try_connect_to(addr, ALL_EVENTS, Auth::Bearer(&t.env.hub.session))
         .await
         .unwrap();
     let mut instances = t.incus.instances();
@@ -113,7 +118,7 @@ async fn the_list_has_every_project() {
         next_of(&mut ws, "instance.removed").await,
         json!({"type": "instance.removed", "host_id": t.env.host, "project": "media", "name": "web"})
     );
-    let list = t.env.instances("").await;
+    let list = t.env.instances("?all_projects=true").await;
     assert_eq!(projects(&list), [("default", "web")]);
 }
 
@@ -317,7 +322,7 @@ async fn an_api_key_stays_in_default() {
     };
     let (_, token) = store::create(&hub.state.db, &key, T as i64).await.unwrap();
     let addr = serve(hub).await;
-    let mut ws = try_connect_to(addr, "/api/v1/events", Auth::Bearer(&token))
+    let mut ws = try_connect_to(addr, ALL_EVENTS, Auth::Bearer(&token))
         .await
         .unwrap();
 
@@ -394,7 +399,7 @@ async fn events_name_the_project() {
     let incus = FakeIncus::default();
     let env = env(incus.handler()).await;
     let addr = serve(&env.hub).await;
-    let mut ws = try_connect_to(addr, "/api/v1/events", Auth::Bearer(&env.hub.session))
+    let mut ws = try_connect_to(addr, ALL_EVENTS, Auth::Bearer(&env.hub.session))
         .await
         .unwrap();
     let send = |project: &str, action: &str, source: &str| {
@@ -415,6 +420,29 @@ async fn events_name_the_project() {
     );
     send("media", "storage-volume-created", "/1.0/x?project=media");
     next_of(&mut ws, "storage.changed").await;
+}
+
+/// One from before projects would take it for the `web` of `default`.
+#[tokio::test]
+async fn an_older_app_hears_only_of_default() {
+    let incus = FakeIncus::default();
+    let env = env(incus.handler()).await;
+    let addr = serve(&env.hub).await;
+    let mut ws = try_connect_to(addr, "/api/v1/events", Auth::Bearer(&env.hub.session))
+        .await
+        .unwrap();
+    for project in ["media", "default"] {
+        let data = json!({
+            "type": "lifecycle", "project": project,
+            "metadata": {
+                "action": "instance-started",
+                "source": format!("/1.0/instances/web?project={project}"),
+            },
+        });
+        env.fake.events.send(data).unwrap();
+    }
+    let first = next_of(&mut ws, "instance.changed").await;
+    assert_eq!(first["project"], "default");
 }
 
 fn opened(msg: HubMsg) -> (String, Value) {

@@ -148,7 +148,9 @@ impl Test {
             .filter(|c| c.method != "GET")
             .map(|c| {
                 let detail = match c.method.as_str() {
-                    "PUT" => format!(" {}", c.body["action"].as_str().unwrap_or("restore")),
+                    "PUT" if !c.path.starts_with("/1.0/projects/") => {
+                        format!(" {}", c.body["action"].as_str().unwrap_or("restore"))
+                    }
                     "POST" => format!(" {}", c.body["name"].as_str().unwrap()),
                     _ => String::new(),
                 };

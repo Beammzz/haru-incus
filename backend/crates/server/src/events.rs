@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::State;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -32,7 +32,7 @@ use crate::instances::model::InstanceSummary;
 use crate::jobs::{self, Job};
 use crate::keys::access::{Area, KeyGrant, KeyHosts, Level};
 use crate::keys::extract::Caller;
-use crate::projects::{DEFAULT, Project};
+use crate::projects::{AllProjects, DEFAULT, Project};
 use crate::updates::{RolloutSummary, UpdateRunSummary};
 
 /// How often the hub pings an app socket, so idle proxies keep it open.
@@ -226,6 +226,18 @@ impl Feed {
     }
 }
 
+impl AppEvent {
+    /// The project of the instance that it is about.
+    fn project(&self) -> Option<&str> {
+        match self {
+            AppEvent::InstanceUpdated { instance } => Some(&instance.project),
+            AppEvent::InstanceChanged { project, .. }
+            | AppEvent::InstanceRemoved { project, .. } => Some(project),
+            _ => None,
+        }
+    }
+}
+
 /// Whether `event` may be sent to an API key with `grant` at `now`.
 pub fn visible(event: &AppEvent, grant: &KeyGrant, now: i64) -> bool {
     match event {
@@ -285,6 +297,7 @@ fn has_any_event_area(grant: &KeyGrant, now: i64) -> bool {
     summary = "Event stream (WebSocket)",
     tag = "events",
     security(("bearer" = []), ("cookie" = [])),
+    params(AllProjects),
     responses(
         (status = 101, description = "Switching protocols: a WebSocket that sends one JSON text \
             message per `AppEvent`, and pings every 20 s. Messages from the client are ignored \
@@ -297,6 +310,7 @@ fn has_any_event_area(grant: &KeyGrant, now: i64) -> bool {
 async fn events(
     State(state): State<AppState>,
     caller: Caller,
+    Query(all): Query<AllProjects>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
@@ -332,7 +346,7 @@ async fn events(
         .on_upgrade(move |socket| async move {
             let _slot = slot;
             guarded(socket, guard, async move |socket| {
-                run(socket, feed, grant, clock, ping_every).await
+                run(socket, feed, grant, all, clock, ping_every).await
             })
             .await
         })
@@ -352,6 +366,7 @@ async fn run<S>(
     socket: &mut S,
     mut feed: Feed,
     mut grant: Option<watch::Receiver<KeyGrant>>,
+    all: AllProjects,
     clock: Arc<dyn Clock>,
     ping_every: Duration,
 ) where
@@ -373,6 +388,9 @@ async fn run<S>(
             }
             event = feed.next() => {
                 let Some(event) = event else { return };
+                if !event.project().is_none_or(|project| all.shows(project)) {
+                    continue;
+                }
                 if let Some(rx) = &grant {
                     let current = rx.borrow().clone();
                     if !visible(&event, &current, unix(clock.now())) {
@@ -547,6 +565,7 @@ pub(crate) mod tests {
                 &mut Stuck,
                 Feed { hub, changes },
                 None,
+                AllProjects::default(),
                 Arc::new(crate::clock::SystemClock),
                 PING_EVERY,
             ),

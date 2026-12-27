@@ -6,7 +6,7 @@ pub(crate) mod isos;
 pub(crate) mod s3;
 pub(crate) mod volumes;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
 use percent_encoding::percent_decode_str;
@@ -22,7 +22,7 @@ use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::incus::{self, IncusError, segment};
 use crate::instances::target;
-use crate::projects::{DEFAULT, Project};
+use crate::projects::{AllProjects, DEFAULT, Project};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -285,7 +285,7 @@ async fn keys(
     summary = "Pools, volumes, ISOs, buckets and S3 of a host",
     tag = "storage",
     security(("bearer" = []), ("cookie" = [])),
-    params(("host" = String, Path, description = "Host id")),
+    params(("host" = String, Path, description = "Host id"), AllProjects),
     responses(
         (status = 200, description = "What the host stores", body = HostStorage),
         (status = 401, description = "Not signed in", body = ErrorResponse),
@@ -299,6 +299,7 @@ pub async fn show(
     State(state): State<AppState>,
     _user: AuthUser,
     Path(host): Path<String>,
+    Query(all): Query<AllProjects>,
 ) -> Result<Json<HostStorage>, ApiError> {
     target::check_host(&state, &host).await?;
     let reg = &state.registry;
@@ -335,9 +336,13 @@ pub async fn show(
             buckets: bucket_list.is_some(),
         });
         let custom = custom.map_err(missing("no such pool"))?;
-        volumes.extend(records(&custom).filter_map(|(name, r)| volume(pool, name, r)));
+        let found = records(&custom).filter_map(|(name, r)| volume(pool, name, r));
+        volumes.extend(found.filter(|volume| all.shows(&volume.project)));
         for (name, record) in records(&bucket_list.unwrap_or_default()) {
             let project = Project::of(record);
+            if !all.shows(project.name()) {
+                continue;
+            }
             buckets.push(Bucket {
                 pool: pool.to_owned(),
                 name: name.to_owned(),
