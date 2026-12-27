@@ -3,7 +3,7 @@ id: spec-api-keys
 type: spec
 status: active
 tags: [backend, frontend, agent, auth, shell, events]
-updated: 2026-12-26
+updated: 2026-12-27
 summary: API keys for scripts and AI agents, with none/read/write per area and per host, changeable while in use.
 ---
 
@@ -42,6 +42,8 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
   Snippets and `/packages` belong to no host. "Update all" (`/updates/rollout`) needs "all hosts".
 - **As strong as a host shell** (`gives_host_access`): what needs a fresh code from a person needs `host_shell` on that host from a key. So a create with a host path or a profile that opens the host;
   and, for keys only, a shell in an instance whose expanded config or devices do. Else `shell` on a privileged container would be root on the host.
+  Physical and SR-IOV network cards (`nictype` `physical`, `sriov`) and proxies with `bind=instance` count too
+  ([spec-instance-editing](spec-instance-editing.md#access-to-the-host)).
 - `host_shell` stores an end time, 1 h after it was turned on. Turning it on again starts a new hour.
 
 ## Keys

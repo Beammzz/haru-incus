@@ -1,5 +1,7 @@
 //! Creating a container or VM from an image of the image server, as a job.
 
+use std::collections::BTreeSet;
+
 use axum::Json;
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -192,24 +194,42 @@ pub(super) fn nic_key(profile: &Value) -> &str {
 }
 
 /// Whether an instance with this config and devices can reach into the host,
-/// which is as strong as a host shell. Devices that aren't known to be
-/// harmless count.
+/// which is as strong as a host shell.
 pub fn gives_host_access(config: &Value, devices: &Value) -> bool {
-    let privileged = config["security.privileged"]
-        .as_str()
-        .unwrap_or_default()
-        .to_lowercase();
-    let mut config = config.as_object().into_iter().flatten();
-    let mut devices = devices.as_object().into_iter().flatten();
-    // What Incus takes for true.
-    matches!(privileged.as_str(), "true" | "1" | "yes" | "on")
-        || config.any(|(key, _)| opens_host(key))
-        || devices.any(|(_, device)| !is_harmless(device))
+    !host_openings(config, devices).is_empty()
 }
 
-/// Whether the config key can open the host, whatever its value.
-fn opens_host(key: &str) -> bool {
-    // An `idmap.base` of 0 makes the container's root the host's.
+/// What of this config and these devices reaches into the host:
+/// `("config.<key>", value)` or `("device.<name>", the device as JSON)`, so a
+/// changed value is another entry. Devices that aren't known to be harmless
+/// count.
+pub fn host_openings(config: &Value, devices: &Value) -> BTreeSet<(String, String)> {
+    let config = config.as_object().into_iter().flatten();
+    let devices = devices.as_object().into_iter().flatten();
+    let config = config
+        .filter(|(key, value)| opens_host(key, value))
+        .map(|(key, value)| {
+            let value = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            (format!("config.{key}"), value)
+        });
+    let devices = devices
+        .filter(|(_, device)| !is_harmless(device))
+        // The keys of serde_json's maps are sorted: one device, one text.
+        .map(|(name, device)| (format!("device.{name}"), device.to_string()));
+    config.chain(devices).collect()
+}
+
+/// Whether the config key, with this value, can open the host.
+fn opens_host(key: &str, value: &Value) -> bool {
+    if key == "security.privileged" {
+        // What Incus takes for true.
+        let value = value.as_str().unwrap_or_default().to_lowercase();
+        return matches!(value.as_str(), "true" | "1" | "yes" | "on");
+    }
+    // These whatever their value. An `idmap.base` of 0 makes the container's
+    // root the host's.
     matches!(key, "linux.kernel_modules" | "security.idmap.base")
         || [
             "raw.",
@@ -223,12 +243,19 @@ fn opens_host(key: &str) -> bool {
 fn is_harmless(device: &Value) -> bool {
     let text = |key: &str| device[key].as_str().unwrap_or_default();
     match text("type") {
-        "nic" | "none" => true,
+        // These two take a network card of the host.
+        "nic" => !matches!(text("nictype"), "physical" | "sriov"),
+        "none" => true,
         "disk" => !text("source").starts_with('/'),
-        // Not a unix socket, which can be that of Incus.
-        "proxy" => ["listen", "connect"]
-            .iter()
-            .all(|end| text(end).starts_with("tcp:") || text(end).starts_with("udp:")),
+        // Listening on the host's side: from inside (`instance`, or its old
+        // names `guest` and `container`) it reaches ports only the host sees.
+        // And not a unix socket, which can be that of Incus.
+        "proxy" => {
+            matches!(text("bind"), "" | "host")
+                && ["listen", "connect"]
+                    .iter()
+                    .all(|end| text(end).starts_with("tcp:") || text(end).starts_with("udp:"))
+        }
         _ => false,
     }
 }
@@ -320,4 +347,63 @@ pub async fn create(
         &profile,
         body,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names of what reaches the host.
+    fn openings(config: Value, devices: Value) -> Vec<String> {
+        let openings = host_openings(&config, &devices);
+        openings.into_iter().map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn each_opening_is_listed() {
+        for (key, value) in [("security.privileged", "yes"), ("raw.lxc", "a=b")] {
+            let found = openings(json!({key: value, "limits.cpu": "2"}), json!({}));
+            assert_eq!(found, [format!("config.{key}")]);
+        }
+
+        let proxy = |bind: &str| {
+            json!({"type": "proxy", "bind": bind,
+                   "listen": "tcp:127.0.0.1:80", "connect": "tcp:127.0.0.1:80"})
+        };
+        for device in [
+            json!({"type": "disk", "source": "/srv", "path": "/srv"}),
+            json!({"type": "gpu"}),
+            json!({"type": "nic", "nictype": "physical", "parent": "eth1"}),
+            json!({"type": "nic", "nictype": "sriov", "parent": "eth1"}),
+            proxy("instance"),
+            // Incus's old names for `instance`.
+            proxy("guest"),
+            proxy("container"),
+        ] {
+            let found = openings(json!({}), json!({"x": device}));
+            assert_eq!(found, ["device.x"], "{device}");
+        }
+
+        let harmless = json!({
+            "eth0": {"type": "nic", "network": "incusbr0"},
+            "data": {"type": "disk", "source": "data", "pool": "default", "path": "/data"},
+            "web": {"type": "proxy", "listen": "tcp:0.0.0.0:80", "connect": "tcp:127.0.0.1:80"},
+            "on-host": proxy("host"),
+        });
+        let config = json!({"security.privileged": "false", "security.nesting": "true"});
+        assert_eq!(openings(config, harmless), [""; 0]);
+    }
+
+    #[test]
+    fn an_entry_names_its_value() {
+        let disk = |source: &str| json!({"x": {"type": "disk", "source": source, "path": "/a"}});
+        let entries = |source: &str| host_openings(&json!({}), &disk(source));
+        assert_eq!(entries("/srv"), entries("/srv"));
+        assert_ne!(entries("/srv"), entries("/etc"));
+
+        let entries = |value: &str| host_openings(&json!({"raw.lxc": value}), &json!({}));
+        let expected = [("config.raw.lxc".to_owned(), "a=b".to_owned())];
+        assert_eq!(entries("a=b"), expected.into());
+        assert_ne!(entries("a=b"), entries("a=c"));
+    }
 }

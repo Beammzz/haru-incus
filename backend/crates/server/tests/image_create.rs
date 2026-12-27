@@ -516,6 +516,16 @@ async fn a_profile_with_host_access_needs_a_fresh_code() {
         ),
         device("no-ends", json!({"type": "proxy"})),
         device("no-type", json!({"source": "a"})),
+        device("card", json!({"type": "nic", "nictype": "physical"})),
+        device(
+            "virtual-function",
+            json!({"type": "nic", "nictype": "sriov"}),
+        ),
+        device(
+            "from-inside",
+            json!({"type": "proxy", "bind": "instance",
+                   "listen": "tcp:127.0.0.1:80", "connect": "tcp:127.0.0.1:80"}),
+        ),
     ];
     for kind in [
         "unix-block",

@@ -82,7 +82,8 @@ On a phone each Edit is a bottom sheet.
   (`gives_host_access`): privileged, `raw.*`, syscall interception, `security.idmap.base`, kernel modules, a disk from a host path,
   and every device that isn't a network card, a volume, or a TCP/UDP port forward. So a GPU asks too. Removing one doesn't.
 - The builder's call, to add to that rule: a network card of `nictype` `physical` or `sriov` (it takes a card of the host), and a proxy with
-  `bind=instance` (it reaches ports only the host sees). This also tightens what API keys may open a shell or files on.
+  `bind=instance` (it reaches ports only the host sees; `guest` and `container` are Incus's old names for it). This also
+  tightens what API keys may open a shell or files on.
 
 ## Rules
 - Every save is a job `instance.config`, sent with the version that was read (`If-Match`). If it changed in between, it is refused and read again.
