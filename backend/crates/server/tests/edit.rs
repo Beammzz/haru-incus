@@ -566,7 +566,8 @@ async fn a_change_of_what_incus_keeps_refuses_no_save() {
 
 #[tokio::test]
 async fn a_change_of_what_can_be_edited_refuses_a_save() {
-    let changes: [(&str, fn(&mut Value)); 6] = [
+    type Edit = fn(&mut Value);
+    let changes: [(&str, Edit); 6] = [
         ("description", |r| r["description"] = "theirs".into()),
         ("ephemeral", |r| r["ephemeral"] = true.into()),
         ("profiles", |r| r["profiles"] = json!(["default", "lan"])),
