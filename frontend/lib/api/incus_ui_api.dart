@@ -16,6 +16,7 @@ import 'exports.dart'
         MetricsClient,
         NetworksClient,
         PackagesClient,
+        ProfilesClient,
         ProjectsClient,
         RegistriesClient,
         ShellsClient,
@@ -52,6 +53,7 @@ final class IncusUiApi {
   late final clients.MetricsClient metrics = clients.MetricsClient(_client);
   late final clients.NetworksClient networks = clients.NetworksClient(_client);
   late final clients.PackagesClient packages = clients.PackagesClient(_client);
+  late final clients.ProfilesClient profiles = clients.ProfilesClient(_client);
   late final clients.ProjectsClient projects = clients.ProjectsClient(_client);
   late final clients.RegistriesClient registries = clients.RegistriesClient(
     _client,

@@ -173,6 +173,18 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - The job's message has `***` for env values, cloud-init text, `systemd.credential*` and `smbios11.*`, old and new, the
   profiles' too, also as Go's `%q` escapes them, which is how Incus quotes a value.
 
+## Profiles
+- What and why: [spec-profiles](spec-profiles.md). Code: `profiles/`. People only (`403 key_forbidden`).
+- `GET /api/v1/hosts/{host}/profiles` → `[{name, project, description, devices, used_by: [{project, name}]}]`, those of every project,
+  read live with `GET /1.0/profiles?recursion=1&all-projects=true`. `default`'s come first, then by project and name. `devices` are the
+  names; `used_by` are the instances of every project that have the profile, `default`'s first (a project without profiles of its own
+  uses those of `default`).
+- `GET .../profiles/{profile}?project=` → `{editable, used_by}`, `Cache-Control: no-store`. `editable` is that of
+  [Instance editing](#instance-editing), with `kind: profile`: `running` and `ephemeral` are false, `profiles` and `inherited` empty,
+  and `version` is made the same way. An agent without `etag` is `409 agent_too_old`; no such profile is `404 not_found`.
+- A profile that is there may have any name without `/` or control characters (spaces too), percent-encoded into Incus's path.
+  `.` and `..` are `400 bad_request`, as they change what is asked for.
+
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI
   instance its app's output. At most the last 256 KiB, cut at a character (`truncated: true`). Escape sequences are left in; the app strips them.
@@ -196,7 +208,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Auth: a person's session (bearer token or session cookie) or a live API key (`Caller`). A cookie request needs an `Origin` equal to `public_origin`
   (rule R10); a cookie request with no `Origin` is refused too, because browsers always send one on a WebSocket: `403 csrf`.
   Not signed in (or key off/expired): `401`. An API key with none of `hosts`, `instances` or `updates` at `read` or above: `403 key_forbidden`. Signed in but not a WebSocket upgrade: `400 bad_request`.
-- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed`, `networks.changed` or `projects.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
+- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed`, `networks.changed`, `projects.changed` or `profiles.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
 - Messages (server to app, one JSON text message each, `type` first; the `AppEvent` schema in `openapi.json` describes them):
   | `type` | Other fields | When |
   |---|---|---|
@@ -209,6 +221,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   | `storage.changed` | `host_id` | Incus raised a `storage-*` lifecycle event (volume, bucket, key or pool; of any project, not `*-retrieved`): read the host's storage again |
   | `networks.changed` | `host_id` | the same for a `network-*` event: read the host's networks again |
   | `projects.changed` | `host_id` | the same for a `project-*` event: read the host's projects again |
+  | `profiles.changed` | `host_id` | the same for a `profile-*` event: read the host's profiles again |
   | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`), got on (`progress`, at most once a second) or ended (`success`, `failure`) |
   | `resync` | none | this client was too slow and missed events, or its API key's permissions changed: read the lists again |
 - `host.removed` and the `instance.removed` of that host's instances may arrive in either order (they come from two channels).
@@ -344,6 +357,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/storage` | pools, volumes, ISOs, buckets and S3 ([Storage and networks](#storage-and-networks)). Not for API keys |
 | GET, POST | `/hosts/{host}/projects` | the host's Incus projects / create one ([Projects](#projects)). Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/projects/{project}` | change / delete one. Not for API keys |
+| GET | `/hosts/{host}/profiles`, `.../{profile}` | the host's profiles / one, with what uses it ([Profiles](#profiles)). Not for API keys |
 | GET, PUT | `/hosts/{host}/projects/{project}/limits` | the limits of a project and its instances. Not for API keys |
 | PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/move` | move an instance to another project. Not for API keys |

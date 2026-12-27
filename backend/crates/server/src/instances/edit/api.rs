@@ -208,6 +208,38 @@ async fn gpus(registry: &Registry, host: &str) -> Vec<Gpu> {
         .collect()
 }
 
+/// What the editor gets of the instance or profile `record`, given what its
+/// profiles give.
+pub(crate) async fn editable_of(
+    registry: &Registry,
+    host: &str,
+    record: &Value,
+    kind: &str,
+    inherited: Vec<Device>,
+) -> Editable {
+    let draft = Draft::from_record(record);
+    let config = draft.config.into_iter();
+    let devices = draft.devices.iter().map(|(name, props)| Device {
+        name: name.clone(),
+        profile: None,
+        props: entries(&json!(props)),
+    });
+    Editable {
+        version: version(record),
+        kind: kind.into(),
+        running: record["status"] == "Running",
+        description: draft.description,
+        ephemeral: draft.ephemeral,
+        profiles: draft.profiles,
+        config: config
+            .map(|(key, value)| ConfigEntry { key, value })
+            .collect(),
+        devices: devices.collect(),
+        inherited,
+        gpus: gpus(registry, host).await,
+    }
+}
+
 /// Why the instance of `record` isn't changed: it is a version of an updated
 /// container, whose marks a rollback or repair goes by.
 fn refusal(name: &str, record: &Value) -> Option<String> {
@@ -368,28 +400,9 @@ pub async fn editable(
         Kind::Vm => "vm",
         Kind::Oci => "oci",
     };
-    let draft = Draft::from_record(&record);
-    let inherited = inherited(registry, &host, &project, &draft.profiles).await?;
-    let config = draft.config.into_iter();
-    let devices = draft.devices.iter().map(|(name, props)| Device {
-        name: name.clone(),
-        profile: None,
-        props: entries(&json!(props)),
-    });
-    let editable = Editable {
-        version: version(&record),
-        kind: kind.into(),
-        running: record["status"] == "Running",
-        description: draft.description,
-        ephemeral: draft.ephemeral,
-        profiles: draft.profiles,
-        config: config
-            .map(|(key, value)| ConfigEntry { key, value })
-            .collect(),
-        devices: devices.collect(),
-        inherited,
-        gpus: gpus(registry, &host).await,
-    };
+    let profiles = Draft::from_record(&record).profiles;
+    let inherited = inherited(registry, &host, &project, &profiles).await?;
+    let editable = editable_of(registry, &host, &record, kind, inherited).await;
     Ok((
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(editable),

@@ -7533,6 +7533,217 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/profiles": {
+      "get": {
+        "tags": [
+          "profiles"
+        ],
+        "summary": "The profiles of a host",
+        "operationId": "listProfiles",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Of every project: `default`'s first, then by project and name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProfileSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API keys may not use it (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/profiles/{profile}": {
+      "get": {
+        "tags": [
+          "profiles"
+        ],
+        "summary": "Show a profile and what uses it",
+        "operationId": "getProfile",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "profile",
+            "in": "path",
+            "description": "Profile name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What can be edited, and the instances that have it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad profile or project name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API keys may not use it (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or its agent is too old (`agent_too_old`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/projects": {
       "get": {
         "tags": [
@@ -10917,6 +11128,26 @@
           },
           {
             "type": "object",
+            "title": "ProfilesChanged",
+            "description": "A profile of a host was made, changed, renamed or deleted: read its\nprofiles again.",
+            "required": [
+              "host_id",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "profiles.changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "title": "JobUpdated",
             "description": "A job started, got on or ended (same shape as `GET /jobs/{id}`).",
             "required": [
@@ -13947,6 +14178,79 @@
           "udp"
         ]
       },
+      "ProfileDetail": {
+        "type": "object",
+        "description": "One profile. It can hold passwords.",
+        "required": [
+          "editable",
+          "used_by"
+        ],
+        "properties": {
+          "editable": {
+            "$ref": "#/components/schemas/Editable",
+            "description": "As for an instance, with `kind` `profile`: it doesn't run, has no\nprofiles and inherits nothing."
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileUser"
+            },
+            "description": "The instances of every project that have it, `default`'s first."
+          }
+        }
+      },
+      "ProfileSummary": {
+        "type": "object",
+        "required": [
+          "name",
+          "project",
+          "description",
+          "devices",
+          "used_by"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of its devices."
+          },
+          "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string",
+            "description": "The project it is in. Projects without profiles of their own use those\nof `default`."
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileUser"
+            },
+            "description": "The instances of every project that have it, `default`'s first."
+          }
+        }
+      },
+      "ProfileUser": {
+        "type": "object",
+        "description": "An instance that has the profile.",
+        "required": [
+          "project",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        }
+      },
       "Progress": {
         "type": "object",
         "description": "How far a running job is, in bytes.",
@@ -15293,6 +15597,10 @@
     {
       "name": "projects",
       "description": "Incus projects of a host"
+    },
+    {
+      "name": "profiles",
+      "description": "Profiles of a host"
     },
     {
       "name": "packages",

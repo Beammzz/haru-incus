@@ -104,6 +104,11 @@ pub enum AppEvent {
     #[schema(title = "ProjectsChanged")]
     #[serde(rename = "projects.changed")]
     ProjectsChanged { host_id: String },
+    /// A profile of a host was made, changed, renamed or deleted: read its
+    /// profiles again.
+    #[schema(title = "ProfilesChanged")]
+    #[serde(rename = "profiles.changed")]
+    ProfilesChanged { host_id: String },
     /// A job started, got on or ended (same shape as `GET /jobs/{id}`).
     #[schema(title = "JobUpdated")]
     #[serde(rename = "job.updated")]
@@ -175,6 +180,8 @@ fn from_incus(host_id: String, data: &Value) -> Option<AppEvent> {
         Some(AppEvent::NetworksChanged { host_id })
     } else if action.starts_with("project-") {
         Some(AppEvent::ProjectsChanged { host_id })
+    } else if action.starts_with("profile-") {
+        Some(AppEvent::ProfilesChanged { host_id })
     } else {
         changed_instance(data).map(|(project, name)| AppEvent::InstanceChanged {
             host_id,
@@ -256,10 +263,12 @@ pub fn visible(event: &AppEvent, grant: &KeyGrant, now: i64) -> bool {
         | AppEvent::InstanceRemoved {
             host_id, project, ..
         } => grant.may(Area::Instances, Level::Read, now) && grant.sees_instance(host_id, project),
-        // No key may use the endpoints of storage, networks and projects.
+        // No key may use the endpoints of storage, networks, projects and
+        // profiles.
         AppEvent::StorageChanged { .. }
         | AppEvent::NetworksChanged { .. }
-        | AppEvent::ProjectsChanged { .. } => false,
+        | AppEvent::ProjectsChanged { .. }
+        | AppEvent::ProfilesChanged { .. } => false,
         AppEvent::JobUpdated { job } => jobs::area(&job.kind).is_some_and(|area| {
             let project = job.project.as_deref().unwrap_or(DEFAULT);
             grant.may(area, Level::Read, now) && grant.sees_instance(&job.host_id, project)
@@ -518,7 +527,17 @@ pub(crate) mod tests {
                 host_id: "h".into()
             })
         );
-        for action in ["storage-volume-backup-retrieved", "network-retrieved"] {
+        assert_eq!(
+            app_event(lifecycle("profile-renamed", "/1.0/profiles/web")),
+            Some(AppEvent::ProfilesChanged {
+                host_id: "h".into()
+            })
+        );
+        for action in [
+            "storage-volume-backup-retrieved",
+            "network-retrieved",
+            "profile-retrieved",
+        ] {
             assert_eq!(app_event(lifecycle(action, "/1.0/x")), None, "{action}");
         }
         let mut e = lifecycle("storage-volume-created", "/1.0/x");
@@ -866,6 +885,9 @@ pub(crate) mod tests {
                 host_id: "host-a".into(),
             },
             AppEvent::ProjectsChanged {
+                host_id: "host-a".into(),
+            },
+            AppEvent::ProfilesChanged {
                 host_id: "host-a".into(),
             },
             AppEvent::JobUpdated {

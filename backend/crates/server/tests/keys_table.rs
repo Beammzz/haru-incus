@@ -82,6 +82,9 @@ const RULES: &[(&str, Rule)] = &[
     ("getProjectLimits", Rule::Never),
     ("setProjectLimits", Rule::Never),
     ("setInstanceLimits", Rule::Never),
+    // Never: profiles
+    ("listProfiles", Rule::Never),
+    ("getProfile", Rule::Never),
     // Never: changing an instance
     ("getEditableInstance", Rule::Never),
     ("updateInstanceSettings", Rule::Never),
@@ -248,7 +251,8 @@ fn materialize(op_id: &str, path: &str, host: &str) -> (String, Option<Value>) {
     let mut uri = path
         .replace("{host}", host)
         .replace("{name}", "web")
-        .replace("{snap}", "snap-1");
+        .replace("{snap}", "snap-1")
+        .replace("{profile}", "default");
     if uri.contains("{id}") {
         let id = match op_id {
             "getHost" | "deleteHost" => host,

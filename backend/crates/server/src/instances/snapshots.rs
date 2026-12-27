@@ -56,7 +56,7 @@ fn valid_new_name(name: &str) -> bool {
 
 /// The name of a snapshot that may exist: Incus's own patterns and other
 /// tools allow more than [`valid_new_name`], such as spaces and `:`.
-fn valid_existing_name(name: &str) -> bool {
+pub(crate) fn valid_existing_name(name: &str) -> bool {
     (1..=255).contains(&name.len())
         && !name.chars().any(|c| c == '/' || c.is_control())
         && !matches!(name, "." | "..")

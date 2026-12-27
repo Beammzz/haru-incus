@@ -657,7 +657,7 @@ async fn dropped_sockets_free_their_place() {
 }
 
 #[tokio::test]
-async fn keys_hear_nothing_of_storage_and_networks() {
+async fn keys_hear_nothing_of_storage_networks_and_profiles() {
     let hub = Hub::new().await;
     let host = hub.host("phone-1", None).await;
     let addr = serve(&hub).await;
@@ -683,6 +683,9 @@ async fn keys_hear_nothing_of_storage_and_networks() {
         AppEvent::NetworksChanged {
             host_id: host.clone(),
         },
+        AppEvent::ProfilesChanged {
+            host_id: host.clone(),
+        },
     ] {
         hub.state.changes.send(event).unwrap();
     }
@@ -701,6 +704,7 @@ async fn keys_hear_nothing_of_storage_and_networks() {
         let event = next_json(&mut ws).await;
         assert_ne!(event["type"], "storage.changed");
         assert_ne!(event["type"], "networks.changed");
+        assert_ne!(event["type"], "profiles.changed");
         assert_ne!(event["type"], "job.updated");
         if event["type"] == "host.removed" {
             break;
