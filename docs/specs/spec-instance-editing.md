@@ -113,7 +113,7 @@ On a phone each Edit is a bottom sheet.
   loopback stays down and a port forward reaches nothing; a card added while it runs was down until a restart.
 - A running instance takes what Incus can apply live; where it refuses, its message is shown, secrets as `***`:
   env values, cloud-init text, `systemd.credential*` and `smbios11.*`, also as Incus quotes them.
-  The form says which changes wait for a restart, for those that were seen to.
+  The forms are to say which changes wait for a restart, for those that were seen to; none does yet (see Open).
 - An OCI update copies own config and devices, so edits stay.
 - In a capped project Incus refuses to take a limit away; its message is shown.
 - An offline host: everything is off.
@@ -132,6 +132,7 @@ On a phone each Edit is a bottom sheet.
 
 ## Open
 - Which changes a running container and a VM take live: try on `homelab`, then say it here and in the form's hints.
+  No form says yet that a change waits for a restart, not even for the network card of an OCI container (see Rules).
 - With delete protection on an OCI container, a second update should fail: it has to delete the kept version, which
   Incus refuses (read in the source, not tried).
 

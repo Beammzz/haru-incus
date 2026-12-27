@@ -689,6 +689,12 @@ in
     def put_yaml(version, text):
         return "PUT", "/instances/app/yaml", {"version": version, "yaml": text}
 
+    # Refused for its version: an offline host or a running write is a 409 too.
+    def is_stale(method, path, body):
+        status, reply = request(method, path, body)
+        assert status == 409, (status, reply)
+        assert "changed meanwhile" in reply["error"]["message"], reply
+
     with subtest("an OCI container from a registry"):
         machine.wait_for_open_port(5000)
         push("one")
@@ -748,10 +754,8 @@ in
         assert record()["config"]["environment.GREETING"] == "hello there"
 
     with subtest("a save for an old version is refused"):
-        status, reply = request(*settings(first["version"], {"boot.autostart": "false"}))
-        assert (status, reply["error"]["code"]) == (409, "conflict"), (status, reply)
-        status, reply = request(*put_yaml(first["version"], document["yaml"]))
-        assert status == 409, (status, reply)
+        is_stale(*settings(first["version"], {"boot.autostart": "false"}))
+        is_stale(*put_yaml(first["version"], document["yaml"]))
 
         # A description changed on the host: Incus's own ETag may not show it.
         instance = "--unix-socket /var/lib/incus/unix.socket http://incus/1.0/instances/app"
@@ -765,8 +769,7 @@ in
             "incus query --wait -X PATCH -d '{\"description\": \"by hand\"}' /1.0/instances/app"
         )
         print(f"Incus's ETag before and after the description changed: {old_etag} {etag()}")
-        status, reply = request(*settings(seen["version"], {"boot.autostart": "false"}))
-        assert status == 409, (status, reply)
+        is_stale(*settings(seen["version"], {"boot.autostart": "false"}))
         kept = record()
         assert kept["description"] == "by hand", kept
         assert kept["config"]["boot.autostart"] == "true", kept
@@ -790,8 +793,7 @@ in
         # The new image, through the port forward.
         serves("two")
         # What was read before the update is of the version that was swapped out.
-        status, reply = request(*settings(seen["version"], {"boot.autostart": "false"}))
-        assert status == 409, (status, reply)
+        is_stale(*settings(seen["version"], {"boot.autostart": "false"}))
         assert record()["config"]["boot.autostart"] == "true"
 
     with subtest("the kept version isn't changed"):
