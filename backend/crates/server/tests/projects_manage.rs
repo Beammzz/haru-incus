@@ -305,7 +305,12 @@ async fn a_failed_move_leaves_both_where_they_were() {
     let reply = move_web(&t, "default", "media").await;
     let job = ended(&mut t, reply).await;
     assert_eq!(job["state"], "failure", "{job}");
-    assert!(job["message"].as_str().unwrap().contains("no space"));
+    // Of two that move, it says which one can't.
+    let why = job["message"].as_str().unwrap();
+    assert!(
+        why.starts_with("web: ") && why.contains("no space"),
+        "{why}"
+    );
     assert_eq!(t.incus.instances(), before);
 }
 

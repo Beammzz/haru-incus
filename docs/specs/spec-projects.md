@@ -45,7 +45,7 @@ summary: Incus projects: instances of every project in the app, a Projects page,
   - Separate: its own, and the `default` profile is copied in once, as an empty one has neither a disk nor a network. Volumes of `default` can't be used there.
   - Networks are always those of `default`.
 - **Delete:** only when nothing is in it, never `default`; asks to type the name. Images that Incus only cached don't count and are deleted first.
-- **Move** an instance: it must be stopped. Its kept version (`-old`) goes with it, and the profile names must exist in the target. Incus refuses a volume that the target doesn't have; the message says so.
+- **Move** an instance: it must be stopped. Its kept version (`-old`) goes with it, and the profile names must exist in the target. Incus refuses a volume that the target doesn't have; the message names the version that uses it.
   An unfinished update has to be rolled back first. An instance or kept version of that name in the target refuses the move.
 
 ## Limits

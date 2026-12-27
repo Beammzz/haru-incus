@@ -101,7 +101,7 @@ async fn move_one(from: &Target, to: &Target, name: &str) -> Result<(), String> 
         match from.call("POST", &path, Some(body.clone())).await {
             Ok(_) => return Ok(()),
             Err(e) if is_lost(&e) => from.wait_idle(&[name]).await?,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(format!("{name}: {e}")),
         }
         match (from.read(name).await?, to.read(name).await?) {
             (Some(_), None) => {}
