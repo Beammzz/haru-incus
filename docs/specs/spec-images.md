@@ -1,7 +1,7 @@
 ---
 id: spec-images
 type: spec
-status: draft
+status: active
 tags: [backend, frontend, agent, incus-api, storage]
 updated: 2026-12-27
 summary: The images kept on every host: list, delete, create from, publish from an instance, upload and download.
@@ -63,4 +63,4 @@ summary: The images kept on every host: list, delete, create from, publish from 
 - On the real hosts: how much cached images take up, and whether two-file upload from the phone's file picker is usable.
 
 ## See also
-- [spec-agent](spec-agent.md) (ISOs), [spec-storage-networks](spec-storage-networks.md), [spec-backend](spec-backend.md)
+- [plan-images](../plans/plan-images.md), [spec-agent](spec-agent.md) (ISOs), [spec-storage-networks](spec-storage-networks.md), [spec-backend](spec-backend.md)

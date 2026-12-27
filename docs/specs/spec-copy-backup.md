@@ -1,7 +1,7 @@
 ---
 id: spec-copy-backup
 type: spec
-status: draft
+status: active
 tags: [backend, frontend, agent, incus-api, storage, oci]
 updated: 2026-12-27
 summary: Rename, copy and move instances between pools, export one to your device, and import it again.
@@ -30,6 +30,8 @@ summary: Rename, copy and move instances between pools, export one to your devic
 - **A. Stream from Incus to the device (builder's call).** Incus 7.0.2 can send a backup without keeping it
   (`POST .../backups` with `Accept: application/octet-stream`). Nothing to clean up, no second copy on the host.
 - B. Make a backup on the host, then download it: can be resumed, but needs the space twice and something to delete it.
+- With A, Incus can end a failed export cleanly, so the agent asks for it uncompressed, checks that the archive has its end,
+  and compresses it itself. Without that check a half file would look whole.
 
 ## What Harumi sees
 - On an instance's page, a menu: Rename, Copy, Move to pool, Export. On Instances: "Import".
@@ -50,7 +52,7 @@ summary: Rename, copy and move instances between pools, export one to your devic
   The hub takes incus-ui's marks off, and a MAC that another instance of the host has.
   A name that is taken, or a volume that the host lacks, is refused with Incus's text.
 - Through the proxy about 2.9 MB/s: 10 GB is about an hour. An import needs the app open.
-- Each is a job, and takes the instance's locks as an update does.
+- Rename, copy, move and import are jobs, and take the instance's locks. An export is a download that holds its write lock.
 
 ## Order of work
 1. Rename, copy, move. 2. Export and import. One plan.
@@ -68,4 +70,4 @@ summary: Rename, copy and move instances between pools, export one to your devic
 - Whether an imported instance keeps a MAC that stops it starting (the hub clears it either way).
 
 ## See also
-- [decision-oci-update-swap](../decisions/decision-oci-update-swap.md), [spec-projects](spec-projects.md), [spec-agent](spec-agent.md)
+- [plan-copy-backup](../plans/plan-copy-backup.md), [decision-oci-update-swap](../decisions/decision-oci-update-swap.md), [spec-projects](spec-projects.md), [spec-agent](spec-agent.md)

@@ -1,7 +1,7 @@
 ---
 id: spec-profiles
 type: spec
-status: draft
+status: active
 tags: [backend, frontend, incus-api, auth]
 updated: 2026-12-27
 summary: List, create, edit, copy, rename and delete the profiles of every host, with the instance editor.
@@ -58,4 +58,4 @@ After instance editing. One plan.
 - Endpoints, widgets, wording.
 
 ## See also
-- [spec-projects](spec-projects.md), [spec-backend](spec-backend.md)
+- [plan-profiles](../plans/plan-profiles.md), [spec-projects](spec-projects.md), [spec-backend](spec-backend.md)

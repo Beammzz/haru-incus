@@ -1,7 +1,7 @@
 ---
 id: spec-instance-editing
 type: spec
-status: draft
+status: active
 tags: [backend, frontend, agent, incus-api, network, storage, auth]
 updated: 2026-12-27
 summary: Change an instance after it is made: settings and devices through forms, anything else through YAML.
@@ -32,6 +32,7 @@ summary: Change an instance after it is made: settings and devices through forms
 
 ## Decisions
 - 2026-12-27, Harumi: forms for the common things plus YAML for the rest.
+- 2026-12-27, Harumi: this design and the three after it are approved. How it is built: [plan-instance-editing](../plans/plan-instance-editing.md).
 
 ## Approaches
 - **A. Forms only:** nothing raw, good on the phone, but anything without a form still needs a shell.
