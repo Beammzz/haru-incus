@@ -90,8 +90,8 @@ Each Edit opens a dialog, on a phone too.
   nesting deeper than a device's settings, a second document, bad YAML. No error quotes a value.
 - A save refuses a new or changed line end or other control character (tabs in a value are fine), as Incus writes most
   settings line by line into the container's LXC config. More lines are fine in `raw.*`, `cloud-init.*`, `user.*`,
-  `security.syscalls.*`, `systemd.credential.*`, `systemd.credential-binary.*`, `smbios11.*` and the description.
-  What the instance already has stays.
+  `security.syscalls.*`, `systemd.credential.*`, `systemd.credential-binary.*`, `smbios11.*`, a VM's `initial.secureboot.*`
+  (PEM certificates) and `initial.nvram.*`, and the description. What the instance already has stays.
 - Cloud-init isn't checked here, unlike in the form.
 - The read is `no-store`, as it can hold passwords. The text sent back fits in a request of 2 MiB.
 - Refused as changed meanwhile, the app keeps the typed text. "Keep my text" shows what it is now beside it (under it on a phone),

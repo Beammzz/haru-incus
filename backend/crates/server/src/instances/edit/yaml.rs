@@ -14,10 +14,12 @@ use crate::oci::create::has_control;
 /// The root, `devices` and one device: nothing of a draft is deeper.
 const MAX_DEPTH: usize = 3;
 
-/// Keys whose values Incus takes more than one line in: none is written line by
-/// line into the LXC config, and `raw.*` asks for a fresh code by itself.
-/// Credentials and SMBIOS data go to files; of base64, line ends are skipped.
-const MORE_LINES: [&str; 7] = [
+/// Keys whose values Incus takes more than one line in. `raw.*` is written line
+/// by line into the config of what runs the instance, and asks for a fresh code
+/// by itself; none of the others is. Credentials and SMBIOS data go to files; of
+/// base64, line ends are skipped. `initial.*` is a VM's, for its NVRAM, and in no
+/// LXC config.
+const MORE_LINES: [&str; 9] = [
     "raw.",
     "cloud-init.",
     "user.",
@@ -25,6 +27,8 @@ const MORE_LINES: [&str; 7] = [
     "systemd.credential.",
     "systemd.credential-binary.",
     "smbios11.",
+    "initial.secureboot.",
+    "initial.nvram.",
 ];
 
 /// What YAML takes for null, unquoted.
@@ -981,6 +985,15 @@ mod tests {
             config("systemd.credential.tls", "-----BEGIN-----\nabc\n"),
             config("systemd.credential-binary.key", "aGFy\ndW1p\n"),
             config("smbios11.note", "a\nb"),
+            // PEM certificates and JSON for a VM's NVRAM.
+            config(
+                "initial.secureboot.db",
+                "-----BEGIN CERTIFICATE-----\nabc\n",
+            ),
+            config(
+                "initial.nvram.8be4df61-93ca-11d2-aa0d-00e098032b8c.Name",
+                "{\n}",
+            ),
             config("environment.A", "a\tb"),
             Draft {
                 description: "a\nb".into(),
