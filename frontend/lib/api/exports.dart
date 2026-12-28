@@ -37,6 +37,7 @@ export 'hosts/models/log_unit.dart';
 export 'hosts/models/volume_option.dart';
 export 'images/images_client.dart';
 export 'images/models/local_image.dart';
+export 'images/models/publish_image.dart';
 export 'images/models/update_local_image.dart';
 export 'instances/instances_client.dart';
 export 'instances/models/action.dart';

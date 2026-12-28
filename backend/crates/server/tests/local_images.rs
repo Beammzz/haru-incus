@@ -1,5 +1,8 @@
 //! The images a host keeps, against a scripted Incus.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use server::clock::Clock;
@@ -8,7 +11,7 @@ use server::keys::store::{self, NewKey};
 
 mod common;
 
-use common::incus::{Call, Env, TIMED_OUT, env, incus, sync};
+use common::incus::{Call, Env, LINK_LOST, TIMED_OUT, env, incus, operation, sync};
 
 const ALL: &str = "/1.0/images?recursion=1&all-projects=true";
 const ALIASES: &str = "/1.0/images/aliases";
@@ -544,7 +547,9 @@ async fn keys_are_refused() {
     .await
     .unwrap();
     let one = url(&env, &format!("/{FP}"));
+    let publish = publish_url(&env, "web", "");
     for (method, path) in [
+        (Method::POST, publish),
         (Method::GET, url(&env, "")),
         (Method::PATCH, one.clone()),
         (Method::DELETE, one),
@@ -554,4 +559,337 @@ async fn keys_are_refused() {
         assert_eq!(body["error"]["code"], "key_forbidden", "{path}: {body}");
     }
     assert!(asked(&env).is_empty());
+}
+
+const PUBLISH: &str = "/1.0/images";
+const WAIT: &str = "/1.0/operations/op1/wait?timeout=30";
+
+/// An Incus to publish from: `web` and its snapshots, the project `media` and
+/// the names that images have.
+struct Publishing {
+    status: &'static str,
+    /// Whether `media` has images of its own.
+    own_images: bool,
+    /// Of the images of `default`, and of those of `media`.
+    taken: [&'static str; 2],
+    /// The answer to the publish: 202 starts an operation.
+    post: u16,
+    /// The answer to its `wait`: the operation's status and error.
+    end: (u16, &'static str),
+    /// While set, the operation still runs.
+    held: Arc<AtomicBool>,
+}
+
+impl Default for Publishing {
+    fn default() -> Self {
+        Self {
+            status: "Stopped",
+            own_images: false,
+            taken: ["debian/12", "films"],
+            post: 202,
+            end: (200, ""),
+            held: Arc::default(),
+        }
+    }
+}
+
+impl Publishing {
+    async fn env(self) -> Env {
+        env(incus(move |call| {
+            let (path, query) = call.path.split_once('?').unwrap_or((&call.path, ""));
+            let missing = |what: &str| (404, json!({"type": "error", "error": what}));
+            match (call.method.as_str(), path) {
+                ("GET", "/1.0/instances/web") => sync(json!({"status": self.status})),
+                ("GET", "/1.0/instances/web/snapshots/s1") => sync(json!({"name": "s1"})),
+                ("GET", "/1.0/instances/web/snapshots/before%20it") => sync(json!({})),
+                ("GET", "/1.0/projects/media") => sync(json!({
+                    "name": "media",
+                    "config": {"features.images": self.own_images.to_string()},
+                })),
+                ("GET", "/1.0/images/aliases") => {
+                    let media = query.contains("project=media") && self.own_images;
+                    sync(json!([{"name": self.taken[usize::from(media)]}]))
+                }
+                ("POST", PUBLISH) => match self.post {
+                    202 => (
+                        202,
+                        json!({"type": "async", "operation": "/1.0/operations/op1"}),
+                    ),
+                    LINK_LOST | TIMED_OUT => (self.post, json!({})),
+                    status => (status, json!({"type": "error", "error": "refused"})),
+                },
+                ("GET", "/1.0/operations/op1/wait") => match self.end {
+                    _ if self.held.load(Ordering::SeqCst) => operation(103, ""),
+                    (LINK_LOST, _) => (LINK_LOST, json!({})),
+                    (404, error) => missing(error),
+                    (status, error) => operation(status, error),
+                },
+                _ => missing("not found"),
+            }
+        }))
+        .await
+    }
+}
+
+fn publish_url(env: &Env, name: &str, query: &str) -> String {
+    format!("/api/v1/hosts/{}/instances/{name}/publish{query}", env.host)
+}
+
+async fn publish(env: &Env, query: &str, body: Value) -> (StatusCode, Value) {
+    env.hub.post(&publish_url(env, "web", query), body).await
+}
+
+fn request(alias: &str) -> Value {
+    json!({"alias": alias, "description": "My site"})
+}
+
+/// The body of the publish that Incus got.
+fn sent(env: &Env) -> Value {
+    let calls = asked(env).into_iter();
+    let mut posts = calls.filter(|call| call.method == "POST");
+    let body = posts.next().expect("nothing was published").body;
+    assert!(posts.next().is_none(), "published twice");
+    body
+}
+
+/// Nothing was written, and there is no job.
+fn nothing_started(env: &Env) {
+    assert!(writes(env).is_empty(), "{:?}", writes(env));
+    assert!(env.hub.state.jobs.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_stopped_instance() {
+    let env = Publishing::default().env().await;
+    let job = job(&env, publish(&env, "", request("my/site")).await).await;
+    assert_eq!(job["state"], "success", "{job}");
+    assert_eq!(job["kind"], "image.publish", "{job}");
+    assert_eq!(job["target"], "web", "{job}");
+    assert_eq!(job.get("project"), None, "{job}");
+    assert_eq!(
+        sent(&env),
+        json!({
+            "source": {"type": "instance", "name": "web"},
+            "aliases": [{"name": "my/site"}],
+            "properties": {"description": "My site"},
+        })
+    );
+    assert_eq!(writes(&env), [format!("POST {PUBLISH}")]);
+    // It waited for Incus to be done.
+    assert_eq!(env.fake.count("GET", WAIT), 1);
+    let names = "/1.0/images/aliases?recursion=1";
+    assert_eq!(env.fake.count("GET", names), 1);
+}
+
+#[tokio::test]
+async fn a_snapshot_of_a_running_one() {
+    for snapshot in ["s1", "before it"] {
+        let running = Publishing {
+            status: "Running",
+            ..Publishing::default()
+        };
+        let env = running.env().await;
+        let mut body = request("site");
+        body["snapshot"] = snapshot.into();
+        let job = job(&env, publish(&env, "", body).await).await;
+        assert_eq!(job["state"], "success", "{job}");
+        assert_eq!(job["target"], "web", "{job}");
+        assert_eq!(
+            sent(&env)["source"],
+            json!({"type": "snapshot", "name": format!("web/{snapshot}")})
+        );
+    }
+}
+
+#[tokio::test]
+async fn running_without_a_snapshot() {
+    for status in ["Running", "Frozen", "Error"] {
+        let running = Publishing {
+            status,
+            ..Publishing::default()
+        };
+        let env = running.env().await;
+        let (status, body) = publish(&env, "", request("site")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "conflict", "{body}");
+        assert_eq!(
+            body["error"]["message"],
+            "stop it first, or pick a snapshot"
+        );
+        nothing_started(&env);
+    }
+}
+
+#[tokio::test]
+async fn a_taken_alias() {
+    let env = Publishing::default().env().await;
+    let (status, body) = publish(&env, "", request("debian/12")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "conflict", "{body}");
+    assert_eq!(
+        body["error"]["message"],
+        "there is already an image named 'debian/12' in the project default"
+    );
+    nothing_started(&env);
+}
+
+/// The names that count are those where the image lands.
+#[tokio::test]
+async fn a_taken_alias_of_a_project() {
+    let cases = [
+        // With images of `default`, whose names are then taken.
+        (false, "debian/12", "films", "default"),
+        // With its own.
+        (true, "films", "debian/12", "media"),
+    ];
+    for (own_images, taken, free, lands_in) in cases {
+        let media = || Publishing {
+            own_images,
+            ..Publishing::default()
+        };
+        let env = media().env().await;
+        let (status, body) = publish(&env, "?project=media", request(taken)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let message =
+            format!("there is already an image named '{taken}' in the project {lands_in}");
+        assert_eq!(body["error"]["message"], message, "{body}");
+        nothing_started(&env);
+
+        let env = media().env().await;
+        let started = publish(&env, "?project=media", request(free)).await;
+        let job = job(&env, started).await;
+        assert_eq!(job["state"], "success", "{job}");
+        assert_eq!(job["project"], "media", "{job}");
+        // Published from the instance's project, wherever the image goes.
+        assert_eq!(writes(&env), [format!("POST {PUBLISH}?project=media")]);
+    }
+}
+
+#[tokio::test]
+async fn a_bad_publish() {
+    let env = Publishing::default().env().await;
+    let cases = [
+        json!({"description": "x"}),
+        json!({"alias": "site"}),
+        json!({"alias": "", "description": "x"}),
+        json!({"alias": "a b", "description": "x"}),
+        json!({"alias": "a/../b", "description": "x"}),
+        json!({"alias": "site", "description": "x", "snapshot": ""}),
+        json!({"alias": "site", "description": "x", "snapshot": "a/b"}),
+        json!({"alias": "site", "description": "x", "snapshot": ".."}),
+    ];
+    for body in cases {
+        let (status, answer) = publish(&env, "", body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+    }
+    assert!(asked(&env).is_empty());
+    nothing_started(&env);
+}
+
+#[tokio::test]
+async fn publishing_what_is_not_there() {
+    let env = Publishing::default().env().await;
+    let url = publish_url(&env, "gone", "");
+    let (status, body) = env.hub.post(&url, request("site")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["message"], "no such instance", "{body}");
+
+    let mut asked = request("site");
+    asked["snapshot"] = "gone".into();
+    let (status, body) = publish(&env, "", asked).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["message"], "no such snapshot", "{body}");
+    nothing_started(&env);
+}
+
+#[tokio::test]
+async fn a_publish_holds_the_instances_write_lock() {
+    let held = Arc::new(AtomicBool::new(true));
+    let slow = Publishing {
+        held: held.clone(),
+        ..Publishing::default()
+    };
+    let env = slow.env().await;
+    let (status, body) = publish(&env, "", request("site")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let locks = &env.hub.state.locks;
+    assert!(locks.claim_rollback(&env.host, "web").is_err());
+    held.store(false, Ordering::SeqCst);
+    let job = env.finished(body["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
+
+    // And while an update or rollback has the name, nothing is published.
+    let claim = locks.claim_rollback(&env.host, "web").unwrap();
+    let (status, body) = publish(&env, "", request("other")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(writes(&env), [format!("POST {PUBLISH}")]);
+    drop(claim);
+}
+
+/// The message of the job of a publish that fails.
+async fn unpublished(incus: Publishing) -> String {
+    let env = incus.env().await;
+    let job = job(&env, publish(&env, "", request("site")).await).await;
+    assert_eq!(job["state"], "failure", "{job}");
+    job["message"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_refused_publish_says_why() {
+    let refused = Publishing {
+        post: 400,
+        ..Publishing::default()
+    };
+    assert_eq!(unpublished(refused).await, "refused");
+    let failed = Publishing {
+        end: (400, "no space left on device"),
+        ..Publishing::default()
+    };
+    assert_eq!(unpublished(failed).await, "no space left on device");
+}
+
+/// Incus makes the image first and names it after.
+#[tokio::test]
+async fn a_name_taken_meanwhile_leaves_an_image() {
+    let late = Publishing {
+        end: (400, "Alias already exists: site"),
+        ..Publishing::default()
+    };
+    assert_eq!(
+        unpublished(late).await,
+        "Alias already exists: site (the image may exist without its name)"
+    );
+}
+
+#[tokio::test]
+async fn a_publish_without_an_answer_may_have_happened() {
+    let cases = [
+        // The request itself.
+        Publishing {
+            post: TIMED_OUT,
+            ..Publishing::default()
+        },
+        Publishing {
+            post: LINK_LOST,
+            ..Publishing::default()
+        },
+        // Following it.
+        Publishing {
+            end: (LINK_LOST, ""),
+            ..Publishing::default()
+        },
+        Publishing {
+            end: (404, "Operation not found"),
+            ..Publishing::default()
+        },
+        // It runs longer than the hub follows it.
+        Publishing {
+            end: (103, ""),
+            ..Publishing::default()
+        },
+    ];
+    for lost in cases {
+        let message = unpublished(lost).await;
+        assert!(message.ends_with(" (the image may exist)"), "{message}");
+    }
 }

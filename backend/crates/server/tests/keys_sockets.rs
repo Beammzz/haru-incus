@@ -703,6 +703,7 @@ async fn keys_hear_nothing_of_storage_networks_profiles_and_images() {
         "profile.delete",
         "image.update",
         "image.delete",
+        "image.publish",
     ] {
         hub.state
             .jobs

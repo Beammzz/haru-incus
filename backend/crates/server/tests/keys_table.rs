@@ -98,6 +98,7 @@ const RULES: &[(&str, Rule)] = &[
     ("listLocalImages", Rule::Never),
     ("updateLocalImage", Rule::Never),
     ("deleteLocalImage", Rule::Never),
+    ("publishImage", Rule::Never),
     // Never: changing an instance
     ("getEditableInstance", Rule::Never),
     ("updateInstanceSettings", Rule::Never),

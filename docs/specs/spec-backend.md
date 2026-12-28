@@ -259,6 +259,16 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `DELETE` of the same path → `image.delete`. Instances made from the image are not touched.
 - Create from one: `POST /hosts/{host}/instances {kind: image, alias: <fingerprint>, local: true, ...}`
   ([spec-create-linux](spec-create-linux.md#from-an-image-of-the-host)).
+- Publish: `POST /hosts/{host}/instances/{name}/publish?project= {alias, description, snapshot?}` → `202`, job `image.publish`
+  (`target` the instance, holding its write lock: `409 conflict` while an update or rollback needs it). Code: `local_images/publish.rs`.
+  - Without `snapshot` the instance must be `Stopped`, else `409 conflict` "stop it first, or pick a snapshot". No such instance or
+    snapshot is `404`. `alias` is a new name as above; `description` is needed, and empty gives the image none.
+  - A name that an image already has is `409 conflict`, naming the project, before anything is made. The names looked at are those
+    where the image lands: the instance's project, or `default` if that one has no images of its own (`features.images`).
+  - The job sends `POST /1.0/images {source: {type: instance|snapshot, name: "<name>[/<snapshot>]"}, aliases: [{name}], properties:
+    {description}}` in the instance's project and waits for the operation. Incus adds `description` to the instance's image properties.
+  - Incus makes the image first and names it after. A name taken meanwhile fails the job with Incus's text and "(the image may exist
+    without its name)". With no answer, or when the hub stops following (about an hour), it says "(the image may exist)".
 
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI
@@ -442,6 +452,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | PATCH, PUT, DELETE, GET | `.../profiles/{profile}/settings`, `.../devices/{device}`, `.../yaml` | change a profile ([Profiles](#profiles)). Not for API keys |
 | GET | `/hosts/{host}/local-images` | the images the host keeps ([Local images](#local-images)). Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/local-images/{fingerprint}` | change its names and description / delete it. Not for API keys |
+| POST | `/hosts/{host}/instances/{name}/publish` | publish it or a snapshot as an image ([Local images](#local-images)). Not for API keys |
 | GET, PUT | `/hosts/{host}/projects/{project}/limits` | the limits of a project and its instances. Not for API keys |
 | PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/move` | move an instance to another project. Not for API keys |

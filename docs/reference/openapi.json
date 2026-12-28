@@ -4387,6 +4387,134 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/instances/{name}/publish": {
+      "post": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Publish an instance or a snapshot as an image",
+        "operationId": "publishImage",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishImage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, project or body; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, instance or snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`) or its agent is too old for the project (`agent_too_old`); the instance isn't stopped and no snapshot is named, the image name is taken, or an update or rollback of the instance is running (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances/{name}/settings": {
       "patch": {
         "tags": [
@@ -16005,6 +16133,27 @@
             "format": "int64",
             "description": "What else counts for a cap on the disk: the project's own volumes, the\ndisks of kept versions, and the state of VMs.",
             "minimum": 0
+          }
+        }
+      },
+      "PublishImage": {
+        "type": "object",
+        "required": [
+          "alias",
+          "description"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string",
+            "description": "The image's name: 1 to 63 letters, digits, `-`, `_`, `.`, `:` or `/`,\nstarting and ending with a letter or digit, with no empty, `.` or `..`\npart between slashes."
+          },
+          "description": {
+            "type": "string",
+            "description": "Empty gives it none."
+          },
+          "snapshot": {
+            "type": "string",
+            "description": "The snapshot to publish. Left out, the instance as it is, which has to\nbe stopped."
           }
         }
       },
