@@ -131,10 +131,13 @@ async fn receive(incus: &Incus, args: Value, io: &mut StreamIo) -> Result<()> {
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .header("X-Incus-name", &args.name)
         .header("X-Incus-pool", &args.pool)
+        // Import as a copy so Incus generates a fresh `volatile.uuid` (which
+        // is what kept versions are found by) instead of rejecting an override
+        // or reusing the original's uuid.
+        .header("X-Incus-copy", "true")
         // Set as the instance is made, so that an upload cut after the last byte
-        // still gets both: it does not start with the host, and the empty uuid
-        // has Incus give it a new one, which is what kept versions are found by.
-        .header("X-Incus-config", "boot.autostart=false volatile.uuid=");
+        // still does not start with the host.
+        .header("X-Incus-config", "boot.autostart=false");
     let mut import = Import::start(incus, request).await?;
     // Nobody to tell if it is closed: `import` ends then.
     let _ = io.output.opened().await;
