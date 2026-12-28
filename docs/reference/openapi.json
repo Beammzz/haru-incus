@@ -5740,6 +5740,343 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/local-images": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "The images a host keeps",
+        "operationId": "listLocalImages",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Of every project, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LocalImage"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API keys may not use it (`key_forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/local-images/{fingerprint}": {
+      "delete": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Delete an image",
+        "operationId": "deleteLocalImage",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fingerprint",
+            "in": "path",
+            "description": "Of the image: 12 to 64 hex digits",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad fingerprint or project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or image",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or its agent is too old for the project (`agent_too_old`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Change the names and description of an image",
+        "operationId": "updateLocalImage",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fingerprint",
+            "in": "path",
+            "description": "Of the image: 12 to 64 hex digits",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateLocalImage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad fingerprint, project or body; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or image",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or its agent is too old (`agent_too_old`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/logs": {
       "get": {
         "tags": [
@@ -12316,6 +12653,26 @@
           },
           {
             "type": "object",
+            "title": "LocalImagesChanged",
+            "description": "An image or an image alias of a host was made, changed or deleted: read\nthe images it keeps again.",
+            "required": [
+              "host_id",
+              "type"
+            ],
+            "properties": {
+              "host_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "local_images.changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "title": "JobUpdated",
             "description": "A job started, got on or ended (same shape as `GET /jobs/{id}`).",
             "required": [
@@ -14850,6 +15207,74 @@
           }
         }
       },
+      "LocalImage": {
+        "type": "object",
+        "description": "An image that a host keeps.",
+        "required": [
+          "fingerprint",
+          "project",
+          "aliases",
+          "description",
+          "kind",
+          "oci",
+          "architecture",
+          "size",
+          "created_at",
+          "cached",
+          "cloud_init"
+        ],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its names, sorted; a cached one may have none."
+          },
+          "architecture": {
+            "type": "string"
+          },
+          "cached": {
+            "type": "boolean",
+            "description": "Downloaded for an instance, not added by a person."
+          },
+          "cloud_init": {
+            "type": "boolean",
+            "description": "It says that it has cloud-init."
+          },
+          "created_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds; null if the image doesn't say."
+          },
+          "description": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ImageType"
+          },
+          "oci": {
+            "type": "boolean",
+            "description": "An app image from an OCI registry."
+          },
+          "project": {
+            "type": "string",
+            "description": "The project it is in. Projects without images of their own use those of\n`default`."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In bytes.",
+            "minimum": 0
+          }
+        }
+      },
       "LogUnit": {
         "type": "string",
         "enum": [
@@ -16261,6 +16686,27 @@
         },
         "additionalProperties": false
       },
+      "UpdateLocalImage": {
+        "type": "object",
+        "description": "`PATCH .../local-images/{fingerprint}`: what its names and description are\nto be.",
+        "required": [
+          "aliases",
+          "description"
+        ],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "All its names. A new one is 1 to 63 letters, digits, `-`, `_`, `.`, `:`\nor `/`, not starting with `/` or `-`, with no `.` or `..` between\nslashes. One that it has may be anything."
+          },
+          "description": {
+            "type": "string",
+            "description": "Empty takes the description away."
+          }
+        }
+      },
       "UpdateMetricsSettings": {
         "type": "object",
         "description": "Only what is given changes.",
@@ -16803,6 +17249,10 @@
     {
       "name": "profiles",
       "description": "Profiles of a host"
+    },
+    {
+      "name": "images",
+      "description": "The images a host keeps"
     },
     {
       "name": "packages",

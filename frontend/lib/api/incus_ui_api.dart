@@ -10,6 +10,7 @@ import 'exports.dart'
         EventsClient,
         FilesClient,
         HostsClient,
+        ImagesClient,
         InstancesClient,
         JobsClient,
         KeysClient,
@@ -45,6 +46,7 @@ final class IncusUiApi {
   late final clients.EventsClient events = clients.EventsClient(_client);
   late final clients.FilesClient files = clients.FilesClient(_client);
   late final clients.HostsClient hosts = clients.HostsClient(_client);
+  late final clients.ImagesClient images = clients.ImagesClient(_client);
   late final clients.InstancesClient instances = clients.InstancesClient(
     _client,
   );

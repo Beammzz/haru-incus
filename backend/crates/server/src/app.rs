@@ -40,8 +40,8 @@ use crate::oci::{steps, swap};
 use crate::packages::{self, Packages};
 use crate::updates::{self, Updates};
 use crate::{
-    access_log, diag, files, host_logs, hosts, instances, jobs, keys, metrics, networks, oci,
-    profiles, projects, shells, storage, tasks,
+    access_log, diag, files, host_logs, hosts, instances, jobs, keys, local_images, metrics,
+    networks, oci, profiles, projects, shells, storage, tasks,
 };
 
 /// State shared by all handlers.
@@ -199,6 +199,7 @@ pub fn router(state: AppState) -> Router {
         .merge(instances::api::routes())
         .merge(jobs::routes())
         .merge(keys::api::routes())
+        .merge(local_images::routes())
         .merge(metrics::api::routes())
         .merge(networks::routes())
         .merge(oci::routes())

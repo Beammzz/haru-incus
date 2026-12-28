@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-26
+updated: 2026-12-28
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -113,6 +113,8 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
     `body` is the parsed JSON reply, or a string if it isn't JSON. The typed logic stays in the backend, so the agent rarely needs updating.
     `method` is one of GET, POST, PUT, PATCH, DELETE. In `path`, the part before `?` must be `/1.0` or start with `/1.0/`,
     with no empty, `.` or `..` segment (also after percent-decoding) and no `%2f`; the query is passed as is.
+    One exception to `%2f`: in the one segment after `/1.0/images/aliases/`, as an image alias can have `/` and Incus takes all that
+    follows as the name ([local images](spec-backend.md#local-images)). Else it is `bad_path`.
     The reply body is capped at 4 MiB (`MAX_BODY`); bigger or binary transfers will go through streams.
     `if_match` is sent as `If-Match`, and `etag` is Incus's `ETag` header when it sent one: Incus refuses a write (412) if the thing changed since that read.
     An agent without them gives no `etag`, which is how the hub knows it is too old for such a write.

@@ -75,15 +75,22 @@ pub(crate) fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, Rp
     serde_json::from_value(args).map_err(|e| err("bad_args", e.to_string()))
 }
 
+/// Where Incus takes all the rest of the path as one name, which can have `/`.
+const IMAGE_ALIAS: &str = "/1.0/images/aliases/";
+
 /// Whether `path` is under the Incus `/1.0` API: the part before `?` is
 /// `/1.0` or starts with `/1.0/`, has no empty, `.` or `..` segment (also
-/// after percent-decoding) and no percent-encoded `/`.
+/// after percent-decoding) and no percent-encoded `/`, except in the one
+/// segment after [`IMAGE_ALIAS`].
 fn valid_path(path: &str) -> bool {
     let p = path.split_once('?').map_or(path, |(p, _)| p);
     if p != "/1.0" && !p.starts_with("/1.0/") {
         return false;
     }
-    if p.to_ascii_lowercase().contains("%2f") {
+    let alias = p
+        .strip_prefix(IMAGE_ALIAS)
+        .is_some_and(|name| !name.contains('/'));
+    if !alias && p.to_ascii_lowercase().contains("%2f") {
         return false;
     }
     let segments_ok = p[1..]
@@ -543,6 +550,30 @@ mod tests {
     fn a_name_is_one_segment() {
         assert_eq!(segment("my pool/é?%"), "my%20pool%2F%C3%A9%3F%25");
         assert_eq!(segment("a-b_c.d~1"), "a-b_c.d~1");
+    }
+
+    /// An image alias can have `/`. Incus takes all after `aliases/` as the
+    /// name, so there it can't lead elsewhere.
+    #[test]
+    fn an_image_alias_may_have_an_encoded_slash() {
+        for ok in [
+            "/1.0/images/aliases/debian%2F12",
+            "/1.0/images/aliases/a%2F..%2Fb?project=media",
+            "/1.0/images/aliases/a%2f%2fb",
+        ] {
+            assert!(valid_path(ok), "{ok}");
+        }
+        for bad in [
+            "/1.0/images/aliases%2Fdebian",
+            "/1.0/images%2Faliases/debian",
+            "/1.0/images/aliases/a/b%2Fc",
+            "/1.0/images/aliases/%2e%2e",
+            "/1.0/images/aliases/debian%2F%zz",
+            "/1.0/images/a%2Fb",
+            "/1.0/instances/a%2Fb",
+        ] {
+            assert!(!valid_path(bad), "{bad}");
+        }
     }
 
     #[test]

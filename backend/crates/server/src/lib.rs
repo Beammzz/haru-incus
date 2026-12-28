@@ -23,6 +23,7 @@ pub mod instances;
 pub mod jobs;
 pub mod keys;
 pub mod listen;
+pub mod local_images;
 pub mod metrics;
 pub mod networks;
 pub mod oci;

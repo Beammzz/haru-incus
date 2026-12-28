@@ -37,6 +37,8 @@ pub const LINK_LOST: u16 = 0;
 pub const TOO_LARGE: u16 = 1;
 /// The status of a request that the agent gave up on.
 pub const TIMED_OUT: u16 = 2;
+/// The status of a path that the agent won't pass on.
+pub const BAD_PATH: u16 = 3;
 
 /// The agent end, answering every `incus.request` from `handler` (which gives
 /// the HTTP status and Incus's body) and pushing events given to it. An `etag`
@@ -100,6 +102,7 @@ impl Fake {
                         let code = match status {
                             TOO_LARGE => Some(("too_large", "the reply is over 4 MiB")),
                             TIMED_OUT => Some(("timeout", "Incus did not answer within 30 s")),
+                            BAD_PATH => Some(("bad_path", "path must be under /1.0")),
                             _ => None,
                         };
                         let error = code.map(|(code, message)| RpcError {

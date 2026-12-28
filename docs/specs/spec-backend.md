@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-27
+updated: 2026-12-28
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -22,6 +22,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
   `hosts`, `instances` (cache, model, API), `storage`, `networks`, `projects`, `oci`, `images` (list of the image server, create of containers and VMs),
+  `local_images` (the images a host keeps),
   `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
@@ -234,6 +235,25 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     project already sees is `409 conflict`. `default` is never renamed or deleted (`409 conflict`). Errors of a copy show `***` for the
     source's secrets. A write that got no answer fails with "(the profile may still have been created)", "renamed" or "deleted".
 
+## Local images
+- What and why: [spec-images](spec-images.md). Code: `local_images/` (`/images` is the image server's list). People only (`403 key_forbidden`).
+- `GET /api/v1/hosts/{host}/local-images` → `[{fingerprint, project, aliases, description, kind: container|vm, oci, architecture, size,
+  created_at, cached, cloud_init}]`, those of every project, read live with `GET /1.0/images?recursion=1&all-projects=true`. Newest
+  first; one without a time (`created_at: null`) is last. `oci` is the property `type: oci`; `cloud_init` is a `variant` with `cloud` in it.
+- Writes take `?project=` and are `202 {job_id}`, the job's `target` the fingerprint in the path (12 to 64 hex digits, else `400`).
+  No such image is `404 not_found`, before the `202`.
+  - `PATCH .../local-images/{fingerprint} {aliases, description}` → `image.update`. Both fields are needed: `aliases` are all the names
+    the image is to have. The job adds the new ones (`POST /1.0/images/aliases`), writes the description, then removes the others, so a
+    refused name (one that is taken) takes nothing away; names added before the refused one stay.
+  - The description is a property: a `PUT` of the image with all its `properties`, `public`, `auto_update`, `expires_at` and `profiles`,
+    with the read's ETag as `If-Match` (changed meanwhile: the job fails with "it was changed meanwhile; read it again"). Empty takes
+    the property away. Nothing is written if it is the same. An agent without `etag` is `409 agent_too_old`.
+  - A new name is 1 to 63 of letters, digits, `-`, `_`, `.`, `:` and `/`, not starting with `/` or `-`, with no `.` or `..` between
+    slashes (`400`). One that the image has may be anything Incus took: it can be kept and removed. A name is percent-encoded into
+    Incus's path as one segment, `/` included. An agent from before that refuses a `/`: the job fails with "update incus-ui on this
+    host first".
+  - `DELETE` of the same path → `image.delete`. Instances made from the image are not touched.
+
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI
   instance its app's output. At most the last 256 KiB, cut at a character (`truncated: true`). Escape sequences are left in; the app strips them.
@@ -257,7 +277,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Auth: a person's session (bearer token or session cookie) or a live API key (`Caller`). A cookie request needs an `Origin` equal to `public_origin`
   (rule R10); a cookie request with no `Origin` is refused too, because browsers always send one on a WebSocket: `403 csrf`.
   Not signed in (or key off/expired): `401`. An API key with none of `hosts`, `instances` or `updates` at `read` or above: `403 key_forbidden`. Signed in but not a WebSocket upgrade: `400 bad_request`.
-- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed`, `networks.changed`, `projects.changed` or `profiles.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
+- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed`, `networks.changed`, `projects.changed`, `profiles.changed` or `local_images.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
 - Messages (server to app, one JSON text message each, `type` first; the `AppEvent` schema in `openapi.json` describes them):
   | `type` | Other fields | When |
   |---|---|---|
@@ -271,6 +291,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   | `networks.changed` | `host_id` | the same for a `network-*` event: read the host's networks again |
   | `projects.changed` | `host_id` | the same for a `project-*` event: read the host's projects again |
   | `profiles.changed` | `host_id` | the same for a `profile-*` event: read the host's profiles again |
+  | `local_images.changed` | `host_id` | the same for an `image-*` event (images and their aliases): read the host's local images again |
   | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`), got on (`progress`, at most once a second) or ended (`success`, `failure`) |
   | `resync` | none | this client was too slow and missed events, or its API key's permissions changed: read the lists again |
 - `host.removed` and the `instance.removed` of that host's instances may arrive in either order (they come from two channels).
@@ -413,6 +434,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/profiles`, `.../{profile}` | the host's profiles / one, with what uses it ([Profiles](#profiles)). Not for API keys |
 | POST, DELETE | `/hosts/{host}/profiles`, `.../{profile}`, `.../{profile}/copy`, `.../{profile}/rename` | create, delete, copy, rename a profile ([Profiles](#profiles)). Not for API keys |
 | PATCH, PUT, DELETE, GET | `.../profiles/{profile}/settings`, `.../devices/{device}`, `.../yaml` | change a profile ([Profiles](#profiles)). Not for API keys |
+| GET | `/hosts/{host}/local-images` | the images the host keeps ([Local images](#local-images)). Not for API keys |
+| PATCH, DELETE | `/hosts/{host}/local-images/{fingerprint}` | change its names and description / delete it. Not for API keys |
 | GET, PUT | `/hosts/{host}/projects/{project}/limits` | the limits of a project and its instances. Not for API keys |
 | PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/move` | move an instance to another project. Not for API keys |
