@@ -55,6 +55,8 @@ summary: Rename, copy and move instances between pools, export one to your devic
   and the hub can't check before Incus has made it. The instance is left stopped, with its autostart off so that it doesn't start at the host's next boot. Incus needs the space twice for a moment.
 - The imported instance gets a new `volatile.uuid`, not the file's, so it can't be taken for the instance it came from.
   The hub takes incus-ui's marks off, and a MAC that another instance of the host has.
+  Its snapshots keep their marks, MACs and `boot.autostart` (restoring one brings them back), and fixed `ipv4.address` / `ipv6.address`
+  values on its network cards stay (so the original and the import may not run together).
   A name that is taken, or a volume that the host lacks, is refused with Incus's text.
 - Through the proxy about 2.9 MB/s: 10 GB is about an hour. An import needs the app open.
 - Rename, copy, move and import are jobs, and take the instance's locks. An export is a download that holds its write lock.

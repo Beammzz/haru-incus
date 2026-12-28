@@ -297,6 +297,7 @@ class EditorSections extends ConsumerWidget {
         (hostId: instance.hostId, project: instance.project),
         instance: instance.name,
         onDone: () => actions.changed(target),
+        onFailed: () => actions.changed(target),
       ),
     );
   }

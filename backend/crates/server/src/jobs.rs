@@ -458,6 +458,8 @@ mod tests {
             "instance.rename",
             "instance.copy",
             "instance.pool",
+            "instance.import",
+            "instance.config",
             "snapshot.create",
             "snapshot.restore",
             "snapshot.delete",

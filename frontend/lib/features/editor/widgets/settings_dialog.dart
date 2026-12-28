@@ -560,6 +560,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
               child: TextFormField(
                 key: ValueKey('env.$i.key'),
                 initialValue: row.name,
+                enabled: enabled,
                 decoration: fieldDecoration('Variable', error('env.$i.key')),
                 autocorrect: false,
                 enableSuggestions: false,
@@ -571,6 +572,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
                   ? TextFormField(
                       key: ValueKey('env.$i.value'),
                       initialValue: row.value,
+                      enabled: enabled,
                       decoration: fieldDecoration(
                         'Value',
                         error('env.$i.value'),
@@ -591,7 +593,9 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
                           key: ValueKey('env.$i.show'),
                           tooltip: 'Show the value',
                           icon: const Icon(Icons.visibility),
-                          onPressed: () => setState(() => row.shown = true),
+                          onPressed: enabled
+                              ? () => setState(() => row.shown = true)
+                              : null,
                         ),
                       ),
                       child: const Text('••••••'),

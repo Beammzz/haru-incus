@@ -2528,4 +2528,126 @@ mod file {
             assert!(s.writes.is_empty());
         }
     }
+
+    #[tokio::test]
+    async fn an_import_cut_after_its_last_byte_says_it_may_have_been_made() {
+        let mut s = setup().await;
+        let answer = s.import(Some(5));
+        let (id, kind, _) = s.opened().await;
+        assert_eq!(kind, "backup.import");
+        let (_, bytes) = s.agent.next_binary().await;
+        assert_eq!(bytes, b"hello");
+        // Stream drops with a non-refusal error after all 5 bytes were taken.
+        let close = AgentMsg::StreamClose {
+            stream_id: id,
+            code: None,
+            error: Some(RpcError {
+                code: "timeout".into(),
+                message: "link dropped".into(),
+            }),
+        };
+        s.agent.send(&close).await;
+        let (status, message) = error_of(answer.await.unwrap()).await;
+        assert_eq!(status, 504, "{message}");
+        assert!(message.contains("may have been made"), "{message}");
+        assert!(message.contains("was not cleaned up"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_clean_up_patch_says_it_was_not_cleaned_up() {
+        let mut s = setup().await;
+        let answer = s.import(Some(5));
+        let (id, ..) = s.opened().await;
+        let (_, bytes) = s.agent.next_binary().await;
+        assert_eq!(bytes, b"hello");
+        s.agent.binary(id, &5u32.to_be_bytes()).await;
+        let line = format!("{}\n", json!({"operation": OPERATION}));
+        s.agent.binary(id, line.as_bytes()).await;
+        s.close(id, None).await;
+        let res = answer.await.unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+        let job_id = json_of(res).await["job_id"].as_str().unwrap().to_owned();
+        for _ in 0..500 {
+            let (_, job) = s.hub.get(&format!("/api/v1/jobs/{job_id}")).await;
+            if job["state"] != "running" {
+                assert_eq!(job["state"], "failure", "{job}");
+                let message = job["message"].as_str().unwrap();
+                assert!(message.contains("patch refused"), "{message}");
+                assert!(message.contains("not cleaned up"), "{message}");
+                return;
+            }
+            if let Ok(HubMsg::Req { id, args, .. }) =
+                timeout(Duration::from_millis(10), s.agent.msg()).await
+            {
+                if args["method"] == "PATCH" {
+                    let body = json!({"type": "error", "error": "patch refused"});
+                    let data = json!({"status": 500, "body": body});
+                    s.agent.send(&res_ok(id, data)).await;
+                } else {
+                    s.reply(id, &args).await;
+                }
+            }
+        }
+        panic!("the job never finished");
+    }
+
+    #[tokio::test]
+    async fn a_parked_import_gets_its_own_limits_back() {
+        let mut s = setup().await;
+        let answer = s.import(Some(5));
+        let (id, ..) = s.opened().await;
+        let (_, bytes) = s.agent.next_binary().await;
+        assert_eq!(bytes, b"hello");
+        s.agent.binary(id, &5u32.to_be_bytes()).await;
+        let line = format!("{}\n", json!({"operation": OPERATION}));
+        s.agent.binary(id, line.as_bytes()).await;
+        s.close(id, None).await;
+        let res = answer.await.unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+        let job_id = json_of(res).await["job_id"].as_str().unwrap().to_owned();
+        let mut parked = imported();
+        parked["config"]["user.incusui.limits"] =
+            json!(r#"{"limits.memory":"512MiB","limits.cpu":"2"}"#);
+        for _ in 0..500 {
+            let (_, job) = s.hub.get(&format!("/api/v1/jobs/{job_id}")).await;
+            if job["state"] != "running" {
+                assert_eq!(job["state"], "success", "{job}");
+                assert_eq!(s.writes.len(), 1);
+                let config = &s.writes[0].2["config"];
+                assert_eq!(config["limits.memory"], "512MiB");
+                assert_eq!(config["limits.cpu"], "2");
+                assert_eq!(config["user.incusui.limits"], "");
+                assert_eq!(config["boot.autostart"], "false");
+                return;
+            }
+            if let Ok(HubMsg::Req { id, args, .. }) =
+                timeout(Duration::from_millis(10), s.agent.msg()).await
+            {
+                if args["method"] == "GET" && args["path"] == "/1.0/instances/web" && s.made {
+                    let data = json!({"status": 200, "body": sync(parked.clone()).1});
+                    s.agent.send(&res_ok(id, data)).await;
+                } else {
+                    s.reply(id, &args).await;
+                }
+            }
+        }
+        panic!("the job never finished");
+    }
+
+    #[tokio::test]
+    async fn an_export_ends_when_its_session_ends() {
+        let mut s = setup().await;
+        let answer = s.export();
+        let (id, ..) = s.opened().await;
+        s.agent.binary(id, b"gzip").await;
+        let res = answer.await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        // Sign out while the download is streaming.
+        crate::common::hub::logout(&s.hub, &s.hub.session).await;
+        // The body ends in an error instead of looking complete.
+        let body = timeout(Duration::from_secs(2), res.into_body().collect())
+            .await
+            .expect("export did not end after logout");
+        assert!(body.is_err());
+    }
 }

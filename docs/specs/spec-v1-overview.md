@@ -3,7 +3,7 @@ id: spec-v1-overview
 type: spec
 status: active
 tags: [overview, scope, roadmap, oci, auth, agent]
-updated: 2026-12-27
+updated: 2026-12-28
 summary: v1 design: what incus-ui is for, goals and non-goals, chosen architecture, v1 scope and phases.
 ---
 
@@ -92,7 +92,7 @@ browser / Android app ──HTTPS──▶ incus.example.com  (NetBird Reverse P
 
 All phases are done since 2026-12-24.
 
-After v1: [API keys](spec-api-keys.md) (1.1.0), the [file explorer](spec-files.md) and the [screen of a VM](spec-screen.md) (1.2.0).
+After v1: [API keys](spec-api-keys.md) (1.1.0), the [file explorer](spec-files.md) and the [screen of a VM](spec-screen.md) (1.2.0), the [redesign](spec-redesign.md) with [metrics](spec-redesign-metrics.md), [storage and networks](spec-storage-networks.md), [projects](spec-projects.md), [instance editing](spec-instance-editing.md), [profiles](spec-profiles.md), [host images](spec-images.md), and [copy and backup](spec-copy-backup.md).
 
 OCI comes before the shell because it's Harumi's main pain with the current UI.
 

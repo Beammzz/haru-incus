@@ -74,7 +74,7 @@ class DocumentsChannel(private val activity: Activity, messenger: BinaryMessenge
             }
             // What the dialog made for a file that then didn't come.
             "deleteEmpty" -> onDisk(result) {
-                if (describe(uri(call))["size"] == 0L) {
+                if (sizeOf(uri(call)) == 0L) {
                     DocumentsContract.deleteDocument(activity.contentResolver, uri(call))
                 }
                 null
@@ -130,19 +130,24 @@ class DocumentsChannel(private val activity: Activity, messenger: BinaryMessenge
         return true
     }
 
-    private fun describe(uri: Uri): Map<String, Any> {
-        var name: String? = null
+    private fun sizeOf(uri: Uri): Long? {
         var size: Long? = null
-        val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val columns = arrayOf(OpenableColumns.SIZE)
         activity.contentResolver.query(uri, columns, null, null, null)?.use {
-            if (it.moveToFirst()) {
-                name = it.getString(0)
-                if (!it.isNull(1)) size = it.getLong(1)
-            }
+            if (it.moveToFirst() && !it.isNull(0)) size = it.getLong(0)
         }
-        val known = size
+        return size
             ?: activity.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
                 ?.takeIf { it >= 0 }
+    }
+
+    private fun describe(uri: Uri): Map<String, Any> {
+        var name: String? = null
+        val columns = arrayOf(OpenableColumns.DISPLAY_NAME)
+        activity.contentResolver.query(uri, columns, null, null, null)?.use {
+            if (it.moveToFirst()) name = it.getString(0)
+        }
+        val known = sizeOf(uri)
             ?: error("The size of ${name ?: "the file"} isn't known.")
         return mapOf("uri" to uri.toString(), "name" to (name ?: "file"), "size" to known)
     }

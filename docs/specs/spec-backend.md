@@ -20,9 +20,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `yaml-rust2` (checks cloud-init text), `flate2` (Alpine's package index).
 - `sqlx` (SQLite) with migrations. `argon2`, `totp-rs`, `rcgen` (hub cert), `utoipa` (OpenAPI), `tracing`.
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
-- `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
-  `hosts`, `instances` (cache, model, API), `storage`, `networks`, `projects`, `oci`, `images` (list of the image server, create of containers and VMs),
-  `local_images` (the images a host keeps), `transfers` (rename, copy, pool move, export, import),
+- `server` modules: `config`, `db`, `auth`, `access_log`, `client_ip`, `cli`, `clock`, `error`, `listen`, `diag`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `files`, `host_logs`, `incus` (typed calls over `incus.request`),
+  `hosts`, `instances` (cache, model, API), `storage`, `networks`, `profiles`, `projects`, `oci`, `images` (list of the image server, create of containers and VMs),
+  `local_images` (the images a host keeps), `transfers` (rename, copy, pool move, export, import), `metrics`, `keys`, `updates`,
   `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
@@ -42,7 +42,9 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   The prompts of `admin` commands are plain stdout/stderr text, not log lines.
 - `data_dir` (`/var/lib/incus-ui`): `incus-ui.db`, `hub.crt`, `hub.key` (PEM, key 0600). The hub makes the cert pair on first start
   and only loads it after that; if just one of the two files exists it refuses to start rather than replace it (that would lock out every agent). The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
-- DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`, `cloud_init_snippets` (id, never reused; unique name, text, updated_at).
+- DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`, `cloud_init_snippets` (id, never reused; unique name, text, updated_at),
+  `update_rollouts`, `host_update_runs`, `api_keys`, `api_key_hosts`, `api_key_activity`, `jobs` (includes `project` since migration 8),
+  `host_samples`, `host_samples_5m`, `metrics_settings`.
   Everything else is in memory: rebuilt from the agents, or, for the image list and package answers, read again from their servers.
 
 ## Auth (user → backend)
@@ -493,6 +495,7 @@ Code: `transfers/backup.rs`. Both need a fresh TOTP code, checked before anythin
 - `PUT /api/v1/hosts/{host}/instance-imports/{name}?project=&pool=`, the file as the body → `202 {job_id}` (`instance.import`). Refused before anything is sent:
   a bad or taken name, no `Content-Length` (`411`), a pool with less free space than the file. The names are locked ("it is being imported; ...") until the job ends.
 - Once Incus has made it, the job sets `boot.autostart` to `false` and takes off the `user.incusui.*` keys and each `volatile.<nic>.hwaddr` that another instance of the host has.
+  Snapshots keep their marks, MACs and `boot.autostart` (restoring one brings them back), and fixed `ipv4.address` / `ipv6.address` values on cards stay.
   It never starts or deletes the instance. Where Incus's end or the clean-up fails, the message says that it may be there and wasn't cleaned up; so also after a restart of the hub.
 - An Incus error that may quote the file's settings is replaced with a fixed text.
 
@@ -583,6 +586,8 @@ Code: `transfers/backup.rs`. Both need a fresh TOTP code, checked before anythin
 | POST | `/hosts/{host}/instances/{name}/rename` | rename a stopped instance and its kept version ([Rename](#rename)). Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/copy` | copy it on its host ([Copy](#copy)). Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/pool` | move it to another storage pool ([Move to pool](#move-to-pool)). Not for API keys |
+| GET | `/hosts/{host}/instances/{name}/export` | stream `<name>-<yyyymmdd>.tar.gz` (fresh TOTP, [Export and import](#export-and-import)). Not for API keys |
+| PUT | `/hosts/{host}/instance-imports/{name}` | import an exported instance (fresh TOTP, [Export and import](#export-and-import)). Not for API keys |
 | GET, POST | `/hosts/{host}/networks` | the host's networks / create a bridge. Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/networks/{name}` | change a bridge / delete a network ([Storage and networks](#storage-and-networks)). Not for API keys |
 | POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |
@@ -616,6 +621,12 @@ Code: `transfers/backup.rs`. Both need a fresh TOTP code, checked before anythin
 | POST | `/hosts/{host}/update/preview` | what an update would build and download |
 | POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | per-host update actions (fresh TOTP) |
 | GET | `/hosts/{host}/generations` | the host's NixOS generations |
+| GET | `/hosts/{host}/logs?unit=&lines=` | journal of the hub or agent (`hub` or `agent`, [spec-api-keys](spec-api-keys.md)) |
+| GET, POST | `/keys` | list / create API keys (people only; [spec-api-keys](spec-api-keys.md)) |
+| PATCH, DELETE | `/keys/{id}` | update / delete an API key (people only) |
+| POST | `/keys/{id}/secret` | rotate an API key secret (fresh TOTP, people only) |
+| GET | `/keys/{id}/activity` | recent API key activity (people only) |
+| GET | `/key` | the calling API key's own grants and expiry |
 | GET, POST | `/cloud-init/snippets` | list snippets `{id, name, updated_at}` / save `{name, text}` ([spec-create-linux](spec-create-linux.md)) |
 | GET, PUT, DELETE | `/cloud-init/snippets/{id}` | one snippet with its text / change `{name, text}` / delete |
 | GET | `/metrics/hosts?range=`, `/metrics/instances` | use of the hosts over `live`, `1h`, `24h`, `7d`, `30d` or `90d` / of running instances now ([Metrics](#metrics)) |

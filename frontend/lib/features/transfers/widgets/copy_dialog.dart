@@ -169,6 +169,11 @@ class _CopyDialogState extends ConsumerState<CopyDialog> {
             "Couldn't load what it has: ${errorMessage(why)}",
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
+        if (networks.error case final why? when !networks.isLoading)
+          Text(
+            "Couldn't check physical networks: ${errorMessage(why)}",
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
       ],
     );
   }
