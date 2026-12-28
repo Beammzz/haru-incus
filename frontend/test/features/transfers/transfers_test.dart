@@ -84,6 +84,49 @@ void main() {
     expect(find.text('Stop it first'), findsWidgets);
   });
 
+  testWidgets('move_to_pool_needs_two_pools_and_a_stopped_one', (tester) async {
+    await _open(tester, _hub(), '/hosts/h-a/instances/db1');
+    await _menu(tester, 'db1');
+    expect(_key('pool:h-a/db1'), findsNothing);
+  });
+
+  testWidgets('move_to_pool_is_off_while_it_runs_and_sends_the_pool', (
+    tester,
+  ) async {
+    final hub = _hub()
+      ..reply(
+        'GET',
+        '/api/v1/hosts/h-a/options',
+        const FakeReply(200, {
+          'pools': ['default', 'fast'],
+          'volumes': <Object>[],
+          'vms': true,
+          'profiles': ['default'],
+          'networks': <Object>[],
+        }),
+      )
+      ..reply('POST', '$_db1/pool', _accepted);
+    final events = await _open(tester, hub, '/hosts/h-a/instances/web1');
+    await _menu(tester, 'web1');
+    expect(_enabled(tester, 'pool:h-a/web1'), isFalse);
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
+    GoRouter.of(tester.element(find.byType(Scaffold).first))
+        .go('/hosts/h-a/instances/db1');
+    await tester.pumpAndSettle();
+    await _menu(tester, 'db1');
+    await _press(tester, 'pool:h-a/db1');
+    await tester.pumpAndSettle();
+    await tester.tap(_key('move-pool'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('fast').last);
+    await tester.pumpAndSettle();
+    await _press(tester, 'confirm');
+    expect(hub.sent('POST', '$_db1/pool').single.json, {'pool': 'fast'});
+    await _jobEnds(tester, events, 'instance.pool');
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('copy_lists_what_is_shared_and_sends_the_ticked_ones', (
     tester,
   ) async {

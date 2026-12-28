@@ -163,6 +163,14 @@ class InstancePageActions extends ConsumerWidget {
     );
     VoidCallback? start(InstanceOp op) =>
         enabled && !busy ? () => _run(context, ref, instance, op) : null;
+    // Here, not in the menu's builder: it watches what the entries need.
+    final transfers = transferEntries(
+      context,
+      ref,
+      instance,
+      online: enabled,
+      busy: busy,
+    );
     return Row(
       mainAxisSize: MainAxisSize.min,
       spacing: Space.sm,
@@ -221,12 +229,7 @@ class InstancePageActions extends ConsumerWidget {
               'Publish as image',
               enabled && !busy ? onPublish : null,
             ),
-            for (final entry in transferEntries(
-              context,
-              ref,
-              instance,
-              enabled: enabled && !busy,
-            ))
+            for (final entry in transfers)
               item(entry.name, entry.icon, entry.label, entry.run, entry.why),
             item(
               InstanceOp.delete.name,

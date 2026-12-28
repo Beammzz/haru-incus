@@ -2,8 +2,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart' show InstanceSummary;
+import '../../create/providers/create_provider.dart' show hostOptionsProvider;
 import '../../instances/data/instance_view.dart';
 import 'copy_dialog.dart';
+import 'pool_dialog.dart';
 import 'rename_dialog.dart';
 
 /// An entry of the menu of an instance's page. [why] says why it is off.
@@ -16,19 +18,35 @@ typedef TransferEntry = ({
 });
 
 /// Rename, copy, move and export of [instance], as its page's menu has them.
-/// [enabled] is false while its host is offline or something runs on it.
+/// [online] is false while its host is offline, [busy] true while something
+/// runs on it.
 List<TransferEntry> transferEntries(
   BuildContext context,
   WidgetRef ref,
   InstanceSummary instance, {
-  required bool enabled,
+  required bool online,
+  required bool busy,
 }) {
+  final enabled = online && !busy;
   final version = instance.previousOf != null || instance.newFor != null;
   final why = version
       ? 'Not for a kept or unfinished version'
       : instance.isStopped
       ? null
       : 'Stop it first';
+  // Asked only of an online host: the menu's button is there before it opens.
+  final pools = online
+      ? ref
+                .watch(
+                  hostOptionsProvider((
+                    hostId: instance.hostId,
+                    project: instance.ref.project,
+                  )),
+                )
+                .value
+                ?.pools ??
+            const <String>[]
+      : const <String>[];
   void open(Widget dialog) =>
       showDialog<void>(context: context, builder: (_) => dialog);
   return [
@@ -48,5 +66,13 @@ List<TransferEntry> transferEntries(
       why: null,
       run: enabled ? () => open(CopyDialog(instance.ref)) : null,
     ),
+    if (pools.length > 1)
+      (
+        name: 'pool',
+        icon: Icons.drive_file_move_outlined,
+        label: 'Move to pool',
+        why: why,
+        run: why == null ? () => open(PoolDialog(instance.ref, pools)) : null,
+      ),
   ];
 }
