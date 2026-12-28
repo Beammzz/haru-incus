@@ -17,11 +17,11 @@ summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; rea
 ## Instances
 - Editing: other devices (USB, unix, TPM, PCI, …) and config keys without a form (such as I/O and network limits,
   syscall interception, `raw.*`) can only be changed as YAML ([spec-instance-editing](../specs/spec-instance-editing.md)).
-- Rename, copy, freeze and pause.
-- Export and import a backup, rebuild.
-- Move to another storage pool.
+- Freeze and pause.
+- Rebuild.
+- Copy or move to another host or project.
 - Bulk actions (start, stop, delete several).
-- Create: several profiles, extra devices, raw config or YAML, from a backup or an external disk file.
+- Create: several profiles, extra devices, raw config or YAML, from an external disk file.
 - Terminal: own command, user or environment (it always opens bash or sh).
 - Tables: column selector.
 

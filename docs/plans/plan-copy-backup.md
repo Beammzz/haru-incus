@@ -166,11 +166,10 @@ impl TarEnd { pub fn feed(&mut self, bytes: &[u8]); pub fn complete(&self) -> bo
 
 ## Status (2026-12-28)
 
-Tasks 1 (rename) and 2 (copy) are built, reviewed and pushed. Task 3 is being built. Notes for what's left:
+Tasks 1 to 6 are built and pushed. Still to do:
 
-- Tasks 4 and 5: follow operations through a lost host link as rename does, and undo or delete only when Incus says it failed.
-  An imported instance must not start by itself.
-- Task 6: the rename job carries no new name (pins follow). The copy form lists a card on a physical network too, says that
-  restoring a copied snapshot brings back left-out devices, and shows the hub's refusal for snapshots. The import form says
-  that volumes and ports named in the file are shared with whatever else uses them.
-- Small and open: a `keep-old` copy can pass for a kept version; the physical-network check ignores `managed`.
+- Task 7: the VM test does not cover rename, copy, move, export or import, so none has run against a real Incus.
+- The app pages (task 6) are not reviewed, and download and save are untried in a browser or on a phone.
+- Small and open: an import cut by a hub restart, a dropped upload or an ended session keeps the file's host marks and
+  MAC addresses (it does not start at boot); a `keep-old` copy can pass for a kept version; the physical-network check
+  ignores `managed`; Move to pool also offers the current pool.
