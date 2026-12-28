@@ -161,10 +161,21 @@ async fn elsewhere(
     let list = target
         .call("GET", "/1.0/instances?recursion=1", None)
         .await?;
-    let mut found = (list.as_array().into_iter().flatten())
+    let list: Vec<&Value> = list.as_array().into_iter().flatten().collect();
+    // A restored snapshot brings back the uuid of the instance it was copied
+    // from. A version whose own instance is still there is left to that one.
+    let owned = |version: &Value| {
+        let of = config_value(version, PREVIOUS_OF);
+        of != name
+            && list
+                .iter()
+                .any(|it| it["name"] == of && uuid(it) == uuid(record))
+    };
+    let mut found = (list.iter().copied())
         .filter(|other| {
             config_value(other, SUCCESSOR) == uuid(record)
                 && !config_value(other, PREVIOUS_OF).is_empty()
+                && !owned(other)
         })
         .filter_map(|other| Some((other["name"].as_str()?, other)))
         .filter(|(at, _)| at.ends_with("-old"))

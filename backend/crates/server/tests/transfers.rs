@@ -631,6 +631,16 @@ async fn a_copy_or_a_renamed_kept_version_is_left_alone() {
     assert_eq!(t.incus.instance("backup"), backup);
 }
 
+/// A copy with a restored snapshot shares the uuid: the version stays with the
+/// instance it is of.
+#[tokio::test]
+async fn a_rename_leaves_the_version_of_one_that_shares_its_uuid() {
+    let mut t = with_kept().await;
+    copy(&t, "web", "web2");
+    succeeds(&mut t, "web2", "db").await;
+    assert_eq!(all_names(&t), ["db", "web", "web-old"]);
+}
+
 /// One found under another name is held like the rest.
 #[tokio::test]
 async fn a_kept_version_elsewhere_is_locked_too() {

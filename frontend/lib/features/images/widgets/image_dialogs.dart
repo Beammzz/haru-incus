@@ -18,6 +18,7 @@ import '../../shell_layout/widgets/host_list_page.dart';
 import '../../storage/providers/volume_actions.dart';
 import '../../storage/widgets/job_dialog.dart';
 import '../data/image_view.dart';
+import '../providers/images_provider.dart';
 
 /// What can be done with an image.
 class ImageMenu extends ConsumerWidget {
@@ -132,10 +133,18 @@ class _EditImageDialogState extends ConsumerState<EditImageDialog> {
     final description = _description == image.description
         ? image.description
         : _description.trim();
-    final aliases = [
-      ..._kept,
-      if (added.isNotEmpty && !_kept.contains(added)) added,
-    ];
+    // The names it has once [now] is saved: what was removed or added here,
+    // on top of what it has by then.
+    List<String> names(LocalImage now) {
+      final aliases = [
+        for (final alias in now.aliases)
+          if (_kept.contains(alias) || !image.aliases.contains(alias)) alias,
+      ];
+      if (added.isNotEmpty && !aliases.contains(added)) aliases.add(added);
+      return aliases;
+    }
+
+    final aliases = names(image);
     final changed =
         !listEquals(aliases, image.aliases) || description != image.description;
     return JobDialog(
@@ -145,9 +154,23 @@ class _EditImageDialogState extends ConsumerState<EditImageDialog> {
       ready: changed && error == null,
       start: () {
         final api = ref.read(apiProvider).images;
+        // The list follows the host, so someone else's change is in it.
+        final now =
+            ref
+                .read(imagesProvider(host.id))
+                .value
+                ?.where(
+                  (it) =>
+                      it.fingerprint == image.fingerprint &&
+                      it.queryProject == image.queryProject,
+                )
+                .firstOrNull ??
+            image;
         final body = UpdateLocalImage(
-          aliases: aliases,
-          description: description,
+          aliases: names(now),
+          description: description == image.description
+              ? now.description
+              : description,
         );
         return (_) => api.updateLocalImage(
           host: host.id,

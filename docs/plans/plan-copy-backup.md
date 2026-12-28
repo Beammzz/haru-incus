@@ -1,7 +1,7 @@
 ---
 id: plan-copy-backup
 type: plan
-status: draft
+status: active
 tags: [plan, backend, agent, frontend, incus-api, storage, oci]
 updated: 2026-12-28
 summary: Build plan for rename, copy, pool move, and export and import through two agent streams.
