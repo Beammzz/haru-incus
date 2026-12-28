@@ -32,8 +32,10 @@ class _PublishDialogState extends ConsumerState<PublishDialog> {
   String _name = '';
   String _description = '';
 
-  /// What was picked; until then, the first there is.
+  /// The disk that is published: what was picked, or the first there was. Null
+  /// once it has gone, until another is picked.
   late String? _from = widget.snapshot;
+  bool _gone = false;
 
   @override
   Widget build(BuildContext context) {
@@ -51,7 +53,18 @@ class _PublishDialogState extends ConsumerState<PublishDialog> {
       if (summary?.isStopped ?? false) _asItIs,
       for (final s in snapshots.value ?? const <Snapshot>[]) s.name,
     ];
-    final from = sources.contains(_from) ? _from : sources.firstOrNull;
+    // Never traded for another by itself: it is a different disk. Gone only
+    // when what would list it is known.
+    if (_from case final picked? when !sources.contains(picked)) {
+      final known = picked == _asItIs ? summary != null : snapshots.hasValue;
+      if (known) {
+        _from = null;
+        _gone = true;
+      }
+    } else if (_from == null && !_gone) {
+      _from = sources.firstOrNull;
+    }
+    final from = sources.contains(_from) ? _from : null;
     final name = _name.trim();
     final nameError = name.isEmpty ? null : aliasError(name);
     return JobDialog(

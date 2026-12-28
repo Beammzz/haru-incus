@@ -43,13 +43,20 @@ summary: The images kept on every host: list, delete, create from, publish from 
   Cached app images (OCI) aren't offered: the OCI form makes those. For an image that doesn't say it has cloud-init,
   Cloud-init stays off unless switched on, with a warning (builder's call; [spec-create-linux](spec-create-linux.md) never offers it).
 - Publishing needs a stopped instance, or a snapshot. The image holds all files of the disk, passwords too; the form says so.
-- While a stopped instance is published, the hub refuses a start, delete, restore and every other change of it. It can't stop the
-  Incus CLI or autostart, and doesn't hold back the Files page (builder's call). A snapshot's publish holds nothing back.
+  The form picks a source once. If that goes (the snapshot is deleted, the instance starts), none is picked until Harumi picks.
+- While a stopped instance is published, the hub refuses a start, delete, restore and every other change made to the instance.
+  A profile save is not held back (a profile's root disk size can change the volume being read), nor can the hub stop the
+  Incus CLI or autostart, and it doesn't hold back the Files page (builder's call). A snapshot's publish holds nothing back.
+- A lost link to the host is waited out and the instance stays held, for the hour below. A restart of the hub loses the hold.
+- Publishing an OCI application container keeps its OCI spec (`config.json`), so an instance made from the image still runs
+  as an app. The image isn't marked as an app image, though: it is listed and offered as an ordinary container image, and
+  the app form's environment, entrypoint and volumes aren't in it (by the 7.0.2 source, not tried).
 - Incus publishes one image at a time on a host. The hub follows a job for about an hour, waiting for earlier publishes included.
 - Upload: one file (metadata and disk together), or two (metadata, and the root file system or VM disk).
   Progress; the app stays open; leaving asks. Through the proxy about 2.9 MB/s, and the form says how long that is.
   Refused before the start when the host has too little space: the size for one file, twice the size for two, as Incus
-  needs them twice for a moment.
+  needs them twice for a moment. A browser can lose such a refusal while it is still sending, so the app's "upload stopped"
+  names too little room and an old agent.
 - The description is written after the image is made, as Incus 7.0.2 (by its source) can crash on one sent with the upload.
   If that write fails, the job says that the image was stored without it.
 - If the person's connection or session ends after the last byte has been sent, the image may still be stored and no job
@@ -62,6 +69,7 @@ summary: The images kept on every host: list, delete, create from, publish from 
   (`403 reauth_required`), as a published image is a whole disk, passwords too. No size is known beforehand; a download
   that can't be sent whole fails, so it doesn't look complete.
 - A transfer takes one of the host's 16 streams, as files do. Publish, upload and delete are jobs.
+- Incus removes a cached image some time after its last use, named or not (by its source); Edit says so for a cached one.
 - Projects with images of their own are listed with them. Lifecycle events `image-*` make the app read again.
 
 ## Order of work

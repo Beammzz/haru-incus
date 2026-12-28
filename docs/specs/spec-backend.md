@@ -282,7 +282,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     Incus ([spec-agent](spec-agent.md#images)). Incus merges it into the image's properties and leaves the rest. If the write
     fails, or the operation names no fingerprint, the job fails and says "(the image was stored without its description)",
     or, without an answer, that the description may not have been saved. Without one, the image keeps what its metadata says.
-  - A job that fails with Incus's refusal ("Image with same fingerprint already exists", a file that is no image) left nothing.
+  - A job that fails with Incus's refusal ("Image with same fingerprint already exists", a file that is no tarball or has no
+    `metadata.yaml`) left nothing. Not so a metadata tarball without a root file system sent as one file: Incus 7.0.2 (by its
+    source) refuses it with "Invalid instance type" only after moving it into its `images/` directory. No image is listed, but
+    the file stays on the host's disk until Incus starts again. The job adds "the file has no root file system; an image of two
+    files needs both".
     One that fails on the name says "(the image may exist without its name)", one that can't be followed "(the image may exist)";
     so does the answer to the `PUT` when Incus had all of it and no reply came. None of these has had its description written.
 - Create from one: `POST /hosts/{host}/instances {kind: image, alias: <fingerprint>, local: true, ...}`
@@ -296,8 +300,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     runs. Nothing waits for it.
   - With `snapshot` it shares the instance's write lock like other writes: `409` while an update or rollback needs the name, or the
     instance is being published as it is. An update whose download ends meanwhile waits 2 minutes for it, then fails.
-  - Not held: what doesn't go through the hub (the Incus CLI, autostart when the host boots), and the Files page's writes. The
-    hold ends with the job, so after "(the image may exist)" Incus may still be publishing.
+  - Not held: a profile save (a profile's root disk size can change the volume being read), what doesn't go through the hub
+    (the Incus CLI, autostart when the host boots), and the Files page's writes. The hold ends with the job, so after
+    "(the image may exist)" Incus may still be publishing. It is in memory: a restart of the hub loses it.
+  - While the job follows the operation, a lost link (`host_offline`, `busy`, `incus_unavailable`, Incus's `503`) doesn't end
+    it: it asks for the same operation again every second, keeping the hold, for what is left of the about one hour.
   - Without `snapshot` the instance must be `Stopped`, else `409 conflict` "stop it first, or pick a snapshot". No such instance or
     snapshot is `404`. `alias` is a new name as above; `description` is needed, and empty gives the image none.
   - A name that an image already has is `409 conflict`, naming the project, before anything is made. The names looked at are those
@@ -306,7 +313,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     {description}}` in the instance's project and waits for the operation. Incus adds `description` to the instance's image properties.
     It publishes one image at a time on a host, so the time a publish waits for others counts against the hub's about one hour.
   - Incus makes the image first and names it after. A name taken meanwhile fails the job with Incus's text and "(the image may exist
-    without its name)". With no answer, or when the hub stops following (about an hour), it says "(the image may exist)".
+    without its name)". With no answer to the `POST`, an operation that is gone (Incus restarted), or when the hub stops
+    following (about an hour), it says "(the image may exist)".
 
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI

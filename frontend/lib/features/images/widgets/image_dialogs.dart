@@ -157,6 +157,10 @@ class _EditImageDialogState extends ConsumerState<EditImageDialog> {
         );
       },
       children: (enabled) => [
+        if (image.cached)
+          const Text(
+            'Incus removes cached images after a while, named or not.',
+          ),
         for (final alias in _kept)
           Row(
             spacing: Space.sm,

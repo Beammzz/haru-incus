@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -11,6 +12,7 @@ use server::keys::store::{self, NewKey};
 
 mod common;
 
+use common::hub::wait_until;
 use common::incus::{Call, Env, LINK_LOST, TIMED_OUT, env, incus, operation, sync};
 
 const ALL: &str = "/1.0/images?recursion=1&all-projects=true";
@@ -601,7 +603,11 @@ impl Default for Publishing {
 
 impl Publishing {
     async fn env(self) -> Env {
-        env(incus(move |call| {
+        env(self.handler()).await
+    }
+
+    fn handler(self) -> impl FnMut(&Call) -> (u16, Value) + Send + 'static {
+        incus(move |call| {
             let (path, query) = call.path.split_once('?').unwrap_or((&call.path, ""));
             let missing = |what: &str| (404, json!({"type": "error", "error": what}));
             match (call.method.as_str(), path) {
@@ -638,8 +644,7 @@ impl Publishing {
                 },
                 _ => missing("not found"),
             }
-        }))
-        .await
+        })
     }
 }
 
@@ -1007,10 +1012,6 @@ async fn a_publish_without_an_answer_may_have_happened() {
         },
         // Following it.
         Publishing {
-            end: (LINK_LOST, ""),
-            ..Publishing::default()
-        },
-        Publishing {
             end: (404, "Operation not found"),
             ..Publishing::default()
         },
@@ -1024,6 +1025,85 @@ async fn a_publish_without_an_answer_may_have_happened() {
         let message = unpublished(lost).await;
         assert!(message.ends_with(" (the image may exist)"), "{message}");
     }
+}
+
+/// A publish whose link drops while the hub follows it, once it has dropped.
+async fn publish_that_lost_its_link() -> (Env, String) {
+    let lost = Publishing {
+        end: (LINK_LOST, ""),
+        ..Publishing::default()
+    };
+    let env = lost.env().await;
+    let (status, body) = publish(&env, "", request("site")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    wait_until(|| env.is_offline()).await;
+    (env, body["job_id"].as_str().unwrap().to_owned())
+}
+
+/// Why `web` can't be rolled back, if it can't.
+fn held_off(env: &Env) -> Option<String> {
+    let claim = env.hub.state.locks.claim_rollback(&env.host, "web");
+    claim.err().map(|e| e.message.into_owned())
+}
+
+/// Let `secs` pass at once. The clock isn't left paused: it would then jump
+/// while the database is at work, which loses one that is in memory.
+async fn pass(secs: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(secs)).await;
+    tokio::time::resume();
+}
+
+/// Incus goes on reading the disk while the link is down.
+#[tokio::test]
+async fn a_publish_keeps_its_hold_over_a_lost_link() {
+    let (mut env, job_id) = publish_that_lost_its_link().await;
+    assert_eq!(held_off(&env).as_deref(), Some(PUBLISHING));
+
+    let held = Arc::new(AtomicBool::new(true));
+    let back = Publishing {
+        held: held.clone(),
+        ..Publishing::default()
+    };
+    env.reconnect(back.handler()).await;
+    for answer in other_writes(&env).await {
+        is_refused(answer, PUBLISHING);
+    }
+
+    held.store(false, Ordering::SeqCst);
+    let published = env.finished(&job_id).await;
+    assert_eq!(published["state"], "success", "{published}");
+    assert_eq!(held_off(&env), None);
+    // Not asked for again, only followed.
+    assert_eq!(env.fake.count("POST", PUBLISH), 1);
+}
+
+#[tokio::test]
+async fn an_operation_gone_after_a_lost_link_may_have_made_the_image() {
+    let (mut env, job_id) = publish_that_lost_its_link().await;
+    let back = Publishing {
+        end: (404, "Operation not found"),
+        ..Publishing::default()
+    };
+    env.reconnect(back.handler()).await;
+    let job = env.finished(&job_id).await;
+    assert_eq!(job["message"], "Operation not found (the image may exist)");
+    assert_eq!(held_off(&env), None);
+}
+
+/// The hold lasts as long as the hub follows a publish, about an hour.
+#[tokio::test]
+async fn a_publish_gives_up_on_a_link_that_stays_lost() {
+    let (env, job_id) = publish_that_lost_its_link().await;
+    pass(55 * 60).await;
+    assert_eq!(held_off(&env).as_deref(), Some(PUBLISHING));
+    pass(10 * 60).await;
+
+    let job = env.finished(&job_id).await;
+    assert_eq!(job["state"], "failure", "{job}");
+    let message = job["message"].as_str().unwrap();
+    assert!(message.ends_with(" (the image may exist)"), "{message}");
+    assert_eq!(held_off(&env), None);
 }
 
 /// Downloading an image, with a hand-rolled agent that keeps to
@@ -1851,6 +1931,18 @@ mod upload {
         assert_eq!(job["state"], "failure", "{job}");
         assert!(s.patched.is_empty(), "{:?}", s.patched);
         job["message"].as_str().unwrap().to_owned()
+    }
+
+    /// What Incus 7.0.2 says of a metadata tarball sent as one file doesn't
+    /// tell what to do.
+    #[tokio::test]
+    async fn an_upload_of_metadata_alone_says_what_is_missing() {
+        let mut s = setup().await;
+        assert_eq!(
+            failed(&mut s, operation(400, "Invalid instance type")).await,
+            "Invalid instance type: the file has no root file system; \
+             an image of two files needs both"
+        );
     }
 
     #[tokio::test]

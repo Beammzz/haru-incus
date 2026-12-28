@@ -348,6 +348,19 @@ void main() {
     });
   });
 
+  testWidgets('edit says that a cached image is not kept', (tester) async {
+    const note = 'Incus removes cached images after a while, named or not.';
+    await _open(tester, _hub());
+
+    await _menu(tester, _cached, 'edit-image');
+    expect(find.text(note), findsOneWidget);
+    await _tap(tester, find.text('Cancel'));
+
+    await _menu(tester, _web, 'edit-image');
+    expect(find.text('Edit golden'), findsOneWidget);
+    expect(find.text(note), findsNothing);
+  });
+
   testWidgets('edit changes the names and the description', (tester) async {
     final hub = _hub();
     final events = await _open(tester, hub);
@@ -659,6 +672,29 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('no room'), findsOneWidget);
     });
+
+    /// A browser can lose the answer to a refusal while it is still sending.
+    testWidgets('that broke names what may have refused it', (tester) async {
+      final device = FakeDevice()
+        ..picks = [big]
+        ..failure = DioException(
+          requestOptions: RequestOptions(path: '/'),
+          type: DioExceptionType.connectionError,
+        );
+      await openUpload(tester, _hub(), device: device);
+
+      await _tap(tester, _key('image-file'));
+      await _type(tester, 'image-name', 'mine');
+      await _press(tester, _key('confirm'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'The upload stopped. Nothing was kept. The host may have too '
+          'little room for it, or its agent may be too old.',
+        ),
+        findsOneWidget,
+      );
+    });
   });
 
   group('publish', () {
@@ -778,6 +814,89 @@ void main() {
         'snapshot': 'before',
       });
       await _job(tester, events, 'image.publish');
+    });
+
+    testWidgets('an instance that starts is not traded for a snapshot', (
+      tester,
+    ) async {
+      final h = hub()
+        ..reply(
+          'GET',
+          '$_db1/snapshots',
+          const FakeReply(200, [
+            {
+              'name': 'old',
+              'created_at': 1796119200,
+              'expires_at': null,
+              'stateful': false,
+              'size': 0,
+            },
+          ]),
+        );
+      final events = await open(tester, h, 'db1');
+      Future<void> status(String status) async {
+        events.emit({
+          'type': 'instance.updated',
+          'instance': instance('h-a', 'alpha', 'db1', status: status),
+        });
+        await deliver(tester);
+        await tester.pumpAndSettle();
+      }
+
+      await publishMenu(tester, 'db1');
+      await _type(tester, 'publish-name', 'db');
+      expect(_enabled(tester, 'confirm'), isTrue);
+
+      await status('Running');
+      expect(_enabled(tester, 'confirm'), isFalse);
+      // Nor taken up again by itself.
+      await status('Stopped');
+      expect(_enabled(tester, 'confirm'), isFalse);
+
+      await _tap(tester, _key('publish-from'));
+      await tester.tap(find.text('Snapshot old').last);
+      await tester.pumpAndSettle();
+      await _press(tester, _key('confirm'));
+      expect(h.sent('POST', '$_db1/publish').single.json, {
+        'alias': 'db',
+        'description': '',
+        'snapshot': 'old',
+      });
+      await _job(tester, events, 'image.publish');
+    });
+
+    testWidgets('a picked snapshot that goes is not traded for another', (
+      tester,
+    ) async {
+      final h = hub();
+      final events = await open(tester, h, 'web1', tab: 'snapshots');
+
+      await _tap(tester, _key('publish-snapshot:before'));
+      await _type(tester, 'publish-name', 'old');
+      expect(_enabled(tester, 'confirm'), isTrue);
+
+      h.reply(
+        'GET',
+        '$_web1/snapshots',
+        const FakeReply(200, [
+          {
+            'name': 'after',
+            'created_at': 1796205600,
+            'expires_at': null,
+            'stateful': false,
+            'size': 0,
+          },
+        ]),
+      );
+      events.emit({
+        'type': 'instance.changed',
+        'host_id': 'h-a',
+        'name': 'web1',
+      });
+      await deliver(tester);
+      await tester.pumpAndSettle();
+      expect(_enabled(tester, 'confirm'), isFalse);
+      expect(h.sent('POST', '$_web1/publish'), isEmpty);
     });
 
     testWidgets('what the hub refuses meanwhile is said', (tester) async {

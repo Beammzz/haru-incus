@@ -20,6 +20,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(35);
 const WAIT_SECS: u32 = 30;
 /// Polls before a job gives up on an operation (about an hour).
 const MAX_POLLS: u32 = 120;
+/// About how long an operation is followed: every poll, to its end.
+pub const FOLLOWS_FOR: Duration = Duration::from_secs((WAIT_SECS * MAX_POLLS) as u64);
 /// The message of [`wait`] when it gives up: Incus may still finish.
 pub const GAVE_UP: &str = "gave up waiting for the operation";
 

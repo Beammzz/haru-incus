@@ -225,7 +225,9 @@ class _UploadImageDialogState extends ConsumerState<UploadImageDialog> {
       sentAll
           ? 'The connection was lost after the whole file was sent. Look in '
                 'the list before you upload it again.'
-          : 'The upload stopped. Nothing was kept.',
+          // A browser can lose a refusal it got while it was still sending.
+          : 'The upload stopped. Nothing was kept. The host may have too '
+                'little room for it, or its agent may be too old.',
     );
   }
 

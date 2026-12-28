@@ -313,7 +313,7 @@ pub async fn upload(
     let registry = state.registry.clone();
     let write = async move {
         let made = incus::wait_for(&registry, &host, &operation).await;
-        let made = made.map_err(|e| failed(&e, true))?;
+        let made = made.map_err(|e| explained(failed(&e, true)))?;
         match description.is_empty() {
             true => Ok(()),
             false => describe(&registry, &host, &project, &made, &description).await,
@@ -321,6 +321,17 @@ pub async fn upload(
     };
     let caller = Caller::Person(user);
     Ok(target::spawn_host_job(&state, &caller, job, write))
+}
+
+/// The job's message, with what is missing where Incus's text doesn't say it:
+/// metadata alone has no type.
+fn explained(why: String) -> String {
+    match why == "Invalid instance type" {
+        true => {
+            format!("{why}: the file has no root file system; an image of two files needs both")
+        }
+        false => why,
+    }
 }
 
 /// Give the image that the operation `made` its description. Not with the
