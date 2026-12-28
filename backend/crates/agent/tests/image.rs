@@ -414,10 +414,13 @@ mod upload {
     struct Setup {
         hub: HubEnd,
         posts: mpsc::UnboundedReceiver<Posted>,
+        /// Where the socket is: Incus's own folder.
+        dir: std::path::PathBuf,
     }
 
     async fn setup(incus: OnPost) -> Setup {
-        let socket = temp_dir("upload").join("unix.socket");
+        let dir = temp_dir("upload");
+        let socket = dir.join("unix.socket");
         let listener = UnixListener::bind(&socket).unwrap();
         let (tx, posts) = mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -429,11 +432,12 @@ mod upload {
         Setup {
             hub: start_session(ctx(&socket, &fixture_root())).await,
             posts,
+            dir,
         }
     }
 
     fn args(size: usize) -> Value {
-        json!({"alias": "site", "description": "", "vm": false, "size": size})
+        json!({"alias": "site", "vm": false, "size": size})
     }
 
     impl Setup {
@@ -509,8 +513,9 @@ mod upload {
         let mut s = setup(OnPost::Takes).await;
         let whole = file(300_000, 1);
         let mut with = args(whole.len());
-        with["alias"] = "os/my.site:1".into();
-        with["description"] = "Debian & co = 100%\r\nX-Incus-public: true é".into();
+        with["alias"] = "os/my.site:1\r\nX-Incus-public: true".into();
+        // Incus is never given one this way: see the hub.
+        with["description"] = "Debian".into();
         // Says nothing of a file that is one.
         with["vm"] = true.into();
         s.opened(with).await;
@@ -526,18 +531,15 @@ mod upload {
         );
         assert_eq!(
             header(&posted, "x-incus-aliases"),
-            Some("alias=os%2Fmy.site%3A1")
+            Some("alias=os%2Fmy.site%3A1%0D%0AX-Incus-public%3A+true")
         );
-        assert_eq!(
-            header(&posted, "x-incus-properties"),
-            Some("description=Debian+%26+co+%3D+100%25%0D%0AX-Incus-public%3A+true+%C3%A9")
-        );
+        assert_eq!(header(&posted, "x-incus-properties"), None);
         assert_eq!(header(&posted, "x-incus-public"), None);
         assert_eq!(header(&posted, "transfer-encoding"), Some("chunked"));
     }
 
     #[tokio::test]
-    async fn the_project_and_no_description() {
+    async fn the_project_is_in_the_path() {
         let mut s = setup(OnPost::Takes).await;
         let mut with = args(10);
         with["project"] = "my x&y".into();
@@ -547,7 +549,6 @@ mod upload {
             posted.raw_head.lines().next().unwrap(),
             "POST /1.0/images?project=my%20x%26y HTTP/1.1"
         );
-        assert_eq!(header(&posted, "x-incus-properties"), None);
     }
 
     /// The parts of a `multipart/form-data` body: name and bytes.
@@ -627,7 +628,7 @@ mod upload {
         s.opened(args(1_000)).await;
         s.hub.input(1, &file(999, 1)).await;
         assert!(matches!(s.hub.next_stream().await, Frame::Data(1, _)));
-        let Setup { hub, mut posts } = s;
+        let Setup { hub, mut posts, .. } = s;
         drop(hub.ws);
         let posted = timeout(Duration::from_secs(5), posts.recv()).await;
         assert!(!posted.expect("the transfer goes on").unwrap().ended);
@@ -651,6 +652,16 @@ mod upload {
         assert!(error.message.contains("the image"), "{}", error.message);
         // Twice the size must not overflow.
         let error = s.refused(args(usize::MAX)).await;
+        assert_eq!(error.code, "no_space", "{}", error.message);
+    }
+
+    /// With `storage.images_volume` it is a link to another file system, where
+    /// there is its own room: `/proc` has none.
+    #[tokio::test]
+    async fn room_is_looked_for_where_the_images_are() {
+        let mut s = setup(OnPost::Takes).await;
+        std::os::unix::fs::symlink("/proc", s.dir.join("images")).unwrap();
+        let error = s.refused(args(10)).await;
         assert_eq!(error.code, "no_space", "{}", error.message);
     }
 

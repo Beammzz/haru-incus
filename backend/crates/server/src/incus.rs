@@ -214,11 +214,16 @@ fn unwrap_reply(reply: &Value) -> Result<Value, IncusError> {
 /// repeated `wait?timeout=30` polls. A failed or cancelled operation is an
 /// `incus_error` with its message.
 pub async fn wait(reg: &Registry, host: &str, operation: &str) -> Result<(), IncusError> {
+    wait_for(reg, host, operation).await.map(drop)
+}
+
+/// [`wait`], and give the record of the operation that ended.
+pub async fn wait_for(reg: &Registry, host: &str, operation: &str) -> Result<Value, IncusError> {
     let path = format!("{operation}/wait?timeout={WAIT_SECS}");
     for _ in 0..MAX_POLLS {
         match get(reg, host, &path).await {
             Ok(op) => match op["status_code"].as_u64().unwrap_or(0) {
-                200 => return Ok(()),
+                200 => return Ok(op),
                 // 100 created, 103 running, 104 pending; 109 cancelling.
                 100 | 103 | 104 | 109 | 0 => {}
                 code => {

@@ -128,13 +128,14 @@ pub async fn download(ctx: &Ctx, args: Value, io: StreamIo) -> StreamEnd;
 
 **Interfaces (produces):**
 ```rust
-// stream image.upload {project, alias, description, vm, size, metadata_size?}: takes `size` bytes, then {"operation": …}
+// stream image.upload {project, alias, vm, size, metadata_size?}: takes `size` bytes, then {"operation": …}
 // PUT /api/v1/hosts/{host}/local-image-uploads/{alias}?project=&description=&vm=&metadata_size=   (uploadLocalImage)
 ```
 The body is the unified file, or the metadata file and the disk file joined, with `metadata_size` the length of the first.
 
 - [ ] **Step 1: Write the failing tests**
-  - `unified` goes as `application/octet-stream` with `X-Incus-aliases: alias=<url-encoded>` and `X-Incus-properties: description=<url-encoded>`.
+  - `unified` goes as `application/octet-stream` with `X-Incus-aliases: alias=<url-encoded>`. No `X-Incus-properties`, which can crash Incus 7.0.2: the hub's job
+    writes the description with `PATCH /1.0/images/{fingerprint}` once the image is there.
   - `split` goes as `multipart/form-data`, parts `metadata` then `rootfs`, or `rootfs.img` with `vm`, each byte for byte.
   - `a_short_body_leaves_nothing`: the connection to Incus is cut before the closing boundary.
   - `no_room` (as `iso.rs`), `metadata_size >= size`, a taken alias, no `Content-Length`: refused before the stream opens.

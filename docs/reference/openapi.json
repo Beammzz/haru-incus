@@ -5874,7 +5874,7 @@
           "images"
         ],
         "summary": "Upload an image",
-        "description": "The body is the unified file, or the metadata file and the disk file joined. The answer comes once Incus has all of it; the job is what Incus then does with it. A part leaves nothing behind. Needs a fresh TOTP code.",
+        "description": "The body is the unified file, or the metadata file and the disk file joined. The answer comes once Incus has all of it; the job is what Incus then does with it, and then writes the description. A part leaves nothing behind. Needs a fresh TOTP code.",
         "operationId": "uploadLocalImage",
         "parameters": [
           {
@@ -5907,7 +5907,7 @@
           {
             "name": "description",
             "in": "query",
-            "description": "At most 1024 characters, none of them a control character. Left out or\nempty, the image gets none.",
+            "description": "At most 1024 characters, none of them a control character. Written once\nthe image is there; left out or empty, it keeps what its metadata says.",
             "required": false,
             "schema": {
               "type": "string"

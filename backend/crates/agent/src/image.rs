@@ -24,7 +24,7 @@ use url::form_urlencoded;
 
 use crate::exec::refusal;
 use crate::files::ended;
-use crate::import::{Import, check_room, free, operation_line};
+use crate::import::{Import, check_room, free_in, operation_line};
 use crate::incus::{Incus, MAX_BODY, err, parse, segment};
 use crate::link::Ctx;
 use crate::streams::{Input, Output, StreamEnd, StreamIo};
@@ -42,8 +42,6 @@ struct UploadArgs {
     project: Option<String>,
     /// The name the image gets.
     alias: String,
-    /// Empty gives it none.
-    description: String,
     /// Of two files, the second is a VM's disk, not a container's root file
     /// system.
     vm: bool,
@@ -53,10 +51,9 @@ struct UploadArgs {
     metadata_size: Option<u64>,
 }
 
-/// Stream kind `image.upload {project?, alias, description, vm, size,
-/// metadata_size?}`: takes `size` bytes, which are the image's file, or its
-/// metadata and then its second file. Answers each piece as `files.write` does,
-/// then with `{"operation": …}`.
+/// Stream kind `image.upload {project?, alias, vm, size, metadata_size?}`: takes
+/// `size` bytes, which are the image's file, or its metadata and then its second
+/// file. Answers each piece as `files.write` does, then with `{"operation": …}`.
 pub async fn upload(ctx: &Ctx, args: Value, mut io: StreamIo) -> StreamEnd {
     tokio::select! {
         biased;
@@ -76,13 +73,7 @@ async fn receive(incus: &Incus, args: Value, io: &mut StreamIo) -> Result<()> {
     if first.is_some_and(|first| first == 0 || first >= size) {
         return Err(err("bad_args", "metadata_size: of the first of two files"));
     }
-    // It keeps what came, and beside it the files taken out of that.
-    check_room(free(incus), size.saturating_mul(2), |free, needed| {
-        format!(
-            "the host has only {free} MiB free where Incus takes in the image, which needs \
-             {needed} MiB, twice its size"
-        )
-    })?;
+    check_image_room(images_free(incus), size, first.is_some())?;
     let two = match first {
         Some(first) => Some((Form::new(args.vm)?, first)),
         None => None,
@@ -132,6 +123,26 @@ async fn receive(incus: &Incus, args: Value, io: &mut StreamIo) -> Result<()> {
     Ok(())
 }
 
+/// The bytes free where Incus writes an upload: its folder `images`, which with
+/// `storage.images_volume` is a link to another file system.
+fn images_free(incus: &Incus) -> Option<u64> {
+    let dir = incus.socket().parent()?;
+    free_in(&dir.join("images")).or_else(|| free_in(dir))
+}
+
+/// Incus writes what comes once, and renames it. Of `two` files that stays
+/// while both are taken out of it.
+fn check_image_room(free: Option<u64>, size: u64, two: bool) -> Result<()> {
+    let needed = if two { size.saturating_mul(2) } else { size };
+    check_room(free, needed, |free, needed| {
+        let twice = if two { ", twice its size" } else { "" };
+        format!(
+            "the host has only {free} MiB free where Incus takes in the image, which needs \
+             {needed} MiB{twice}"
+        )
+    })
+}
+
 /// The `POST` that makes an image of what follows: of one file, or of the two in
 /// `form`.
 async fn start(incus: &Incus, args: &UploadArgs, form: Option<&Form>) -> Result<Import> {
@@ -143,21 +154,16 @@ async fn start(incus: &Incus, args: &UploadArgs, form: Option<&Form>) -> Result<
         Some(form) => format!("multipart/form-data; boundary={}", form.boundary),
         None => "application/octet-stream".to_owned(),
     };
-    let mut request = Request::post(path)
+    // Encoded as in a query, which leaves nothing that could end a header. No
+    // `X-Incus-properties`: Incus 7.0.2 panics on it if the image's metadata
+    // has no properties. The hub writes the description afterwards.
+    let alias = form_urlencoded::Serializer::new(String::new())
+        .append_pair("alias", &args.alias)
+        .finish();
+    let request = Request::post(path)
         .header(header::CONTENT_TYPE, content_type)
-        .header("X-Incus-aliases", encoded("alias", &args.alias));
-    if !args.description.is_empty() {
-        let properties = encoded("description", &args.description);
-        request = request.header("X-Incus-properties", properties);
-    }
+        .header("X-Incus-aliases", alias);
     Import::start(incus, request).await
-}
-
-/// `name=value` as in a query, which leaves nothing that could end a header.
-fn encoded(name: &str, value: &str) -> String {
-    form_urlencoded::Serializer::new(String::new())
-        .append_pair(name, value)
-        .finish()
 }
 
 /// What goes around the two files of an image in a `multipart/form-data` body.
@@ -465,5 +471,28 @@ impl Export {
             body,
             _connection: task,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One file is written once and renamed; of two, the body stays while
+    /// they are taken out of it.
+    #[test]
+    fn one_file_needs_its_size_and_two_need_twice() {
+        let fits = |free, two| check_image_room(Some(free), 100 << 20, two).is_ok();
+        assert!(fits(100 << 20, false) && !fits((100 << 20) - 1, false));
+        assert!(fits(200 << 20, true) && !fits((200 << 20) - 1, true));
+        assert!(check_image_room(None, u64::MAX, true).is_ok());
+        let error = check_image_room(Some(1 << 20), u64::MAX, true).unwrap_err();
+        assert_eq!(error.code, "no_space");
+        let error = check_image_room(Some(150 << 20), 100 << 20, true).unwrap_err();
+        assert_eq!(
+            error.message,
+            "the host has only 150 MiB free where Incus takes in the image, which needs 200 MiB, \
+             twice its size"
+        );
     }
 }

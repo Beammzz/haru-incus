@@ -17,7 +17,8 @@ use tokio::time::timeout;
 use utoipa::{IntoParams, ToSchema};
 
 use super::publish::{check_free, failed};
-use super::{check_new_alias, checked_path};
+use super::{check_fingerprint, check_new_alias, checked_path};
+use crate::agents::registry::Registry;
 use crate::agents::streams::{AgentStream, StreamEvent};
 use crate::app::AppState;
 use crate::auth::extract::FreshAuthUser;
@@ -28,6 +29,7 @@ use crate::incus::{self, INCUS_ERROR};
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
+use crate::oci::steps::is_lost;
 use crate::projects::{InProject, Project, ProjectQuery};
 
 const KIND: &str = "image.download";
@@ -37,7 +39,7 @@ const PARTS: [&str; 4] = ["image", "metadata", "rootfs", "rootfs.img"];
 /// Of the line that names them.
 const MAX_LIST: usize = 4096;
 const NO_PART: &str = "the image has no such part";
-/// Of an upload's description, in characters. It goes to Incus in a header.
+/// Of an upload's description, in characters.
 const MAX_DESCRIPTION: usize = 1024;
 
 /// One file of an image.
@@ -236,8 +238,8 @@ pub async fn download(
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct Upload {
-    /// At most 1024 characters, none of them a control character. Left out or
-    /// empty, the image gets none.
+    /// At most 1024 characters, none of them a control character. Written once
+    /// the image is there; left out or empty, it keeps what its metadata says.
     #[param(nullable = false)]
     description: Option<String>,
     /// Of two files, the second is a VM's disk, not a container's root file
@@ -257,7 +259,7 @@ pub struct Upload {
     path = "/api/v1/hosts/{host}/local-image-uploads/{alias}",
     operation_id = "uploadLocalImage",
     summary = "Upload an image",
-    description = "The body is the unified file, or the metadata file and the disk file joined. The answer comes once Incus has all of it; the job is what Incus then does with it. A part leaves nothing behind. Needs a fresh TOTP code.",
+    description = "The body is the unified file, or the metadata file and the disk file joined. The answer comes once Incus has all of it; the job is what Incus then does with it, and then writes the description. A part leaves nothing behind. Needs a fresh TOTP code.",
     tag = "images",
     security(("bearer" = []), ("cookie" = [])),
     params(
@@ -298,8 +300,8 @@ pub async fn upload(
         () = guard.ended() => return Err(ApiError::UNAUTHORIZED),
         sent = import(&state, &host, &project, &alias, query, &headers, &mut file) => sent,
     };
-    let operation = match sent {
-        Ok(operation) => operation,
+    let (operation, description) = match sent {
+        Ok(sent) => sent,
         Err(e) => {
             file.drain().await;
             return Err(e);
@@ -310,14 +312,48 @@ pub async fn upload(
         .project(&project);
     let registry = state.registry.clone();
     let write = async move {
-        let waited = incus::wait(&registry, &host, &operation).await;
-        waited.map_err(|e| failed(&e, true))
+        let made = incus::wait_for(&registry, &host, &operation).await;
+        let made = made.map_err(|e| failed(&e, true))?;
+        match description.is_empty() {
+            true => Ok(()),
+            false => describe(&registry, &host, &project, &made, &description).await,
+        }
     };
     let caller = Caller::Person(user);
     Ok(target::spawn_host_job(&state, &caller, job, write))
 }
 
-/// Pass the file on to Incus: the operation that makes the image of it.
+/// Give the image that the operation `made` its description. Not with the
+/// upload: Incus 7.0.2 panics on that if the image's metadata has no
+/// properties. Its `PATCH` merges them and keeps the rest.
+async fn describe(
+    registry: &Registry,
+    host: &str,
+    project: &Project,
+    made: &Value,
+    description: &str,
+) -> Result<(), String> {
+    const WITHOUT: &str = "the image was stored without its description";
+    let fingerprint = made["metadata"]["fingerprint"].as_str();
+    // It goes into a path.
+    let fingerprint = fingerprint.filter(|f| check_fingerprint("fingerprint", f).is_ok());
+    let Some(fingerprint) = fingerprint else {
+        return Err(format!("Incus gave no fingerprint ({WITHOUT})"));
+    };
+    let path = project.path(&format!("/1.0/images/{fingerprint}"));
+    let body = json!({"properties": {"description": description}});
+    let wrote = incus::call(registry, host, "PATCH", &path, Some(body)).await;
+    wrote.map(drop).map_err(|e| match is_lost(&e) {
+        true => format!(
+            "{} (the image was stored; its description may not have been saved)",
+            e.message
+        ),
+        false => format!("{} ({WITHOUT})", e.message),
+    })
+}
+
+/// Pass the file on to Incus: the operation that makes the image of it, and the
+/// description that it is to get.
 async fn import(
     state: &AppState,
     host: &str,
@@ -326,8 +362,8 @@ async fn import(
     query: Result<Query<Upload>, QueryRejection>,
     headers: &HeaderMap,
     file: &mut Pieces,
-) -> Result<String, ApiError> {
-    // All of it before it goes into a header or a path of Incus's.
+) -> Result<(String, String), ApiError> {
+    // All of it before it goes into a header, a path or a body of Incus's.
     check_new_alias("alias", alias)?;
     let Query(query) = query.map_err(|_| {
         ApiError::BAD_QUERY
@@ -354,7 +390,7 @@ async fn import(
     check_free(&state.registry, host, project, alias).await?;
 
     let vm = query.vm.unwrap_or_default();
-    let mut args = json!({"alias": alias, "description": description, "vm": vm, "size": size});
+    let mut args = json!({"alias": alias, "vm": vm, "size": size});
     if let Some(first) = first {
         args["metadata_size"] = first.into();
     }
@@ -364,14 +400,15 @@ async fn import(
     // The agent looks for room before it starts.
     let stream = files::open(&state.registry, host, "image.upload", args).await?;
     let sent = operation(&stream, file, size).await;
-    sent.map_err(|mut e| {
+    let operation = sent.map_err(|mut e| {
         // Incus may have had all of it then, and unless it said no, kept it.
         let refused = matches!(e.code, INCUS_ERROR | "not_found" | "bad_request");
         if file.taken() >= size && !refused {
             e.message = format!("{} (the image may exist)", e.message).into();
         }
         e
-    })
+    })?;
+    Ok((operation, description))
 }
 
 /// Send the whole file: the operation that the agent gives for it.

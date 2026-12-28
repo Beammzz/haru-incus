@@ -1356,8 +1356,9 @@ mod upload {
     use tokio::time::timeout;
     use tower::ServiceExt;
 
+    use super::FP;
     use super::common::hub::{Hub, TestAgent, logout, res_ok};
-    use super::common::incus::{operation, sync};
+    use super::common::incus::{TIMED_OUT, operation, sync};
     use super::common::tls::AgentCert;
 
     const OPERATION: &str = "/1.0/operations/0a-1b";
@@ -1373,6 +1374,10 @@ mod upload {
         ends: (u16, Value),
         /// The paths that Incus was asked for.
         asked: Vec<String>,
+        /// The status of the answer to a `PATCH` of an image.
+        patch: u16,
+        /// What Incus was told to change.
+        patched: Vec<(String, Value)>,
     }
 
     async fn setup() -> Setup {
@@ -1386,12 +1391,20 @@ mod upload {
             hub,
             agent,
             own_images: "false",
-            ends: operation(200, ""),
+            ends: made(json!(FP)),
             asked: Vec::new(),
+            patch: 200,
+            patched: Vec::new(),
         }
     }
 
     type Answer = JoinHandle<Response<Body>>;
+
+    /// An operation that made the image `fingerprint`.
+    fn made(fingerprint: Value) -> (u16, Value) {
+        sync(json!({"id": "op1", "status_code": 200, "err": "",
+            "metadata": {"fingerprint": fingerprint, "size": "5"}}))
+    }
 
     impl Setup {
         /// `PUT {rest}` in the background.
@@ -1416,8 +1429,31 @@ mod upload {
         }
 
         async fn answer(&mut self, id: u64, args: &Value) {
-            assert_eq!(args["method"], "GET", "{args}");
             let path = args["path"].as_str().unwrap().to_owned();
+            if args["method"] == "PATCH" {
+                self.patched.push((path, args["body"].clone()));
+                let refused = json!({"type": "error", "error": "refused"});
+                let (status, body) = match self.patch {
+                    200 => sync(json!({})),
+                    status => (status, refused),
+                };
+                let data = json!({"status": status, "body": body});
+                let mut res = res_ok(id, data);
+                if self.patch == TIMED_OUT
+                    && let AgentMsg::Res {
+                        ok, error, data, ..
+                    } = &mut res
+                {
+                    (*ok, *data) = (false, None);
+                    *error = Some(RpcError {
+                        code: "timeout".into(),
+                        message: "Incus did not answer within 30 s".into(),
+                    });
+                }
+                self.agent.send(&res).await;
+                return;
+            }
+            assert_eq!(args["method"], "GET", "{args}");
             let missing = (404, json!({"type": "error", "error": "not found"}));
             let (status, body) = match path.as_str() {
                 ALIASES => sync(json!([{"name": "debian/12"}])),
@@ -1574,7 +1610,7 @@ mod upload {
         let (id, args) = s.opening().await;
         assert_eq!(
             args,
-            json!({"project": "media", "alias": "os/site", "description": "My & site",
+            json!({"project": "media", "alias": "os/site",
                 "vm": true, "size": 100_000, "metadata_size": 40_000})
         );
         // The names are looked at where it lands, before the agent is asked.
@@ -1596,9 +1632,18 @@ mod upload {
         let job = accepted(answer).await;
         let (_, running) = s.hub.get(&format!("/api/v1/jobs/{job}")).await;
         assert_eq!(running["state"], "running", "{running}");
-        s.ends = operation(200, "");
+        // Not before the image is there.
+        assert!(s.patched.is_empty());
+        s.ends = made(json!(FP));
         let job = s.finished(&job).await;
         assert_eq!(job["state"], "success", "{job}");
+        assert_eq!(
+            s.patched,
+            [(
+                format!("/1.0/images/{FP}?project=media"),
+                json!({"properties": {"description": "My & site"}})
+            )]
+        );
         assert_eq!(job["kind"], "image.upload", "{job}");
         assert_eq!(job["target"], "os/site", "{job}");
         assert_eq!(job["project"], "media", "{job}");
@@ -1609,10 +1654,7 @@ mod upload {
         let mut s = setup().await;
         let answer = s.hello();
         let (id, args) = s.opening().await;
-        assert_eq!(
-            args,
-            json!({"alias": "site", "description": "", "vm": false, "size": 5})
-        );
+        assert_eq!(args, json!({"alias": "site", "vm": false, "size": 5}));
         assert_eq!(s.asked, [ALIASES]);
         s.agent
             .send(&AgentMsg::StreamOpened { stream_id: id })
@@ -1623,6 +1665,83 @@ mod upload {
         let job = s.finished(&job).await;
         assert_eq!(job["state"], "success", "{job}");
         assert_eq!(job.get("project"), None, "{job}");
+        // Without a description there is nothing to write.
+        assert!(s.patched.is_empty(), "{:?}", s.patched);
+    }
+
+    /// The job of an upload of `hello` with a description.
+    async fn described(s: &mut Setup) -> Value {
+        let answer = s.put("site?description=Mine", Some(5), Body::from("hello"));
+        let job = s.started(answer).await;
+        s.finished(&job).await
+    }
+
+    #[tokio::test]
+    async fn the_description_is_written_once_the_image_is_there() {
+        let mut s = setup().await;
+        let job = described(&mut s).await;
+        assert_eq!(job["state"], "success", "{job}");
+        let body = json!({"properties": {"description": "Mine"}});
+        assert_eq!(s.patched, [(format!("/1.0/images/{FP}"), body)]);
+    }
+
+    #[tokio::test]
+    async fn a_description_that_is_not_written_is_said() {
+        let mut s = setup().await;
+        for (status, message) in [
+            (
+                500,
+                "refused (the image was stored without its description)",
+            ),
+            (
+                TIMED_OUT,
+                "Incus did not answer within 30 s (the image was stored; its description may \
+                 not have been saved)",
+            ),
+        ] {
+            s.patch = status;
+            let job = described(&mut s).await;
+            assert_eq!(job["state"], "failure", "{job}");
+            assert_eq!(job["message"], message, "{job}");
+        }
+    }
+
+    /// Nothing but hex goes into a path.
+    #[tokio::test]
+    async fn without_a_fingerprint_nothing_is_written() {
+        let mut s = setup().await;
+        for fingerprint in [
+            json!(null),
+            json!("../../projects/x"),
+            json!("0123456789a"),
+            json!(7),
+        ] {
+            s.ends = made(fingerprint.clone());
+            let job = described(&mut s).await;
+            assert_eq!(job["state"], "failure", "{fingerprint}: {job}");
+            assert_eq!(
+                job["message"],
+                "Incus gave no fingerprint (the image was stored without its description)",
+                "{fingerprint}"
+            );
+        }
+        assert!(s.patched.is_empty(), "{:?}", s.patched);
+    }
+
+    #[tokio::test]
+    async fn a_short_body_makes_no_job() {
+        let mut s = setup().await;
+        let answer = s.put("site", Some(5), Body::from("he"));
+        let id = s.opened().await;
+        assert_eq!(s.agent.next_binary().await, (id, b"he".to_vec()));
+        let closed = HubMsg::StreamClose { stream_id: id };
+        assert_eq!(format!("{:?}", s.agent.msg().await), format!("{closed:?}"));
+        let (status, _, message) = error_of(answer.await.unwrap()).await;
+        assert_eq!(
+            (status, message.as_str()),
+            (400, "the upload is shorter than it said")
+        );
+        assert!(s.hub.state.jobs.all().is_empty());
     }
 
     #[tokio::test]
@@ -1728,10 +1847,9 @@ mod upload {
     /// The message of the job of an upload whose operation ends so.
     async fn failed(s: &mut Setup, ends: (u16, Value)) -> String {
         s.ends = ends;
-        let answer = s.hello();
-        let job = s.started(answer).await;
-        let job = s.finished(&job).await;
+        let job = described(s).await;
         assert_eq!(job["state"], "failure", "{job}");
+        assert!(s.patched.is_empty(), "{:?}", s.patched);
         job["message"].as_str().unwrap().to_owned()
     }
 

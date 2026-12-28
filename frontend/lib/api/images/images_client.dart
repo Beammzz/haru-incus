@@ -81,7 +81,7 @@ class ImagesClient {
 
   /// Upload an image
   ///
-  /// The body is the unified file, or the metadata file and the disk file joined. The answer comes once Incus has all of it; the job is what Incus then does with it. A part leaves nothing behind. Needs a fresh TOTP code.
+  /// The body is the unified file, or the metadata file and the disk file joined. The answer comes once Incus has all of it; the job is what Incus then does with it, and then writes the description. A part leaves nothing behind. Needs a fresh TOTP code.
   Future<models.ActionResponse> uploadLocalImage({
     Map<String, Object?> extra = const {
       "openapi.security": [
@@ -105,8 +105,8 @@ class ImagesClient {
     /// The Incus project; `default` if it isn't given.
     String? project,
 
-    /// At most 1024 characters, none of them a control character. Left out or
-    /// empty, the image gets none.
+    /// At most 1024 characters, none of them a control character. Written once
+    /// the image is there; left out or empty, it keeps what its metadata says.
     String? description,
 
     /// Of two files, the second is a VM's disk, not a container's root file

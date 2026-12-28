@@ -277,9 +277,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     has where this one lands is `409 conflict`, as for a publish. Too little room on the host is `400`, with the agent's message.
   - The answer comes once Incus has all of it; the job is what Incus then does. A part leaves nothing behind. It ends with the
     session. It holds one of the host's 16 streams.
+  - A description is written by the job once the image is there, with `PATCH /1.0/images/{fingerprint}?project=`
+    `{"properties": {"description": …}}`, the fingerprint from the finished operation: given with the upload, it can crash
+    Incus ([spec-agent](spec-agent.md#images)). Incus merges it into the image's properties and leaves the rest. If the write
+    fails, or the operation names no fingerprint, the job fails and says "(the image was stored without its description)",
+    or, without an answer, that the description may not have been saved. Without one, the image keeps what its metadata says.
   - A job that fails with Incus's refusal ("Image with same fingerprint already exists", a file that is no image) left nothing.
     One that fails on the name says "(the image may exist without its name)", one that can't be followed "(the image may exist)";
-    so does the answer to the `PUT` when Incus had all of it and no reply came.
+    so does the answer to the `PUT` when Incus had all of it and no reply came. None of these has had its description written.
 - Create from one: `POST /hosts/{host}/instances {kind: image, alias: <fingerprint>, local: true, ...}`
   ([spec-create-linux](spec-create-linux.md#from-an-image-of-the-host)).
 - Publish: `POST /hosts/{host}/instances/{name}/publish?project= {alias, description, snapshot?}` → `202`, job `image.publish`

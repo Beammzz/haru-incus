@@ -46,7 +46,12 @@ summary: The images kept on every host: list, delete, create from, publish from 
 - Incus publishes one image at a time on a host. The hub follows a job for about an hour, waiting for earlier publishes included.
 - Upload: one file (metadata and disk together), or two (metadata, and the root file system or VM disk).
   Progress; the app stays open; leaving asks. Through the proxy about 2.9 MB/s, and the form says how long that is.
-  Refused before the start when the host has too little space; Incus needs it twice for a moment.
+  Refused before the start when the host has too little space: the size for one file, twice the size for two, as Incus
+  needs them twice for a moment.
+- The description is written after the image is made, as Incus 7.0.2 (by its source) can crash on one sent with the upload.
+  If that write fails, the job says that the image was stored without it.
+- If the person's connection or session ends after the last byte has been sent, the image may still be stored and no job
+  records it, nor is its description written (the ISO upload is the same, builder's call).
 - Uploading asks for a TOTP code from the last 10 minutes (`403 reauth_required`). By the Incus 7.0.2 source, a container
   image's metadata can carry a `config.json` that Incus treats as an OCI spec and whose mount entries are not escaped, so a
   crafted image looks able to reach the host; the hub cannot inspect image content.

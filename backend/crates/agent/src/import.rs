@@ -4,6 +4,7 @@
 //! nothing.
 
 use std::io;
+use std::path::Path;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -161,10 +162,15 @@ pub(crate) async fn operation_line(output: &Output, operation: String) {
     let _ = output.data(line.as_bytes()).await;
 }
 
+/// The bytes free on the file system of `dir`.
+pub(crate) fn free_in(dir: &Path) -> Option<u64> {
+    let (total, used) = disk(dir).ok()?;
+    Some(total.saturating_sub(used))
+}
+
 /// The bytes free where Incus writes the file first: its own folder.
 pub(crate) fn free(incus: &Incus) -> Option<u64> {
-    let (total, used) = disk(incus.socket().parent()?).ok()?;
-    Some(total.saturating_sub(used))
+    free_in(incus.socket().parent()?)
 }
 
 /// `needed` bytes have to fit there. `why` says that they don't, from what is
