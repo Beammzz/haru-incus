@@ -1,0 +1,111 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:incusui/features/instances/providers/pins_provider.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../support/fake_events.dart';
+import '../../support/fake_hub.dart';
+import '../../support/harness.dart';
+
+const _db1 = '/api/v1/hosts/h-a/instances/db1';
+const _accepted = FakeReply(202, {'job_id': 'j1'});
+
+FakeHub _hub() => signedInHub()
+  ..reply('GET', '/api/v1/tasks', const FakeReply(200, {'tasks': <Object>[]}))
+  ..reply(
+    'GET',
+    _db1,
+    FakeReply(
+      200,
+      instanceDetail(
+        instance('h-a', 'alpha', 'db1', status: 'Stopped', kind: 'vm'),
+      ),
+    ),
+  )
+  ..reply('POST', '$_db1/rename', _accepted)
+  ..reply(
+    'GET',
+    '/api/v1/hosts/h-a/instances/web1',
+    FakeReply(200, instanceDetail(instance('h-a', 'alpha', 'web1'))),
+  );
+
+Future<FakeEvents> _open(
+  WidgetTester tester,
+  FakeHub hub,
+  String path, {
+  Size size = wide,
+}) async {
+  final events = FakeEvents();
+  await pumpApp(tester, hub: hub, events: events, size: size);
+  GoRouter.of(tester.element(find.byType(Scaffold).first)).go(path);
+  await tester.pumpAndSettle();
+  return events;
+}
+
+Finder _key(String key) => find.byKey(ValueKey(key));
+
+/// A running job never settles.
+Future<void> _press(WidgetTester tester, String key) async {
+  await tester.ensureVisible(_key(key));
+  await tester.pump();
+  await tester.tap(_key(key));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
+Future<void> _menu(WidgetTester tester, String instance) async {
+  await _press(tester, 'more:h-a/$instance');
+  await tester.pumpAndSettle();
+}
+
+bool _enabled(WidgetTester tester, String key) =>
+    tester.widget<PopupMenuItem<VoidCallback>>(_key(key)).enabled;
+
+Future<void> _jobEnds(
+  WidgetTester tester,
+  FakeEvents events,
+  String kind, [
+  String state = 'success',
+]) async {
+  events.emit({
+    'type': 'job.updated',
+    'job': {'id': 'j1', 'kind': kind, 'host_id': 'h-a', 'state': state},
+  });
+  await deliver(tester);
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
+void main() {
+  testWidgets('rename_is_off_while_it_runs_with_the_reason', (tester) async {
+    await _open(tester, _hub(), '/hosts/h-a/instances/web1');
+    await _menu(tester, 'web1');
+    expect(_enabled(tester, 'rename:h-a/web1'), isFalse);
+    expect(find.text('Stop it first'), findsWidgets);
+  });
+
+  testWidgets('a_pin_follows_a_rename', (tester) async {
+    final hub = _hub();
+    final events = await _open(tester, hub, '/hosts/h-a/instances/db1');
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(Scaffold).first),
+    );
+    const db1 = (hostId: 'h-a', project: 'default', name: 'db1');
+    final sub = container.listen(pinsProvider, (_, _) {});
+    await container.read(pinsProvider.notifier).toggle(db1);
+
+    await _menu(tester, 'db1');
+    await _press(tester, 'rename:h-a/db1');
+    await tester.enterText(_key('rename-to'), 'db2');
+    await tester.pump();
+    await _press(tester, 'confirm');
+    expect(hub.sent('POST', '$_db1/rename').single.json, {'to': 'db2'});
+
+    // The host says that the old name is gone before the job ends.
+    events.emit({'type': 'instance.removed', 'host_id': 'h-a', 'name': 'db1'});
+    await deliver(tester);
+    await _jobEnds(tester, events, 'instance.rename');
+    await tester.pump(const Duration(seconds: 1));
+    expect(sub.read().single.name, 'db2');
+  });
+}

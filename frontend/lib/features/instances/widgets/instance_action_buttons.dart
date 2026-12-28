@@ -7,6 +7,7 @@ import '../../../core/confirm.dart';
 import '../../../core/jobs.dart';
 import '../../../core/tokens.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
+import '../../transfers/widgets/instance_menu.dart';
 import '../data/instance_op.dart';
 import '../data/instance_view.dart';
 import '../providers/instance_actions.dart';
@@ -135,8 +136,9 @@ class InstancePageActions extends ConsumerWidget {
       String name,
       IconData icon,
       String label,
-      VoidCallback? run,
-    ) => PopupMenuItem(
+      VoidCallback? run, [
+      String? why,
+    ]) => PopupMenuItem(
       key: ValueKey('$name:$key'),
       value: run,
       enabled: run != null,
@@ -144,7 +146,18 @@ class InstancePageActions extends ConsumerWidget {
         spacing: Space.md,
         children: [
           Icon(icon, size: Sizes.icon),
-          Flexible(child: Text(label)),
+          Flexible(
+            child: why == null
+                ? Text(label)
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(label),
+                      Text(why, style: Theme.of(context).textTheme.bodySmall),
+                    ],
+                  ),
+          ),
         ],
       ),
     );
@@ -208,6 +221,13 @@ class InstancePageActions extends ConsumerWidget {
               'Publish as image',
               enabled && !busy ? onPublish : null,
             ),
+            for (final entry in transferEntries(
+              context,
+              ref,
+              instance,
+              enabled: enabled && !busy,
+            ))
+              item(entry.name, entry.icon, entry.label, entry.run, entry.why),
             item(
               InstanceOp.delete.name,
               Icons.delete_outline,
