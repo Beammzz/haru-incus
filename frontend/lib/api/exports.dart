@@ -70,6 +70,7 @@ export 'instances/models/instance_log.dart';
 export 'instances/models/instance_network.dart';
 export 'instances/models/instance_summary.dart';
 export 'instances/models/kind.dart';
+export 'instances/models/move_to_pool.dart';
 export 'instances/models/network_role.dart';
 export 'instances/models/port_map.dart';
 export 'instances/models/port_protocol.dart';

@@ -59,7 +59,7 @@ enum Part {
     Mark,
 }
 
-fn old(name: &str) -> String {
+pub(super) fn old(name: &str) -> String {
     format!("{name}-old")
 }
 
@@ -178,6 +178,23 @@ async fn elsewhere(
     Ok(first)
 }
 
+/// The kept version of the instance `name`, of `record`, and where it is:
+/// `<name>-old`, or where a rename that was cut short left it.
+pub(super) async fn kept_of(
+    target: &Target,
+    name: &str,
+    record: &Value,
+) -> Result<Option<(String, Value)>, ApiError> {
+    let at = old(name);
+    let kept = target.find(&at).await?;
+    let kept =
+        kept.filter(|kept| config_value(kept, PREVIOUS_OF) == name && is_kept_for(kept, record));
+    match kept {
+        Some(kept) => Ok(Some((at, kept))),
+        None => elsewhere(target, name, record).await,
+    }
+}
+
 /// What is to be renamed; an error if it can't be. A kept version that is found
 /// elsewhere is added to the claim.
 async fn check(
@@ -213,14 +230,7 @@ async fn check(
         return Err(taken(to));
     }
 
-    let at = old(name);
-    let kept = target.find(&at).await?;
-    let kept =
-        kept.filter(|kept| config_value(kept, PREVIOUS_OF) == name && is_kept_for(kept, &record));
-    let kept = match kept {
-        Some(kept) => Some((at, kept)),
-        None => elsewhere(target, name, &record).await?,
-    };
+    let kept = kept_of(target, name, &record).await?;
     if let Some((at, _)) = &kept {
         claim.also(&target.project.key(at))?;
     }
@@ -249,7 +259,7 @@ async fn check(
 }
 
 /// One write of a rename.
-enum Step {
+pub(super) enum Step {
     Rename {
         from: String,
         to: String,
@@ -260,7 +270,7 @@ enum Step {
 }
 
 impl Step {
-    fn rename(from: &str, to: &str, uuid: &str) -> Step {
+    pub(super) fn rename(from: &str, to: &str, uuid: &str) -> Step {
         Step::Rename {
             from: from.to_owned(),
             to: to.to_owned(),
@@ -313,7 +323,7 @@ impl Step {
 
 /// Make the step. Whatever Incus or the link says, it is done if the host shows
 /// so: Incus can fail after it has renamed. `Some` then is what Incus reported.
-async fn make(target: &Target, step: &Step) -> Result<Option<String>, NotDone> {
+pub(super) async fn make(target: &Target, step: &Step) -> Result<Option<String>, NotDone> {
     let (method, path, body) = step.request();
     let Err(not) = target.send_and_follow(method, &path, Some(body)).await else {
         return Ok(None);

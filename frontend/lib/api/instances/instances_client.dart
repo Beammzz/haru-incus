@@ -16,6 +16,7 @@ import 'models/editable.dart' as models show Editable;
 import 'models/instance_detail.dart' as models show InstanceDetail;
 import 'models/instance_log.dart' as models show InstanceLog;
 import 'models/instance_summary.dart' as models show InstanceSummary;
+import 'models/move_to_pool.dart' as models show MoveToPool;
 import 'models/rename_instance.dart' as models show RenameInstance;
 import 'models/settings_update.dart' as models show SettingsUpdate;
 import 'models/snapshot.dart' as models show Snapshot;
@@ -707,6 +708,70 @@ class InstancesClient {
       cancelToken: cancelToken,
     );
     return models.UpdateCheck.fromJson(response.data as Map<String, Object?>);
+  }
+
+  /// Move a stopped instance to another storage pool
+  ///
+  /// Its snapshots and the version that its last update kept go with it. It gets a root disk of its own on that pool, also where a profile gave it. Asking again finishes a move that was cut short.
+  Future<models.ActionResponse> moveInstancePool({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Instance name
+    required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+    required models.MoveToPool body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(name))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "POST",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/instances/" +
+          Uri.encodeComponent(name) +
+          "/pool",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      data: convert.jsonEncode(body),
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
   }
 
   /// Rename a stopped instance

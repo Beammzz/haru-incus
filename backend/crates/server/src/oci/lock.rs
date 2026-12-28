@@ -276,8 +276,8 @@ impl Drop for WriteGuard {
     }
 }
 
-/// The right to swap or rename one instance, or to make a copy, until it is
-/// dropped.
+/// The right to swap, rename or move one instance, or to make a copy, until it
+/// is dropped.
 pub struct Claim {
     locks: Arc<Locks>,
     /// `<name>` first, then `<name>-old` and `<name>-new`; for a rename also
@@ -287,14 +287,19 @@ pub struct Claim {
 }
 
 impl Claim {
-    /// Take `name` too, which a rename finds that it has to move.
+    /// Take `name` too, which a rename or a move to a pool finds that it has
+    /// to write.
     pub fn also(&mut self, name: &str) -> Result<(), ApiError> {
         if self.keys.iter().any(|(_, held)| held == name) {
             return Ok(());
         }
         let host = self.keys[0].0.clone();
         let more = vec![(name.to_owned(), true)];
-        let mut more = (self.locks).claim(&host, more, Holder::Rename)?;
+        // For what the rest of the claim is for.
+        let entries = self.locks.entries.lock().unwrap();
+        let holder = entries.get(&self.keys[0]).map(|entry| entry.holder);
+        drop(entries);
+        let mut more = (self.locks).claim(&host, more, holder.unwrap_or_default())?;
         self.keys.append(&mut more.keys);
         Ok(())
     }

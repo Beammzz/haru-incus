@@ -22,7 +22,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
   `hosts`, `instances` (cache, model, API), `storage`, `networks`, `projects`, `oci`, `images` (list of the image server, create of containers and VMs),
-  `local_images` (the images a host keeps), `transfers` (rename),
+  `local_images` (the images a host keeps), `transfers` (rename, pool move),
   `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
@@ -442,6 +442,17 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   instance's. Else nothing is moved back, and the message says what may have happened and what finishes it: the same rename again, or, where the instance has its new
   name already (only `db-old` → `db`), renaming it to another name and back.
 
+## Move to pool
+- `POST /hosts/{host}/instances/{name}/pool?project= {pool}` (`moveInstancePool`, people only) → `202`, job `instance.pool`, `action` the pool. Code: `transfers/pool.rs`.
+- `404` for a pool the host lacks, `400` if it and its kept version are on it already. `409` if either runs, or `name` is a version or its update was cut short.
+  The locks of a rollback, and of a kept version found under another name (as [Rename](#rename) finds it). Waits as a rename does.
+- The kept version goes first, then the instance, each with `POST /1.0/instances/{x} {name: x, migration: true, pool}`; one already on the pool is skipped, so asking
+  again finishes a move cut short. If the second fails, the first goes back. A lost link and a failure are checked and undone as for a rename.
+- Incus 7.0.2 copies to `move-of-<number from the uuid>` with the snapshots, deletes the source and renames the copy. Config, MACs and uuid stay; the instance gets a
+  root disk of its own (also where a profile gave it, and going back keeps it); cloud-init runs again. A project with limits needs room for both for a moment.
+  - Source deleted, copy not renamed: the job renames it, or a later move to the same pool does (with a kept version), or a rename (without).
+  - Source and copy both there: the job fails naming the copy, which is not deleted: it may be the only whole one.
+
 ## Copy
 - `POST /hosts/{host}/instances/{name}/copy?project= {to, project?, pool?, snapshots, keep?}` (`copyInstance`, people only) → `202`, job `instance.copy`, `target` the
   source, `project` the source's. Code: `transfers/copy.rs`. The source may run, and may be a kept or unfinished version.
@@ -561,6 +572,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | POST | `/hosts/{host}/instances/{name}/move` | move an instance to another project. Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/rename` | rename a stopped instance and its kept version ([Rename](#rename)). Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/copy` | copy it on its host ([Copy](#copy)). Not for API keys |
+| POST | `/hosts/{host}/instances/{name}/pool` | move it to another storage pool ([Move to pool](#move-to-pool)). Not for API keys |
 | GET, POST | `/hosts/{host}/networks` | the host's networks / create a bridge. Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/networks/{name}` | change a bridge / delete a network ([Storage and networks](#storage-and-networks)). Not for API keys |
 | POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |
@@ -743,7 +755,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `GET .../{name}/oci/update-check` → `{image, running_digest, latest_digest, update_available}` (`Cache-Control: no-store`), asked live. `running_digest` is null
   if it isn't recorded. Without a `user.incusui.image` from a known registry: `409 not_updatable`; the same for an update.
 - `POST .../{name}/oci/update` → `202 {job_id}`.
-- Locks (`oci/lock.rs`), in memory, by host, project and name; a refusal is `409 conflict` and takes nothing (a rename and a copy take them too, see [Rename](#rename) and [Copy](#copy)):
+- Locks (`oci/lock.rs`), in memory, by host, project and name; a refusal is `409 conflict` and takes nothing (a rename, a copy and a pool move take them too, see [Rename](#rename), [Copy](#copy) and [Move to pool](#move-to-pool)):
   - An update or rollback of `<name>` has `<name>`, `<name>-old` and `<name>-new` until its job ends. Another one that needs any of them: "an update or rollback of it is running".
   - Other writes are refused with the same text on `<name>-old` and `<name>-new` from the start; on `<name>` from the start of a rollback, but in an update only once the download is done:
     it can take many minutes, and the container can be stopped meanwhile.

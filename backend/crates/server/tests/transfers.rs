@@ -1,5 +1,5 @@
-//! `/api/v1/hosts/{host}/instances/{name}/rename` against a fake Incus that
-//! keeps state.
+//! `/api/v1/hosts/{host}/instances/{name}/rename`, `/copy` and `/pool` against a
+//! fake Incus that keeps state.
 
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,7 @@ use server::incus;
 mod common;
 
 use common::hub::wait_until;
+use common::incus::{MoveCut, temporary_name};
 use common::oci::{NEW, OLD, Test, setup, with_a_kept_one};
 
 const WRITING: &str = "something else is running on it; try again";
@@ -1585,4 +1586,609 @@ async fn nothing_touches_the_copy_until_it_is_cleaned() {
     assert_eq!(job["state"], "success", "{job}");
     // And freed by the end.
     succeeds(&mut t, "app", "data").await;
+}
+
+// Move to another pool, `.../{name}/pool`.
+
+/// `name` is what follows `/instances/`, and may have a query.
+async fn post_pool(t: &Test, name: &str, pool: &str) -> (StatusCode, Value) {
+    let (name, query) = name.split_once('?').unwrap_or((name, ""));
+    let url = format!("{}/{name}/pool?{query}", instances_url(t));
+    t.env.hub.post(&url, json!({ "pool": pool })).await
+}
+
+/// The job of an accepted move to a pool, ended.
+async fn pooled(t: &mut Test, name: &str, pool: &str) -> Value {
+    let (status, reply) = post_pool(t, name, pool).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["kind"], "instance.pool");
+    assert_eq!(job["action"], pool);
+    assert_eq!(job["target"], name.split('?').next().unwrap());
+    job
+}
+
+async fn moves(t: &mut Test, name: &str, pool: &str) {
+    let job = pooled(t, name, pool).await;
+    assert_eq!(job["state"], "success", "{job}");
+}
+
+/// The message of a move to a pool that fails.
+async fn move_fails(t: &mut Test, name: &str, pool: &str) -> String {
+    let job = pooled(t, name, pool).await;
+    assert_eq!(job["state"], "failure", "{job}");
+    job["message"].as_str().unwrap().to_owned()
+}
+
+/// Nothing changes while the request is refused; gives the message.
+async fn move_refused(t: &Test, name: &str, pool: &str, status: StatusCode) -> String {
+    let before = t.incus.instances();
+    let writes = t.writes();
+    let (got, reply) = post_pool(t, name, pool).await;
+    assert_eq!(got, status, "{name} -> {pool}: {reply}");
+    assert_eq!(t.incus.instances(), before);
+    assert_eq!(t.writes(), writes);
+    reply["error"]["message"].as_str().unwrap().to_owned()
+}
+
+/// The pool of the root disk: its own, else the profile's.
+fn pool_of(t: &Test, name: &str) -> String {
+    let instance = t.incus.instance(name);
+    assert!(!instance.is_null(), "no {name}");
+    let pool = instance["devices"]["root"]["pool"].as_str();
+    pool.unwrap_or("default").to_owned()
+}
+
+/// The pools of `web` and `web-old`.
+fn pools(t: &Test) -> [String; 2] {
+    [pool_of(t, "web"), pool_of(t, "web-old")]
+}
+
+/// `web`, stopped, with its kept version, on a host with the pools `default`
+/// and `fast`.
+async fn two_pools() -> Test {
+    let t = with_kept().await;
+    t.incus.add_pool("fast");
+    t
+}
+
+/// The writes of a move to a pool, as [`Test::writes`] gives them.
+fn moved(names: &[&str]) -> Vec<String> {
+    let write = |name: &&str| format!("POST /1.0/instances/{name} {name}");
+    names.iter().map(write).collect()
+}
+
+/// The name Incus would give the copy while it moves `name`.
+fn temp_of(t: &Test, name: &str) -> String {
+    temporary_name(config(t, name, "volatile.uuid").as_str().unwrap())
+}
+
+/// `config` without what a move by Incus changes.
+fn unchanged(t: &Test, name: &str) -> Value {
+    let mut config = t.incus.instance(name)["config"].clone();
+    let config_map = config.as_object_mut().unwrap();
+    config_map.remove("volatile.apply_template");
+    config
+}
+
+#[tokio::test]
+async fn moves_it_and_its_kept_version() {
+    let mut t = two_pools().await;
+    let before = [unchanged(&t, "web"), unchanged(&t, "web-old")];
+    let snapshots = t.incus.instance("web")["snapshots"].clone();
+
+    moves(&mut t, "web", "fast").await;
+
+    assert_eq!(all_names(&t), ["web", "web-old"]);
+    assert_eq!(pools(&t), ["fast", "fast"]);
+    assert_eq!([unchanged(&t, "web"), unchanged(&t, "web-old")], before);
+    assert_eq!(t.incus.instance("web")["snapshots"], snapshots);
+    assert_eq!(t.writes(), moved(&["web-old", "web"]));
+    let calls = t.env.fake.calls();
+    let body = &calls.iter().rfind(|c| c.method == "POST").unwrap().body;
+    assert_eq!(
+        *body,
+        json!({"name": "web", "migration": true, "pool": "fast"})
+    );
+
+    // And back, with the own root disk that the first move gave each.
+    moves(&mut t, "web", "default").await;
+    assert_eq!(pools(&t), ["default", "default"]);
+
+    // One without a kept version.
+    let mut t = setup().await;
+    t.incus.add_pool("fast");
+    stop(&t, "web");
+    moves(&mut t, "web", "fast").await;
+    assert_eq!(all_names(&t), ["web"]);
+    assert_eq!(t.writes(), moved(&["web"]));
+}
+
+/// The uuid stays, so the kept version is still its container's.
+#[tokio::test]
+async fn rollback_works_after_a_move() {
+    let mut t = setup().await;
+    t.incus.add_pool("fast");
+    t.updated().await;
+    let id = t.env.action("web", json!({"action": "stop"})).await.1;
+    t.finished(id["job_id"].as_str().unwrap()).await;
+
+    moves(&mut t, "web", "fast").await;
+    assert_eq!(pools(&t), ["fast", "fast"]);
+    let id = t.start("web", "rollback").await;
+    let job = t.finished(&id).await;
+    assert_eq!(job["state"], "success", "{job}");
+    assert_eq!(config(&t, "web", "user.incusui.digest"), OLD);
+    assert_eq!(pools(&t), ["fast", "fast"]);
+}
+
+#[tokio::test]
+async fn back_on_failure() {
+    // The kept version doesn't go: nothing else is tried.
+    let mut t = two_pools().await;
+    let before = t.incus.instances();
+    t.incus.fail_next("GET", "pool:web-old:", "no room");
+    assert_eq!(move_fails(&mut t, "web", "fast").await, "no room");
+    assert_eq!(t.incus.instances(), before);
+    assert_eq!(t.writes(), moved(&["web-old"]));
+
+    // The instance doesn't: the kept version goes back.
+    let mut t = two_pools().await;
+    t.incus.fail_next("GET", "pool:web:", "no room");
+    assert_eq!(move_fails(&mut t, "web", "fast").await, "no room");
+    assert_eq!(pools(&t), ["default", "default"]);
+    assert_eq!(t.writes(), moved(&["web-old", "web", "web-old"]));
+
+    // Without a kept version there is nothing to put back.
+    let mut t = setup().await;
+    t.incus.add_pool("fast");
+    stop(&t, "web");
+    let before = t.incus.instances();
+    t.incus.fail_next("GET", "pool:web:", "bad value \"hush\"");
+    assert_eq!(move_fails(&mut t, "web", "fast").await, "bad value \"***\"");
+    assert_eq!(t.incus.instances(), before);
+}
+
+/// Where going back fails too, asking again moves what is left.
+#[tokio::test]
+async fn asking_again_finishes_a_move_that_could_not_go_back() {
+    let mut t = two_pools().await;
+    t.incus.hold_next("pool:web:");
+    let (status, reply) = post_pool(&t, "web", "fast").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("pool:web:")).await;
+    // Someone starts it meanwhile, so that its move fails.
+    t.incus.edit("web", |web| web["status"] = "Running".into());
+    t.incus.fail_next("GET", "pool:web-old:", "no room");
+    t.incus.release();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(
+        job["message"],
+        "Live storage pool changes aren't supported for containers; going back failed: \
+         no room; the kept version is on fast now; moving web to fast again finishes it"
+    );
+    assert_eq!(pools(&t), ["default", "fast"]);
+
+    stop(&t, "web");
+    let writes = t.writes().len();
+    moves(&mut t, "web", "fast").await;
+    assert_eq!(pools(&t), ["fast", "fast"]);
+    assert_eq!(t.writes()[writes..], moved(&["web"]));
+}
+
+/// Incus forgets its operations when it restarts: then nothing says whether the
+/// move is still to come, so nothing is moved back.
+#[tokio::test]
+async fn an_unknown_end_of_a_move_moves_nothing_back() {
+    for (held, said, left) in [
+        (
+            "pool:web-old:",
+            "Operation not found; web-old may be moved to fast; web was not moved; \
+             moving web to fast again finishes it",
+            ["default", "default"],
+        ),
+        (
+            "pool:web:",
+            "Operation not found; web may be moved to fast; its kept version is on fast now; \
+             if web isn't there, moving web to fast again finishes it",
+            ["default", "fast"],
+        ),
+    ] {
+        let mut t = two_pools().await;
+        t.incus.hold_next(held);
+        let (status, reply) = post_pool(&t, "web", "fast").await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+        wait_until(|| t.incus.holds(held)).await;
+        t.incus.reboot();
+        let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+        assert_eq!(job["state"], "failure", "{job}");
+        assert_eq!(job["message"], said);
+        assert_eq!(pools(&t), left, "{held}");
+
+        // The reboot started it again.
+        stop(&t, "web");
+        moves(&mut t, "web", "fast").await;
+        assert_eq!(pools(&t), ["fast", "fast"]);
+    }
+
+    // Without a kept version.
+    let mut t = setup().await;
+    t.incus.add_pool("fast");
+    stop(&t, "web");
+    t.incus.hold_next("pool:web:");
+    let (_, reply) = post_pool(&t, "web", "fast").await;
+    wait_until(|| t.incus.holds("pool:web:")).await;
+    t.incus.reboot();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(
+        job["message"],
+        "Operation not found; web may be moved to fast"
+    );
+}
+
+/// Incus can fail a move after it is done.
+#[tokio::test]
+async fn moved_though_incus_says_it_failed() {
+    for part in ["pool:web-old:", "pool:web:"] {
+        let mut t = two_pools().await;
+        t.incus.fail_after(part, "no room");
+        let message = move_fails(&mut t, "web", "fast").await;
+        assert_eq!(message, "moved to fast, but Incus reported: no room");
+        assert_eq!(pools(&t), ["fast", "fast"], "{part}");
+    }
+}
+
+/// Incus copies to a temporary name, deletes the source, then renames. Where
+/// only the last part is missing, the job does it.
+#[tokio::test]
+async fn a_copy_left_under_its_temporary_name_gets_the_name_back() {
+    for name in ["web-old", "web"] {
+        let mut t = two_pools().await;
+        let uuid = config(&t, name, "volatile.uuid");
+        t.incus.cut_move(name, MoveCut::AfterDelete);
+        let message = move_fails(&mut t, "web", "fast").await;
+        assert_eq!(
+            message,
+            "moved to fast, but Incus reported: Failed to rename the copy"
+        );
+        assert_eq!(all_names(&t), ["web", "web-old"], "{name}");
+        assert_eq!(pools(&t), ["fast", "fast"], "{name}");
+        assert_eq!(config(&t, name, "volatile.uuid"), uuid);
+    }
+
+    // Where that fails too, the message says where it is, and asking again
+    // finishes it: the kept version tells whose it is.
+    for name in ["web-old", "web"] {
+        let mut t = two_pools().await;
+        let temp = temp_of(&t, name);
+        t.incus.cut_move(name, MoveCut::AfterDelete);
+        t.incus
+            .fail_next("GET", &format!("rename:{temp}:"), "still no room");
+        let message = move_fails(&mut t, "web", "fast").await;
+        assert_eq!(
+            message,
+            format!(
+                "Failed to rename the copy; {name} is on fast now, under the name {temp}: \
+                 moving web to fast again finishes it"
+            )
+        );
+        moves(&mut t, "web", "fast").await;
+        assert_eq!(all_names(&t), ["web", "web-old"], "{name}");
+        assert_eq!(pools(&t), ["fast", "fast"], "{name}");
+    }
+}
+
+/// Without a kept version nothing tells whose it is, so a rename does it.
+#[tokio::test]
+async fn a_rename_finishes_a_move_without_a_kept_version() {
+    let mut t = setup().await;
+    t.incus.add_pool("fast");
+    stop(&t, "web");
+    let temp = temp_of(&t, "web");
+    t.incus.cut_move("web", MoveCut::AfterDelete);
+    t.incus
+        .fail_next("GET", &format!("rename:{temp}:"), "still no room");
+    let message = move_fails(&mut t, "web", "fast").await;
+    assert_eq!(
+        message,
+        format!(
+            "Failed to rename the copy; web is on fast now, under the name {temp}: \
+             renaming {temp} to web finishes it"
+        )
+    );
+    move_refused(&t, "web", "fast", StatusCode::NOT_FOUND).await;
+    succeeds(&mut t, &temp, "web").await;
+    assert_eq!(all_names(&t), ["web"]);
+    assert_eq!(pool_of(&t, "web"), "fast");
+}
+
+/// Incus leaves such a copy on the pool it was moving to, so one elsewhere is
+/// not this move's, and keeps its name.
+#[tokio::test]
+async fn a_temporary_name_on_another_pool_is_not_taken() {
+    // As the kept version.
+    let mut t = two_pools().await;
+    let temp = temp_of(&t, "web-old");
+    put_at(&t, "web-old", &temp);
+    moves(&mut t, "web", "fast").await;
+    assert_eq!(all_names(&t), [temp.as_str(), "web"]);
+    assert_eq!(pool_of(&t, &temp), "default");
+
+    // As the instance.
+    let t = two_pools().await;
+    let temp = temp_of(&t, "web");
+    put_at(&t, "web", &temp);
+    move_refused(&t, "web", "fast", StatusCode::NOT_FOUND).await;
+}
+
+/// Where the delete of the source failed, the copy stays and is in the way. It
+/// may be the only whole one, so it is left for the person to delete.
+#[tokio::test]
+async fn a_copy_left_beside_its_source_is_not_deleted() {
+    for name in ["web-old", "web"] {
+        let mut t = two_pools().await;
+        let temp = temp_of(&t, name);
+        t.incus.cut_move(name, MoveCut::AfterCopy);
+        let message = move_fails(&mut t, "web", "fast").await;
+        assert_eq!(message, "Failed to delete the source");
+        assert_eq!(pools(&t), ["default", "default"], "{name}");
+        let left = t.incus.instance(&temp);
+        assert!(!left.is_null(), "{name}");
+
+        let writes = t.writes();
+        let message = move_fails(&mut t, "web", "fast").await;
+        assert_eq!(
+            message,
+            format!(
+                "{temp} is left from a move of {name} that was cut short: if {name} is whole, \
+                 delete {temp} and move web again"
+            )
+        );
+        assert_eq!(t.writes(), writes);
+        assert_eq!(t.incus.instance(&temp), left);
+
+        let url = format!("{}/{temp}", instances_url(&t));
+        let (_, delete) = t.env.hub.delete(&url).await;
+        t.finished(delete["job_id"].as_str().unwrap()).await;
+        moves(&mut t, "web", "fast").await;
+        assert_eq!(pools(&t), ["fast", "fast"], "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_lost_link_while_moving_is_waited_out() {
+    for (method, part) in [
+        ("GET", "pool:web-old:"),
+        ("GET", "pool:web:"),
+        // Instead of the answer to a write.
+        ("POST", "/1.0/instances/web-old"),
+    ] {
+        let mut t = two_pools().await;
+        t.incus.drop_link_after(method, part);
+        moves(&mut t, "web", "fast").await;
+        assert_eq!(pools(&t), ["fast", "fast"], "{part}");
+    }
+    let mut t = setup().await;
+    t.incus.add_pool("fast");
+    stop(&t, "web");
+    t.incus.drop_link_after("POST", "/1.0/instances/web");
+    moves(&mut t, "web", "fast").await;
+    assert_eq!(pool_of(&t, "web"), "fast");
+}
+
+/// The kept version is found as a rename finds it, and nothing else is taken
+/// for it.
+#[tokio::test]
+async fn the_kept_version_moves_from_wherever_it_is() {
+    // A rename that was cut short left it.
+    let mut t = two_pools().await;
+    put_at(&t, "web-old", "app-old");
+    moves(&mut t, "web", "fast").await;
+    assert_eq!(all_names(&t), ["app-old", "web"]);
+    assert_eq!(pool_of(&t, "app-old"), "fast");
+    assert_eq!(config(&t, "app-old", "user.incusui.previous_of"), "web");
+
+    // A copy of it, and one renamed to keep it.
+    let mut t = two_pools().await;
+    copy(&t, "web-old", "backup");
+    copy(&t, "web-old", "spare-old");
+    set_config(&t, "spare-old", "user.incusui.successor", "another".into());
+    moves(&mut t, "web", "fast").await;
+    assert_eq!(pool_of(&t, "backup"), "default");
+    assert_eq!(pool_of(&t, "spare-old"), "default");
+    assert_eq!(t.writes(), moved(&["web-old", "web"]));
+    let mut t = two_pools().await;
+    put_at(&t, "web-old", "backup");
+    moves(&mut t, "web", "fast").await;
+    assert_eq!(pool_of(&t, "backup"), "default");
+
+    // One of an earlier container of the name.
+    let mut t = two_pools().await;
+    set_config(&t, "web-old", "user.incusui.successor", "another".into());
+    moves(&mut t, "web", "fast").await;
+    assert_eq!(pools(&t), ["fast", "default"]);
+}
+
+#[tokio::test]
+async fn a_move_refused_before_anything_moves() {
+    let t = setup().await;
+    t.incus.add_pool("fast");
+    let message = move_refused(&t, "web", "fast", StatusCode::CONFLICT).await;
+    assert_eq!(message, "web has to be stopped first");
+
+    let t = two_pools().await;
+    let message = move_refused(&t, "web", "default", StatusCode::BAD_REQUEST).await;
+    assert_eq!(message, "pool: it is on that pool already");
+    for pool in ["none", "", "fast/x", ".."] {
+        let message = move_refused(&t, "web", pool, StatusCode::NOT_FOUND).await;
+        assert_eq!(message, "no such pool", "{pool}");
+    }
+    let message = move_refused(&t, "web-old", "fast", StatusCode::CONFLICT).await;
+    assert_eq!(message, "web-old is a version of web: move that one");
+    t.incus
+        .edit("web-old", |old| old["status"] = "Running".into());
+    let message = move_refused(&t, "web", "fast", StatusCode::CONFLICT).await;
+    assert_eq!(message, "web-old has to be stopped first");
+
+    let t = two_pools().await;
+    t.incus.add_oci("web-new", NEW);
+    stop(&t, "web-new");
+    set_config(&t, "web-new", "user.incusui.new_for", "web".into());
+    let message = move_refused(&t, "web-new", "fast", StatusCode::CONFLICT).await;
+    assert_eq!(message, "web-new is a version of web: move that one");
+    let message = move_refused(&t, "web", "fast", StatusCode::CONFLICT).await;
+    assert_eq!(
+        message,
+        "an update of web was cut short: roll it back or update it again first"
+    );
+
+    let t = two_pools().await;
+    set_config(&t, "web", "user.incusui.previous_of", "web".into());
+    let message = move_refused(&t, "web", "fast", StatusCode::CONFLICT).await;
+    assert_eq!(
+        message,
+        "the last update of web was cut short: roll it back first"
+    );
+
+    let t = two_pools().await;
+    move_refused(&t, "nothing", "fast", StatusCode::NOT_FOUND).await;
+    move_refused(&t, "web?project=a/b", "fast", StatusCode::BAD_REQUEST).await;
+    let (status, _) = t
+        .env
+        .hub
+        .post(
+            "/api/v1/hosts/none/instances/web/pool",
+            json!({"pool": "fast"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Nothing is left locked.
+    let mut t = t;
+    moves(&mut t, "web", "fast").await;
+}
+
+/// The locks of a rollback: the name and those of its versions, and a kept
+/// version that is found elsewhere.
+#[tokio::test]
+async fn nothing_touches_it_while_it_moves() {
+    let mut t = two_pools().await;
+    put_at(&t, "web-old", "app-old");
+    t.incus.hold_next("pool:web:");
+    let (status, reply) = post_pool(&t, "web", "fast").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("pool:web:")).await;
+
+    let writes = t.writes();
+    let url = instances_url(&t);
+    for name in ["web", "web-old", "web-new", "app-old"] {
+        for (method, path, body) in [
+            (
+                Method::POST,
+                format!("/{name}/actions"),
+                Some(json!({"action": "start"})),
+            ),
+            (Method::DELETE, format!("/{name}"), None),
+            (Method::POST, format!("/{name}/snapshots"), Some(json!({}))),
+            (
+                Method::POST,
+                format!("/{name}/rename"),
+                Some(json!({"to": "other"})),
+            ),
+            (
+                Method::POST,
+                format!("/{name}/pool"),
+                Some(json!({"pool": "fast"})),
+            ),
+        ] {
+            let hub = &t.env.hub;
+            let (status, reply) = hub
+                .request(
+                    method.clone(),
+                    &format!("{url}{path}"),
+                    Some(&hub.session),
+                    &[],
+                    body,
+                )
+                .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{method} {path}: {reply}");
+            assert_eq!(reply["error"]["message"], SWAPPING, "{method} {path}");
+        }
+    }
+    assert_eq!(t.writes(), writes);
+    t.incus.release();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
+    // And freed by the end.
+    moves(&mut t, "web", "default").await;
+}
+
+#[tokio::test]
+async fn the_project_whose_instance_moves() {
+    let mut t = two_pools().await;
+    t.incus.add_project("media", false);
+    t.incus.add_oci("media_web", NEW);
+    stop(&t, "media_web");
+    let theirs = t.incus.instance("media_web");
+
+    moves(&mut t, "web", "fast").await;
+    assert_eq!(t.incus.instance("media_web"), theirs);
+
+    let ours = [t.incus.instance("web"), t.incus.instance("web-old")];
+    moves(&mut t, "web?project=media", "fast").await;
+    assert_eq!(pool_of(&t, "media_web"), "fast");
+    assert_eq!([t.incus.instance("web"), t.incus.instance("web-old")], ours);
+}
+
+#[tokio::test]
+async fn a_move_waits_for_what_was_left_running() {
+    // A move of the kept version that a dead hub started.
+    let mut t = two_pools().await;
+    t.incus.hold_next("pool:web-old:");
+    let registry = &t.env.hub.state.registry;
+    let body = Some(json!({"name": "web-old", "migration": true, "pool": "fast"}));
+    let path = "/1.0/instances/web-old";
+    incus::send(registry, &t.env.host, "POST", path, body)
+        .await
+        .unwrap();
+    let writes = t.writes();
+    let (status, reply) = post_pool(&t, "web", "fast").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(t.writes(), writes);
+    t.incus.release();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
+    assert_eq!(t.writes()[writes.len()..], moved(&["web"]));
+
+    // And before going back.
+    let mut t = two_pools().await;
+    t.incus.hold_next("pool:web:");
+    let (_, reply) = post_pool(&t, "web", "fast").await;
+    wait_until(|| t.incus.holds("pool:web:")).await;
+    leftover_operation(&t, "web-old").await;
+    t.incus.edit("web", |web| web["status"] = "Running".into());
+    let writes = t.writes();
+    t.incus.release_only("pool:web:");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(t.writes(), writes);
+    t.incus.release();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(
+        job["message"],
+        "Live storage pool changes aren't supported for containers"
+    );
+    assert_eq!(pools(&t), ["default", "default"]);
+}
+
+/// Incus cleans up after a crashed container by the name it had.
+#[tokio::test]
+async fn a_move_waits_for_the_cleanup_of_a_crashed_container() {
+    let mut t = setup().await;
+    t.incus.add_pool("fast");
+    t.env.hub.state.hook_wait = Duration::from_secs(60);
+    // They come once the request has read what it needs.
+    t.incus.set_hook_timing(Some([8, 1, 1]));
+    t.incus.crash("web");
+    moves(&mut t, "web", "fast").await;
+    assert_eq!(config(&t, "web", "volatile.last_state.power"), "STOPPED");
 }

@@ -81,6 +81,7 @@ const RULES: &[(&str, Rule)] = &[
     ("moveInstance", Rule::Never),
     ("renameInstance", Rule::Never),
     ("copyInstance", Rule::Never),
+    ("moveInstancePool", Rule::Never),
     ("getProjectLimits", Rule::Never),
     ("setProjectLimits", Rule::Never),
     ("setInstanceLimits", Rule::Never),

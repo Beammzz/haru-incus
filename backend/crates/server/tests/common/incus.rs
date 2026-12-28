@@ -337,6 +337,22 @@ impl Default for FakeIncus {
 
 type Effect = Box<dyn FnOnce(&mut World) -> Result<(), String> + Send>;
 
+/// Where a move to another pool stops short, see [`FakeIncus::cut_move`].
+#[derive(Clone, Copy, PartialEq)]
+pub enum MoveCut {
+    /// The copy is made and the source isn't deleted: both are there.
+    AfterCopy,
+    /// The source is deleted and the copy keeps its temporary name.
+    AfterDelete,
+}
+
+/// The name Incus gives the copy while it moves an instance to another pool,
+/// made from the uuid (7.0.2, `MoveTemporaryName`).
+pub fn temporary_name(uuid: &str) -> String {
+    let digits = uuid.rsplit('-').next().unwrap().trim_start_matches('0');
+    format!("move-of-{digits}")
+}
+
 /// How the fake keeps the instance `name` of `project`: as `name`, or as
 /// `media_name`. Incus allows `_` in neither.
 pub fn kept_as(project: &str, name: &str) -> String {
@@ -376,6 +392,10 @@ struct World {
     /// Cached images, as `GET /1.0/images` lists them, with their `project`
     /// outside of `default`.
     images: Vec<Value>,
+    /// The storage pools besides `default`.
+    pools: Vec<String>,
+    /// The next move to another pool of the instance stops short.
+    move_cut: Option<(String, MoveCut)>,
     /// The fingerprint and `oci.*` config of the image at a digest.
     known: BTreeMap<String, (String, Value)>,
     /// Ended operations; `None` still runs.
@@ -575,6 +595,17 @@ impl FakeIncus {
         });
         let mut world = self.0.lock().unwrap();
         world.volumes.push((project.to_owned(), volume));
+    }
+
+    /// Put in one more storage pool.
+    pub fn add_pool(&self, name: &str) {
+        self.0.lock().unwrap().pools.push(name.to_owned());
+    }
+
+    /// The next move of `name` to another pool fails at `cut`, and leaves what
+    /// it has done, as Incus does when its delete or rename fails.
+    pub fn cut_move(&self, name: &str, cut: MoveCut) {
+        self.0.lock().unwrap().move_cut = Some((name.to_owned(), cut));
     }
 
     /// The host reboots: everything stops, then Incus starts what it would.
@@ -975,7 +1006,14 @@ impl World {
                     kind => sync(json!({"name": name, "type": kind, "managed": true})),
                 }
             }
-            ("GET", ["storage-pools"]) => sync(json!([{"name": "default", "driver": "dir"}])),
+            ("GET", ["storage-pools"]) => {
+                let all = ["default"].into_iter();
+                let all = all.chain(self.pools.iter().map(String::as_str));
+                sync(
+                    all.map(|name| json!({"name": name, "driver": "dir"}))
+                        .collect(),
+                )
+            }
             ("GET", ["storage-pools", _, "volumes", "custom"]) => {
                 let own = self.volumes.iter().filter(|(of, _)| of == project);
                 sync(own.map(|(_, volume)| volume.clone()).collect())
@@ -1030,6 +1068,16 @@ impl World {
                 }
                 self.instances.insert(name.to_string(), instance);
                 sync(json!({}))
+            }
+            ("POST", ["instances", name])
+                if body["migration"] == true && body["pool"].is_string() =>
+            {
+                if self.status(name) != "Stopped" {
+                    let text = "Live storage pool changes aren't supported for containers";
+                    return refused(400, text);
+                }
+                let (from, to) = (name.to_string(), body["pool"].as_str().unwrap().to_owned());
+                self.start_operation("pool", name, move |w| w.move_pool(&from, &to))
             }
             ("POST", ["instances", name]) if body["migration"] == true => {
                 let from = name.to_string();
@@ -1230,6 +1278,50 @@ impl World {
         self.free(&to)?;
         let instance = self.instances.remove(from).unwrap();
         self.instances.insert(to, instance);
+        Ok(())
+    }
+
+    /// As `migrateInstance` of 7.0.2 moves a stopped instance to another pool:
+    /// a copy under a temporary name, with a root disk of its own on that
+    /// pool, then the source is deleted and the copy gets its name.
+    fn move_pool(&mut self, from: &str, pool: &str) -> Result<(), String> {
+        if self.status(from) != "Stopped" {
+            return Err("Live storage pool changes aren't supported for containers".into());
+        }
+        let record = self.record(from);
+        let devices = record["expanded_devices"].as_object().unwrap().iter();
+        let mut root = devices.filter(|(_, d)| d["type"] == "disk" && d["path"] == "/");
+        let (disk, root) = root.next().unwrap();
+        if root["pool"] == pool {
+            return Err("Requested storage pool is the same as current pool".into());
+        }
+        if pool != "default" && !self.pools.iter().any(|p| p == pool) {
+            return Err(format!(
+                "Can't find a storage pool '{pool}' for the instance to use"
+            ));
+        }
+        let uuid = record["config"]["volatile.uuid"].as_str().unwrap();
+        let name = split(from).1;
+        let temp = kept_as(split(from).0, &temporary_name(uuid));
+        self.free(&temp)?;
+        let mut copy = self.instances[from].clone();
+        copy["name"] = split(&temp).1.into();
+        copy["devices"][disk] = root.clone();
+        copy["devices"][disk]["pool"] = pool.into();
+        copy["config"]["volatile.apply_template"] = "copy".into();
+        self.instances.insert(temp.clone(), copy);
+        let cut = self.move_cut.take_if(|(of, _)| of == from).map(|c| c.1);
+        if cut == Some(MoveCut::AfterCopy) {
+            return Err("Failed to delete the source".into());
+        }
+        self.instances.remove(from);
+        if cut == Some(MoveCut::AfterDelete) {
+            return Err("Failed to rename the copy".into());
+        }
+        let mut moved = self.instances.remove(&temp).unwrap();
+        moved["name"] = name.into();
+        moved["config"]["volatile.apply_template"] = "rename".into();
+        self.instances.insert(from.to_owned(), moved);
         Ok(())
     }
 

@@ -113,6 +113,7 @@ impl Modify for Security {
         crate::tasks::list,
         crate::transfers::rename::rename,
         crate::transfers::copy::copy,
+        crate::transfers::pool::move_to_pool,
         crate::oci::list,
         crate::oci::create::create,
         crate::oci::options::options,
