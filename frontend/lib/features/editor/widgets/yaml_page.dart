@@ -216,14 +216,20 @@ class _YamlPageState extends ConsumerState<YamlPage> {
     } on Object catch (error) {
       final why = errorMessage(error);
       final saved = savedAnyway(error);
+      final perhaps = maybeSaved(error);
       if (!mounted) {
         messenger.showSnackBar(
           SnackBar(
             content: LongMessage(
-              saved ? '$title: $why' : "Couldn't save $title: $why",
+              saved || perhaps ? '$title: $why' : "Couldn't save $title: $why",
             ),
           ),
         );
+      } else if (perhaps) {
+        // The typed text may be all there is of the change.
+        await _keepText();
+        if (!mounted) return;
+        _failure = [why, ?_failure].join('\n\n');
       } else if (saved) {
         _saved = document.yaml;
         _current = null;

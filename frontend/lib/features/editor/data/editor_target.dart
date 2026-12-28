@@ -4,12 +4,16 @@ import '../../instances/data/instance_view.dart';
 
 /// Whether [error] is of a write that was made all the same: Incus saves a
 /// profile before it updates the instances, and fails the job naming those that
-/// couldn't take it. One that the agent gave up on is taken to be saved too,
-/// with instances that it may not have reached.
+/// couldn't take it.
 bool savedAnyway(Object error) =>
     error is ActionFailed &&
-    (error.message.contains('profile change still saved') ||
-        error.message.contains('may not have the change yet'));
+    error.message.contains('profile change still saved');
+
+/// Whether [error] is of a write that may have been made: the agent gave up on
+/// Incus, which doesn't say whether it had saved the profile by then.
+bool maybeSaved(Object error) =>
+    error is ActionFailed &&
+    error.message.contains('may not have the change yet');
 
 /// The instances that a write changes besides, as they were read to ask about,
 /// and what goes with the write to say that these were the ones.

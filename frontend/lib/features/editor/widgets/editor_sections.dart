@@ -734,7 +734,7 @@ class _DevicesState extends ConsumerState<_Devices> {
     final actions = ref.read(editorActionsProvider);
     final target = widget.target;
     void failed(Object error) => say(
-      savedAnyway(error)
+      savedAnyway(error) || maybeSaved(error)
           ? errorMessage(error)
           : "Couldn't ${action.toLowerCase()} ${entry.name}: "
                 '${errorMessage(error)}',

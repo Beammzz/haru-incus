@@ -1022,22 +1022,86 @@ void main() {
       expect(digestSent(hub, 'PUT', '$_web/yaml'), _digest(more));
       await _end(tester, events);
     });
+  });
 
-    testWidgets('a save that was cut off is not told as unsaved', (
-      tester,
+  group('a save that was cut off, which may or may not be saved', () {
+    Future<FakeEvents> cutOff(
+      WidgetTester tester,
+      FakeHub hub,
+      FakeReply read,
     ) async {
-      final hub = _hub(users: const []);
       final events = await _open(tester, hub, path: '$_page/yaml');
       await _type(tester, 'yaml-text', 'mine\n');
       await _press(tester, 'save');
-      hub.reply(
-        'GET',
-        '$_web/yaml',
-        const FakeReply(200, {'version': 'v2', 'yaml': 'as saved\n'}),
+      hub.reply('GET', '$_web/yaml', read);
+      await _end(tester, events, failure: _cutOff);
+      return events;
+    }
+
+    testWidgets('keeps the typed YAML, beside what it is now', (tester) async {
+      final hub = _hub(users: const []);
+      final events = await cutOff(
+        tester,
+        hub,
+        const FakeReply(200, {'version': 'v2', 'yaml': 'as before\n'}),
       );
+      expect(find.text(_cutOff), findsOneWidget);
+      expect(find.text('mine\n'), findsOneWidget);
+      expect(
+        tester.widget<SelectableText>(_key('yaml-now')).data,
+        'as before\n',
+      );
+      expect(find.textContaining("Couldn't"), findsNothing);
+      // For the version that is there now.
+      await _press(tester, 'save');
+      expect(_sent(hub, 'PUT', '$_web/yaml'), {
+        'version': 'v2',
+        'yaml': 'mine\n',
+      });
+      await _end(tester, events);
+    });
+
+    testWidgets('keeps the YAML as unsaved when it cannot be read', (
+      tester,
+    ) async {
+      await cutOff(
+        tester,
+        _hub(users: const []),
+        FakeReply.error(504, 'timeout', 'too slow'),
+      );
+      expect(
+        find.text("$_cutOff\n\nCouldn't read it again: too slow"),
+        findsOneWidget,
+      );
+      expect(find.text('mine\n'), findsOneWidget);
+      expect(_enabled(tester, 'save'), isTrue);
+      await _tap(tester, 'back');
+      expect(find.text('Leave without saving?'), findsOneWidget);
+    });
+
+    testWidgets('keeps the form of a new device', (tester) async {
+      final hub = _hub()..reply('PUT', '$_web/devices/eth1', _accepted);
+      final events = await _open(tester, hub);
+      await _tap(tester, 'add-device');
+      await _tap(tester, 'add-nic');
+      await _tap(tester, 'device:network');
+      await tester.tap(find.text('incusbr0').last);
+      await tester.pumpAndSettle();
+      await _tap(tester, 'confirm');
+      await _press(tester, 'confirm');
+      await _end(tester, events, failure: _cutOff);
+      expect(_inDialog(find.text(_cutOff)), findsOneWidget);
+      expect(_enabled(tester, 'confirm'), isTrue);
+    });
+
+    testWidgets('does not say that a device could not be removed', (
+      tester,
+    ) async {
+      final events = await _open(tester, _hub(users: const []));
+      await _tap(tester, 'remove:eth0');
+      await _press(tester, 'confirm');
       await _end(tester, events, failure: _cutOff);
       expect(find.text(_cutOff), findsOneWidget);
-      expect(find.text('as saved\n'), findsOneWidget);
       expect(find.textContaining("Couldn't"), findsNothing);
     });
   });

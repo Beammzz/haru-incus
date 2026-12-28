@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-27
+updated: 2026-12-28
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -136,9 +136,11 @@ Why and how: [spec-profiles](spec-profiles.md). `lib/features/profiles/`.
   The save carries the `used_by_digest` of that very read (also after a code is asked for). Refused because other instances have it
   by then, what was typed stays, "Used by" is read again, and the next save lists them and asks.
 - A job that fails with "profile change still saved" (Incus saved the profile, some instances couldn't take it) or "may not have the
-  change yet" (cut off after 30 s) is never told as not saved.
-  A form stays with the message and nothing left to save; that of a new device closes and the message is said below the pages. The YAML page reads the YAML again,
-  as after a save, and shows the message; a removal shows it as it is. On the YAML page and below the pages a long message is at most a fifth of the screen high and scrolls.
+  change yet" (cut off after 30 s) is never told as not saved. One cut off may also not be saved, so nothing typed is dropped for
+  it: the YAML page keeps the text, shows what it is now beside it and takes that version (if it can't be read, the text stays
+  unsaved), and every form stays, that of a new device too.
+  After "profile change still saved" a form stays with the message and nothing left to save; that of a new device closes and the message is said
+  below the pages. The YAML page reads the YAML again, as after a save, and shows the message. A removal shows either message as it is. On the YAML page and below the pages a long message is at most a fifth of the screen high and scrolls.
 - Left while who has it is read (a cancelled form, another page), nothing is sent or asked.
 - Menu: Copy (a new name), and, but for `default`, Rename and Delete. Delete is off while an instance has it, and asks to type the name. The code is asked for when the hub wants one.
   After a copy or rename the page of the new name opens, after a delete the list; not if another page is open by then.
