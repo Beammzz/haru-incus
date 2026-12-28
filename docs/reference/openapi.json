@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.4.2"
+    "version": "1.4.3"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -15531,11 +15531,34 @@
           "cpu_max",
           "memory",
           "memory_max",
+          "battery",
+          "battery_max",
           "net_rx",
           "net_tx",
           "net_max"
         ],
         "properties": {
+          "battery": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "description": "Battery charge, 0 to 1: the average."
+          },
+          "battery_max": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
           "cpu": {
             "type": "array",
             "items": {

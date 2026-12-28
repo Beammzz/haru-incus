@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/section.dart';
 import '../../../core/tokens.dart';
+import '../../hosts/data/host_usage.dart';
 import '../../hosts/data/host_view.dart';
 import '../data/measure.dart';
 import 'usage_chart.dart';
@@ -61,11 +62,15 @@ class _MeasureBoxState extends State<MeasureBox> {
     return live.memory.nonNulls.length > 2 && Graph.of(live, _measure).isEmpty;
   }
 
-  String _now(HostSummary host) => !host.isOnline
-      ? host.statusText
-      : widget.live == null
-      ? '—'
-      : _measure.format(_graph(widget.live, host)?.line.nonNulls.lastOrNull);
+  String _now(HostSummary host) {
+    if (!host.isOnline) return host.statusText;
+    if (_measure == Measure.battery && host.battery != null) {
+      return host.battery!.text;
+    }
+    return widget.live == null
+        ? '—'
+        : _measure.format(_graph(widget.live, host)?.line.nonNulls.lastOrNull);
+  }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     final points = widget.history?.hosts.firstOrNull?.cpu.length ?? 0;

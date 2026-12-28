@@ -23,6 +23,7 @@ pub struct Sample {
     pub at: i64,
     pub cpu: Option<f64>,
     pub memory: Option<f64>,
+    pub battery: Option<f64>,
     pub net_rx: Option<f64>,
     pub net_tx: Option<f64>,
 }
@@ -96,6 +97,9 @@ pub struct HostHistory {
     /// Part of the memory, 0 to 1: the average.
     pub memory: Vec<Option<f64>>,
     pub memory_max: Vec<Option<f64>>,
+    /// Battery charge, 0 to 1: the average.
+    pub battery: Vec<Option<f64>>,
+    pub battery_max: Vec<Option<f64>>,
     /// Bytes a second received, on average.
     pub net_rx: Vec<Option<f64>>,
     /// Bytes a second sent, on average.
@@ -109,6 +113,7 @@ pub struct HostHistory {
 struct Step {
     cpu: Mean,
     memory: Mean,
+    battery: Mean,
     net_rx: Mean,
     net_tx: Mean,
     net_max: Option<f64>,
@@ -152,6 +157,9 @@ struct Row {
     memory: Option<f64>,
     memory_n: i64,
     memory_max: Option<f64>,
+    battery: Option<f64>,
+    battery_n: i64,
+    battery_max: Option<f64>,
     net_rx: Option<f64>,
     net_tx: Option<f64>,
     net_n: i64,
@@ -161,6 +169,7 @@ struct Row {
 const FINE: &str = "SELECT (at - ?2) / ?3 AS step, \
     SUM(cpu) AS cpu, COUNT(cpu) AS cpu_n, MAX(cpu) AS cpu_max, \
     SUM(memory) AS memory, COUNT(memory) AS memory_n, MAX(memory) AS memory_max, \
+    SUM(battery) AS battery, COUNT(battery) AS battery_n, MAX(battery) AS battery_max, \
     SUM(net_rx) AS net_rx, SUM(net_tx) AS net_tx, COUNT(net_rx) AS net_n, \
     MAX(net_rx + net_tx) AS net_max \
     FROM host_samples WHERE host_id = ?1 AND at >= ?2 AND at < ?4 GROUP BY 1";
@@ -168,6 +177,7 @@ const FINE: &str = "SELECT (at - ?2) / ?3 AS step, \
 const COARSE: &str = "SELECT (at - ?2) / ?3 AS step, \
     SUM(cpu * cpu_n) AS cpu, SUM(cpu_n) AS cpu_n, MAX(cpu_max) AS cpu_max, \
     SUM(memory * memory_n) AS memory, SUM(memory_n) AS memory_n, MAX(memory_max) AS memory_max, \
+    SUM(battery * battery_n) AS battery, SUM(battery_n) AS battery_n, MAX(battery_max) AS battery_max, \
     SUM(net_rx * net_n) AS net_rx, SUM(net_tx * net_n) AS net_tx, SUM(net_n) AS net_n, \
     MAX(net_max) AS net_max \
     FROM host_samples_5m WHERE host_id = ?1 AND at >= ?2 AND at < ?4 GROUP BY 1";
@@ -219,9 +229,16 @@ pub async fn read(
 }
 
 async fn samples(db: &SqlitePool, host_id: &str, from: i64) -> sqlx::Result<Vec<Sample>> {
-    type Row = (i64, Option<f64>, Option<f64>, Option<f64>, Option<f64>);
+    type Row = (
+        i64,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    );
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT at, cpu, memory, net_rx, net_tx FROM host_samples \
+        "SELECT at, cpu, memory, battery, net_rx, net_tx FROM host_samples \
          WHERE host_id = ? AND at >= ? ORDER BY at",
     )
     .bind(host_id)
@@ -230,11 +247,12 @@ async fn samples(db: &SqlitePool, host_id: &str, from: i64) -> sqlx::Result<Vec<
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(at, cpu, memory, net_rx, net_tx)| Sample {
+        .map(|(at, cpu, memory, battery, net_rx, net_tx)| Sample {
             host_id: host_id.to_owned(),
             at,
             cpu,
             memory,
+            battery,
             net_rx,
             net_tx,
         })
@@ -264,6 +282,7 @@ impl Step {
     fn add(&mut self, s: &Sample) {
         self.cpu.add(s.cpu, 1, s.cpu);
         self.memory.add(s.memory, 1, s.memory);
+        self.battery.add(s.battery, 1, s.battery);
         self.net_rx.add(s.net_rx, 1, None);
         self.net_tx.add(s.net_tx, 1, None);
         let both = s.net_rx.zip(s.net_tx).map(|(rx, tx)| rx + tx);
@@ -273,6 +292,8 @@ impl Step {
     fn add_row(&mut self, row: &Row) {
         self.cpu.add(row.cpu, row.cpu_n, row.cpu_max);
         self.memory.add(row.memory, row.memory_n, row.memory_max);
+        self.battery
+            .add(row.battery, row.battery_n, row.battery_max);
         self.net_rx.add(row.net_rx, row.net_n, None);
         self.net_tx.add(row.net_tx, row.net_n, None);
         self.net_max = higher(self.net_max, row.net_max);
@@ -293,6 +314,8 @@ impl HostHistory {
             cpu_max: share(|s| s.cpu.max),
             memory: share(|s| s.memory.mean()),
             memory_max: share(|s| s.memory.max),
+            battery: share(|s| s.battery.mean()),
+            battery_max: share(|s| s.battery.max),
             net_rx: bytes(|s| s.net_rx.mean()),
             net_tx: bytes(|s| s.net_tx.mean()),
             net_max: bytes(|s| s.net_max),
@@ -307,13 +330,14 @@ pub(super) async fn write(db: &SqlitePool, samples: &[Sample]) -> sqlx::Result<(
     for s in samples {
         // Not for a host that was deleted meanwhile.
         sqlx::query(
-            "INSERT OR REPLACE INTO host_samples (host_id, at, cpu, memory, net_rx, net_tx) \
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM hosts WHERE id = ?1)",
+            "INSERT OR REPLACE INTO host_samples (host_id, at, cpu, memory, battery, net_rx, net_tx) \
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM hosts WHERE id = ?1)",
         )
         .bind(&s.host_id)
         .bind(s.at)
         .bind(s.cpu)
         .bind(s.memory)
+        .bind(s.battery)
         .bind(s.net_rx)
         .bind(s.net_tx)
         .execute(&mut *tx)
@@ -324,9 +348,10 @@ pub(super) async fn write(db: &SqlitePool, samples: &[Sample]) -> sqlx::Result<(
         sqlx::query(
             "INSERT OR REPLACE INTO host_samples_5m \
              (host_id, at, cpu, cpu_n, cpu_max, memory, memory_n, memory_max, \
-              net_rx, net_tx, net_n, net_max) \
+              battery, battery_n, battery_max, net_rx, net_tx, net_n, net_max) \
              SELECT host_id, ?2, AVG(cpu), COUNT(cpu), MAX(cpu), \
                     AVG(memory), COUNT(memory), MAX(memory), \
+                    AVG(battery), COUNT(battery), MAX(battery), \
                     AVG(net_rx), AVG(net_tx), COUNT(net_rx), MAX(net_rx + net_tx) \
              FROM host_samples WHERE host_id = ?1 AND at >= ?2 AND at < ?3 GROUP BY host_id",
         )

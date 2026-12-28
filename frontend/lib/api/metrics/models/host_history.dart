@@ -2,6 +2,10 @@
 
 class HostHistory {
   const HostHistory({
+    /// Battery charge, 0 to 1: the average.
+    required this.battery,
+    required this.batteryMax,
+
     /// Part of all cores, 0 to 1: the average.
     required this.cpu,
 
@@ -25,6 +29,12 @@ class HostHistory {
   });
 
   factory HostHistory.fromJson(Map<String, Object?> json) => HostHistory(
+    battery: (json["battery"] as List<Object?>)
+        .map((item) => item as num?)
+        .toList(),
+    batteryMax: (json["battery_max"] as List<Object?>)
+        .map((item) => item as num?)
+        .toList(),
     cpu: (json["cpu"] as List<Object?>).map((item) => item as num?).toList(),
     cpuMax: (json["cpu_max"] as List<Object?>)
         .map((item) => item as num?)
@@ -51,6 +61,11 @@ class HostHistory {
     },
   );
 
+  /// Battery charge, 0 to 1: the average.
+  final List<num?> battery;
+
+  final List<num?> batteryMax;
+
   /// Part of all cores, 0 to 1: the average.
   final List<num?> cpu;
 
@@ -74,6 +89,8 @@ class HostHistory {
   final List<num?> netTx;
 
   static const _knownKeys = <String>{
+    "battery",
+    "battery_max",
     "cpu",
     "cpu_max",
     "host_id",
@@ -89,6 +106,8 @@ class HostHistory {
   Map<String, Object?> toJson() => {
     for (final entry in additionalProperties.entries)
       if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+    "battery": this.battery.map((item) => item).toList(),
+    "battery_max": this.batteryMax.map((item) => item).toList(),
     "cpu": this.cpu.map((item) => item).toList(),
     "cpu_max": this.cpuMax.map((item) => item).toList(),
     "host_id": this.hostId,

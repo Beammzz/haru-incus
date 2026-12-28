@@ -125,17 +125,25 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
         ],
       );
     }
+    final batteryHosts = [
+      for (final h in shown)
+        if (h.battery != null ||
+            (now?.of(h.id)?.battery.nonNulls.isNotEmpty ?? false) ||
+            (history.value?.of(h.id)?.battery.nonNulls.isNotEmpty ?? false))
+          h,
+    ];
     final boxes = [
       for (final measure in Measure.values)
-        MeasureBox(
-          measure: measure,
-          hosts: shown,
-          range: range,
-          history: history.value,
-          live: now,
-          table: view.table,
-          at: _at,
-        ),
+        if (measure != Measure.battery || batteryHosts.isNotEmpty)
+          MeasureBox(
+            measure: measure,
+            hosts: measure == Measure.battery ? batteryHosts : shown,
+            range: range,
+            history: history.value,
+            live: now,
+            table: view.table,
+            at: _at,
+          ),
       _TopInstances(hostId: chosen?.id),
     ];
     return ListView(
@@ -148,7 +156,6 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
             spacing: Space.lg,
             children: [
               _NeedsAttention(live: now),
-              _Batteries(hosts: hosts),
               Wrap(
                 spacing: Space.sm,
                 runSpacing: Space.sm,
@@ -208,7 +215,10 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                                 spacing: Space.lg,
                                 children: [
                                   Expanded(child: boxes[i]),
-                                  Expanded(child: boxes[i + 1]),
+                                  if (i + 1 < boxes.length)
+                                    Expanded(child: boxes[i + 1])
+                                  else
+                                    const Spacer(),
                                 ],
                               ),
                             ),
@@ -547,81 +557,6 @@ class _TopRow extends StatelessWidget {
               value: part.clamp(0, 1).toDouble(),
               minHeight: Sizes.bar,
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Batteries extends StatelessWidget {
-  const _Batteries({required this.hosts});
-
-  final List<HostSummary> hosts;
-
-  @override
-  Widget build(BuildContext context) {
-    final rows = [
-      for (final host in hosts)
-        if (host.battery case final battery?) (host, battery),
-    ];
-    if (rows.isEmpty) return const SizedBox.shrink();
-    return Section(
-      title: 'Battery',
-      children: [
-        for (final (host, battery) in rows) _BatteryRow(host, battery),
-      ],
-    );
-  }
-}
-
-class _BatteryRow extends StatelessWidget {
-  const _BatteryRow(this.host, this.battery);
-
-  final HostSummary host;
-  final BatteryInfo battery;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = battery.isDischarging && battery.percent <= 10
-        ? StatusTone.error.color(context)
-        : battery.isDischarging && battery.percent <= 20
-        ? StatusTone.offline.color(context)
-        : battery.isCharging
-        ? StatusTone.running.color(context)
-        : Theme.of(context).colorScheme.primary;
-    final icon = battery.isCharging
-        ? Icons.battery_charging_full
-        : battery.percent <= 20
-        ? Icons.battery_alert
-        : battery.percent >= 90
-        ? Icons.battery_full
-        : Icons.battery_std;
-    return InkWell(
-      onTap: () => context.go('/hosts/${host.id}'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: Space.xs,
-        children: [
-          Row(
-            spacing: Space.xs,
-            children: [
-              Icon(icon, color: color),
-              Expanded(
-                child: Text(
-                  host.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              Text(battery.text),
-            ],
-          ),
-          LinearProgressIndicator(
-            value: battery.percent / 100,
-            minHeight: Sizes.bar,
-            color: color,
-            semanticsLabel: 'Battery of ${host.name}',
           ),
         ],
       ),

@@ -1,10 +1,10 @@
 {
-  "version": "1.4.2",
+  "version": "1.4.3",
   "assets": {
-    "incus-ui-aarch64-linux": "sha256-eqI5iBTDtBYpPR9yeTAHBI3m9ktsw9fw/3h/8Bb9swM=",
-    "incus-ui-x86_64-linux": "sha256-DrxYNtYCCo3SQ5eLl5XRxr+PQ5cHhAMWkENXb+uIWyE=",
-    "incus-ui-agent-aarch64-linux": "sha256-vPNue7jMju/0xf3fVl1lwcoyIrMLMFJ54spVSIHSQjk=",
-    "incus-ui-agent-x86_64-linux": "sha256-sN8Y1iK+laBn9GncKL3ojYsv+ATz362GrwTaVS+5B5k=",
-    "incus-ui-web.tar.gz": "sha256-IBQ81nH04mRud4XvO6zfTAUCGO1V9p6l6OIjqdZ6g3w="
+    "incus-ui-aarch64-linux": "sha256-LeU625GE2hLjEDCGnS273BLOX1EpWVY9/z/ovlX3c9M=",
+    "incus-ui-x86_64-linux": "sha256-/kOLttn2Jijk600VuPuurZotRHl0MGVY/juqvMsuUhM=",
+    "incus-ui-agent-aarch64-linux": "sha256-vOBDlxlPAoPxlF4j/QhEG31eYVx4dQHXs6+/biqe/OY=",
+    "incus-ui-agent-x86_64-linux": "sha256-ym+7xGJp+NQdBnouY1MRvlA/YQw5s9sSngZ/5/286Wk=",
+    "incus-ui-web.tar.gz": "sha256-/YE3ZERmvI2Xdtoe/83DtrDkw9OGH5A6phrQjD6exd0="
   }
 }

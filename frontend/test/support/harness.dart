@@ -311,6 +311,7 @@ Map<String, Object?> hostHistory(
   List<double?>? cpu,
   List<double?>? cpuMax,
   List<double?>? memory,
+  List<double?>? battery,
   List<double?>? net,
 }) {
   final none = List<double?>.filled(points, null);
@@ -320,6 +321,8 @@ Map<String, Object?> hostHistory(
     'cpu_max': cpuMax ?? cpu ?? none,
     'memory': memory ?? none,
     'memory_max': memory ?? none,
+    'battery': battery ?? none,
+    'battery_max': battery ?? none,
     'net_rx': net ?? none,
     'net_tx': net == null ? none : [for (final v in net) v == null ? null : 0],
     'net_max': net ?? none,
