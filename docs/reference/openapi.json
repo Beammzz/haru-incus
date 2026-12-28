@@ -4485,7 +4485,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`) or its agent is too old for the project (`agent_too_old`); the instance isn't stopped and no snapshot is named, the image name is taken, or an update or rollback of the instance is running (`conflict`)",
+            "description": "The host is not online (`host_offline`) or its agent is too old for the project (`agent_too_old`); the instance isn't stopped and no snapshot is named, the image name is taken, an update or rollback of the instance is running or it is being published, or, without a snapshot, another write on it is running (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {

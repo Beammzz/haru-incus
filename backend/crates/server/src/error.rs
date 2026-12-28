@@ -156,6 +156,12 @@ impl ApiError {
         "conflict",
         "an update or rollback of it is running",
     );
+    /// The name is held by a publish of the instance as it is.
+    pub const PUBLISHING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "it is being published as an image; try again when that is done",
+    );
     /// Another change has the host's turn for longer than a request waits.
     pub const TURN_TAKEN: Self = Self::new(
         StatusCode::CONFLICT,

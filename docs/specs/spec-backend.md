@@ -260,13 +260,23 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Create from one: `POST /hosts/{host}/instances {kind: image, alias: <fingerprint>, local: true, ...}`
   ([spec-create-linux](spec-create-linux.md#from-an-image-of-the-host)).
 - Publish: `POST /hosts/{host}/instances/{name}/publish?project= {alias, description, snapshot?}` → `202`, job `image.publish`
-  (`target` the instance, holding its write lock: `409 conflict` while an update or rollback needs it). Code: `local_images/publish.rs`.
+  (`target` the instance). Code: `local_images/publish.rs`.
+  - Without `snapshot` the job has the instance's name to itself (`Locks::publish`): Incus looks only once whether it runs, so a
+    start while it is read would give an image of a changing disk and a job that succeeds. Every write on it (action, snapshot,
+    delete, settings, limits, volumes, move, update, rollback, another publish) is `409 conflict` "it is being published as an image;
+    try again when that is done" until the job ends, and the publish is `409` while another write or an update or rollback of it
+    runs. Nothing waits for it.
+  - With `snapshot` it shares the instance's write lock like other writes: `409` while an update or rollback needs the name, or the
+    instance is being published as it is. An update whose download ends meanwhile waits 2 minutes for it, then fails.
+  - Not held: what doesn't go through the hub (the Incus CLI, autostart when the host boots), and the Files page's writes. The
+    hold ends with the job, so after "(the image may exist)" Incus may still be publishing.
   - Without `snapshot` the instance must be `Stopped`, else `409 conflict` "stop it first, or pick a snapshot". No such instance or
     snapshot is `404`. `alias` is a new name as above; `description` is needed, and empty gives the image none.
   - A name that an image already has is `409 conflict`, naming the project, before anything is made. The names looked at are those
     where the image lands: the instance's project, or `default` if that one has no images of its own (`features.images`).
   - The job sends `POST /1.0/images {source: {type: instance|snapshot, name: "<name>[/<snapshot>]"}, aliases: [{name}], properties:
     {description}}` in the instance's project and waits for the operation. Incus adds `description` to the instance's image properties.
+    It publishes one image at a time on a host, so the time a publish waits for others counts against the hub's about one hour.
   - Incus makes the image first and names it after. A name taken meanwhile fails the job with Incus's text and "(the image may exist
     without its name)". With no answer, or when the hub stops following (about an hour), it says "(the image may exist)".
 
@@ -352,7 +362,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - A start or restart reads the instance first. If it is marked as a version of another one that exists and has the same `user.incusui.image`, it is refused, as both would write to the same volumes:
   "it is the kept version of `<x>`; restore it as `<x>` instead" or "it is the unfinished new version of `<x>`". A stop is never refused for that.
 - Env values, cloud-init text, `systemd.credential*` and `smbios11.*`, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
-- Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI).
+- Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI), and "it is being published as an image; ..." while a publish has it ([Local images](#local-images)).
 
 ## Projects
 - Read live from Incus, people only ([spec-projects](spec-projects.md)). Code: `projects/`. Writes are jobs: `project.create|update|delete`, `target` the project, and `instance.move`, `action` the project it goes to.

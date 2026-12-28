@@ -1,5 +1,6 @@
-//! Who may write to an instance: a swap has its names for itself, and any
-//! number of other writes may share one. In memory, by host and name.
+//! Who may write to an instance: a swap has its names for itself, a publish
+//! of an instance has its name, and any number of other writes may share one.
+//! In memory, by host and name.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -25,6 +26,8 @@ struct Entry {
     claimed: bool,
     /// That swap also keeps new writes out.
     locked: bool,
+    /// The one write on it is a publish, which lets no other in.
+    publishing: bool,
 }
 
 #[derive(Default)]
@@ -41,14 +44,43 @@ pub struct Locks {
 
 impl Locks {
     /// For a write job on `name`, from before it is spawned until it ends.
-    /// `409 conflict` while a swap has locked the name.
+    /// `409 conflict` while a swap has locked the name, or a publish has it.
     pub fn write(self: &Arc<Self>, host: &str, name: &str) -> Result<WriteGuard, ApiError> {
         let key = (host.to_owned(), name.to_owned());
         let mut entries = self.entries.lock().unwrap();
+        if entries.get(&key).is_some_and(|entry| entry.publishing) {
+            return Err(ApiError::PUBLISHING);
+        }
         if entries.get(&key).is_some_and(|entry| entry.locked) {
             return Err(ApiError::SWAP_RUNNING);
         }
         entries.entry(key.clone()).or_default().writes += 1;
+        drop(entries);
+        Ok(WriteGuard {
+            locks: self.clone(),
+            key,
+        })
+    }
+
+    /// The [`Locks::write`] of a job that publishes the instance `name` as it
+    /// is, whose disk nothing may change meanwhile: it has the name to itself.
+    /// `409 conflict`, never a wait, while a swap has the name or a write runs
+    /// on it.
+    pub fn publish(self: &Arc<Self>, host: &str, name: &str) -> Result<WriteGuard, ApiError> {
+        let key = (host.to_owned(), name.to_owned());
+        let mut entries = self.entries.lock().unwrap();
+        if let Some(entry) = entries.get(&key) {
+            return Err(if entry.publishing {
+                ApiError::PUBLISHING
+            } else if entry.claimed {
+                ApiError::SWAP_RUNNING
+            } else {
+                ApiError::WRITE_RUNNING
+            });
+        }
+        let entry = entries.entry(key.clone()).or_default();
+        entry.writes = 1;
+        entry.publishing = true;
         drop(entries);
         Ok(WriteGuard {
             locks: self.clone(),
@@ -108,8 +140,8 @@ impl Locks {
         self.claim(host, name, true)
     }
 
-    /// `409 conflict`, with nothing taken, if another swap has one of the names
-    /// or a write runs on one to lock.
+    /// `409 conflict`, with nothing taken, if a publish or another swap has one
+    /// of the names or a write runs on one to lock.
     fn claim(self: &Arc<Self>, host: &str, name: &str, all: bool) -> Result<Claim, ApiError> {
         let keys = [
             name.to_owned(),
@@ -120,6 +152,9 @@ impl Locks {
         let locked = |i: usize| all || i > 0;
         let mut entries = self.entries.lock().unwrap();
         let held = |i: usize| entries.get(&keys[i]);
+        if (0..3).any(|i| held(i).is_some_and(|entry| entry.publishing)) {
+            return Err(ApiError::PUBLISHING);
+        }
         if (0..3).any(|i| held(i).is_some_and(|entry| entry.claimed)) {
             return Err(ApiError::SWAP_RUNNING);
         }
@@ -150,7 +185,7 @@ impl Locks {
     }
 }
 
-/// The right to write to one instance, until it is dropped.
+/// The right to write to one instance, or to publish it, until it is dropped.
 pub struct WriteGuard {
     locks: Arc<Locks>,
     key: Key,
@@ -158,7 +193,11 @@ pub struct WriteGuard {
 
 impl Drop for WriteGuard {
     fn drop(&mut self) {
-        self.locks.release(&self.key, |entry| entry.writes -= 1);
+        self.locks.release(&self.key, |entry| {
+            entry.writes -= 1;
+            // A publish is the only write there is.
+            entry.publishing = false;
+        });
         self.locks.ended.notify_waiters();
     }
 }
@@ -237,6 +276,32 @@ mod tests {
         for name in ["web", "web-new", "web-old"] {
             locks.write("h", name).unwrap();
         }
+        drop(claim);
+        assert!(is_free(&locks));
+    }
+
+    #[test]
+    fn a_publish_has_the_name_to_itself() {
+        let locks = Arc::new(Locks::default());
+        let publishing = ApiError::PUBLISHING.message;
+        let held = locks.publish("h", "web").unwrap();
+        assert_eq!(message(locks.write("h", "web")), publishing);
+        assert_eq!(message(locks.publish("h", "web")), publishing);
+        // Also a swap that has the name as a version of another.
+        assert_eq!(message(locks.claim_update("h", "web")), publishing);
+        assert_eq!(message(locks.claim_rollback("h", "web")), publishing);
+        locks.write("h", "web-old").unwrap();
+        locks.publish("other", "web").unwrap();
+        drop(held);
+        assert!(is_free(&locks));
+
+        let write = locks.write("h", "web").unwrap();
+        let refused = message(locks.publish("h", "web"));
+        assert_eq!(refused, ApiError::WRITE_RUNNING.message);
+        drop(write);
+        let claim = locks.claim_update("h", "web").unwrap();
+        let refused = message(locks.publish("h", "web"));
+        assert_eq!(refused, ApiError::SWAP_RUNNING.message);
         drop(claim);
         assert!(is_free(&locks));
     }

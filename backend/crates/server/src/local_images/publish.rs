@@ -18,6 +18,7 @@ use crate::instances::snapshots::valid_existing_name;
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
+use crate::networks::is_true;
 use crate::oci::steps::is_lost;
 use crate::projects::{InProject, Project, ProjectQuery, project_path};
 use crate::storage::{self, missing};
@@ -26,9 +27,11 @@ const RUNNING: &str = "stop it first, or pick a snapshot";
 
 /// Incus makes the image first and names it after: a job that fails with one of
 /// these leaves the image.
-const AFTER_THE_IMAGE: [&str; 3] = [
+const AFTER_THE_IMAGE: [&str; 4] = [
     "Alias already exists",
     "Add new image alias",
+    // And "Fetch image alias".
+    "Fetch image",
     "Failed syncing image",
 ];
 
@@ -59,7 +62,8 @@ async fn images_of(
     let record = incus::get(registry, host, &project_path(project.name()))
         .await
         .map_err(missing("no such project"))?;
-    Ok(match record["config"]["features.images"] == "true" {
+    let own = record["config"]["features.images"].as_str();
+    Ok(match is_true(own) {
         true => project.clone(),
         false => Project::default(),
     })
@@ -114,7 +118,9 @@ async fn run(registry: &Registry, host: &str, path: &str, body: Value) -> Result
     }
 }
 
-/// `POST .../instances/{name}/publish` → `202 {job_id}`.
+/// `POST .../instances/{name}/publish` → `202 {job_id}`. Without a snapshot
+/// the instance is held from every other write until the job ends: Incus only
+/// looks once whether it runs, and would let it start while it is read.
 #[utoipa::path(
     post,
     path = "/api/v1/hosts/{host}/instances/{name}/publish",
@@ -134,7 +140,7 @@ async fn run(registry: &Registry, host: &str, path: &str, body: Value) -> Result
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, instance or snapshot", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`) or its agent is too old for the project (`agent_too_old`); the instance isn't stopped and no snapshot is named, the image name is taken, or an update or rollback of the instance is running (`conflict`)", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`) or its agent is too old for the project (`agent_too_old`); the instance isn't stopped and no snapshot is named, the image name is taken, an update or rollback of the instance is running or it is being published, or, without a snapshot, another write on it is running (`conflict`)", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -152,6 +158,13 @@ pub async fn publish(
         return Err(ApiError::BAD_SNAPSHOT_NAME);
     }
     target::check(&state, &host, &project, &name).await?;
+    // Before the instance is read, so that it is still what was read when the
+    // job starts. A snapshot doesn't change.
+    let key = project.key(&name);
+    let guard = match snapshot {
+        Some(_) => state.locks.write(&host, &key)?,
+        None => state.locks.publish(&host, &key)?,
+    };
 
     let registry = &state.registry;
     let instance = format!("/1.0/instances/{name}");
@@ -181,10 +194,14 @@ pub async fn publish(
         "properties": {"description": req.description},
     });
     let path = project.path("/1.0/images");
-    let job = NewJob::new("image.publish", &host);
+    let job = NewJob::new("image.publish", &host)
+        .target(&name)
+        .project(&project);
     let registry = state.registry.clone();
-    let host_id = host.clone();
-    let write = async move { run(&registry, &host_id, &path, body).await };
+    let write = async move {
+        let _guard = guard;
+        run(&registry, &host, &path, body).await
+    };
     let caller = Caller::Person(user);
-    target::spawn_write(&state, &caller, job, &host, &project, &name, write)
+    Ok(target::spawn_host_job(&state, &caller, job, write))
 }

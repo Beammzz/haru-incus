@@ -568,8 +568,8 @@ const WAIT: &str = "/1.0/operations/op1/wait?timeout=30";
 /// the names that images have.
 struct Publishing {
     status: &'static str,
-    /// Whether `media` has images of its own.
-    own_images: bool,
+    /// `features.images` of `media`.
+    own_images: &'static str,
     /// Of the images of `default`, and of those of `media`.
     taken: [&'static str; 2],
     /// The answer to the publish: 202 starts an operation.
@@ -584,7 +584,7 @@ impl Default for Publishing {
     fn default() -> Self {
         Self {
             status: "Stopped",
-            own_images: false,
+            own_images: "false",
             taken: ["debian/12", "films"],
             post: 202,
             end: (200, ""),
@@ -604,12 +604,18 @@ impl Publishing {
                 ("GET", "/1.0/instances/web/snapshots/before%20it") => sync(json!({})),
                 ("GET", "/1.0/projects/media") => sync(json!({
                     "name": "media",
-                    "config": {"features.images": self.own_images.to_string()},
+                    "config": {"features.images": self.own_images},
                 })),
                 ("GET", "/1.0/images/aliases") => {
-                    let media = query.contains("project=media") && self.own_images;
+                    // Incus gives those of `default` for one without its own.
+                    let own = ["true", "1", "yes", "on"];
+                    let own = own.contains(&self.own_images.to_lowercase().as_str());
+                    let media = query.contains("project=media") && own;
                     sync(json!([{"name": self.taken[usize::from(media)]}]))
                 }
+                // What a start, a delete and a restore write.
+                ("PUT", "/1.0/instances/web/state" | "/1.0/instances/web")
+                | ("DELETE", "/1.0/instances/web") => sync(json!({})),
                 ("POST", PUBLISH) => match self.post {
                     202 => (
                         202,
@@ -738,9 +744,14 @@ async fn a_taken_alias() {
 async fn a_taken_alias_of_a_project() {
     let cases = [
         // With images of `default`, whose names are then taken.
-        (false, "debian/12", "films", "default"),
-        // With its own.
-        (true, "films", "debian/12", "media"),
+        ("false", "debian/12", "films", "default"),
+        ("", "debian/12", "films", "default"),
+        // With its own, however Incus lets that be written.
+        ("true", "films", "debian/12", "media"),
+        ("TRUE", "films", "debian/12", "media"),
+        ("1", "films", "debian/12", "media"),
+        ("yes", "films", "debian/12", "media"),
+        ("On", "films", "debian/12", "media"),
     ];
     for (own_images, taken, free, lands_in) in cases {
         let media = || Publishing {
@@ -802,28 +813,134 @@ async fn publishing_what_is_not_there() {
     nothing_started(&env);
 }
 
-#[tokio::test]
-async fn a_publish_holds_the_instances_write_lock() {
+const PUBLISHING: &str = "it is being published as an image; try again when that is done";
+const BUSY: &str = "something else is running on it; try again";
+const SWAPPING: &str = "an update or rollback of it is running";
+
+/// A start, a delete and a restore of `web`.
+async fn other_writes(env: &Env) -> [(StatusCode, Value); 3] {
+    let instance = format!("/api/v1/hosts/{}/instances/web", env.host);
+    let session = Some(env.hub.session.as_str());
+    let restore = format!("{instance}/snapshots/s1/restore");
+    [
+        env.action("web", json!({"action": "start", "force": false}))
+            .await,
+        env.hub.api(Method::DELETE, &instance, session).await,
+        env.hub.api(Method::POST, &restore, session).await,
+    ]
+}
+
+fn is_refused((status, body): (StatusCode, Value), why: &str) {
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "conflict", "{body}");
+    assert_eq!(body["error"]["message"], why, "{body}");
+}
+
+/// A hub whose publishes keep running until the flag is cleared.
+async fn held_publishes() -> (Env, Arc<AtomicBool>) {
     let held = Arc::new(AtomicBool::new(true));
     let slow = Publishing {
         held: held.clone(),
         ..Publishing::default()
     };
-    let env = slow.env().await;
+    (slow.env().await, held)
+}
+
+/// Incus would let it start, and report a publish of a changing disk as done.
+#[tokio::test]
+async fn a_publish_holds_the_instance_for_itself() {
+    let (env, held) = held_publishes().await;
     let (status, body) = publish(&env, "", request("site")).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+    for answer in other_writes(&env).await {
+        is_refused(answer, PUBLISHING);
+    }
+    is_refused(publish(&env, "", request("other")).await, PUBLISHING);
+    let mut snapshot = request("other");
+    snapshot["snapshot"] = "s1".into();
+    is_refused(publish(&env, "", snapshot).await, PUBLISHING);
     let locks = &env.hub.state.locks;
-    assert!(locks.claim_rollback(&env.host, "web").is_err());
+    for claim in [
+        locks.claim_update(&env.host, "web"),
+        locks.claim_rollback(&env.host, "web"),
+    ] {
+        assert_eq!(claim.err().unwrap().message, PUBLISHING);
+    }
+    // Only the publish has reached Incus.
+    let calls = env.fake.calls().into_iter();
+    let written: Vec<_> = calls.filter(|call| call.method != "GET").collect();
+    assert_eq!(written.len(), 1, "{written:?}");
+
+    held.store(false, Ordering::SeqCst);
+    let published = env.finished(body["job_id"].as_str().unwrap()).await;
+    assert_eq!(published["state"], "success", "{published}");
+    for answer in other_writes(&env).await {
+        let done = job(&env, answer).await;
+        assert_eq!(done["state"], "success", "{done}");
+    }
+}
+
+/// A snapshot doesn't change.
+#[tokio::test]
+async fn publishing_a_snapshot_shares_the_instance() {
+    let (env, held) = held_publishes().await;
+    let mut snapshot = request("site");
+    snapshot["snapshot"] = "s1".into();
+    let (status, body) = publish(&env, "", snapshot.clone()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+    let (status, answer) = publish(&env, "", snapshot).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+    let (status, answer) = env
+        .action("web", json!({"action": "start", "force": false}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+    // Not the instance as it is, nor a swap of it.
+    is_refused(publish(&env, "", request("other")).await, BUSY);
+    assert!(
+        env.hub
+            .state
+            .locks
+            .claim_rollback(&env.host, "web")
+            .is_err()
+    );
+
     held.store(false, Ordering::SeqCst);
     let job = env.finished(body["job_id"].as_str().unwrap()).await;
     assert_eq!(job["state"], "success", "{job}");
+}
 
-    // And while an update or rollback has the name, nothing is published.
-    let claim = locks.claim_rollback(&env.host, "web").unwrap();
-    let (status, body) = publish(&env, "", request("other")).await;
+#[tokio::test]
+async fn a_publish_waits_for_nothing() {
+    let env = Publishing::default().env().await;
+    let locks = &env.hub.state.locks;
+    let write = locks.write(&env.host, "web").unwrap();
+    is_refused(publish(&env, "", request("site")).await, BUSY);
+    drop(write);
+    // An update keeps others off only once it has downloaded.
+    let update = locks.claim_update(&env.host, "web").unwrap();
+    is_refused(publish(&env, "", request("site")).await, SWAPPING);
+    drop(update);
+    nothing_started(&env);
+    assert!(asked(&env).is_empty());
+
+    // Neither a refused request nor a failed job keeps the instance.
+    let (status, body) = publish(&env, "", request("debian/12")).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(writes(&env), [format!("POST {PUBLISH}")]);
-    drop(claim);
+    locks.claim_rollback(&env.host, "web").unwrap();
+    let failing = Publishing {
+        post: 400,
+        ..Publishing::default()
+    };
+    let env = failing.env().await;
+    let job = job(&env, publish(&env, "", request("site")).await).await;
+    assert_eq!(job["state"], "failure", "{job}");
+    env.hub
+        .state
+        .locks
+        .claim_rollback(&env.host, "web")
+        .unwrap();
 }
 
 /// The message of the job of a publish that fails.
@@ -851,14 +968,23 @@ async fn a_refused_publish_says_why() {
 /// Incus makes the image first and names it after.
 #[tokio::test]
 async fn a_name_taken_meanwhile_leaves_an_image() {
-    let late = Publishing {
-        end: (400, "Alias already exists: site"),
-        ..Publishing::default()
-    };
-    assert_eq!(
-        unpublished(late).await,
-        "Alias already exists: site (the image may exist without its name)"
-    );
+    let cases = [
+        "Alias already exists: site",
+        "Add new image alias to the database: boom",
+        "Fetch image \"06b86454\": boom",
+        "Fetch image alias \"site\": boom",
+        "Failed syncing image between servers: boom",
+    ];
+    for text in cases {
+        let late = Publishing {
+            end: (400, text),
+            ..Publishing::default()
+        };
+        assert_eq!(
+            unpublished(late).await,
+            format!("{text} (the image may exist without its name)")
+        );
+    }
 }
 
 #[tokio::test]

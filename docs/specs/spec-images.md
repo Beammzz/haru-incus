@@ -3,7 +3,7 @@ id: spec-images
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, storage]
-updated: 2026-12-27
+updated: 2026-12-28
 summary: The images kept on every host: list, delete, create from, publish from an instance, upload and download.
 ---
 
@@ -41,6 +41,9 @@ summary: The images kept on every host: list, delete, create from, publish from 
   Cached app images (OCI) aren't offered: the OCI form makes those. For an image that doesn't say it has cloud-init,
   Cloud-init stays off unless switched on, with a warning (builder's call; [spec-create-linux](spec-create-linux.md) never offers it).
 - Publishing needs a stopped instance, or a snapshot. The image holds all files of the disk, passwords too; the form says so.
+- While a stopped instance is published, the hub refuses a start, delete, restore and every other change of it. It can't stop the
+  Incus CLI or autostart, and doesn't hold back the Files page (builder's call). A snapshot's publish holds nothing back.
+- Incus publishes one image at a time on a host. The hub follows a job for about an hour, waiting for earlier publishes included.
 - Upload: one file (metadata and disk together), or two (metadata, and the root file system or VM disk).
   Progress; the app stays open; leaving asks. Through the proxy about 2.9 MB/s, and the form says how long that is.
   Refused before the start when the host has too little space; Incus needs it twice for a moment.
