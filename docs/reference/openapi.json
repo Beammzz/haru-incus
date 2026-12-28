@@ -16699,7 +16699,7 @@
             "items": {
               "type": "string"
             },
-            "description": "All its names. A new one is 1 to 63 letters, digits, `-`, `_`, `.`, `:`\nor `/`, not starting with `/` or `-`, with no empty, `.` or `..` part\nbetween slashes. One that it has may be anything, but one with such a\npart can only be kept."
+            "description": "All its names. A new one is 1 to 63 letters, digits, `-`, `_`, `.`, `:`\nor `/`, starting and ending with a letter or digit, with no empty, `.`\nor `..` part between slashes. One that it has may be anything, but one\nwith such a part can only be kept."
           },
           "description": {
             "type": "string",

@@ -2,6 +2,7 @@
 //! their names and deletion, each as a job. `/images` is the public image
 //! server's list. They are for people.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use axum::extract::rejection::JsonRejection;
@@ -18,12 +19,13 @@ use crate::app::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::{ApiError, ErrorResponse};
 use crate::images::create::ImageType;
-use crate::incus::{self, segment};
+use crate::incus::{self, IncusError, segment};
 use crate::instances::detail::unix_seconds;
 use crate::instances::edit::api::CHANGED;
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
+use crate::oci::steps::is_lost;
 use crate::projects::{InProject, Project, ProjectQuery};
 use crate::storage::{self, missing};
 
@@ -106,14 +108,24 @@ fn alias_path(name: &str) -> Option<String> {
     Some(format!("/1.0/images/aliases/{}", parts?.join("/")))
 }
 
-/// A name that the hub gives an image. One that is there may be another.
-fn valid_new_alias(name: &str) -> bool {
-    name.len() <= 63
-        && !name.starts_with('-')
+/// `400`, naming `field`, unless the hub gives an image the name `name`. One
+/// that is there may be another. Incus wants a letter or digit at both ends.
+pub(crate) fn check_new_alias(field: &str, name: &str) -> Result<(), ApiError> {
+    let end = |c: char| c.is_ascii_alphanumeric();
+    let ok = name.len() <= 63
+        && name.starts_with(end)
+        && name.ends_with(end)
         && name
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'))
-        && alias_path(name).is_some()
+            .all(|c| end(c) || matches!(c, '-' | '_' | '.' | ':' | '/'))
+        && alias_path(name).is_some();
+    if !ok {
+        return Err(ApiError::bad_request(format!(
+            "{field}: 1 to 63 letters, digits, '-', '_', '.', ':' or '/', starting and ending \
+             with a letter or digit, with no empty, '.' or '..' part between slashes"
+        )));
+    }
+    Ok(())
 }
 
 /// [`Project::path`] of an image, on a host that is online and can tell the
@@ -173,9 +185,9 @@ pub async fn list(
 #[derive(Deserialize, ToSchema)]
 pub struct UpdateLocalImage {
     /// All its names. A new one is 1 to 63 letters, digits, `-`, `_`, `.`, `:`
-    /// or `/`, not starting with `/` or `-`, with no empty, `.` or `..` part
-    /// between slashes. One that it has may be anything, but one with such a
-    /// part can only be kept.
+    /// or `/`, starting and ending with a letter or digit, with no empty, `.`
+    /// or `..` part between slashes. One that it has may be anything, but one
+    /// with such a part can only be kept.
     aliases: Vec<String>,
     /// Empty takes the description away.
     description: String,
@@ -210,41 +222,81 @@ fn described(record: &Value, description: &str) -> Option<Value> {
     Some(put.into())
 }
 
+/// One write of a change to an image.
+enum Step {
+    Add(String),
+    /// With what Incus is to get.
+    Describe(Value),
+    Remove {
+        name: String,
+        path: String,
+    },
+}
+
+impl Step {
+    /// What it is to, and what then happens to that.
+    fn words(&self) -> (String, &'static str) {
+        match self {
+            Step::Add(name) => (format!("'{name}'"), "added"),
+            Step::Describe(_) => ("the description".to_owned(), "saved"),
+            Step::Remove { name, .. } => (format!("'{name}'"), "removed"),
+        }
+    }
+}
+
+/// What a job says when `steps[at]` fails: why, and what of the change was
+/// saved.
+fn stopped(steps: &[Step], at: usize, e: &IncusError) -> String {
+    let why = match e.http {
+        Some(412) => CHANGED,
+        _ => &e.message,
+    };
+    let said: Vec<String> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            let how = match i.cmp(&at) {
+                Ordering::Less => "was",
+                Ordering::Equal if is_lost(e) => "may still have been",
+                _ => "was not",
+            };
+            let (what, done) = step.words();
+            format!("{what} {how} {done}")
+        })
+        .collect();
+    format!("{why} ({})", said.join("; "))
+}
+
 /// A new description and names for an image.
 struct Change {
     project: Project,
     path: String,
     fingerprint: String,
-    add: Vec<String>,
-    /// The paths of the names that go.
-    remove: Vec<String>,
-    put: Option<Value>,
+    /// The names are added first and removed last, so that nothing is taken
+    /// away unless all the rest went well.
+    steps: Vec<Step>,
     etag: String,
 }
 
 impl Change {
-    /// The names are added first and removed last, so that nothing is taken
-    /// away unless all the rest went well.
     async fn apply(self, registry: &Registry, host: &str) -> Result<(), String> {
         let names = self.project.path("/1.0/images/aliases");
-        for name in &self.add {
-            let body = json!({"name": name, "target": self.fingerprint});
-            incus::call(registry, host, "POST", &names, Some(body))
-                .await
-                .map_err(|e| e.message)?;
-        }
-        if let Some(put) = self.put {
-            incus::put_tagged(registry, host, &self.path, put, &self.etag)
-                .await
-                .map_err(|e| match e.http {
-                    Some(412) => CHANGED.to_owned(),
-                    _ => e.message,
-                })?;
-        }
-        for path in &self.remove {
-            incus::call(registry, host, "DELETE", path, None)
-                .await
-                .map_err(|e| e.message)?;
+        for (at, step) in self.steps.iter().enumerate() {
+            let wrote = match step {
+                Step::Add(name) => {
+                    let body = json!({"name": name, "target": self.fingerprint});
+                    let posted = incus::call(registry, host, "POST", &names, Some(body));
+                    posted.await.map(drop)
+                }
+                Step::Describe(put) => {
+                    incus::put_tagged(registry, host, &self.path, put.clone(), &self.etag).await
+                }
+                Step::Remove { path, .. } => {
+                    let gone = incus::call(registry, host, "DELETE", path, None);
+                    gone.await.map(drop)
+                }
+            };
+            wrote.map_err(|e| stopped(&self.steps, at, &e))?;
         }
         Ok(())
     }
@@ -290,28 +342,27 @@ pub async fn update(
 
     let now = aliases(&record);
     let wanted: BTreeSet<String> = req.aliases.into_iter().collect();
-    let add: Vec<String> = wanted.difference(&now).cloned().collect();
-    if !add.iter().all(|name| valid_new_alias(name)) {
-        return Err(ApiError::bad_request(
-            "aliases: 1 to 63 letters, digits, '-', '_', '.', ':' or '/', not starting with \
-             '/' or '-', with no empty, '.' or '..' part between slashes",
-        ));
+    let mut steps = Vec::new();
+    for name in wanted.difference(&now) {
+        check_new_alias("aliases", name)?;
+        steps.push(Step::Add(name.clone()));
     }
+    steps.extend(described(&record, &req.description).map(Step::Describe));
     // Before the job, so that nothing is half saved.
-    let remove = now
-        .difference(&wanted)
-        .map(|name| match alias_path(name) {
-            Some(path) => Ok(project.path(&path)),
-            None => Err(ApiError::bad_request(format!(
+    for name in now.difference(&wanted) {
+        let Some(path) = alias_path(name) else {
+            return Err(ApiError::bad_request(format!(
                 "aliases: '{name}' can't be removed here, as it has an empty, '.' or '..' part \
                  between slashes"
-            ))),
-        })
-        .collect::<Result<_, _>>()?;
+            )));
+        };
+        steps.push(Step::Remove {
+            name: name.clone(),
+            path: project.path(&path),
+        });
+    }
     let change = Change {
-        add,
-        remove,
-        put: described(&record, &req.description),
+        steps,
         etag: read.etag,
         // Incus takes the start of a fingerprint, but not two images of it.
         fingerprint: record["fingerprint"]
@@ -374,7 +425,10 @@ pub async fn remove(
         incus::call(&registry, &host, "DELETE", &path, None)
             .await
             .map(drop)
-            .map_err(|e| e.message)
+            .map_err(|e| match is_lost(&e) {
+                true => format!("{} (the image may still have been deleted)", e.message),
+                false => e.message,
+            })
     };
     let caller = Caller::Person(user);
     Ok(target::spawn_host_job(&state, &caller, job, write))

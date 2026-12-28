@@ -245,11 +245,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `PATCH .../local-images/{fingerprint} {aliases, description}` → `image.update`. Both fields are needed: `aliases` are all the names
     the image is to have. The job adds the new ones (`POST /1.0/images/aliases`), writes the description, then removes the others, so a
     refused name (one that is taken) takes nothing away; names added before the refused one stay.
+  - A change that stops says why, and then of each of its writes what happened: "('a' was added; 'b' was not added; the description
+    was not saved; 'old' was not removed)". One that Incus didn't answer "may still have been" added, saved or removed; so too a
+    delete, "(the image may still have been deleted)".
   - The description is a property: a `PUT` of the image with all its `properties`, `public`, `auto_update`, `expires_at` and `profiles`,
     with the read's ETag as `If-Match` (changed meanwhile: the job fails with "it was changed meanwhile; read it again"). Empty takes
     the property away. Nothing is written if it is the same. An agent without `etag` is `409 agent_too_old`.
-  - A new name is 1 to 63 of letters, digits, `-`, `_`, `.`, `:` and `/`, not starting with `/` or `-`, with no empty, `.` or `..`
-    part between slashes (`400`). One that the image has may be anything Incus took and can be kept.
+  - A new name is 1 to 63 of letters, digits, `-`, `_`, `.`, `:` and `/`, starting and ending with a letter or digit (as Incus
+    asks), with no empty, `.` or `..` part between slashes (`400`). One that the image has may be anything Incus took and can be kept.
   - To remove a name it goes into Incus's path with its `/` as they are, each part percent-encoded: Incus takes all after
     `images/aliases/` as the name. One with an empty, `.` or `..` part (Incus takes `a//b`) can't go into a path: removing it is
     `400`, naming it, with nothing written. It goes when the image is deleted.

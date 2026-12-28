@@ -3,7 +3,7 @@ id: plan-images
 type: plan
 status: draft
 tags: [plan, backend, agent, frontend, incus-api, storage]
-updated: 2026-12-27
+updated: 2026-12-28
 summary: Build plan for host images: list, delete, create from, publish, and two agent streams for upload and download.
 ---
 
@@ -23,7 +23,7 @@ summary: Build plan for host images: list, delete, create from, publish, and two
 - The gates, the client generation, the public-repo and secret rules of [plan-instance-editing](plan-instance-editing.md#global-constraints) apply unchanged.
 - Every new endpoint takes `AuthUser` and is `Rule::Never` in `server/tests/keys_table.rs`. `local: true` on create refuses API keys.
 - Writes are jobs `image.update|delete|publish|upload`.
-- Fingerprints: 12 to 64 hex digits. Aliases: 1 to 63 of letters, digits, `-`, `_`, `.`, `:`, `/`, not starting with `/` or `-`.
+- Fingerprints: 12 to 64 hex digits. Aliases: 1 to 63 of letters, digits, `-`, `_`, `.`, `:`, `/`, starting and ending with a letter or digit, with no empty, `.` or `..` part between slashes.
 - No new `PROTOCOL_VERSION`; an older agent gives `ApiError::AGENT_TOO_OLD`.
 
 ## Review Focus

@@ -8,7 +8,7 @@ use server::keys::store::{self, NewKey};
 
 mod common;
 
-use common::incus::{Call, Env, env, incus, sync};
+use common::incus::{Call, Env, TIMED_OUT, env, incus, sync};
 
 const ALL: &str = "/1.0/images?recursion=1&all-projects=true";
 const ALIASES: &str = "/1.0/images/aliases";
@@ -57,45 +57,59 @@ fn vm() -> Value {
     })
 }
 
-/// How the writes of an [`images`] Incus go.
+/// How the writes of an [`images`] Incus go: the status of each.
 #[derive(Clone, Copy)]
 struct Writes {
-    /// Of a `POST` of an alias: the status and Incus's text.
-    post: (u16, &'static str),
+    /// Of a `POST` of the alias named first.
+    post: (&'static str, u16),
     put: u16,
-    delete_alias: u16,
+    /// Of a `DELETE` of the alias named first.
+    delete_alias: (&'static str, u16),
+    delete_image: u16,
 }
 
 const FINE: Writes = Writes {
-    post: (200, ""),
+    post: ("", 200),
     put: 200,
-    delete_alias: 200,
+    delete_alias: ("", 200),
+    delete_image: 200,
 };
 
 /// An Incus that has `record` as the image [`FP`], in `default` and in `media`.
 async fn images(record: Value, writes: Writes) -> Env {
     env(incus(move |call| {
-        let (status, error) = match (call.method.as_str(), call.path.as_str()) {
+        let status = match (call.method.as_str(), call.path.as_str()) {
             ("GET", ALL) => return sync(json!([oci(), named(&["debian/12"]), vm()])),
             ("GET", image) if image.starts_with("/1.0/images/") => {
                 let plain = image.split('?').next().unwrap();
-                if plain != path(FP) {
-                    (404, "Image not found")
-                } else {
+                if plain == path(FP) {
                     let (status, mut body) = sync(record.clone());
                     body["etag"] = json!("\"i1\"");
                     return (status, body);
                 }
+                404
             }
-            ("POST", _) => writes.post,
-            ("PUT", _) => (writes.put, "ETag doesn't match"),
-            ("DELETE", image) if image.starts_with(ALIASES) => (writes.delete_alias, "no"),
-            _ => (200, ""),
+            ("POST", _) if call.body["name"] == writes.post.0 => writes.post.1,
+            ("PUT", _) => writes.put,
+            ("DELETE", gone) if gone.starts_with(ALIASES) => {
+                let name = gone.strip_prefix(ALIASES).unwrap().split('?').next();
+                match name == Some(&format!("/{}", writes.delete_alias.0)) {
+                    true => writes.delete_alias.1,
+                    false => 200,
+                }
+            }
+            ("DELETE", _) => writes.delete_image,
+            _ => 200,
         };
-        match status {
-            200 => sync(json!({})),
-            _ => (status, json!({"type": "error", "error": error})),
-        }
+        let error = match status {
+            200 => return sync(json!({})),
+            TIMED_OUT => return (status, json!({})),
+            404 => "Image not found",
+            409 => "Alias already exists",
+            412 => "ETag doesn't match",
+            _ => "boom",
+        };
+        (status, json!({"type": "error", "error": error}))
     }))
     .await
 }
@@ -309,7 +323,8 @@ async fn bad_new_names_are_refused() {
     let long = "a".repeat(64);
     let bad = [
         "", "/a", "a/", "a//b", "-a", "a b", "a?b", "a%2Fb", "é", ".", "..", "a/..", "./a",
-        "a/./b", &long,
+        "a/./b", &long, // Incus wants a letter or digit at both ends.
+        "_a", ".a", ":a", "b-", "a_", "a.", "a:",
     ];
     for name in bad {
         let body = json!({"aliases": [name], "description": "Debian"});
@@ -319,7 +334,7 @@ async fn bad_new_names_are_refused() {
     assert!(writes(&env).is_empty());
 
     let longest = "a".repeat(63);
-    let body = json!({"aliases": [longest, "_a", ".a"], "description": "Debian"});
+    let body = json!({"aliases": [longest, "1", "A-_.:/b"], "description": "Debian"});
     let job = job(&env, patch(&env, &format!("/{FP}"), body).await).await;
     assert_eq!(job["state"], "success", "{job}");
 }
@@ -334,27 +349,114 @@ async fn both_fields_are_asked_for() {
     assert!(asked(&env).is_empty());
 }
 
-#[tokio::test]
-async fn a_refused_name_takes_none_away() {
-    let writes_ = Writes {
-        post: (409, "Alias \"new\" already exists"),
-        ..FINE
-    };
-    let env = images(named(&["old"]), writes_).await;
-    let body = json!({"aliases": ["new"], "description": "other"});
+/// The message of a change to those names and another description that stops.
+async fn stopped(had: &[&str], wanted: &[&str], writes: Writes) -> (Env, String) {
+    let env = images(named(had), writes).await;
+    let body = json!({"aliases": wanted, "description": "other"});
     let job = job(&env, patch(&env, &format!("/{FP}"), body).await).await;
     assert_eq!(job["state"], "failure", "{job}");
-    assert_eq!(job["message"], "Alias \"new\" already exists", "{job}");
-    assert_eq!(writes(&env), [format!("POST {ALIASES}")]);
+    let message = job["message"].as_str().unwrap().to_owned();
+    (env, message)
 }
 
 #[tokio::test]
-async fn a_description_changed_meanwhile() {
-    let env = images(named(&["old"]), Writes { put: 412, ..FINE }).await;
-    let body = json!({"aliases": [], "description": "other"});
-    let job = job(&env, patch(&env, &format!("/{FP}"), body).await).await;
-    assert_eq!(job["message"], "it was changed meanwhile; read it again");
-    assert_eq!(writes(&env), [format!("PUT {}", path(FP))]);
+async fn a_refused_name_says_what_was_saved() {
+    let refused = Writes {
+        post: ("b", 409),
+        ..FINE
+    };
+    let (env, message) = stopped(&["old"], &["a", "b", "c"], refused).await;
+    assert_eq!(
+        message,
+        "Alias already exists ('a' was added; 'b' was not added; 'c' was not added; \
+         the description was not saved; 'old' was not removed)"
+    );
+    // Nothing is taken away, and nothing more is tried.
+    assert_eq!(
+        writes(&env),
+        [format!("POST {ALIASES}"), format!("POST {ALIASES}")]
+    );
+}
+
+#[tokio::test]
+async fn a_description_changed_meanwhile_says_what_was_saved() {
+    let changed = Writes { put: 412, ..FINE };
+    let (env, message) = stopped(&["old"], &["new"], changed).await;
+    assert_eq!(
+        message,
+        "it was changed meanwhile; read it again ('new' was added; the description was \
+         not saved; 'old' was not removed)"
+    );
+    assert_eq!(
+        writes(&env),
+        [format!("POST {ALIASES}"), format!("PUT {}", path(FP))]
+    );
+}
+
+#[tokio::test]
+async fn a_name_that_is_not_removed_says_what_was_saved() {
+    let refused = Writes {
+        delete_alias: ("old/2", 500),
+        ..FINE
+    };
+    let had = ["old/1", "old/2", "old/3"];
+    let (env, message) = stopped(&had, &["new"], refused).await;
+    assert_eq!(
+        message,
+        "boom ('new' was added; the description was saved; 'old/1' was removed; \
+         'old/2' was not removed; 'old/3' was not removed)"
+    );
+    assert_eq!(writes(&env).len(), 4);
+}
+
+#[tokio::test]
+async fn a_write_without_an_answer_may_have_happened() {
+    let cases = [
+        (
+            Writes {
+                post: ("new", TIMED_OUT),
+                ..FINE
+            },
+            "'new' may still have been added; the description was not saved; \
+             'old' was not removed",
+        ),
+        (
+            Writes {
+                put: TIMED_OUT,
+                ..FINE
+            },
+            "'new' was added; the description may still have been saved; \
+             'old' was not removed",
+        ),
+        (
+            Writes {
+                delete_alias: ("old", TIMED_OUT),
+                ..FINE
+            },
+            "'new' was added; the description was saved; 'old' may still have been removed",
+        ),
+    ];
+    for (lost, said) in cases {
+        let (_env, message) = stopped(&["old"], &["new"], lost).await;
+        assert_eq!(
+            message,
+            format!("Incus did not answer within 30 s ({said})")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_delete_without_an_answer_may_have_happened() {
+    let lost = Writes {
+        delete_image: TIMED_OUT,
+        ..FINE
+    };
+    let env = images(named(&[]), lost).await;
+    let job = job(&env, delete(&env, &format!("/{FP}")).await).await;
+    assert_eq!(
+        job["message"], "Incus did not answer within 30 s (the image may still have been deleted)",
+        "{job}"
+    );
 }
 
 #[tokio::test]

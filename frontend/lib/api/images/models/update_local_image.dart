@@ -5,9 +5,9 @@
 class UpdateLocalImage {
   const UpdateLocalImage({
     /// All its names. A new one is 1 to 63 letters, digits, `-`, `_`, `.`, `:`
-    /// or `/`, not starting with `/` or `-`, with no empty, `.` or `..` part
-    /// between slashes. One that it has may be anything, but one with such a
-    /// part can only be kept.
+    /// or `/`, starting and ending with a letter or digit, with no empty, `.`
+    /// or `..` part between slashes. One that it has may be anything, but one
+    /// with such a part can only be kept.
     required this.aliases,
 
     /// Empty takes the description away.
@@ -28,9 +28,9 @@ class UpdateLocalImage {
       );
 
   /// All its names. A new one is 1 to 63 letters, digits, `-`, `_`, `.`, `:`
-  /// or `/`, not starting with `/` or `-`, with no empty, `.` or `..` part
-  /// between slashes. One that it has may be anything, but one with such a
-  /// part can only be kept.
+  /// or `/`, starting and ending with a letter or digit, with no empty, `.`
+  /// or `..` part between slashes. One that it has may be anything, but one
+  /// with such a part can only be kept.
   final List<String> aliases;
 
   /// Empty takes the description away.
