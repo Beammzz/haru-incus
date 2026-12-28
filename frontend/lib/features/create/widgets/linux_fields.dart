@@ -2,12 +2,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/api.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../../cloud_init/data/cloud_target.dart';
 import '../../cloud_init/widgets/cloud_init_editor.dart';
 import '../../cloud_init/widgets/snippet_menu.dart';
 import '../../hosts/providers/hosts_provider.dart';
+import '../../images/providers/images_provider.dart';
 import '../../instances/data/instance_view.dart';
 import '../data/create_form.dart';
 import '../data/linux_form.dart';
@@ -25,6 +27,7 @@ class LinuxFields extends ConsumerWidget {
     required this.mode,
     required this.where,
     required this.images,
+    required this.local,
     required this.options,
     required this.errors,
     required this.onChanged,
@@ -37,6 +40,9 @@ class LinuxFields extends ConsumerWidget {
   final CreateMode mode;
   final ProjectRef? where;
   final AsyncValue<List<LinuxImage>>? images;
+
+  /// The images that the host keeps for the project.
+  final AsyncValue<List<LocalImage>>? local;
   final AsyncValue<HostOptions>? options;
   final Map<String, String> errors;
   final VoidCallback onChanged;
@@ -63,12 +69,25 @@ class LinuxFields extends ConsumerWidget {
             retryKey: 'retry-images',
             onRetry: () => ref.invalidate(linuxImagesProvider(where!.hostId)),
           ),
+        // An older hub has no such list: there is nothing to offer then.
+        if (local?.error case final error?
+            when !local!.isLoading &&
+                errorCode(error) != 'hub_too_old' &&
+                source == null)
+          LoadFailed(
+            "Couldn't read the images on this host",
+            error,
+            retryKey: 'retry-local-images',
+            onRetry: () => ref.invalidate(imagesProvider(where!.hostId)),
+          ),
         if (source == null)
           ImagePicker(
             key: const ValueKey('linux-image'),
             images: images?.value,
+            local: local?.value ?? const [],
             mode: mode,
             selected: form.image,
+            selectedLocal: form.local,
             hint: where == null
                 ? 'Pick a host first.'
                 : reading
@@ -77,6 +96,10 @@ class LinuxFields extends ConsumerWidget {
             error: errors['image'],
             onPicked: (image) {
               form.image = image;
+              onChanged();
+            },
+            onPickedLocal: (image) {
+              form.local = image;
               onChanged();
             },
           ),
@@ -137,13 +160,15 @@ class LinuxFields extends ConsumerWidget {
 
   Widget _cloudInit() {
     final image = form.image;
-    final canBeOn = image?.cloudAlias != null;
-    return SwitchListTile(
+    final own = form.local;
+    // One of the host's can be tried, whatever it says.
+    final canBeOn = own != null || image?.cloudAlias != null;
+    final toggle = SwitchListTile(
       key: const ValueKey('cloud-init'),
       contentPadding: EdgeInsets.zero,
       title: const Text('Cloud-init'),
       subtitle: Text(
-        image == null
+        image == null && own == null
             ? 'Pick an image first.'
             : canBeOn
             ? 'Sets up users, SSH keys and packages on the first start.'
@@ -156,6 +181,25 @@ class LinuxFields extends ConsumerWidget {
               onChanged();
             }
           : null,
+    );
+    if (own == null || own.cloudInit || !form.cloudInit) return toggle;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        toggle,
+        const Row(
+          spacing: Space.sm,
+          children: [
+            Icon(Icons.warning_amber_outlined, size: Sizes.icon),
+            Expanded(
+              child: Text(
+                "This image doesn't say that it has cloud-init. Without it, "
+                'the text does nothing.',
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 

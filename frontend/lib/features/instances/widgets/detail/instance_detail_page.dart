@@ -9,6 +9,7 @@ import '../../../../core/tokens.dart';
 import '../../../files/data/file_paths.dart';
 import '../../../files/widgets/files_tab.dart';
 import '../../../hosts/providers/hosts_provider.dart';
+import '../../../images/widgets/publish_dialog.dart';
 import '../../data/instance_availability.dart';
 import '../../data/instance_op.dart';
 import '../../data/instance_view.dart';
@@ -123,6 +124,10 @@ class InstanceDetailPage extends ConsumerWidget {
             onDelete: state.detail == null
                 ? null
                 : () => _delete(context, ref, state.detail!.ephemeral),
+            onPublish: () => showDialog<void>(
+              context: context,
+              builder: (_) => PublishDialog(instance),
+            ),
           ),
           if (state.detail != null &&
               (!availability.online || state.error != null))
@@ -257,12 +262,14 @@ class _Header extends StatelessWidget {
     required this.summary,
     required this.availability,
     required this.onDelete,
+    required this.onPublish,
   });
 
   final InstanceRef instance;
   final InstanceSummary? summary;
   final Availability availability;
   final VoidCallback? onDelete;
+  final VoidCallback onPublish;
 
   @override
   Widget build(BuildContext context) {
@@ -309,6 +316,7 @@ class _Header extends StatelessWidget {
             instance: summary,
             enabled: availability.online,
             onDelete: onDelete,
+            onPublish: onPublish,
           ),
       ],
     );

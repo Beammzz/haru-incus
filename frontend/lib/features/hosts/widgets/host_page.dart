@@ -14,6 +14,7 @@ import '../../../core/tokens.dart';
 import '../../../core/usage_bar.dart';
 import '../../files/data/file_paths.dart';
 import '../../files/widgets/files_tab.dart';
+import '../../images/data/image_view.dart' show imagesPath;
 import '../../instances/data/instance_availability.dart';
 import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instances_provider.dart';
@@ -324,6 +325,7 @@ class _Elsewhere extends StatelessWidget {
         row(Destination.storage, storagePath(host: host.id)),
         row(Destination.networks, networksPath(host: host.id)),
         row(Destination.profiles, profilesPath(host: host.id)),
+        row(Destination.images, imagesPath(host: host.id)),
         row(Destination.projects, projectsPath(host: host.id)),
       ],
     );

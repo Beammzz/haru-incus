@@ -109,6 +109,7 @@ class InstancePageActions extends ConsumerWidget {
     required this.instance,
     required this.enabled,
     required this.onDelete,
+    required this.onPublish,
   });
 
   final InstanceSummary instance;
@@ -118,6 +119,7 @@ class InstancePageActions extends ConsumerWidget {
 
   /// Null while it can't be deleted yet.
   final VoidCallback? onDelete;
+  final VoidCallback onPublish;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -200,6 +202,12 @@ class InstancePageActions extends ConsumerWidget {
                 InstanceOp.forceStop.label,
                 start(InstanceOp.forceStop),
               ),
+            item(
+              'publish',
+              Icons.album_outlined,
+              'Publish as image',
+              enabled && !busy ? onPublish : null,
+            ),
             item(
               InstanceOp.delete.name,
               Icons.delete_outline,

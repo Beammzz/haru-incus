@@ -63,7 +63,7 @@ class BrowserFiles implements DeviceFiles {
     String path, {
     required bool overwrite,
   }) => _put(
-    file,
+    (file as _BrowserFile).file,
     to.contentEndpoint,
     Uri(
       path: to.contentEndpoint,
@@ -73,15 +73,27 @@ class BrowserFiles implements DeviceFiles {
 
   @override
   Transfer send(DeviceFile file, String endpoint) =>
-      _put(file, endpoint, endpoint);
+      _put((file as _BrowserFile).file, endpoint, endpoint);
+
+  @override
+  Transfer sendParts(
+    List<DeviceFile> files,
+    String endpoint, {
+    void Function(Object? answer)? onAnswer,
+  }) {
+    // A blob of them reads them as it is sent, as one file would be.
+    final parts = [for (final file in files) (file as _BrowserFile).file];
+    return _put(web.Blob(parts.toJS), endpoint, endpoint, onAnswer);
+  }
 
   /// The browser reads the file as it sends it, says its length itself and has
   /// no time limit.
   Transfer _put(
-    DeviceFile file,
+    web.Blob body,
     String endpoint,
-    String uri,
-  ) => (OnProgress onProgress, CancelToken cancel) async {
+    String uri, [
+    void Function(Object? answer)? onAnswer,
+  ]) => (OnProgress onProgress, CancelToken cancel) async {
     final options = RequestOptions(path: endpoint, method: 'PUT');
     final done = Completer<void>();
     final request = web.XMLHttpRequest()
@@ -107,7 +119,9 @@ class BrowserFiles implements DeviceFiles {
     request
       ..onload = ((web.Event _) {
         if (request.status >= 200 && request.status < 300) {
-          if (!done.isCompleted) done.complete();
+          if (done.isCompleted) return;
+          onAnswer?.call(_decoded(request.responseText));
+          done.complete();
           return;
         }
         fail(_refused(options, request.status, request.responseText));
@@ -120,17 +134,21 @@ class BrowserFiles implements DeviceFiles {
       fail(error);
       request.abort();
     }).ignore();
-    request.send((file as _BrowserFile).file);
+    request.send(body);
     await done.future;
   };
 
-  DioException _refused(RequestOptions options, int status, String body) {
-    Object? data;
+  /// What the hub said: its JSON, else the text as it is.
+  Object? _decoded(String body) {
     try {
-      data = jsonDecode(body);
+      return jsonDecode(body);
     } on FormatException {
-      data = body;
+      return body;
     }
+  }
+
+  DioException _refused(RequestOptions options, int status, String body) {
+    final data = _decoded(body);
     final error = DioException.badResponse(
       statusCode: status,
       requestOptions: options,
@@ -148,16 +166,63 @@ class BrowserFiles implements DeviceFiles {
 
   @override
   Future<Transfer?> download(HubFiles from, String path, String name) async {
-    final link = web.HTMLAnchorElement()
-      ..href = Uri(
+    _click(
+      Uri(
         path: from.contentEndpoint,
         queryParameters: from.query({'path': path}),
-      ).toString()
+      ).toString(),
+      name,
+    );
+    return null;
+  }
+
+  @override
+  Future<Transfer?> save(String endpoint, String name) async {
+    await _ask(endpoint);
+    _click(endpoint, name);
+    return null;
+  }
+
+  /// The browser's own download, which keeps nothing in memory.
+  void _click(String uri, String name) {
+    final link = web.HTMLAnchorElement()
+      ..href = uri
       ..download = name;
     web.document.body!.append(link);
     link
       ..click()
       ..remove();
-    return null;
+  }
+
+  /// Asks for [endpoint] as far as the status, and drops it then: a browser
+  /// would not say why the hub refused a download, or would save that as the
+  /// file.
+  Future<void> _ask(String endpoint) {
+    final options = RequestOptions(path: endpoint);
+    final done = Completer<void>();
+    final request = web.XMLHttpRequest()..open('GET', endpoint);
+    request.onreadystatechange = ((web.Event _) {
+      if (done.isCompleted) return;
+      final status = request.status;
+      final state = request.readyState;
+      if (state >= web.XMLHttpRequest.HEADERS_RECEIVED &&
+          status >= 200 &&
+          status < 300) {
+        // First: abort() comes back here at once.
+        done.complete();
+        request.abort();
+      } else if (state == web.XMLHttpRequest.DONE) {
+        done.completeError(
+          status == 0
+              ? DioException.connectionError(
+                  requestOptions: options,
+                  reason: 'The server did not answer.',
+                )
+              : _refused(options, status, request.responseText),
+        );
+      }
+    }).toJS;
+    request.send();
+    return done.future;
   }
 }

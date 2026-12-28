@@ -62,6 +62,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/networks?host=` | The networks of every host. |
 | `/profiles?host=` | The profiles of every host ([Profiles](#profiles)). |
 | `/hosts/:h/profiles/:p?project=` | One profile; with `/yaml` behind the name, as YAML. |
+| `/images?host=` | The images every host keeps ([Images](#images)). |
 | `/projects?host=` | The Incus projects of every host ([Projects](#projects)). |
 | `/create` | New OCI container, Linux container or VM (see the create forms below). |
 | `/settings` | Account and sign out, how long the history of the Dashboard is kept and the export for Prometheus, app info. Leads to the [API keys](#api-keys) and [Snippets page](#snippets-page). |
@@ -70,7 +71,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 | `/settings/snippets` | Saved cloud-init snippets, by name. |
 | `/settings/snippets/new`, `/settings/snippets/:id` | A new or a saved snippet in the editor. |
 - Host page: opened from the name in the table or the whole card on a phone; Hosts stays highlighted, and Android's Back goes to the Hosts page.
-  On a phone its Overview has rows to Storage, Networks, Profiles and Projects, with this host picked.
+  On a phone its Overview has rows to Storage, Networks, Profiles, Images and Projects, with this host picked.
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Instances table: a press on a column's name sorts by it, a second one turns it round. Names, addresses and images are in the monospace font. The main IPv4 address shows (without one, the first that isn't internal), the rest as "+n" with a tooltip; internal ones aren't counted. A search for another address shows that one, with its interface.
   Phone rows have no buttons, so none is pressed while scrolling. When nothing matches, "Clear filters" resets the search and all filters.
@@ -78,7 +79,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   Internal addresses (`docker0`, `br-*` and `veth*`, see [spec-backend](spec-backend.md)) are folded as "n internal bridges": nothing outside the instance can reach them.
 - Projects ([spec-projects](spec-projects.md)): an instance is its host, project and name (`InstanceRef`); `default` is never written, neither in the URL nor in a request or a pin.
   One of another project has that name as a label wherever it is listed. The filter, and the project of the create form, are there once an instance is in a second one.
-- Buttons in the header: start, or stop and restart (a phone has restart in the menu). The "…" menu has the rest: pin to the sidebar (wide only), force stop, delete.
+- Buttons in the header: start, or stop and restart (a phone has restart in the menu). The "…" menu has the rest: pin to the sidebar (wide only), force stop, [publish as image](#images), delete.
   An OCI container made here also has the Image card (see [OCI update and roll back](#oci-update-and-roll-back)).
 - Instance page: opened from the name in the table or the whole row. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
   offline host too; the body then shows the last detail under "Out of date", or asks for the host to be online. A deleted instance shows "This instance no longer exists."
@@ -87,7 +88,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
     A read that fails for another reason shows that error with Try again, not "no longer exists".
   - Overview shows CPU, memory and disks as bars (just the used amount when there is no known limit), then processes, uptime and facts. No history or graphs.
     Usage has no events, so it reads the detail every 5 s, only while the tab is on screen, the app in the foreground, the host online and the instance running.
-  - Snapshots: create (name optional, typed on the page; it stays there when the create fails), restore and delete, both after asking. The list is read again on `instance.changed` and after every operation here.
+  - Snapshots: create (name optional, typed on the page; it stays there when the create fails), restore and delete, both after asking, and [publish as image](#images). The list is read again on `instance.changed` and after every operation here.
   - Log: escape sequences stripped, opens at its end, Copy and Refresh. It loads when opened and on Refresh, never on events: reading a log can raise an event itself.
   - Config: see [Editing an instance](#editing-an-instance).
   - When a read fails, the old data stays under "Out of date" with the reason and Try again. Android's Back goes to the instance list.
@@ -146,6 +147,23 @@ Why and how: [spec-profiles](spec-profiles.md). `lib/features/profiles/`.
   After a copy or rename the page of the new name opens, after a delete the list; not if another page is open by then.
 - Offline host: everything is off, what was read stays. One that was deleted or renamed elsewhere says "This profile no longer exists."
 - The sidebar has Profiles under Networks. A phone reaches it from a host's Overview, and marks Hosts in the bottom bar; Back leads to the list.
+
+## Images
+Why and how: [spec-images](spec-images.md). `lib/features/images/`.
+- List: read per host (`imagesProvider`), again on `local_images.changed` and when an `image.*` job of the host ends, a failed one too: Incus sends no event for a delete
+  of an image that another project has as well, or for a publish whose name failed. Name (the aliases, else 12 characters of the fingerprint), host, project (once one
+  isn't `default`), description, type (OCI, VM or Container, "· cached"), architecture, size, created. A hub from before images says to update it.
+- Menu: Create instance (not for OCI; off for another architecture, with the reason), Edit (names and description), Download, Delete (asks first).
+- A new name is 1 to 63 of letters, digits, `-`, `_`, `.`, `:` and `/`, from a letter or digit to one, without an empty, `.` or `..` part between slashes.
+- "Upload image": host, project, one file or two (the metadata, then the root file system or VM disk, and which of both it is), name, description. A project is offered if it
+  has images or things of its own. A taken name is refused before anything is sent. The dialog says how long it takes and that it has to stay open; leaving asks.
+  - The code is asked for before sending (`fresh` of `GET /auth/me`): a browser that is still sending may not hear why the hub refused.
+  - The files go as one body, read in pieces (`DeviceFiles.sendParts`). Once the hub has it, "The host is making the image" and the dialog can be closed.
+- Download: the code, then the image's files, one or two, each with its own Download (`DeviceFiles.save`).
+  - Web: the app first asks for the file as far as the status, so that a refusal is said and not saved as the file; then the browser downloads it, and shows a cut one as failed.
+  - Android: the app writes the file. A refusal and a cut are said, and no half file is left.
+- "Publish as image" (the instance's "…" menu, or a snapshot's row): from "As it is now" (only a stopped instance) or a snapshot, a name and a description. It says that the image holds
+  all files, passwords too. What the hub refuses meanwhile is shown as any other refusal.
 
 ## Projects
 Why and how: [spec-projects](spec-projects.md). `lib/features/projects/`. The list works as those of Storage and networks: read per host (`projectsProvider`), again on `projects.changed`, and when a `project.*` or `instance.move` job of the host ends.
@@ -253,6 +271,9 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 ### Linux form
 - What it is for and how it goes on: [spec-create-linux](spec-create-linux.md).
 - The image list is read only when a Linux mode is picked, so the OCI form never waits for it. A failed read offers a retry. Create is off until the list and the host's options are there.
+- "On this host" comes above the image server's list: the host's [images](#images) for the mode and its architecture (`arm` is `armv7l`), without OCI ones. A project has its own if it has any;
+  else none if it has things of its own, else those of `default`. One can be picked while the image server doesn't answer, and goes out as its fingerprint with `local`.
+  Cloud-init can be switched on for it; picking one that doesn't say it has cloud-init switches it off, and switching it on then warns.
 - The picker lists only images for the mode ("Debian 13 (trixie)"; the variant behind when it isn't `default`). All words of the search must be in the title or an alias. On phones it fills the screen.
 - Another host or mode keeps the picked image if it is there and fits, else clears it. A profile or network that the host lacks goes back to `default` and "As in the profile".
 - Limits are whole numbers and only sent when given; memory goes out in MiB. A hint says what empty means.
@@ -328,12 +349,12 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 
 ## Responsive layout
 - Width ≥ 840 px: sidebar + table. Narrower: bottom navigation with Dashboard in the centre, rows of two lines instead of tables.
-- Sidebar (204 px): the pages (Storage, Networks, Profiles and Projects under Hosts, not in the bottom bar) with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
+- Sidebar (204 px): the pages (Storage, Networks, Profiles, Images and Projects under Hosts, not in the bottom bar) with counts ("9/12" instances run, "2/3" hosts are online), then every host, then the pinned instances. Each list folds, and that is kept on the device.
   - A host shows how many instances run and its CPU (the last 15 s), memory and disk, from `host_info` and live from `host.stats`; from 85% the bar is amber. Offline: the last contact and no bars. With five hosts or more each is one line with its highest value.
   - Pins are kept on the device (web `localStorage`, Android's app storage) for each server, by host id, project and name. A pin goes when its instance is removed, or when a list read from the hub (not one built from events) no longer has it on an online host; it stays while the host is offline or sends no instances yet, and while an update or roll back has the instance under another name.
 - Tasks: a bar below every page with what people did, from `GET /tasks` and live from `job.updated` and `update.run` ([spec-redesign](spec-redesign.md#tasks)). What an API key started isn't there.
   - Open, a wide screen lists time, what, on what, host, state and result; folded, the latest one. That choice is kept on the device. On a phone it is a line with the latest, which opens to a list; none while there are no tasks.
-  - A row opens the instance, the host, or the host's Updates tab; a volume, ISO, bucket, S3, network or profile task opens its list with the host picked (attach and detach: the instance). None if it is gone.
+  - A row opens the instance, the host, or the host's Updates tab; a volume, ISO, bucket, S3, network, profile or image task opens its list with the host picked (attach and detach: the instance). None if it is gone.
   - A running task of a job with `progress` shows it: "2.1 of 5.8 GiB". An ended task never goes back to running because of a list read earlier. After a gap longer than the first page, the list starts afresh.
   - Not shown: beside a full-screen terminal, on a wide screen lower than 480 px, and with a hub that has no `/tasks`.
 - Detail tabs become a scrollable tab bar on phones.
@@ -346,7 +367,7 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - The editor is a page of its own above the instance's or host's page, which stays below with its shell. Leaving with changes asks, and the browser asks too.
   When the session ends, the text is kept in memory for after the next sign-in.
 - Transfers are the platform's own (`device_files_web.dart`, `device_files_io.dart` with `DocumentsChannel.kt`): the browser never has a file in memory, Android sends it in pieces of 256 KiB.
-  ISO uploads use the same (`DeviceFiles.send`, [Storage and networks](#storage-and-networks)).
+  ISO uploads use the same (`DeviceFiles.send`, [Storage and networks](#storage-and-networks)), and so do [images](#images) (`sendParts`, `save`).
   A dialog shows how far it is and can cancel.
 
 ## Screen

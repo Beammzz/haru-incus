@@ -171,6 +171,8 @@ class _YamlPageState extends ConsumerState<YamlPage> {
     } on Object catch (error) {
       if (!mounted) return;
       _failure = "Couldn't read it again: ${errorMessage(error)}";
+      // What stood beside the text is older than what may be saved now.
+      _current = null;
     }
     setState(() => _busy = false);
   }

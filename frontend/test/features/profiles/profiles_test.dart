@@ -1079,6 +1079,26 @@ void main() {
       expect(find.text('Leave without saving?'), findsOneWidget);
     });
 
+    testWidgets('drops what it showed before when the next one cannot be '
+        'read', (tester) async {
+      final hub = _hub(users: const []);
+      final events = await cutOff(
+        tester,
+        hub,
+        const FakeReply(200, {'version': 'v2', 'yaml': 'as before\n'}),
+      );
+      expect(_key('yaml-now'), findsOneWidget);
+      await _press(tester, 'save');
+      hub.reply(
+        'GET',
+        '$_web/yaml',
+        FakeReply.error(504, 'timeout', 'too slow'),
+      );
+      await _end(tester, events, failure: _cutOff);
+      expect(_key('yaml-now'), findsNothing);
+      expect(find.text('mine\n'), findsOneWidget);
+    });
+
     testWidgets('keeps the form of a new device', (tester) async {
       final hub = _hub()..reply('PUT', '$_web/devices/eth1', _accepted);
       final events = await _open(tester, hub);

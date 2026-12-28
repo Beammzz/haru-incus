@@ -1,6 +1,7 @@
 import '../../../api/incus_ui_api.dart';
 import '../../../core/format.dart';
 import '../../hosts/data/host_view.dart';
+import '../../images/data/image_view.dart' show imagesPath;
 import '../../instances/data/instance_view.dart';
 import '../../networks/providers/networks_provider.dart' show networksPath;
 import '../../profiles/providers/profiles_provider.dart' show profilesPath;
@@ -31,6 +32,17 @@ extension TaskView on Task {
 
   /// Whether the host is all that can be named: its job has no target.
   bool get namesHost => isAboutHost || kind == 's3.set';
+
+  /// [target] as it is shown: of an image that is named by its fingerprint,
+  /// the start of it.
+  String? get shownTarget {
+    final about = target;
+    final fingerprint =
+        (kind == 'image.delete' || kind == 'image.update') &&
+        about != null &&
+        about.length > 12;
+    return fingerprint ? about.substring(0, 12) : about;
+  }
 
   /// "Start", "Update incus-ui", …
   String get title => switch ((kind, action)) {
@@ -65,6 +77,10 @@ extension TaskView on Task {
     ('profile.update', _) => 'Edit profile',
     ('profile.rename', _) => 'Rename profile',
     ('profile.delete', _) => 'Delete profile',
+    ('image.update', _) => 'Edit image',
+    ('image.delete', _) => 'Delete image',
+    ('image.publish', _) => 'Publish image',
+    ('image.upload', _) => 'Upload image',
     ('project.create', _) => 'Create project',
     ('project.update', _) => 'Edit project',
     ('project.limits', _) => 'Set limits',
@@ -114,6 +130,7 @@ extension TaskView on Task {
       'bucket' || 's3' => storagePath(tab: StorageTab.buckets, host: hostId),
       'network' => networksPath(host: hostId),
       'profile' => profilesPath(host: hostId),
+      'image' => imagesPath(host: hostId),
       'project' => projectsPath(host: hostId),
       _ => null,
     };

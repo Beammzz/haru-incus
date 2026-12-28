@@ -24,6 +24,21 @@ class FakeDevice implements DeviceFiles {
   /// Where other files went.
   final sends = <String>[];
 
+  /// The files of each of [sendParts], in order.
+  final joined = <List<String>>[];
+
+  /// `endpoint as name` of each [save].
+  final saves = <String>[];
+
+  /// What the hub answers a [sendParts] that went through with.
+  Object? answered = const {'job_id': 'j1'};
+
+  /// Whether [save] leaves something to wait for, as Android does.
+  bool streams = false;
+
+  /// What the next [save] is refused with.
+  Object? refusal;
+
   /// Fail only after the last byte, instead of halfway.
   bool sentAll = false;
 
@@ -68,6 +83,29 @@ class FakeDevice implements DeviceFiles {
   Transfer send(DeviceFile file, String endpoint) {
     sends.add(endpoint);
     return _transfer(file.size);
+  }
+
+  @override
+  Transfer sendParts(
+    List<DeviceFile> files,
+    String endpoint, {
+    void Function(Object? answer)? onAnswer,
+  }) {
+    sends.add(endpoint);
+    joined.add([for (final file in files) file.name]);
+    final size = files.fold(0, (sum, file) => sum + file.size);
+    final transfer = _transfer(size);
+    return (onProgress, cancel) async {
+      await transfer(onProgress, cancel);
+      onAnswer?.call(answered);
+    };
+  }
+
+  @override
+  Future<Transfer?> save(String endpoint, String name) async {
+    saves.add('$endpoint as $name');
+    if (refusal case final refusal?) throw refusal;
+    return streams ? _transfer(10) : null;
   }
 
   @override

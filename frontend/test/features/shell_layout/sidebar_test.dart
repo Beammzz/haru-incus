@@ -348,7 +348,7 @@ void main() {
   testWidgets(
     'every_low_window_fits',
     (tester) async {
-      for (var height = 300.0; height <= 520; height += 10) {
+      for (var height = 300.0; height <= 600; height += 10) {
         await pumpApp(
           tester,
           hub: signedInHub(),

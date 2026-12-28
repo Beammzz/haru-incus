@@ -3,7 +3,7 @@ id: reference-feature-gaps
 type: reference
 status: active
 tags: [frontend, backend, incus-api, overview]
-updated: 2026-12-27
+updated: 2026-12-28
 summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; read it before picking the next feature.
 ---
 
@@ -18,7 +18,7 @@ summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; rea
 - Editing: other devices (USB, unix, TPM, PCI, …) and config keys without a form (such as I/O and network limits,
   syscall interception, `raw.*`) can only be changed as YAML ([spec-instance-editing](../specs/spec-instance-editing.md)).
 - Rename, copy, freeze and pause.
-- Export and import a backup, rebuild, publish as an image.
+- Export and import a backup, rebuild.
 - Move to another storage pool.
 - Bulk actions (start, stop, delete several).
 - Create: several profiles, extra devices, raw config or YAML, from a backup or an external disk file.
@@ -28,7 +28,7 @@ summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; rea
 ## Snapshots
 - Schedules, setting an expiry, stateful snapshots.
 - Rename or edit, bulk delete.
-- Create an instance or an image from a snapshot.
+- Create an instance from a snapshot.
 
 ## Profiles
 - A profile's volumes and root disk can only be changed as YAML ([spec-profiles](../specs/spec-profiles.md)).
@@ -43,9 +43,6 @@ summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; rea
 - ACLs, forwards, load balancers, peering.
 - DHCP leases and IPAM.
 - Most bridge settings, such as DNS and MTU.
-
-## Images
-- A list of local images: upload, download, delete, create an instance from one.
 
 ## Projects
 - Restrictions, the limits other than memory, CPU and disk, a toggle per feature.

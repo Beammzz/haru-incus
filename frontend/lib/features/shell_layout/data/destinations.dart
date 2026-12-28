@@ -30,6 +30,13 @@ enum Destination {
     Icons.tune,
     onPhone: false,
   ),
+  images(
+    'Images',
+    '/images',
+    Icons.album_outlined,
+    Icons.album,
+    onPhone: false,
+  ),
   projects(
     'Projects',
     '/projects',

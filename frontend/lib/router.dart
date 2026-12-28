@@ -13,6 +13,8 @@ import 'features/cloud_init/widgets/snippets_page.dart';
 import 'features/create/widgets/create_page.dart';
 import 'features/hosts/widgets/host_page.dart';
 import 'features/hosts/widgets/hosts_page.dart';
+import 'features/images/data/image_view.dart';
+import 'features/images/widgets/images_page.dart';
 import 'features/instances/data/instance_view.dart';
 import 'features/instances/widgets/detail/instance_detail_page.dart';
 import 'features/instances/widgets/instances_page.dart';
@@ -36,7 +38,7 @@ import 'features/updates/widgets/updates_page.dart';
 
 const _home = '/instances';
 
-/// `/login`, `/instances`, `/create`, `/hosts`, `/storage`, `/networks`, `/profiles`,
+/// `/login`, `/instances`, `/create`, `/hosts`, `/storage`, `/networks`, `/profiles`, `/images`,
 /// `/hosts/:h/profiles/:p` (with `/yaml`), `/projects`, `/hosts/:h`,
 /// `/hosts/:h/instances/:n` (`?project=` outside of `default`), both with `/edit` for a file, `/dashboard`, `/updates`, `/settings`, `/settings/snippets` with
 /// `/new` and `/:id`. Signed out, everything goes to `/login` (remembering where it was
@@ -69,7 +71,11 @@ final routerProvider = Provider<GoRouter>((ref) {
           ),
           GoRoute(
             path: '/create',
-            pageBuilder: (_, _) => const NoTransitionPage(child: CreatePage()),
+            pageBuilder: (_, state) => NoTransitionPage(
+              child: CreatePage(
+                preset: imagePreset(state.uri.queryParameters),
+              ),
+            ),
           ),
           GoRoute(
             path: '/hosts',
@@ -151,6 +157,12 @@ final routerProvider = Provider<GoRouter>((ref) {
               );
             },
             routes: [_profileYaml],
+          ),
+          GoRoute(
+            path: '/images',
+            pageBuilder: (_, state) => NoTransitionPage(
+              child: ImagesPage(hostId: state.uri.queryParameters['host']),
+            ),
           ),
           GoRoute(
             path: '/projects',

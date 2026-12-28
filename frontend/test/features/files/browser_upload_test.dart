@@ -33,7 +33,26 @@ void main() {
       '/tmp/a.iso',
       overwrite: false,
     ),
+    'an image of two files': (file) => device.sendParts([
+      file,
+      file,
+    ], '/api/v1/hosts/h/local-image-uploads/a?metadata_size=1'),
   };
+
+  // The test's own server has nothing there: what the browser would save.
+  test('a refused download is said, not saved', () async {
+    await expectLater(
+      device.save('/api/v1/hosts/h/local-images/a/files/image', 'a'),
+      throwsA(
+        isA<DioException>().having(
+          (error) => error.response?.statusCode,
+          'status',
+          404,
+        ),
+      ),
+    );
+    expect(web.document.querySelector('a[download]'), isNull);
+  });
 
   for (final MapEntry(key: what, value: upload) in uploads.entries) {
     test('cancelling the upload of $what is a cancel, not an error', () async {

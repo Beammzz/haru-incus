@@ -273,6 +273,41 @@ Map<String, Object?> sampleReplies() {
       '$base/hosts/$id/storage': storage,
       '$base/hosts/$id/networks': networks,
     },
+    '$base/hosts/h-a/local-images': [
+      {
+        'fingerprint': '1' * 64,
+        'project': 'default',
+        'aliases': ['golden/web-server-with-a-rather-long-name', 'web'],
+        'description': 'The web base with the usual tools already set up',
+        'kind': 'container',
+        'oci': false,
+        'architecture': 'x86_64',
+        'size': 314572800,
+        'created_at': 1796119200,
+        'cached': false,
+        'cloud_init': true,
+      },
+      {
+        'fingerprint': '2' * 64,
+        'project': 'media',
+        'aliases': <String>[],
+        'description': '',
+        'kind': 'vm',
+        'oci': false,
+        'architecture': 'x86_64',
+        'size': 2147483648,
+        'created_at': null,
+        'cached': true,
+        'cloud_init': false,
+      },
+    ],
+    '$base/hosts/h-a/local-images/${'1' * 64}/files': {
+      'files': [
+        {'part': 'metadata', 'name': '${'1' * 12}-metadata.tar.xz'},
+        {'part': 'rootfs', 'name': '${'1' * 12}.squashfs'},
+      ],
+    },
+    '$base/hosts/h-c/local-images': <Object>[],
     '$base/hosts/h-a/profiles': [
       {
         'name': 'default',
@@ -645,6 +680,7 @@ const samplePages = {
   'profile': '/hosts/h-a/profiles/media-server-with-a-rather-long-name',
   'profile-yaml': '/hosts/h-a/profiles/spare/yaml',
   'profile-offline': '/hosts/h-b/profiles/default',
+  'images': '/images',
   'projects': '/projects',
   'dashboard': '/dashboard',
   'updates': '/updates',
@@ -663,6 +699,7 @@ FakeHub sampleHub() {
   final offline = FakeReply.error(409, 'host_offline', 'the host is offline');
   final hub = signedInHub()
     ..reply('GET', '/api/v1/hosts/h-b/instances/backup', offline)
+    ..reply('GET', '/api/v1/hosts/h-b/local-images', offline)
     ..reply('GET', '/api/v1/hosts/h-b/profiles', offline)
     ..reply('GET', '/api/v1/hosts/h-b/profiles/default', offline);
   // As the wire has them: only what JSON can say.

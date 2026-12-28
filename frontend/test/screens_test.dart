@@ -17,9 +17,19 @@ const _config = '/hosts/h-a/instances/web?tab=config';
 const _spare = '/hosts/h-a/profiles/spare';
 const _media = '/hosts/h-a/profiles/media-server-with-a-rather-long-name';
 
-/// The dialogs of Storage, Networks, Profiles, Projects and an editor, and the
-/// VM from an ISO: the page, and the taps that open them.
-const _dialogs = <(String, List<String>)>[
+/// An image with two names, and publishing an instance.
+final _image = 'more-image:h-a/default/${'1' * 64}';
+const _web = '/hosts/h-a/instances/web';
+
+/// The dialogs of Storage, Networks, Profiles, Projects, Images and an editor,
+/// and the VM from an ISO: the page, and the taps that open them.
+final _dialogs = <(String, List<String>)>[
+  ('/images', ['upload-image']),
+  ('/images', ['upload-image', 'Two files']),
+  ('/images', [_image, 'edit-image']),
+  ('/images', [_image, 'download-image']),
+  ('/images', [_image, 'delete-image']),
+  (_web, ['more:h-a/web', 'publish:h-a/web']),
   ('/storage', ['create-volume']),
   ('/storage', ['more-volume:h-a/default/data', 'resize-volume']),
   ('/storage', ['more-volume:h-a/default/windows-data', 'attach-volume']),
