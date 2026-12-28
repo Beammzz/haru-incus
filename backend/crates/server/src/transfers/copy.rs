@@ -18,12 +18,13 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 
+use crate::agents::registry::Registry;
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
 use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::images::create::{gives_host_access, root_disk};
-use crate::incus::NotDone;
+use crate::incus::{self, NotDone, segment};
 use crate::instances::edit::api::{expanded, takes_a_host_card};
 use crate::instances::edit::draft::Draft;
 use crate::instances::target::{self, ActionResponse};
@@ -68,7 +69,7 @@ const GENERATED: [&str; 4] = [
 ];
 
 /// The keys of a network card that two instances can't both have.
-const CLASHING: [&str; 8] = [
+const CLASHING: [&str; 10] = [
     "hwaddr",
     "host_name",
     "ipv4.address",
@@ -77,6 +78,8 @@ const CLASHING: [&str; 8] = [
     "ipv6.routes",
     "ipv4.routes.external",
     "ipv6.routes.external",
+    "ipv4.address.external",
+    "ipv6.address.external",
 ];
 
 /// Own devices that a copy would share or clash on: a disk with a `source`
@@ -98,6 +101,52 @@ pub fn shared(devices: &Value) -> Vec<String> {
         .filter(|(_, device)| is_shared(device))
         .map(|(name, _)| name.clone())
         .collect()
+}
+
+/// The networks that a card among `devices` names, each the devices of one
+/// record, and that are managed ones of type `physical` in one of the
+/// `projects`. A card on one is one of the host's, with no `nictype` to say so.
+async fn physical_networks(
+    registry: &Registry,
+    host: &str,
+    projects: [&Project; 2],
+    devices: &[&Value],
+) -> Result<BTreeSet<String>, ApiError> {
+    let devices = devices.iter().flat_map(|own| own.as_object());
+    let names: BTreeSet<&str> = devices
+        .flat_map(Map::values)
+        .filter(|device| device["type"] == "nic")
+        .filter_map(|card| card["network"].as_str())
+        .filter(|network| !network.is_empty())
+        .collect();
+    let mut physical = BTreeSet::new();
+    for name in names {
+        for project in BTreeSet::from(projects) {
+            let path = project.path(&format!("/1.0/networks/{}", segment(name)));
+            match incus::get(registry, host, &path).await {
+                Ok(network) if network["type"] == "physical" => {
+                    physical.insert(name.to_owned());
+                }
+                // Where the project sees none of the name, it is no card there.
+                Err(e) if e.http != Some(404) => return Err(e.into()),
+                _ => {}
+            }
+        }
+    }
+    Ok(physical)
+}
+
+/// The own devices that a copy goes without unless they are kept: the
+/// [`shared`] ones, and the cards on a `physical` network.
+fn left_unless_kept(devices: &Value, physical: &BTreeSet<String>) -> Vec<String> {
+    let mut names = BTreeSet::from_iter(shared(devices));
+    let own = devices.as_object().into_iter().flatten();
+    let cards = own.filter(|(_, device)| {
+        let network = device["network"].as_str();
+        device["type"] == "nic" && network.is_some_and(|name| physical.contains(name))
+    });
+    names.extend(cards.map(|(name, _)| name.clone()));
+    names.into_iter().collect()
 }
 
 /// The disks whose volumes are part of the instance, and are copied with it.
@@ -123,6 +172,19 @@ fn unclash(device: &mut Value) {
         return;
     }
     if let Some(card) = device.as_object_mut() {
+        for family in ["ipv4", "ipv6"] {
+            // A gateway goes with its CIDR address: Incus can't start the
+            // instance with one of the two.
+            let address = card.get(&format!("{family}.address"));
+            let gateway = format!("{family}.gateway");
+            if address
+                .and_then(Value::as_str)
+                .is_some_and(|a| a.contains('/'))
+                && card.get(&gateway).is_some_and(|value| value != "none")
+            {
+                card.remove(&gateway);
+            }
+        }
         // `none` is no address: it keeps the card without one.
         card.retain(|key, value| !CLASHING.contains(&key.as_str()) || value == "none");
     }
@@ -211,6 +273,9 @@ fn requested(source: &Value, left_out: &[String], root: Option<(String, Value)>)
 /// Refuse snapshots with a device that the copy goes without: Incus can't change
 /// a snapshot's devices, so restoring one on the copy would bring it back.
 async fn check_snapshots(
+    registry: &Registry,
+    host: &str,
+    projects: [&Project; 2],
     from: &Target,
     name: &str,
     keep: &[String],
@@ -219,8 +284,11 @@ async fn check_snapshots(
     let path = format!("/1.0/instances/{name}/snapshots?recursion=1");
     let snapshots = from.call("GET", &path, None).await?;
     let snapshots = snapshots.as_array().into_iter().flatten();
-    let held: BTreeSet<String> = snapshots
-        .flat_map(|snapshot| shared(&snapshot["devices"]))
+    let devices: Vec<&Value> = snapshots.map(|snapshot| &snapshot["devices"]).collect();
+    let physical = physical_networks(registry, host, projects, &devices).await?;
+    let held: BTreeSet<String> = devices
+        .into_iter()
+        .flat_map(|own| left_unless_kept(own, &physical))
         .filter(|device| !keep.contains(device))
         .collect();
     if held.is_empty() {
@@ -461,7 +529,10 @@ pub async fn copy(
         )));
     }
     let keep = request.keep;
-    let mut left_out = shared(&source["devices"]);
+    let projects = [&project, &into];
+    let own = &source["devices"];
+    let physical = physical_networks(&state.registry, &host, projects, &[own]).await?;
+    let mut left_out = left_unless_kept(own, &physical);
     if let Some(unknown) = keep.iter().find(|device| !left_out.contains(device)) {
         return Err(ApiError::bad_request(format!(
             "keep: {name} has no device of its own that can be left out named {unknown}"
@@ -484,7 +555,8 @@ pub async fn copy(
         }
     }
     if request.snapshots {
-        check_snapshots(&from, &name, &keep, &left_out).await?;
+        let registry = &state.registry;
+        check_snapshots(registry, &host, projects, &from, &name, &keep, &left_out).await?;
     }
     let autostart = own_autostart(&source).to_owned();
     // What the copy gets, with the profiles that its project has.

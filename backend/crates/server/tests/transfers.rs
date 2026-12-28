@@ -892,8 +892,25 @@ async fn then_it_is_cleaned() {
         "host_name": "veth-web", "ipv4.address": "192.0.2.10", "ipv6.address": "2001:db8::10",
         "ipv4.routes": "198.51.100.0/24", "ipv6.routes": "2001:db8:1::/64",
         "ipv4.routes.external": "203.0.113.0/24", "ipv6.routes.external": "2001:db8:2::/64",
+        "ipv4.address.external": "203.0.113.10", "ipv6.address.external": "2001:db8:3::10",
     });
     set_device(&t, "web", "eth0", nic);
+    // A gateway goes with its CIDR address: alone it keeps the copy from starting.
+    let routed = json!({
+        "type": "nic", "nictype": "ipvlan", "parent": "eth9",
+        "ipv4.address": "192.0.2.20/24", "ipv4.gateway": "192.0.2.1",
+        "ipv6.address": "2001:db8::20/64", "ipv6.gateway": "none",
+    });
+    set_device(&t, "web", "eth2", routed);
+    let routed =
+        json!({"type": "nic", "nictype": "ipvlan", "parent": "eth9", "ipv6.gateway": "none"});
+    let auto = json!({
+        "type": "nic", "nictype": "ipvlan", "parent": "eth9",
+        "ipv4.address": "192.0.2.30", "ipv4.gateway": "auto",
+    });
+    set_device(&t, "web", "eth3", auto);
+    let auto =
+        json!({"type": "nic", "nictype": "ipvlan", "parent": "eth9", "ipv4.gateway": "auto"});
     // Not an address: it keeps the card without one.
     let dark = json!({
         "type": "nic", "network": "incusbr0", "ipv4.address": "none", "ipv6.address": "none",
@@ -909,15 +926,20 @@ async fn then_it_is_cleaned() {
     let none = json!({"type": "none"});
     assert_eq!(
         request(&t).1["devices"],
-        json!({"eth0": card, "eth1": dark, "host": none, "port-tcp-8080": none})
+        json!({
+            "eth0": card, "eth1": dark, "eth2": routed, "eth3": auto,
+            "host": none, "port-tcp-8080": none,
+        })
     );
     let app = t.incus.instance("app");
     assert_eq!(app["status"], "Stopped");
     assert_eq!(marks(&t, "app"), [""; 0]);
     assert_eq!(
         keys(&app["devices"]),
-        ["agent", "eth0", "eth1", "tmp", "vol-0"]
+        ["agent", "eth0", "eth1", "eth2", "eth3", "tmp", "vol-0"]
     );
+    assert_eq!(app["devices"]["eth2"], routed);
+    assert_eq!(app["devices"]["eth3"], auto);
     assert_eq!(app["devices"]["eth1"], dark);
     assert_eq!(app["devices"]["vol-0"], web["devices"]["vol-0"]);
     assert_eq!(app["devices"]["eth0"], card);
@@ -1159,7 +1181,7 @@ async fn a_copy_with_a_host_path_kept_needs_a_fresh_code() {
     );
     t.incus.set_network("default", "uplink", "physical");
     t.env.hub.clock.advance(STALE);
-    asks(&t, "web", json!({"to": "app"})).await;
+    asks(&t, "web", json!({"to": "app", "keep": ["eth1"]})).await;
 
     // With a fresh code it is kept.
     let mut t = setup().await;
@@ -1188,6 +1210,62 @@ async fn the_profiles_of_the_copys_project_decide_the_code() {
     let error = copy_refused(&t, "web", json!({"to": "app"}), StatusCode::FORBIDDEN).await;
     assert_eq!(error["code"], "reauth_required", "{error}");
     copies(&mut t, "web", json!({"to": "app", "project": "media"})).await;
+}
+
+/// A card on a managed physical network is one of the host's, and has no
+/// `nictype` to say so.
+#[tokio::test]
+async fn a_card_on_a_physical_network_is_left_out() {
+    let none = json!({"type": "none"});
+    let card = json!({"type": "nic", "network": "uplink"});
+    let mut t = setup().await;
+    set_device(&t, "web", "lan", card.clone());
+    t.incus.set_network("default", "uplink", "physical");
+    t.incus.take_snapshot("web", "snap1");
+
+    // A snapshot holds it too.
+    let keep = json!(["port-tcp-8080", "vol-0"]);
+    let body = json!({"to": "app", "snapshots": true, "keep": keep});
+    let error = copy_refused(&t, "web", body, StatusCode::BAD_REQUEST).await;
+    assert_eq!(
+        error["message"],
+        "snapshots have lan, which the copy goes without: keep them, or copy without snapshots"
+    );
+
+    t.env.hub.clock.advance(STALE);
+    // Left out, so it needs no code.
+    copies(&mut t, "web", json!({"to": "app"})).await;
+    assert_eq!(request(&t).1["devices"]["lan"], none);
+    assert_eq!(t.incus.instance("app")["devices"], json!({}));
+
+    // It can be kept, and then comes along.
+    let mut t = setup().await;
+    set_device(&t, "web", "lan", card.clone());
+    t.incus.set_network("default", "uplink", "physical");
+    let keep = json!(["lan", "port-tcp-8080", "vol-0"]);
+    let body = json!({"to": "app", "snapshots": true, "keep": keep});
+    copies(&mut t, "web", body).await;
+    assert_eq!(t.incus.instance("app")["devices"]["lan"], card);
+
+    // Physical in the copy's project or in the source's is enough, also where the
+    // other one sees no network of the name.
+    for (physical, other, kind) in [
+        ("media", "default", "bridge"),
+        ("default", "media", "bridge"),
+        ("default", "media", ""),
+    ] {
+        let mut t = setup().await;
+        t.incus.add_project("media", true);
+        set_device(&t, "web", "lan", card.clone());
+        t.incus.set_network(physical, "uplink", "physical");
+        t.incus.set_network(other, "uplink", kind);
+        copies(&mut t, "web", json!({"to": "app", "project": "media"})).await;
+        assert_eq!(
+            t.incus.instance("media_app")["devices"],
+            json!({}),
+            "{physical} {kind}"
+        );
+    }
 }
 
 /// Where the profiles of the copy's project have a device of the name, a `none`

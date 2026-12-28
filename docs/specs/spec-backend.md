@@ -448,7 +448,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `to` is a new name as for a create, `project` the copy's (the source's if not given), `pool` that of its root disk. `409 conflict` if `to` is taken there.
 - Left out unless `keep` names them, of its own devices: disks with a `source` (a volume or a host path; not those Incus makes: `agent:config`,
   `cloud-init:config`, `tmpfs:`, `tmpfs-overlay:`), proxies, and what hands over hardware of the host (`unix-block`, `unix-char`, `unix-hotplug`, `usb`, `gpu`,
-  `pci`, `infiniband`, a NIC with `nictype: physical`). A name in `keep` that is none of these is `400`. What a profile gives comes along.
+  `pci`, `infiniband`, a NIC with `nictype: physical` or on a `network` of type `physical`, in the source's project or the copy's). A name in `keep` that is none of these is `400`. What a profile gives comes along.
 - `400` before the job, too:
   - with `snapshots`, a snapshot has one of these that `keep` doesn't name: Incus can't change a snapshot's devices, so restoring it would bring the device back.
     The message names them. A snapshot is looked at by device name only.
@@ -459,7 +459,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - The create is `source: {type: "copy", source, project, instance_only}` with `boot.autostart: "false"` and the source's description; with `pool`, the root disk too.
   Incus adds every key and device of the source that the request lacks, and the request's device of a name wins (7.0.2, `createFromCopy`). So it has
   `{"type": "none"}` for each left-out device, and each own NIC without `hwaddr`, `host_name`, `ipv4.address`, `ipv6.address` (`none` stays), `ipv4.routes`,
-  `ipv6.routes` and their `.external` forms. The copy has none of that from the start, whatever becomes of the job.
+  `ipv6.routes`, their `.external` forms, and `ipv4.address.external` and `ipv6.address.external`. With a CIDR `ipvN.address` its `ipvN.gateway` goes too,
+  unless it is `none`. The copy has none of that from the start, whatever becomes of the job.
 - The job then writes the copy once: no `user.incusui.*` key, no `none` of its making, the source's own `boot.autostart` (a version's is in its mark), and for a
   parked source its own limits. A `none` stays where the profiles of the copy's project have a device of that name, which would show without it.
   Incus itself copies no `volatile.*` but the image's, so the copy gets new MACs and no last power state. It is never started.

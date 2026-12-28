@@ -549,7 +549,8 @@ impl FakeIncus {
         profile["devices"][name] = device;
     }
 
-    /// Make the network `name`, as `project` sees it, one of that type.
+    /// Make the network `name`, as `project` sees it, one of that type; with an
+    /// empty one, it sees none.
     pub fn set_network(&self, project: &str, name: &str, kind: &str) {
         let key = (project.to_owned(), name.to_owned());
         self.0.lock().unwrap().networks.insert(key, kind.into());
@@ -969,8 +970,10 @@ impl World {
             }
             ("GET", ["networks", name]) => {
                 let key = (project.to_owned(), name.to_string());
-                let kind = self.networks.get(&key).map_or("bridge", String::as_str);
-                sync(json!({"name": name, "type": kind, "managed": true}))
+                match self.networks.get(&key).map_or("bridge", String::as_str) {
+                    "" => refused(404, "Network not found"),
+                    kind => sync(json!({"name": name, "type": kind, "managed": true})),
+                }
             }
             ("GET", ["storage-pools"]) => sync(json!([{"name": "default", "driver": "dir"}])),
             ("GET", ["storage-pools", _, "volumes", "custom"]) => {
