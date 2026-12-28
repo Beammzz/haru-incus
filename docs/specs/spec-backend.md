@@ -248,10 +248,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - The description is a property: a `PUT` of the image with all its `properties`, `public`, `auto_update`, `expires_at` and `profiles`,
     with the read's ETag as `If-Match` (changed meanwhile: the job fails with "it was changed meanwhile; read it again"). Empty takes
     the property away. Nothing is written if it is the same. An agent without `etag` is `409 agent_too_old`.
-  - A new name is 1 to 63 of letters, digits, `-`, `_`, `.`, `:` and `/`, not starting with `/` or `-`, with no `.` or `..` between
-    slashes (`400`). One that the image has may be anything Incus took: it can be kept and removed. A name is percent-encoded into
-    Incus's path as one segment, `/` included. An agent from before that refuses a `/`: the job fails with "update incus-ui on this
-    host first".
+  - A new name is 1 to 63 of letters, digits, `-`, `_`, `.`, `:` and `/`, not starting with `/` or `-`, with no empty, `.` or `..`
+    part between slashes (`400`). One that the image has may be anything Incus took and can be kept.
+  - To remove a name it goes into Incus's path with its `/` as they are, each part percent-encoded: Incus takes all after
+    `images/aliases/` as the name. One with an empty, `.` or `..` part (Incus takes `a//b`) can't go into a path: removing it is
+    `400`, naming it, with nothing written. It goes when the image is deleted.
   - `DELETE` of the same path → `image.delete`. Instances made from the image are not touched.
 
 ## Console log

@@ -8,7 +8,7 @@ use server::keys::store::{self, NewKey};
 
 mod common;
 
-use common::incus::{BAD_PATH, Call, Env, env, incus, sync};
+use common::incus::{Call, Env, env, incus, sync};
 
 const ALL: &str = "/1.0/images?recursion=1&all-projects=true";
 const ALIASES: &str = "/1.0/images/aliases";
@@ -94,7 +94,6 @@ async fn images(record: Value, writes: Writes) -> Env {
         };
         match status {
             200 => sync(json!({})),
-            BAD_PATH => (BAD_PATH, json!({})),
             _ => (status, json!({"type": "error", "error": error})),
         }
     }))
@@ -260,27 +259,45 @@ async fn nothing_changed_writes_nothing() {
     assert!(writes(&env).is_empty());
 }
 
+/// Incus takes all after `aliases/` as the name, `/` and all.
 #[tokio::test]
-async fn an_alias_is_one_segment_of_a_path() {
-    // `a/../b` is one that Incus takes and the hub wouldn't make.
-    let env = images(named(&["debian/12", "a/../b", "é:1"]), FINE).await;
+async fn an_alias_goes_into_a_path_by_its_segments() {
+    let env = images(named(&["debian/12", "os/100%", "é:1/..a"]), FINE).await;
     let body = json!({"aliases": [], "description": "Debian"});
     let job = job(&env, patch(&env, &format!("/{FP}"), body).await).await;
     assert_eq!(job["state"], "success", "{job}");
     assert_eq!(
         writes(&env),
         [
-            format!("DELETE {ALIASES}/a%2F..%2Fb"),
-            format!("DELETE {ALIASES}/debian%2F12"),
-            format!("DELETE {ALIASES}/%C3%A9%3A1"),
+            format!("DELETE {ALIASES}/debian/12"),
+            format!("DELETE {ALIASES}/os/100%25"),
+            format!("DELETE {ALIASES}/%C3%A9%3A1/..a"),
         ]
     );
 }
 
+/// Incus takes these, but the agent passes no such path on.
+#[tokio::test]
+async fn a_name_that_no_path_can_carry_is_refused_before_anything() {
+    for name in ["a//b", "a/", "/a", "a/./b", "a/../b", ".."] {
+        let env = images(named(&[name, "old"]), FINE).await;
+        let body = json!({"aliases": ["new"], "description": "other"});
+        let (status, body) = patch(&env, &format!("/{FP}"), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");
+        let message = format!(
+            "aliases: '{name}' can't be removed here, as it has an empty, '.' or '..' part \
+             between slashes"
+        );
+        assert_eq!(body["error"]["message"], message, "{body}");
+        assert!(writes(&env).is_empty(), "{name}");
+    }
+}
+
 #[tokio::test]
 async fn a_name_the_hub_would_not_make_can_be_kept() {
-    let env = images(named(&["a/../b", "é"]), FINE).await;
-    let body = json!({"aliases": ["é", "a/../b", "os/debian:12_a.b-c"], "description": "Debian"});
+    let env = images(named(&["a/../b", "a//b", "é"]), FINE).await;
+    let kept = ["é", "a//b", "a/../b", "os/debian:12_a.b-c"];
+    let body = json!({"aliases": kept, "description": "Debian"});
     let job = job(&env, patch(&env, &format!("/{FP}"), body).await).await;
     assert_eq!(job["state"], "success", "{job}");
     assert_eq!(writes(&env), [format!("POST {ALIASES}")]);
@@ -291,7 +308,8 @@ async fn bad_new_names_are_refused() {
     let env = images(named(&[]), FINE).await;
     let long = "a".repeat(64);
     let bad = [
-        "", "/a", "-a", "a b", "a?b", "a%2Fb", "é", ".", "..", "a/..", "./a", "a/./b", &long,
+        "", "/a", "a/", "a//b", "-a", "a b", "a?b", "a%2Fb", "é", ".", "..", "a/..", "./a",
+        "a/./b", &long,
     ];
     for name in bad {
         let body = json!({"aliases": [name], "description": "Debian"});
@@ -337,23 +355,6 @@ async fn a_description_changed_meanwhile() {
     let job = job(&env, patch(&env, &format!("/{FP}"), body).await).await;
     assert_eq!(job["message"], "it was changed meanwhile; read it again");
     assert_eq!(writes(&env), [format!("PUT {}", path(FP))]);
-}
-
-/// An agent from before this one refuses a `/` in a name.
-#[tokio::test]
-async fn an_agent_that_cannot_remove_a_name_with_a_slash() {
-    let writes_ = Writes {
-        delete_alias: BAD_PATH,
-        ..FINE
-    };
-    let env = images(named(&["debian/12"]), writes_).await;
-    let body = json!({"aliases": [], "description": "Debian"});
-    let job = job(&env, patch(&env, &format!("/{FP}"), body).await).await;
-    assert_eq!(job["state"], "failure", "{job}");
-    assert_eq!(
-        job["message"], "update incus-ui on this host first",
-        "{job}"
-    );
 }
 
 #[tokio::test]

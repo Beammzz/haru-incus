@@ -95,14 +95,25 @@ fn local_image(record: &Value) -> Option<LocalImage> {
     })
 }
 
+/// Incus's path of the alias `name`: it takes all after `aliases/` as the name,
+/// `/` and all. `None` if a part between slashes is empty, `.` or `..`, as such
+/// a path would ask for something else and the agent passes none of them on.
+fn alias_path(name: &str) -> Option<String> {
+    let parts: Option<Vec<String>> = name
+        .split('/')
+        .map(|part| (!matches!(part, "" | "." | "..")).then(|| segment(part)))
+        .collect();
+    Some(format!("/1.0/images/aliases/{}", parts?.join("/")))
+}
+
 /// A name that the hub gives an image. One that is there may be another.
 fn valid_new_alias(name: &str) -> bool {
-    (1..=63).contains(&name.len())
-        && !name.starts_with(['/', '-'])
+    name.len() <= 63
+        && !name.starts_with('-')
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'))
-        && !name.split('/').any(|part| matches!(part, "." | ".."))
+        && alias_path(name).is_some()
 }
 
 /// [`Project::path`] of an image, on a host that is online and can tell the
@@ -162,8 +173,9 @@ pub async fn list(
 #[derive(Deserialize, ToSchema)]
 pub struct UpdateLocalImage {
     /// All its names. A new one is 1 to 63 letters, digits, `-`, `_`, `.`, `:`
-    /// or `/`, not starting with `/` or `-`, with no `.` or `..` between
-    /// slashes. One that it has may be anything.
+    /// or `/`, not starting with `/` or `-`, with no empty, `.` or `..` part
+    /// between slashes. One that it has may be anything, but one with such a
+    /// part can only be kept.
     aliases: Vec<String>,
     /// Empty takes the description away.
     description: String,
@@ -204,6 +216,7 @@ struct Change {
     path: String,
     fingerprint: String,
     add: Vec<String>,
+    /// The paths of the names that go.
     remove: Vec<String>,
     put: Option<Value>,
     etag: String,
@@ -228,16 +241,10 @@ impl Change {
                     _ => e.message,
                 })?;
         }
-        for name in &self.remove {
-            let path = format!("/1.0/images/aliases/{}", segment(name));
-            let path = self.project.path(&path);
-            incus::call(registry, host, "DELETE", &path, None)
+        for path in &self.remove {
+            incus::call(registry, host, "DELETE", path, None)
                 .await
-                .map_err(|e| match e.code.as_str() {
-                    // An agent from before refuses the `/` in a name.
-                    "bad_path" => ApiError::AGENT_OUTDATED.message.into_owned(),
-                    _ => e.message,
-                })?;
+                .map_err(|e| e.message)?;
         }
         Ok(())
     }
@@ -259,7 +266,7 @@ impl Change {
     request_body = UpdateLocalImage,
     responses(
         (status = 202, description = "Started", body = ActionResponse),
-        (status = 400, description = "Bad fingerprint, project or body; the message names the field", body = ErrorResponse),
+        (status = 400, description = "Bad fingerprint, project or body, or a name to remove that has an empty, `.` or `..` part between slashes; the message names the field", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host or image", body = ErrorResponse),
@@ -287,12 +294,23 @@ pub async fn update(
     if !add.iter().all(|name| valid_new_alias(name)) {
         return Err(ApiError::bad_request(
             "aliases: 1 to 63 letters, digits, '-', '_', '.', ':' or '/', not starting with \
-             '/' or '-', with no '.' or '..' between slashes",
+             '/' or '-', with no empty, '.' or '..' part between slashes",
         ));
     }
+    // Before the job, so that nothing is half saved.
+    let remove = now
+        .difference(&wanted)
+        .map(|name| match alias_path(name) {
+            Some(path) => Ok(project.path(&path)),
+            None => Err(ApiError::bad_request(format!(
+                "aliases: '{name}' can't be removed here, as it has an empty, '.' or '..' part \
+                 between slashes"
+            ))),
+        })
+        .collect::<Result<_, _>>()?;
     let change = Change {
         add,
-        remove: now.difference(&wanted).cloned().collect(),
+        remove,
         put: described(&record, &req.description),
         etag: read.etag,
         // Incus takes the start of a fingerprint, but not two images of it.

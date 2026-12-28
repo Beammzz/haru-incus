@@ -6007,7 +6007,7 @@
             }
           },
           "400": {
-            "description": "Bad fingerprint, project or body; the message names the field",
+            "description": "Bad fingerprint, project or body, or a name to remove that has an empty, `.` or `..` part between slashes; the message names the field",
             "content": {
               "application/json": {
                 "schema": {
@@ -16699,7 +16699,7 @@
             "items": {
               "type": "string"
             },
-            "description": "All its names. A new one is 1 to 63 letters, digits, `-`, `_`, `.`, `:`\nor `/`, not starting with `/` or `-`, with no `.` or `..` between\nslashes. One that it has may be anything."
+            "description": "All its names. A new one is 1 to 63 letters, digits, `-`, `_`, `.`, `:`\nor `/`, not starting with `/` or `-`, with no empty, `.` or `..` part\nbetween slashes. One that it has may be anything, but one with such a\npart can only be kept."
           },
           "description": {
             "type": "string",
