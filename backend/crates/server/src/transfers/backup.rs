@@ -327,6 +327,10 @@ async fn made(there: &Target, name: &str, operation: &str) -> Result<(), String>
 
 /// Take incus-ui's marks off the instance `name`, and each MAC address that
 /// another instance of the host has, and keep it from starting by itself.
+///
+/// Snapshot configs keep their marks, MACs and `boot.autostart` (restoring
+/// one brings them back), and fixed `ipv4.address` / `ipv6.address` values on
+/// network cards are left as imported.
 async fn clean(there: &Target, name: &str) -> Result<(), String> {
     let record = there.read(name).await?.ok_or_else(|| missing(name))?;
     let all = "/1.0/instances?recursion=1&all-projects=true";

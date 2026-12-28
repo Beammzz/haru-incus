@@ -161,7 +161,7 @@ Why and how: [spec-images](spec-images.md). `lib/features/images/`.
   - The files go as one body, read in pieces (`DeviceFiles.sendParts`). Once the hub has it, "The host is making the image" and the dialog can be closed.
 - Download: the code, then the image's files, one or two, each with its own Download (`DeviceFiles.save`).
   - Web: the app first asks for the file as far as the status, so that a refusal is said and not saved as the file; then the browser downloads it, and shows a cut one as failed.
-  - Android: the app writes the file. A refusal and a cut are said, and no half file is left.
+  - Android: the app writes the file. A refusal and a cut are said, and no half file is left (unless the system kills the app during the download, in which case the partial file stays under its chosen name).
 - "Publish as image" (the instance's "…" menu, or a snapshot's row): from "As it is now" (only a stopped instance) or a snapshot, a name and a description. It says that the image holds
   all files, passwords too. What the hub refuses meanwhile is shown as any other refusal.
 

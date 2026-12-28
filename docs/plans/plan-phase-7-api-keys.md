@@ -1,9 +1,9 @@
 ---
 id: plan-phase-7-api-keys
 type: plan
-status: active
+status: done
 tags: [plan, phase-7, backend, frontend, agent, auth, shell, events]
-updated: 2026-12-24
+updated: 2026-12-28
 summary: Build plan for 1.1.0: API keys with none/read/write per area and host, changeable while in use.
 ---
 

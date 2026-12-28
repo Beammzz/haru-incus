@@ -19,7 +19,7 @@ summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; rea
   syscall interception, `raw.*`) can only be changed as YAML ([spec-instance-editing](../specs/spec-instance-editing.md)).
 - Freeze and pause.
 - Rebuild.
-- Copy to another host or project, move to another host.
+- Copy or move to another host.
 - Bulk actions (start, stop, delete several).
 - Create: several profiles, extra devices, raw config or YAML, from an external disk file.
 - Terminal: own command, user or environment (it always opens bash or sh).
