@@ -102,7 +102,11 @@ class FakeDevice implements DeviceFiles {
   }
 
   @override
-  Future<Transfer?> save(String endpoint, String name) async {
+  Future<Transfer?> save(
+    String endpoint,
+    String name, {
+    Duration? answer,
+  }) async {
     saves.add('$endpoint as $name');
     if (refusal case final refusal?) throw refusal;
     return streams ? _transfer(10) : null;

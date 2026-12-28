@@ -165,6 +165,17 @@ Why and how: [spec-images](spec-images.md). `lib/features/images/`.
 - "Publish as image" (the instance's "…" menu, or a snapshot's row): from "As it is now" (only a stopped instance) or a snapshot, a name and a description. It says that the image holds
   all files, passwords too. What the hub refuses meanwhile is shown as any other refusal.
 
+## Rename, copy, move, export and import
+- An instance's "…" menu: Rename, Copy, Move to pool (only with two or more pools) and Export. Rename and Move are off while it
+  runs, and for a kept or unfinished version, with the reason. Pins follow a rename: the job doesn't say the new name, so the app keeps it.
+- "Copy": name, project, pool, with or without snapshots, and each own device that the copy would share (volume, host path, port,
+  host hardware, a card on a physical network), none ticked. It says that what profiles give comes along, and that a copied
+  snapshot brings left-out devices back. What the hub refuses (snapshots too) stays in the form.
+- "Export": says that attached volumes aren't in the file. A fresh code is asked first (`ensureFresh`), then `DeviceFiles.save`:
+  the browser downloads it; Android shows the bytes so far.
+- "Import" (on Instances): file, host, project, name, pool, with the upload time. It says that volumes and host ports named in
+  the file are shared with whatever uses them. The file is streamed (`sendParts`); leaving asks; then the job can be left to Tasks.
+
 ## Projects
 Why and how: [spec-projects](spec-projects.md). `lib/features/projects/`. The list works as those of Storage and networks: read per host (`projectsProvider`), again on `projects.changed`, and when a `project.*` or `instance.move` job of the host ends.
 - Columns: name, host, description, separate, instances, memory, CPUs, disk. The last three say how much is given out ("2.0 GiB of 3.0 GiB", or "2.0 GiB, no limit"), with a bar when there is a limit.

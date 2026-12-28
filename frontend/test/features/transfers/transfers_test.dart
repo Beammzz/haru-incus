@@ -1,14 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:incusui/features/instances/providers/pins_provider.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../support/fake_device.dart';
 import '../../support/fake_events.dart';
 import '../../support/fake_hub.dart';
 import '../../support/harness.dart';
 
 const _db1 = '/api/v1/hosts/h-a/instances/db1';
+const _me = '/api/v1/auth/me';
+const _reauth = '/api/v1/auth/reauth';
 const _accepted = FakeReply(202, {'job_id': 'j1'});
 
 FakeHub _hub() => signedInHub()
@@ -35,9 +40,10 @@ Future<FakeEvents> _open(
   FakeHub hub,
   String path, {
   Size size = wide,
+  FakeDevice? device,
 }) async {
   final events = FakeEvents();
-  await pumpApp(tester, hub: hub, events: events, size: size);
+  await pumpApp(tester, hub: hub, events: events, size: size, device: device);
   GoRouter.of(tester.element(find.byType(Scaffold).first)).go(path);
   await tester.pumpAndSettle();
   return events;
@@ -186,6 +192,74 @@ void main() {
       'keep': ['www'],
     });
     expect(find.text('snapshots have web'), findsOneWidget);
+  });
+
+  testWidgets('export_asks_for_a_code_first', (tester) async {
+    final hub = _hub()..reply('POST', _reauth, const FakeReply(204));
+    final device = FakeDevice()..streams = true;
+    await _open(tester, hub, '/hosts/h-a/instances/db1', device: device);
+    await _menu(tester, 'db1');
+    await _press(tester, 'export:h-a/db1');
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining("Attached volumes aren't in it"),
+      findsOneWidget,
+    );
+    final gate = Completer<void>();
+    device.gate = gate.future;
+    await _press(tester, 'export-snapshots');
+    // The dialog below keeps spinning: nothing settles.
+    await _press(tester, 'confirm');
+    expect(device.saves, isEmpty);
+    await tester.enterText(_key('code'), '123456');
+    await _press(tester, 'confirm-code');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      device.saves.single,
+      startsWith('$_db1/export?snapshots=true as db1-'),
+    );
+    // Bytes so far, while it runs.
+    expect(find.text('5 B of 10 B'), findsOneWidget);
+    gate.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('import_sends_the_file_and_leaving_asks', (tester) async {
+    final gate = Completer<void>();
+    final device = FakeDevice()
+      ..picks = [FakeFile('web.tar.gz', 3 << 20)]
+      ..gate = gate.future;
+    final hub = _hub()
+      ..reply(
+        'GET',
+        _me,
+        const FakeReply(200, {
+          'user': {'id': 1, 'username': 'owner'},
+          'fresh': true,
+        }),
+      );
+    final events = await _open(tester, hub, '/instances', device: device);
+    await _press(tester, 'import');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('used shared with'), findsOneWidget);
+    await _press(tester, 'import-file');
+    await tester.enterText(_key('import-name'), 'web2');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('from outside your network'), findsOneWidget);
+    await _press(tester, 'confirm');
+    expect(
+      device.sends.single,
+      contains('/instance-imports/web2?pool=default'),
+    );
+    await _press(tester, 'cancel-transfer');
+    expect(find.text('Stop the upload?'), findsOneWidget);
+    await tester.tap(find.text('Keep uploading'));
+    await tester.pump();
+    gate.complete();
+    await tester.pump(const Duration(milliseconds: 300));
+    await _jobEnds(tester, events, 'instance.import');
+    await tester.pumpAndSettle();
+    expect(find.text('Imported web2.'), findsOneWidget);
   });
 
   testWidgets('a_pin_follows_a_rename', (tester) async {

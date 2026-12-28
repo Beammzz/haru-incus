@@ -44,7 +44,8 @@ abstract interface class DeviceFiles {
   /// after asking where if that is for the app to do. Throws if the hub
   /// refuses it before there is anything to wait for. Null when there is
   /// nothing left to wait for: the browser does it, or nowhere was chosen.
-  Future<Transfer?> save(String endpoint, String name);
+  /// [answer] is how long the hub may be silent, where the app reads it.
+  Future<Transfer?> save(String endpoint, String name, {Duration? answer});
 
   /// Saves [path] of [from] as [name], after asking where if that is for the
   /// app to do. Null when there is nothing left to wait for: the browser does

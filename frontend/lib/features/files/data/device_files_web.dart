@@ -177,7 +177,11 @@ class BrowserFiles implements DeviceFiles {
   }
 
   @override
-  Future<Transfer?> save(String endpoint, String name) async {
+  Future<Transfer?> save(
+    String endpoint,
+    String name, {
+    Duration? answer,
+  }) async {
     await _ask(endpoint);
     _click(endpoint, name);
     return null;

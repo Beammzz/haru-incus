@@ -5,6 +5,7 @@ import '../../../api/incus_ui_api.dart' show InstanceSummary;
 import '../../create/providers/create_provider.dart' show hostOptionsProvider;
 import '../../instances/data/instance_view.dart';
 import 'copy_dialog.dart';
+import 'export_dialog.dart';
 import 'pool_dialog.dart';
 import 'rename_dialog.dart';
 
@@ -72,7 +73,16 @@ List<TransferEntry> transferEntries(
         icon: Icons.drive_file_move_outlined,
         label: 'Move to pool',
         why: why,
-        run: why == null ? () => open(PoolDialog(instance.ref, pools)) : null,
+        run: enabled && why == null
+            ? () => open(PoolDialog(instance.ref, pools))
+            : null,
       ),
+    (
+      name: 'export',
+      icon: Icons.download_outlined,
+      label: 'Export',
+      why: null,
+      run: enabled ? () => open(ExportDialog(instance.ref)) : null,
+    ),
   ];
 }

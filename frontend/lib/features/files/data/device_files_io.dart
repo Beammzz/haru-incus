@@ -125,8 +125,8 @@ class AndroidFiles implements DeviceFiles {
       );
 
   @override
-  Future<Transfer?> save(String endpoint, String name) =>
-      _saveAs(name, (cancel) => _get(endpoint, null, cancel));
+  Future<Transfer?> save(String endpoint, String name, {Duration? answer}) =>
+      _saveAs(name, (cancel) => _get(endpoint, null, cancel, answer));
 
   /// Asks where to, and gives what writes the answer of [get] there.
   Future<Transfer?> _saveAs(
@@ -176,15 +176,16 @@ class AndroidFiles implements DeviceFiles {
   Future<Response<ResponseBody>> _get(
     String endpoint,
     Map<String, Object>? query,
-    CancelToken cancel,
-  ) async {
+    CancelToken cancel, [
+    Duration? answer,
+  ]) async {
     try {
       return await _dio.get<ResponseBody>(
         endpoint,
         queryParameters: query,
         options: Options(
           responseType: ResponseType.stream,
-          receiveTimeout: HubFiles.listTimeout,
+          receiveTimeout: answer ?? HubFiles.listTimeout,
         ),
         cancelToken: cancel,
       );

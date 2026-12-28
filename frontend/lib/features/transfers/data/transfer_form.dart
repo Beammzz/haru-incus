@@ -1,3 +1,5 @@
+import '../../instances/data/instance_view.dart';
+
 final _newName = RegExp(r'^[a-zA-Z]([a-zA-Z0-9-]{0,57}[a-zA-Z0-9])?$');
 
 /// Why [name] can't be that of a new instance; null if it can.
@@ -39,3 +41,31 @@ String? sharedDevice(Map<String, String> props, Set<String> physical) {
     _ => null,
   };
 }
+
+/// The hub's path that gives [instance] as a file.
+String exportEndpoint(InstanceRef instance, {required bool snapshots}) {
+  final query = {
+    'project': ?instance.queryProject,
+    if (snapshots) 'snapshots': 'true',
+  };
+  return Uri(
+    path:
+        '/api/v1/hosts/${Uri.encodeComponent(instance.hostId)}/instances/'
+        '${Uri.encodeComponent(instance.name)}/export',
+    queryParameters: query.isEmpty ? null : query,
+  ).toString();
+}
+
+/// What the file of an export is saved as, as the hub names it.
+String exportName(String name, DateTime day) {
+  String two(int n) => '$n'.padLeft(2, '0');
+  return '$name-${day.year}${two(day.month)}${two(day.day)}.tar.gz';
+}
+
+/// The hub's path that makes [instance] of the file sent to it.
+String importEndpoint(InstanceRef instance, String pool) => Uri(
+  path:
+      '/api/v1/hosts/${Uri.encodeComponent(instance.hostId)}/instance-imports/'
+      '${Uri.encodeComponent(instance.name)}',
+  queryParameters: {'pool': pool, 'project': ?instance.queryProject},
+).toString();
