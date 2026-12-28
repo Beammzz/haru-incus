@@ -31,6 +31,22 @@ abstract interface class DeviceFiles {
   /// which may be large and take long.
   Transfer send(DeviceFile file, String endpoint);
 
+  /// Sends [files] joined, in their order, as the body of one `PUT` to
+  /// [endpoint], as [send] does one. [onAnswer] gets what the hub answered one
+  /// that went through with.
+  Transfer sendParts(
+    List<DeviceFile> files,
+    String endpoint, {
+    void Function(Object? answer)? onAnswer,
+  });
+
+  /// Saves what a `GET` of [endpoint], a path of the hub, gives as [name],
+  /// after asking where if that is for the app to do. Throws if the hub
+  /// refuses it before there is anything to wait for. Null when there is
+  /// nothing left to wait for: the browser does it, or nowhere was chosen.
+  /// [answer] is how long the hub may be silent, where the app reads it.
+  Future<Transfer?> save(String endpoint, String name, {Duration? answer});
+
   /// Saves [path] of [from] as [name], after asking where if that is for the
   /// app to do. Null when there is nothing left to wait for: the browser does
   /// it, or nowhere was chosen.

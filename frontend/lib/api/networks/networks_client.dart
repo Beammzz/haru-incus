@@ -31,6 +31,9 @@ class NetworksClient {
 
     /// Host id
     required String host,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -45,6 +48,9 @@ class NetworksClient {
     final response = await _transport.request<dynamic>(
       "/api/v1/hosts/" + Uri.encodeComponent(host) + "/networks",
       options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
       cancelToken: cancelToken,
     );
     return (response.data as List<Object?>)

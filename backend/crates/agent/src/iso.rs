@@ -1,45 +1,24 @@
 //! ISOs for Incus, from the hub or from a web server. Nothing is kept here:
-//! what comes is passed on in a `POST` whose end stays open until all is there
-//! and right. Incus takes one that breaks off for an error and leaves nothing.
+//! what comes is passed on by `import.rs`.
 
-use std::io;
-use std::pin::Pin;
 use std::time::Duration;
 
-use futures_util::stream;
-use http_body_util::{BodyExt, Limited, StreamBody};
-use hyper::body::{Body, Bytes, Frame};
 use hyper::{HeaderMap, Request, header};
-use hyper_util::rt::TokioIo;
 use protocol::RpcError;
 use reqwest::{Response, StatusCode, redirect};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::net::UnixStream;
-use tokio::sync::mpsc;
-use tokio::task::JoinSet;
-use tokio::time::{Instant, timeout};
+use tokio::time::Instant;
 use url::Url;
 
-use crate::exec::refusal;
 use crate::files::ended;
-use crate::incus::{Incus, MAX_BODY, err, parse, segment};
-use crate::info::disk;
+use crate::import::{Import, STALLED, check_room, free, operation_line};
+use crate::incus::{Incus, err, parse, segment};
 use crate::link::Ctx;
 use crate::streams::{Input, Output, StreamEnd, StreamIo};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// A transfer ends if a server sends nothing, or Incus takes nothing, for this
-/// long.
-const STALLED: Duration = if cfg!(test) {
-    Duration::from_millis(300)
-} else {
-    Duration::from_secs(60)
-};
-/// Incus answers as soon as it has the last byte, and moves the ISO into the
-/// pool after that. A bit less than the hub waits.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(100);
 const MAX_REDIRECTS: usize = 10;
 /// Time between two lines about the progress.
 const PROGRESS_EVERY: Duration = if cfg!(test) {
@@ -50,9 +29,6 @@ const PROGRESS_EVERY: Duration = if cfg!(test) {
 /// What a download of unknown size leaves free where Incus takes it in: that is
 /// the file system of all that Incus has under `/var/lib/incus`.
 const RESERVE: u64 = 1 << 30;
-/// Pieces and bytes on their way to Incus. A slow one slows down the sender.
-const WAITING_PIECES: usize = 2;
-const WAITING_BYTES: usize = 64 << 10;
 
 /// Where the name of the format is, 5 bytes of the first volume descriptor.
 const FORMAT_AT: usize = 32_769;
@@ -100,8 +76,8 @@ pub async fn download(ctx: &Ctx, args: Value, io: StreamIo) -> StreamEnd {
 
 async fn receive(ctx: &Ctx, args: Value, io: &mut StreamIo) -> Result<()> {
     let args: UploadArgs = parse(args)?;
-    check_room(free(&ctx.incus), args.size)?;
-    let mut import = Import::start(&ctx.incus, &args.pool, &args.name).await?;
+    check_iso_room(free(&ctx.incus), args.size)?;
+    let mut import = start(&ctx.incus, &args.pool, &args.name).await?;
     // Nobody to tell if it is closed: `upload` ends then.
     let _ = io.output.opened().await;
     let mut arrived = Arrived::new(Some(args.size), None);
@@ -137,7 +113,7 @@ async fn fetch(
     let mut response = get(url).await?;
     let total = response.content_length();
     match total {
-        Some(size) => check_room(free(), size)?,
+        Some(size) => check_iso_room(free(), size)?,
         None => {
             // Else the end of the connection is that of the file, and a cut
             // looks the same.
@@ -148,7 +124,7 @@ async fn fetch(
             }
         }
     }
-    let mut import = Import::start(incus, &args.pool, &args.name).await?;
+    let mut import = start(incus, &args.pool, &args.name).await?;
     let mut arrived = Arrived::new(total, args.sha256);
     let mut next_line = Instant::now();
     loop {
@@ -173,13 +149,6 @@ async fn fetch(
     arrived.check()?;
     operation_line(output, import.finish().await?).await;
     Ok(())
-}
-
-/// The last line: `{"operation": "/1.0/operations/…"}`, in which Incus moves the
-/// ISO into the pool.
-async fn operation_line(output: &Output, operation: String) {
-    let line = format!("{}\n", json!({"operation": operation}));
-    let _ = output.data(line.as_bytes()).await;
 }
 
 fn is_web(url: &Url) -> bool {
@@ -237,25 +206,22 @@ fn failed(what: &str, e: reqwest::Error) -> RpcError {
     err("download_failed", format!("{what}: {cause}"))
 }
 
-/// The bytes free where Incus writes the file first: its own folder.
-fn free(incus: &Incus) -> Option<u64> {
-    let (total, used) = disk(incus.socket().parent()?).ok()?;
-    Some(total.saturating_sub(used))
+/// The `POST` that makes an ISO of what follows.
+async fn start(incus: &Incus, pool: &str, name: &str) -> Result<Import> {
+    let path = format!("/1.0/storage-pools/{}/volumes/custom", segment(pool));
+    let request = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header("X-Incus-type", "iso")
+        .header("X-Incus-name", name);
+    Import::start(incus, request).await
 }
 
-/// The file has to fit there.
-fn check_room(free: Option<u64>, size: u64) -> Result<()> {
-    // Not known: Incus will say it.
-    let Some(free) = free.filter(|free| *free < size) else {
-        return Ok(());
-    };
-    let mib = |bytes: u64| bytes >> 20;
-    let why = format!(
-        "the host has only {} MiB free where Incus takes in the ISO, which has {} MiB",
-        mib(free),
-        mib(size)
-    );
-    Err(err("no_space", why))
+fn check_iso_room(free: Option<u64>, size: u64) -> Result<()> {
+    check_room(free, size, |free, size| {
+        format!(
+            "the host has only {free} MiB free where Incus takes in the ISO, which has {size} MiB"
+        )
+    })
 }
 
 /// For a file of unknown size, which could fill the disk.
@@ -339,123 +305,6 @@ impl Arrived {
     }
 }
 
-enum Part {
-    Bytes(Bytes),
-    /// All is there and right.
-    End,
-}
-
-/// The body of an [`Import`]. It ends only with [`Part::End`]: a sender that is
-/// gone before is an error, which cuts the connection.
-fn body(parts: mpsc::Receiver<Part>) -> impl Body<Data = Bytes, Error = io::Error> + Send {
-    StreamBody::new(stream::unfold(Some(parts), |parts| async {
-        let mut parts = parts?;
-        match parts.recv().await {
-            Some(Part::Bytes(bytes)) => Some((Ok(Frame::data(bytes)), Some(parts))),
-            Some(Part::End) => None,
-            None => Some((Err(io::Error::other("cut off")), None)),
-        }
-    }))
-}
-
-/// An ISO on its way into Incus, over a connection of its own. Dropping it
-/// before [`Import::finish`] makes Incus throw away what it has.
-struct Import {
-    parts: mpsc::Sender<Part>,
-    /// The operation. It comes early only if Incus refuses.
-    reply: Pin<Box<dyn Future<Output = Result<String>> + Send>>,
-    /// Closed with this.
-    _connection: JoinSet<()>,
-}
-
-impl Import {
-    async fn start(incus: &Incus, pool: &str, name: &str) -> Result<Import> {
-        let unavailable = |e: anyhow::Error| err("incus_unavailable", format!("{e:#}"));
-        let (parts, waiting) = mpsc::channel(WAITING_PIECES);
-        let path = format!("/1.0/storage-pools/{}/volumes/custom", segment(pool));
-        let request = Request::post(path)
-            .header(header::HOST, "localhost")
-            .header(header::CONTENT_TYPE, "application/octet-stream")
-            .header("X-Incus-type", "iso")
-            .header("X-Incus-name", name)
-            .body(body(waiting))
-            .map_err(|e| err("bad_args", e.to_string()))?;
-        let connect = async {
-            let stream = UnixStream::connect(incus.socket()).await?;
-            let builder = hyper::client::conn::http1::Builder::new()
-                .max_buf_size(WAITING_BYTES)
-                .handshake(TokioIo::new(stream));
-            anyhow::Ok(builder.await?)
-        };
-        let (mut sender, connection) = connect.await.map_err(unavailable)?;
-        let mut task = JoinSet::new();
-        task.spawn(async move {
-            // The reply tells of a failure.
-            let _ = connection.await;
-        });
-        let sent = sender.send_request(request);
-        let reply = async move {
-            let _sender = sender;
-            let reply = sent.await.map_err(|e| unavailable(e.into()))?;
-            let status = reply.status().as_u16();
-            let body = Limited::new(reply.into_body(), MAX_BODY).collect().await;
-            let body = body.map(|b| b.to_bytes()).unwrap_or_default();
-            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-            if status >= 400 {
-                return Err(refusal(status, &body));
-            }
-            let operation = body["operation"].as_str().map(str::to_owned);
-            operation.ok_or_else(|| err("incus_error", "Incus gave an unusable reply"))
-        };
-        Ok(Import {
-            parts,
-            reply: Box::pin(reply),
-            _connection: task,
-        })
-    }
-
-    /// Pass on a piece, once there is room for it. After an error there is no
-    /// use for this any more.
-    async fn send(&mut self, bytes: Bytes) -> Result<()> {
-        tokio::select! {
-            biased;
-            reply = &mut self.reply => Err(early(reply)),
-            sent = timeout(STALLED, self.parts.send(Part::Bytes(bytes))) => match sent {
-                Ok(Ok(())) => Ok(()),
-                // The connection is gone.
-                Ok(Err(_)) => Err(early((&mut self.reply).await)),
-                Err(_) => {
-                    let why = format!("Incus took nothing for {} s", STALLED.as_secs());
-                    Err(err("incus_unavailable", why))
-                }
-            }
-        }
-    }
-
-    /// All is there and right: end the body. Gives the operation that Incus
-    /// has started.
-    async fn finish(self) -> Result<String> {
-        // Fails if the connection is gone, which the reply tells.
-        let end = async {
-            let _ = self.parts.send(Part::End).await;
-            self.reply.await
-        };
-        let late = |_| {
-            err(
-                "incus_unavailable",
-                "Incus didn't answer after the last byte",
-            )
-        };
-        timeout(REPLY_TIMEOUT, end).await.map_err(late)?
-    }
-}
-
-/// Why Incus answered before it had all.
-fn early(reply: Result<String>) -> RpcError {
-    let why = "Incus didn't wait for the end of the ISO";
-    reply.err().unwrap_or_else(|| err("incus_error", why))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -463,7 +312,8 @@ mod tests {
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, UnixListener};
-    use tokio::sync::oneshot;
+    use tokio::sync::{mpsc, oneshot};
+    use tokio::time::timeout;
     use tokio_tungstenite::tungstenite::Message;
 
     use super::*;

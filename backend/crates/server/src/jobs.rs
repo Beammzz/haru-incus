@@ -75,7 +75,7 @@ pub struct Job {
     pub kind: String,
     pub host_id: String,
     /// `start`, `stop` or `restart`, for `instance.action`; the project it goes
-    /// to, for `instance.move`.
+    /// to, for `instance.move`; the pool, for `instance.pool`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// The instance, project or other thing it is about.
@@ -455,6 +455,9 @@ mod tests {
             "instance.update",
             "instance.rollback",
             "instance.delete",
+            "instance.rename",
+            "instance.copy",
+            "instance.pool",
             "snapshot.create",
             "snapshot.restore",
             "snapshot.delete",
@@ -468,6 +471,8 @@ mod tests {
             "bucket.delete",
             "s3.set",
             "network.update",
+            "profile.update",
+            "image.delete",
             "host.other",
             "something",
         ] {

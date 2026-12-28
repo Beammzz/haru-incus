@@ -10,9 +10,29 @@ import 'support/harness.dart';
 import 'support/fake_events.dart';
 import 'support/sample_hub.dart';
 
-/// The dialogs of Storage and Networks, and the VM from an ISO: the page, and
-/// the taps that open them.
-const _dialogs = <(String, List<String>)>[
+/// The Config tab of an instance.
+const _config = '/hosts/h-a/instances/web?tab=config';
+
+/// A profile that nothing uses, and one that instances do.
+const _spare = '/hosts/h-a/profiles/spare';
+const _media = '/hosts/h-a/profiles/media-server-with-a-rather-long-name';
+
+/// An image with two names, and publishing an instance.
+final _image = 'more-image:h-a/default/${'1' * 64}';
+const _web = '/hosts/h-a/instances/web';
+
+/// The dialogs of Storage, Networks, Profiles, Projects, Images and an editor,
+/// and the VM from an ISO: the page, and the taps that open them.
+final _dialogs = <(String, List<String>)>[
+  ('/images', ['upload-image']),
+  ('/images', ['upload-image', 'Two files']),
+  ('/images', [_image, 'edit-image']),
+  ('/images', [_image, 'download-image']),
+  ('/images', [_image, 'delete-image']),
+  (_web, ['more:h-a/web', 'publish:h-a/web']),
+  (_web, ['more:h-a/web', 'copy:h-a/web']),
+  (_web, ['more:h-a/web', 'export:h-a/web']),
+  ('/instances', ['import']),
   ('/storage', ['create-volume']),
   ('/storage', ['more-volume:h-a/default/data', 'resize-volume']),
   ('/storage', ['more-volume:h-a/default/windows-data', 'attach-volume']),
@@ -36,6 +56,28 @@ const _dialogs = <(String, List<String>)>[
   ('/networks', ['create-network']),
   ('/networks', ['more-network:h-a/incusbr0', 'edit-network']),
   ('/networks', ['more-network:h-a/lab', 'delete-network']),
+  ('/profiles', ['create-profile']),
+  (_spare, ['profile-actions', 'copy-profile']),
+  (_spare, ['profile-actions', 'rename-profile']),
+  (_spare, ['profile-actions', 'delete-profile']),
+  (_media, ['edit-resources']),
+  (_media, ['add-device', 'add-nic']),
+  // With the instances that it changes.
+  (_media, ['remove:eth0']),
+  (_config, ['edit-general']),
+  (_config, ['edit-boot']),
+  (_config, ['edit-security']),
+  (_config, ['edit-environment']),
+  (_config, ['edit-cloud-init']),
+  (_config, ['edit-root']),
+  (_config, ['add-device', 'add-volume']),
+  (_config, ['add-device', 'add-folder']),
+  (_config, ['add-device', 'add-nic']),
+  (_config, ['add-device', 'add-port']),
+  (_config, ['add-device', 'add-gpu']),
+  (_config, ['edit:gpu0']),
+  (_config, ['override:eth0']),
+  (_config, ['drop:eth0']),
 ];
 
 Future<void> _settle(WidgetTester tester) async {

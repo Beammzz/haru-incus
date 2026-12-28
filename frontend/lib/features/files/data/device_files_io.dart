@@ -48,7 +48,7 @@ class AndroidFiles implements DeviceFiles {
     String path, {
     required bool overwrite,
   }) => _put(
-    file,
+    [file],
     to.contentEndpoint,
     to.query({'path': path, 'overwrite': overwrite}),
     HubFiles.writeTimeout,
@@ -56,28 +56,49 @@ class AndroidFiles implements DeviceFiles {
 
   @override
   Transfer send(DeviceFile file, String endpoint) =>
-      _put(file, endpoint, null, HubFiles.isoTimeout);
+      _put([file], endpoint, null, HubFiles.isoTimeout);
+
+  @override
+  Transfer sendParts(
+    List<DeviceFile> files,
+    String endpoint, {
+    void Function(Object? answer)? onAnswer,
+  }) => _put(files, endpoint, null, HubFiles.isoTimeout, onAnswer);
 
   /// [answer] is how long the hub may take after the last byte. Sending itself
   /// has no limit.
   Transfer _put(
-    DeviceFile file,
+    List<DeviceFile> files,
     String endpoint,
     Map<String, Object>? query,
-    Duration answer,
-  ) =>
-      (OnProgress onProgress, CancelToken cancel) => _dio.put<dynamic>(
-        endpoint,
-        queryParameters: query,
-        data: _read((file as _Document).uri),
-        options: Options(
-          contentType: 'application/octet-stream',
-          headers: {Headers.contentLengthHeader: file.size},
-          receiveTimeout: answer,
-        ),
-        onSendProgress: onProgress,
-        cancelToken: cancel,
-      );
+    Duration answer, [
+    void Function(Object? answer)? onAnswer,
+  ]) => (OnProgress onProgress, CancelToken cancel) async {
+    final response = await _dio.put<dynamic>(
+      endpoint,
+      queryParameters: query,
+      data: _readAll(files),
+      options: Options(
+        contentType: 'application/octet-stream',
+        headers: {
+          Headers.contentLengthHeader: files.fold<int>(
+            0,
+            (sum, file) => sum + file.size,
+          ),
+        },
+        receiveTimeout: answer,
+      ),
+      onSendProgress: onProgress,
+      cancelToken: cancel,
+    );
+    onAnswer?.call(response.data);
+  };
+
+  Stream<Uint8List> _readAll(List<DeviceFile> files) async* {
+    for (final file in files) {
+      yield* _read((file as _Document).uri);
+    }
+  }
 
   Stream<Uint8List> _read(String uri) async* {
     final id = await _channel.invokeMethod<int>('openRead', uri);
@@ -96,13 +117,28 @@ class AndroidFiles implements DeviceFiles {
   }
 
   @override
-  Future<Transfer?> download(HubFiles from, String path, String name) async {
+  Future<Transfer?> download(HubFiles from, String path, String name) =>
+      _saveAs(
+        name,
+        (cancel) =>
+            _get(from.contentEndpoint, from.query({'path': path}), cancel),
+      );
+
+  @override
+  Future<Transfer?> save(String endpoint, String name, {Duration? answer}) =>
+      _saveAs(name, (cancel) => _get(endpoint, null, cancel, answer));
+
+  /// Asks where to, and gives what writes the answer of [get] there.
+  Future<Transfer?> _saveAs(
+    String name,
+    Future<Response<ResponseBody>> Function(CancelToken cancel) get,
+  ) async {
     final uri = await _channel.invokeMethod<String>('create', name);
     if (uri == null) return null;
     return (OnProgress onProgress, CancelToken cancel) async {
       final Response<ResponseBody> response;
       try {
-        response = await _get(from, path, cancel);
+        response = await get(cancel);
       } on Object {
         // The place may have a file from before, which is still whole.
         await _delete(uri, onlyEmpty: true);
@@ -138,17 +174,18 @@ class AndroidFiles implements DeviceFiles {
   }
 
   Future<Response<ResponseBody>> _get(
-    HubFiles from,
-    String path,
-    CancelToken cancel,
-  ) async {
+    String endpoint,
+    Map<String, Object>? query,
+    CancelToken cancel, [
+    Duration? answer,
+  ]) async {
     try {
       return await _dio.get<ResponseBody>(
-        from.contentEndpoint,
-        queryParameters: from.query({'path': path}),
+        endpoint,
+        queryParameters: query,
         options: Options(
           responseType: ResponseType.stream,
-          receiveTimeout: HubFiles.listTimeout,
+          receiveTimeout: answer ?? HubFiles.listTimeout,
         ),
         cancelToken: cancel,
       );

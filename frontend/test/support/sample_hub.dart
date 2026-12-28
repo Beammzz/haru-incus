@@ -273,6 +273,125 @@ Map<String, Object?> sampleReplies() {
       '$base/hosts/$id/storage': storage,
       '$base/hosts/$id/networks': networks,
     },
+    '$base/hosts/h-a/local-images': [
+      {
+        'fingerprint': '1' * 64,
+        'project': 'default',
+        'aliases': ['golden/web-server-with-a-rather-long-name', 'web'],
+        'description': 'The web base with the usual tools already set up',
+        'kind': 'container',
+        'oci': false,
+        'architecture': 'x86_64',
+        'size': 314572800,
+        'created_at': 1796119200,
+        'cached': false,
+        'cloud_init': true,
+      },
+      {
+        'fingerprint': '2' * 64,
+        'project': 'media',
+        'aliases': <String>[],
+        'description': '',
+        'kind': 'vm',
+        'oci': false,
+        'architecture': 'x86_64',
+        'size': 2147483648,
+        'created_at': null,
+        'cached': true,
+        'cloud_init': false,
+      },
+    ],
+    '$base/hosts/h-a/local-images/${'1' * 64}/files': {
+      'files': [
+        {'part': 'metadata', 'name': '${'1' * 12}-metadata.tar.xz'},
+        {'part': 'rootfs', 'name': '${'1' * 12}.squashfs'},
+      ],
+    },
+    '$base/hosts/h-c/local-images': <Object>[],
+    '$base/hosts/h-a/profiles': [
+      {
+        'name': 'default',
+        'project': 'default',
+        'description': 'Default Incus profile',
+        'devices': ['eth0', 'root'],
+        'used_by': [
+          for (final name in ['web', 'db', 'desktop'])
+            {'project': 'default', 'name': name},
+        ],
+      },
+      {
+        'name': 'media-server-with-a-rather-long-name',
+        'project': 'default',
+        'description': 'The folders and the GPU that the media apps share',
+        'devices': ['films', 'gpu0', 'music', 'photos'],
+        'used_by': [
+          {'project': 'media', 'name': 'jellyfin'},
+          {'project': 'default', 'name': 'web'},
+        ],
+      },
+      {
+        'name': 'spare',
+        'project': 'default',
+        'description': '',
+        'devices': <String>[],
+        'used_by': <Object>[],
+      },
+      {
+        'name': 'default',
+        'project': 'lab',
+        'description': '',
+        'devices': <String>[],
+        'used_by': <Object>[],
+      },
+    ],
+    '$base/hosts/h-c/profiles': [
+      {
+        'name': 'default',
+        'project': 'default',
+        'description': '',
+        'devices': ['root'],
+        'used_by': <Object>[],
+      },
+    ],
+    for (final (name, users) in [
+      (
+        'media-server-with-a-rather-long-name',
+        [('media', 'jellyfin'), ('default', 'web')],
+      ),
+      ('spare', <(String, String)>[]),
+    ])
+      '$base/hosts/h-a/profiles/$name': {
+        'editable': editable(
+          kind: 'profile',
+          description: 'The folders and the GPU that the media apps share',
+          profiles: const [],
+          config: {
+            'limits.memory': '2GiB',
+            'limits.cpu': '0-3',
+            'environment.A_RATHER_LONG_VARIABLE_NAME_FOR_A_PHONE': 'example',
+          },
+          devices: {
+            'eth0': {'type': 'nic', 'network': 'incusbr0'},
+            'films': {
+              'type': 'disk',
+              'pool': 'default',
+              'source': 'films',
+              'path': '/films',
+            },
+            'root': {'type': 'disk', 'path': '/', 'pool': 'default'},
+            'lan': {'type': 'none'},
+          },
+        ),
+        'used_by': [
+          for (final (project, name) in users)
+            {'project': project, 'name': name},
+        ],
+        'used_by_digest': 'seen',
+      },
+    '$base/hosts/h-a/profiles/spare/yaml': {
+      'version': 'v1',
+      'yaml': 'description: ""\nconfig: {}\ndevices: {}\n',
+    },
     '$base/hosts/h-a/projects': [
       hostProject('default', instances: 5, others: 9),
       hostProject(
@@ -358,6 +477,53 @@ Map<String, Object?> sampleReplies() {
         ])
           {'nic': nic, 'family': family, 'address': address, 'role': role},
       ],
+    },
+    '$web/editable': editable(
+      kind: 'oci',
+      description: 'The reverse proxy in front of the other services',
+      config: {
+        'boot.autostart': 'true',
+        'environment.DB_PASSWORD': 'example',
+        'environment.A_RATHER_LONG_VARIABLE_NAME_FOR_A_PHONE': 'example',
+        'cloud-init.user-data': '#cloud-config\npackages: [htop]\n',
+        'limits.memory': '1GiB',
+        'raw.lxc': 'lxc.cap.drop =',
+      },
+      devices: {
+        'data': {
+          'type': 'disk',
+          'pool': 'default',
+          'source': 'data',
+          'path': '/var/lib/data',
+        },
+        'media': {
+          'type': 'disk',
+          'source': '/srv/media/with/a/rather/long/path/on/the/host',
+          'path': '/media',
+          'readonly': 'true',
+        },
+        'web': {
+          'type': 'proxy',
+          'listen': 'tcp:0.0.0.0:8080',
+          'connect': 'tcp:127.0.0.1:80',
+        },
+        'gpu0': {'type': 'gpu', 'vendorid': '10de'},
+      },
+      inherited: {
+        'eth0': ('default', {'type': 'nic', 'network': 'incusbr0'}),
+        'root': (
+          'default',
+          {'type': 'disk', 'path': '/', 'pool': 'default', 'size': '20GiB'},
+        ),
+      },
+      gpus: [('0000:01:00.0', 'Example GPU')],
+    ),
+    '$web/yaml': {
+      'version': 'v1',
+      'yaml':
+          'description: The reverse proxy\nephemeral: false\n'
+          'profiles:\n  - default\nconfig:\n  limits.memory: 1GiB\n'
+          'devices: {}\n',
     },
     '$web/snapshots': [
       for (final (name, size) in [('before-upgrade', 96608256), ('snap0', 0)])
@@ -499,6 +665,7 @@ const samplePages = {
   'instance-files': '/hosts/h-a/instances/web?tab=files',
   'instance-log': '/hosts/h-a/instances/web?tab=log',
   'instance-config': '/hosts/h-a/instances/web?tab=config',
+  'instance-yaml': '/hosts/h-a/instances/web/yaml',
   'instance-offline': '/hosts/h-b/instances/backup',
   'hosts': '/hosts',
   'host': '/hosts/h-a',
@@ -509,6 +676,11 @@ const samplePages = {
   'storage-isos': '/storage?tab=isos',
   'storage-buckets': '/storage?tab=buckets',
   'networks': '/networks',
+  'profiles': '/profiles',
+  'profile': '/hosts/h-a/profiles/media-server-with-a-rather-long-name',
+  'profile-yaml': '/hosts/h-a/profiles/spare/yaml',
+  'profile-offline': '/hosts/h-b/profiles/default',
+  'images': '/images',
   'projects': '/projects',
   'dashboard': '/dashboard',
   'updates': '/updates',
@@ -524,12 +696,12 @@ const samplePages = {
 
 /// A hub, signed in, with [sampleReplies].
 FakeHub sampleHub() {
+  final offline = FakeReply.error(409, 'host_offline', 'the host is offline');
   final hub = signedInHub()
-    ..reply(
-      'GET',
-      '/api/v1/hosts/h-b/instances/backup',
-      FakeReply.error(409, 'host_offline', 'the host is offline'),
-    );
+    ..reply('GET', '/api/v1/hosts/h-b/instances/backup', offline)
+    ..reply('GET', '/api/v1/hosts/h-b/local-images', offline)
+    ..reply('GET', '/api/v1/hosts/h-b/profiles', offline)
+    ..reply('GET', '/api/v1/hosts/h-b/profiles/default', offline);
   // As the wire has them: only what JSON can say.
   final replies = jsonDecode(jsonEncode(sampleReplies())) as Map;
   for (final MapEntry(:key, :value) in replies.entries) {

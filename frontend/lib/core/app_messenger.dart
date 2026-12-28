@@ -74,7 +74,28 @@ void Function(String) failureSayer(BuildContext context) {
       return;
     }
     messenger.showSnackBar(
-      SnackBar(content: Text(text), showCloseIcon: true, persist: true),
+      SnackBar(content: LongMessage(text), showCloseIcon: true, persist: true),
     );
   };
+}
+
+/// A message that can have a line for each of many instances: at most a fifth
+/// of the screen high, and scrolls.
+class LongMessage extends StatelessWidget {
+  const LongMessage(this.text, {super.key, this.style});
+
+  final String text;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: BoxConstraints(
+      maxHeight: MediaQuery.sizeOf(context).height / 5,
+    ),
+    // Not the page's scrolling, which a phone would else give it too.
+    child: SingleChildScrollView(
+      primary: false,
+      child: Text(text, style: style),
+    ),
+  );
 }

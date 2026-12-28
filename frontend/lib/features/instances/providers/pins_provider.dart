@@ -19,6 +19,12 @@ class PinsController extends Notifier<List<InstanceRef>> {
   late String _key;
   late Future<void> _loaded;
 
+  /// Pins of renames under way, which are not dropped meanwhile.
+  final _held = <InstanceRef>{};
+
+  /// Pins of renamed instances that have not been listed yet.
+  final _awaited = <InstanceRef>{};
+
   @override
   List<InstanceRef> build() {
     final server = ref.watch(sessionProvider.select((s) => s.serverUrl));
@@ -68,6 +74,34 @@ class PinsController extends Notifier<List<InstanceRef>> {
     );
   }
 
+  /// Has the pins of [from], and of its kept version, follow its rename to
+  /// [to]: call what is returned with whether it was done. The job doesn't say
+  /// the new name.
+  void Function(bool done) renaming(InstanceRef from, String to) {
+    final alive = ref.keepAlive();
+    InstanceRef named(String name) =>
+        (hostId: from.hostId, project: from.project, name: name);
+    final pairs = {
+      from: named(to),
+      named('${from.name}-old'): named('$to-old'),
+    };
+    _held.addAll(pairs.keys);
+    Future<void> end(bool done) async {
+      await _loaded;
+      if (!ref.mounted) return;
+      _held.removeAll(pairs.keys);
+      if (done) {
+        _awaited.addAll(pairs.values);
+        _keep([for (final pin in state) pairs[pin] ?? pin]);
+      } else {
+        _dropGone();
+      }
+      alive.close();
+    }
+
+    return (done) => unawaited(end(done));
+  }
+
   void _keep(List<InstanceRef> pins) {
     state = pins;
     final text = jsonEncode([
@@ -79,7 +113,12 @@ class PinsController extends Notifier<List<InstanceRef>> {
 
   void _dropRemoved(InstanceRef gone) {
     final others = ref.read(instancesProvider).value ?? const [];
-    if (!state.contains(gone) || others.any((i) => _standsIn(i, gone))) return;
+    if (!state.contains(gone) ||
+        _held.contains(gone) ||
+        _awaited.contains(gone) ||
+        others.any((i) => _standsIn(i, gone))) {
+      return;
+    }
     _keep([
       for (final pin in state)
         if (pin != gone) pin,
@@ -104,8 +143,10 @@ class PinsController extends Notifier<List<InstanceRef>> {
     }
     final asRead = ref.read(instancesProvider.notifier).isAsRead;
     final online = {for (final h in hosts.value) h.id: h.isOnline};
+    _awaited.removeWhere((pin) => instances.value.any((i) => i.ref == pin));
     bool gone(InstanceRef pin) {
       if (!online.containsKey(pin.hostId)) return true;
+      if (_held.contains(pin) || _awaited.contains(pin)) return false;
       final there = instances.value.where((i) => i.hostId == pin.hostId);
       // No instances at all: the hub may not have read them yet.
       return asRead &&

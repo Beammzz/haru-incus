@@ -9,112 +9,38 @@ use std::time::Duration;
 use protocol::{AgentMsg, HubMsg, RpcError};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UnixListener};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 mod common;
-use common::{Frame, HubEnd, Log, ctx, fixture_root, start_session, temp_dir};
+use common::{
+    Frame, HubEnd, Log, OnPost, Posted, ctx, fixture_root, start_session, take_post, temp_dir,
+};
 
 const OPERATION: &str = "/1.0/operations/0a-1b";
 const TOKEN: &str = "s3cret-t0ken";
-
-/// What came with one `POST`.
-#[derive(Debug, Default)]
-struct Posted {
-    /// The request line and the headers, in lower case.
-    head: String,
-    body: Vec<u8>,
-    /// Whether the body came to its proper end.
-    ended: bool,
-}
-
-/// What the socket does with a `POST`.
-#[derive(Clone, Copy)]
-enum Incus {
-    Takes,
-    /// Answers an error before it has the body, as when its disk is full.
-    Refuses,
-    /// Reads no body.
-    Hangs,
-}
 
 struct Setup {
     hub: HubEnd,
     posts: mpsc::UnboundedReceiver<Posted>,
 }
 
-async fn setup(incus: Incus) -> Setup {
+async fn setup(incus: OnPost) -> Setup {
     let socket = temp_dir("iso").join("unix.socket");
     let listener = UnixListener::bind(&socket).unwrap();
     let (tx, posts) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(post(stream, incus, tx.clone()));
+            tokio::spawn(take_post(stream, incus, OPERATION, tx.clone()));
         }
     });
     Setup {
         hub: start_session(ctx(&socket, &fixture_root())).await,
         posts,
     }
-}
-
-async fn post(stream: UnixStream, incus: Incus, tx: mpsc::UnboundedSender<Posted>) {
-    let mut stream = BufReader::new(stream);
-    let mut posted = Posted::default();
-    while !posted.head.ends_with("\r\n\r\n") {
-        if stream.read_line(&mut posted.head).await.unwrap() == 0 {
-            return;
-        }
-    }
-    posted.head = posted.head.to_lowercase();
-    // The link asks for the version by itself.
-    if posted.head.starts_with("get ") {
-        return;
-    }
-    match incus {
-        Incus::Takes => {}
-        Incus::Refuses => {
-            let body = json!({"type": "error", "error": "no space left on device"});
-            answer(&mut stream, "500 Internal Server Error", &body).await;
-            let _ = stream.get_mut().shutdown().await;
-            let _ = stream.read_to_end(&mut Vec::new()).await;
-            return;
-        }
-        Incus::Hangs => std::future::pending().await,
-    }
-    loop {
-        let mut size = String::new();
-        if stream.read_line(&mut size).await.unwrap_or(0) == 0 {
-            break;
-        }
-        let size = usize::from_str_radix(size.trim(), 16).unwrap();
-        let mut chunk = vec![0; size + 2];
-        if stream.read_exact(&mut chunk).await.is_err() {
-            break;
-        }
-        if size == 0 {
-            posted.ended = true;
-            break;
-        }
-        posted.body.extend(&chunk[..size]);
-    }
-    if posted.ended {
-        let body = json!({"type": "async", "operation": OPERATION, "metadata": {}});
-        answer(&mut stream, "202 Accepted", &body).await;
-    }
-    let _ = tx.send(posted);
-}
-
-async fn answer(stream: &mut BufReader<UnixStream>, status: &str, body: &Value) {
-    let body = body.to_string();
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
-        body.len()
-    );
-    stream.write_all((head + &body).as_bytes()).await.unwrap();
 }
 
 impl Setup {
@@ -247,7 +173,7 @@ async fn head(stream: &mut TcpStream) -> String {
 
 #[tokio::test]
 async fn an_upload_arrives_whole() {
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     let file = iso(300_000);
     s.upload(file.len()).await;
     let mut answers = Vec::new();
@@ -282,7 +208,7 @@ async fn an_upload_arrives_whole() {
 
 #[tokio::test]
 async fn a_cut_upload_never_ends_the_body() {
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     let file = iso(100_000);
     s.upload(file.len()).await;
     s.hub.input(1, &file[..90_000]).await;
@@ -295,7 +221,7 @@ async fn a_cut_upload_never_ends_the_body() {
 
 #[tokio::test]
 async fn an_upload_must_be_an_iso_of_that_size() {
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     let page = vec![b'x'; 50_000];
     s.upload(page.len()).await;
     s.hub.input(1, &page).await;
@@ -303,7 +229,7 @@ async fn an_upload_must_be_an_iso_of_that_size() {
     assert_eq!((error.code.as_str(), error.message.as_str()), NOT_ISO);
     s.left_open().await;
 
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     s.upload(40_000).await;
     s.hub.input(1, &iso(40_001)).await;
     assert_eq!(s.error().await.code, "bad_args");
@@ -311,7 +237,7 @@ async fn an_upload_must_be_an_iso_of_that_size() {
 
     // More than there is on any disk.
     let args = json!({"pool": "default", "name": "x", "size": 1u64 << 60});
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     s.open("iso.upload", args).await;
     let error = s.error().await;
     assert_eq!(error.code, "no_space", "{}", error.message);
@@ -333,7 +259,7 @@ async fn a_download_reports_progress() {
         ]
     })
     .await;
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     s.download(&base, Some(&sum(&file).to_uppercase())).await;
     let (lines, error) = s.lines().await;
     assert_eq!(error, None);
@@ -350,7 +276,7 @@ async fn a_wrong_sum_never_ends_the_body() {
     let file = iso(100_000);
     let real = sum(&file);
     let base = web(move |_| vec![ok(file.len()), now(&file[..])]).await;
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     let wrong = "ab".repeat(32);
     s.download(&base, Some(&wrong)).await;
     let error = s.error().await;
@@ -363,7 +289,7 @@ async fn a_wrong_sum_never_ends_the_body() {
 async fn a_web_page_is_no_iso() {
     for len in [200, 60_000] {
         let base = web(move |_| vec![ok(len), now(vec![b'<'; len])]).await;
-        let mut s = setup(Incus::Takes).await;
+        let mut s = setup(OnPost::Takes).await;
         s.download(&base, None).await;
         let error = s.error().await;
         assert_eq!((error.code.as_str(), error.message.as_str()), NOT_ISO);
@@ -376,7 +302,7 @@ async fn a_cut_download() {
     let file = iso(100_000);
     let part = file[..60_000].to_vec();
     let base = web(move |_| vec![ok(100_000), now(&part[..])]).await;
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     s.download(&base, None).await;
     let error = s.error().await;
     assert_eq!(error.code, "download_failed");
@@ -385,7 +311,7 @@ async fn a_cut_download() {
     // Without a size its end could be a cut.
     let whole = file.clone();
     let base = web(move |_| vec![now("HTTP/1.0 200 OK\r\n\r\n"), now(&whole[..])]).await;
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     s.download(&base, None).await;
     let error = s.error().await;
     assert!(error.message.contains("SHA-256"), "{}", error.message);
@@ -400,7 +326,7 @@ async fn a_cut_download() {
         let part = file[..60_000].to_vec();
         let head = format!("HTTP/1.1 200 OK\r\n{headers}\r\n\r\n");
         let cut = web(move |_| vec![now(&head[..]), now(&part[..])]).await;
-        let mut s = setup(Incus::Takes).await;
+        let mut s = setup(OnPost::Takes).await;
         s.download(&cut, None).await;
         let error = s.error().await;
         assert_eq!(error.code, "download_failed", "{headers}");
@@ -408,7 +334,7 @@ async fn a_cut_download() {
         assert!(s.posts.try_recv().is_err(), "{headers} got to Incus");
     }
     // The sum tells.
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     s.download(&base, Some(&sum(&file))).await;
     let (lines, error) = s.lines().await;
     assert_eq!(error, None);
@@ -434,13 +360,13 @@ async fn a_chunked_download() {
         parts
     })
     .await;
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     s.download(&format!("{base}/whole"), None).await;
     assert_eq!(s.rest().await.1, None);
     let posted = s.posted().await;
     assert!(posted.ended && posted.body == file);
 
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     s.download(&format!("{base}/cut"), None).await;
     assert_eq!(s.error().await.code, "download_failed");
     s.left_open().await;
@@ -454,7 +380,7 @@ async fn a_download_ends_with_its_stream() {
         vec![ok(100_000), now(&start[..]), rest]
     })
     .await;
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     s.download(&base, None).await;
     assert!(matches!(s.hub.next_stream().await, Frame::Data(1, _)));
     s.hub
@@ -475,7 +401,7 @@ async fn a_lost_link_never_ends_the_body() {
     })
     .await;
     for kind in ["upload", "download"] {
-        let mut s = setup(Incus::Takes).await;
+        let mut s = setup(OnPost::Takes).await;
         match kind {
             "upload" => {
                 s.upload(file.len()).await;
@@ -512,20 +438,20 @@ async fn a_redirect_to_file_is_refused() {
     })
     .await;
     for path in ["file", "ftp", "loop"] {
-        let mut s = setup(Incus::Takes).await;
+        let mut s = setup(OnPost::Takes).await;
         s.download(&format!("{base}/{path}?t={TOKEN}"), None).await;
         let error = s.error().await;
         assert_eq!(error.code, "download_failed", "{path}");
         assert!(!error.message.contains(TOKEN), "{}", error.message);
         assert!(s.posts.try_recv().is_err(), "{path} got to Incus");
     }
-    let mut s = setup(Incus::Takes).await;
+    let mut s = setup(OnPost::Takes).await;
     s.download(&format!("{base}/good?t={TOKEN}"), None).await;
     assert_eq!(s.rest().await.1, None);
     assert!(s.posted().await.body == file);
 
     for url in ["file:///etc/passwd", "ftp://192.0.2.1/x.iso", "/x.iso"] {
-        let mut s = setup(Incus::Takes).await;
+        let mut s = setup(OnPost::Takes).await;
         let args = json!({"pool": "default", "name": "win", "url": url});
         s.open("iso.download", args).await;
         assert_eq!(s.error().await.code, "bad_args", "{url}");
@@ -546,7 +472,7 @@ async fn a_failure_never_shows_the_url() {
         (refuses, "403 Forbidden"),
         (nonsense, "invalid"),
     ] {
-        let mut s = setup(Incus::Takes).await;
+        let mut s = setup(OnPost::Takes).await;
         let url = format!("{base}/{TOKEN}.iso?t={TOKEN}");
         s.download(&url, None).await;
         let error = s.error().await;
@@ -560,7 +486,7 @@ async fn a_failure_never_shows_the_url() {
 #[tokio::test]
 async fn incus_refuses() {
     let file = iso(3 << 20);
-    let mut s = setup(Incus::Refuses).await;
+    let mut s = setup(OnPost::Refuses).await;
     s.upload(file.len()).await;
     s.hub.input(1, &file[..100_000]).await;
     let error = s.error().await;
@@ -568,7 +494,7 @@ async fn incus_refuses() {
     assert_eq!(error.message, "no space left on device");
 
     let base = web(move |_| vec![ok(file.len()), now(&file[..])]).await;
-    let mut s = setup(Incus::Refuses).await;
+    let mut s = setup(OnPost::Refuses).await;
     s.download(&base, None).await;
     assert_eq!(s.error().await.message, "no space left on device");
 }
@@ -606,7 +532,7 @@ async fn a_slow_incus_slows_the_download() {
             count.fetch_add(PIECE, Ordering::Relaxed);
         }
     });
-    let mut s = setup(Incus::Hangs).await;
+    let mut s = setup(OnPost::Hangs).await;
     s.download(&base, None).await;
     let mut before = usize::MAX;
     let stuck = loop {

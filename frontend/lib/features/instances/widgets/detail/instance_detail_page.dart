@@ -9,6 +9,7 @@ import '../../../../core/tokens.dart';
 import '../../../files/data/file_paths.dart';
 import '../../../files/widgets/files_tab.dart';
 import '../../../hosts/providers/hosts_provider.dart';
+import '../../../images/widgets/publish_dialog.dart';
 import '../../data/instance_availability.dart';
 import '../../data/instance_op.dart';
 import '../../data/instance_view.dart';
@@ -24,7 +25,6 @@ import '../../../shell_layout/widgets/page_header.dart';
 import '../../../shell_layout/widgets/route_tabs.dart';
 import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
 import 'config_tab.dart';
-import 'detail_placeholder.dart';
 import 'log_tab.dart';
 import 'out_of_date.dart';
 import 'overview_tab.dart';
@@ -124,6 +124,10 @@ class InstanceDetailPage extends ConsumerWidget {
             onDelete: state.detail == null
                 ? null
                 : () => _delete(context, ref, state.detail!.ephemeral),
+            onPublish: () => showDialog<void>(
+              context: context,
+              builder: (_) => PublishDialog(instance),
+            ),
           ),
           if (state.detail != null &&
               (!availability.online || state.error != null))
@@ -182,7 +186,6 @@ class InstanceDetailPage extends ConsumerWidget {
     InstanceSummary? summary,
     bool online,
   ) {
-    final detail = state.detail;
     return switch (tab) {
       DetailTab.overview => OverviewTab(
         instance: instance,
@@ -202,13 +205,7 @@ class InstanceDetailPage extends ConsumerWidget {
         online: online,
       ),
       DetailTab.log => LogTab(instance: instance, online: online),
-      DetailTab.config when detail != null => ConfigTab(detail: detail),
-      DetailTab.config => DetailPlaceholder(
-        what: 'Details',
-        online: online,
-        error: state.error,
-        onRetry: ref.read(instanceDetailProvider(instance).notifier).refresh,
-      ),
+      DetailTab.config => ConfigTab(instance: instance),
     };
   }
 
@@ -265,12 +262,14 @@ class _Header extends StatelessWidget {
     required this.summary,
     required this.availability,
     required this.onDelete,
+    required this.onPublish,
   });
 
   final InstanceRef instance;
   final InstanceSummary? summary;
   final Availability availability;
   final VoidCallback? onDelete;
+  final VoidCallback onPublish;
 
   @override
   Widget build(BuildContext context) {
@@ -317,6 +316,7 @@ class _Header extends StatelessWidget {
             instance: summary,
             enabled: availability.online,
             onDelete: onDelete,
+            onPublish: onPublish,
           ),
       ],
     );

@@ -7,6 +7,7 @@ import '../../../core/confirm.dart';
 import '../../../core/jobs.dart';
 import '../../../core/tokens.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
+import '../../transfers/widgets/instance_menu.dart';
 import '../data/instance_op.dart';
 import '../data/instance_view.dart';
 import '../providers/instance_actions.dart';
@@ -109,6 +110,7 @@ class InstancePageActions extends ConsumerWidget {
     required this.instance,
     required this.enabled,
     required this.onDelete,
+    required this.onPublish,
   });
 
   final InstanceSummary instance;
@@ -118,6 +120,7 @@ class InstancePageActions extends ConsumerWidget {
 
   /// Null while it can't be deleted yet.
   final VoidCallback? onDelete;
+  final VoidCallback onPublish;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -133,8 +136,9 @@ class InstancePageActions extends ConsumerWidget {
       String name,
       IconData icon,
       String label,
-      VoidCallback? run,
-    ) => PopupMenuItem(
+      VoidCallback? run, [
+      String? why,
+    ]) => PopupMenuItem(
       key: ValueKey('$name:$key'),
       value: run,
       enabled: run != null,
@@ -142,12 +146,31 @@ class InstancePageActions extends ConsumerWidget {
         spacing: Space.md,
         children: [
           Icon(icon, size: Sizes.icon),
-          Flexible(child: Text(label)),
+          Flexible(
+            child: why == null
+                ? Text(label)
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(label),
+                      Text(why, style: Theme.of(context).textTheme.bodySmall),
+                    ],
+                  ),
+          ),
         ],
       ),
     );
     VoidCallback? start(InstanceOp op) =>
         enabled && !busy ? () => _run(context, ref, instance, op) : null;
+    // Here, not in the menu's builder: it watches what the entries need.
+    final transfers = transferEntries(
+      context,
+      ref,
+      instance,
+      online: enabled,
+      busy: busy,
+    );
     return Row(
       mainAxisSize: MainAxisSize.min,
       spacing: Space.sm,
@@ -200,6 +223,14 @@ class InstancePageActions extends ConsumerWidget {
                 InstanceOp.forceStop.label,
                 start(InstanceOp.forceStop),
               ),
+            item(
+              'publish',
+              Icons.album_outlined,
+              'Publish as image',
+              enabled && !busy ? onPublish : null,
+            ),
+            for (final entry in transfers)
+              item(entry.name, entry.icon, entry.label, entry.run, entry.why),
             item(
               InstanceOp.delete.name,
               Icons.delete_outline,

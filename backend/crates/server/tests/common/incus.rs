@@ -35,6 +35,8 @@ pub struct Call {
 pub const LINK_LOST: u16 = 0;
 /// The status of a reply that is more than the agent passes on.
 pub const TOO_LARGE: u16 = 1;
+/// The status of a request that the agent gave up on.
+pub const TIMED_OUT: u16 = 2;
 
 /// The agent end, answering every `incus.request` from `handler` (which gives
 /// the HTTP status and Incus's body) and pushing events given to it. An `etag`
@@ -95,9 +97,14 @@ impl Fake {
                         if status == LINK_LOST {
                             return;
                         }
-                        let error = (status == TOO_LARGE).then(|| RpcError {
-                            code: "too_large".into(),
-                            message: "the reply is over 4 MiB".into(),
+                        let code = match status {
+                            TOO_LARGE => Some(("too_large", "the reply is over 4 MiB")),
+                            TIMED_OUT => Some(("timeout", "Incus did not answer within 30 s")),
+                            _ => None,
+                        };
+                        let error = code.map(|(code, message)| RpcError {
+                            code: code.into(),
+                            message: message.into(),
                         });
                         let mut data = json!({"status": status, "body": body});
                         if let Some(etag) = etag {
@@ -330,6 +337,22 @@ impl Default for FakeIncus {
 
 type Effect = Box<dyn FnOnce(&mut World) -> Result<(), String> + Send>;
 
+/// Where a move to another pool stops short, see [`FakeIncus::cut_move`].
+#[derive(Clone, Copy, PartialEq)]
+pub enum MoveCut {
+    /// The copy is made and the source isn't deleted: both are there.
+    AfterCopy,
+    /// The source is deleted and the copy keeps its temporary name.
+    AfterDelete,
+}
+
+/// The name Incus gives the copy while it moves an instance to another pool,
+/// made from the uuid (7.0.2, `MoveTemporaryName`).
+pub fn temporary_name(uuid: &str) -> String {
+    let digits = uuid.rsplit('-').next().unwrap().trim_start_matches('0');
+    format!("move-of-{digits}")
+}
+
 /// How the fake keeps the instance `name` of `project`: as `name`, or as
 /// `media_name`. Incus allows `_` in neither.
 pub fn kept_as(project: &str, name: &str) -> String {
@@ -361,11 +384,18 @@ struct World {
     /// the `default` profile of a separate one.
     projects: BTreeMap<String, Value>,
     profiles: BTreeMap<String, Value>,
+    /// The type of a network, by the project that is asked and its name; one
+    /// that isn't here is a bridge.
+    networks: BTreeMap<(String, String), String>,
     /// The volumes: of which project, and the record.
     volumes: Vec<(String, Value)>,
     /// Cached images, as `GET /1.0/images` lists them, with their `project`
     /// outside of `default`.
     images: Vec<Value>,
+    /// The storage pools besides `default`.
+    pools: Vec<String>,
+    /// The next move to another pool of the instance stops short.
+    move_cut: Option<(String, MoveCut)>,
     /// The fingerprint and `oci.*` config of the image at a digest.
     known: BTreeMap<String, (String, Value)>,
     /// Ended operations; `None` still runs.
@@ -373,6 +403,9 @@ struct World {
     held: Vec<(String, String, Effect)>,
     hold: Option<String>,
     fail: Vec<(String, String, String)>,
+    /// Operations that are done and then fail all the same, see
+    /// [`FakeIncus::fail_after`].
+    fail_after: Vec<(String, String)>,
     drop_after: Option<(String, String)>,
     fault: Option<(usize, Fault)>,
     /// Becomes `fault` once that one has come up.
@@ -391,7 +424,8 @@ struct World {
     unlocked: Vec<(String, Instant)>,
     /// The calls Incus still answers with `503`.
     starting: usize,
-    /// The config each snapshot has, by the instance's uuid and its own name.
+    /// The config and devices each snapshot has, by the instance's uuid and its
+    /// own name.
     snapshots: BTreeMap<(String, String), Value>,
     /// Numbers MACs and operations.
     next: usize,
@@ -480,6 +514,10 @@ impl FakeIncus {
         world.snapshot(name, "snap0");
     }
 
+    pub fn take_snapshot(&self, name: &str, snap: &str) {
+        self.0.lock().unwrap().snapshot(name, snap);
+    }
+
     /// Put in the project `name`: with its own profiles, images and volumes, or
     /// with those of `default`.
     pub fn add_project(&self, name: &str, separate: bool) {
@@ -508,6 +546,36 @@ impl FakeIncus {
         world.profiles.get(project).cloned().unwrap_or_default()
     }
 
+    /// Set a config key in the project's `default` profile, which every
+    /// instance here has.
+    pub fn set_in_profile(&self, project: &str, key: &str, value: &str) {
+        let mut world = self.0.lock().unwrap();
+        let empty = || json!({"name": "default", "config": {}, "devices": {}});
+        let profile = world
+            .profiles
+            .entry(project.to_owned())
+            .or_insert_with(empty);
+        profile["config"][key] = value.into();
+    }
+
+    /// Add a device to the project's `default` profile.
+    pub fn add_to_profile(&self, project: &str, name: &str, device: Value) {
+        let mut world = self.0.lock().unwrap();
+        let empty = || json!({"name": "default", "config": {}, "devices": {}});
+        let profile = world
+            .profiles
+            .entry(project.to_owned())
+            .or_insert_with(empty);
+        profile["devices"][name] = device;
+    }
+
+    /// Make the network `name`, as `project` sees it, one of that type; with an
+    /// empty one, it sees none.
+    pub fn set_network(&self, project: &str, name: &str, kind: &str) {
+        let key = (project.to_owned(), name.to_owned());
+        self.0.lock().unwrap().networks.insert(key, kind.into());
+    }
+
     /// Put an image in the project.
     pub fn add_image(&self, project: &str, fingerprint: &str, cached: bool) {
         self.0.lock().unwrap().images.push(json!({
@@ -527,6 +595,17 @@ impl FakeIncus {
         });
         let mut world = self.0.lock().unwrap();
         world.volumes.push((project.to_owned(), volume));
+    }
+
+    /// Put in one more storage pool.
+    pub fn add_pool(&self, name: &str) {
+        self.0.lock().unwrap().pools.push(name.to_owned());
+    }
+
+    /// The next move of `name` to another pool fails at `cut`, and leaves what
+    /// it has done, as Incus does when its delete or rename fails.
+    pub fn cut_move(&self, name: &str, cut: MoveCut) {
+        self.0.lock().unwrap().move_cut = Some((name.to_owned(), cut));
     }
 
     /// The host reboots: everything stops, then Incus starts what it would.
@@ -607,6 +686,14 @@ impl FakeIncus {
         self.0.lock().unwrap().fail.push(fail);
     }
 
+    /// The next operation with this in its id is done, and then fails with
+    /// `text`: Incus renames an instance in its database, and can still fail
+    /// after that.
+    pub fn fail_after(&self, operation: &str, text: &str) {
+        let fail = (operation.to_owned(), text.to_owned());
+        self.0.lock().unwrap().fail_after.push(fail);
+    }
+
     /// Forget what [`FakeIncus::fail_next`] asked for and never came up.
     pub fn forget_failures(&self) {
         self.0.lock().unwrap().fail.clear();
@@ -671,7 +758,7 @@ impl FakeIncus {
         let mut world = self.0.lock().unwrap();
         for (id, name, effect) in std::mem::take(&mut world.held) {
             if id.contains(operation) {
-                let result = effect(&mut world);
+                let result = world.finish(&id, effect);
                 world.operations.insert(id, Some(result));
             } else {
                 world.held.push((id, name, effect));
@@ -896,6 +983,7 @@ impl World {
                     })
                 }))
             }
+            ("GET", ["profiles", _]) => refused(404, "Profile not found"),
             ("PUT", ["profiles", "default"]) => {
                 self.profiles.insert(project.to_owned(), body);
                 sync(json!({}))
@@ -911,7 +999,21 @@ impl World {
                     .retain(|i| i["fingerprint"] != *fingerprint || !is_in(i, &owner));
                 sync(json!({}))
             }
-            ("GET", ["storage-pools"]) => sync(json!([{"name": "default", "driver": "dir"}])),
+            ("GET", ["networks", name]) => {
+                let key = (project.to_owned(), name.to_string());
+                match self.networks.get(&key).map_or("bridge", String::as_str) {
+                    "" => refused(404, "Network not found"),
+                    kind => sync(json!({"name": name, "type": kind, "managed": true})),
+                }
+            }
+            ("GET", ["storage-pools"]) => {
+                let all = ["default"].into_iter();
+                let all = all.chain(self.pools.iter().map(String::as_str));
+                sync(
+                    all.map(|name| json!({"name": name, "driver": "dir"}))
+                        .collect(),
+                )
+            }
             ("GET", ["storage-pools", _, "volumes", "custom"]) => {
                 let own = self.volumes.iter().filter(|(of, _)| of == project);
                 sync(own.map(|(_, volume)| volume.clone()).collect())
@@ -919,6 +1021,22 @@ impl World {
             ("GET", ["instances"]) => {
                 let own = self.instances.keys().filter(|key| split(key).0 == project);
                 sync(own.map(|key| self.record(key)).collect())
+            }
+            ("POST", ["instances"]) if body["source"]["type"] == "copy" => {
+                let name = key(body["name"].as_str().unwrap());
+                if self.instances.contains_key(&name) {
+                    let taken = format!("Instance {:?} already exists", split(&name).1);
+                    return refused(409, &taken);
+                }
+                let source = &body["source"];
+                let from = kept_as(
+                    source["project"].as_str().unwrap(),
+                    source["source"].as_str().unwrap(),
+                );
+                if !self.instances.contains_key(&from) {
+                    return refused(404, "Instance not found");
+                }
+                self.start_operation("copy", &name.clone(), move |w| w.copy(&from, &name, body))
             }
             ("POST", ["instances"]) => {
                 let name = key(body["name"].as_str().unwrap());
@@ -951,6 +1069,16 @@ impl World {
                 self.instances.insert(name.to_string(), instance);
                 sync(json!({}))
             }
+            ("POST", ["instances", name])
+                if body["migration"] == true && body["pool"].is_string() =>
+            {
+                if self.status(name) != "Stopped" {
+                    let text = "Live storage pool changes aren't supported for containers";
+                    return refused(400, text);
+                }
+                let (from, to) = (name.to_string(), body["pool"].as_str().unwrap().to_owned());
+                self.start_operation("pool", name, move |w| w.move_pool(&from, &to))
+            }
             ("POST", ["instances", name]) if body["migration"] == true => {
                 let from = name.to_string();
                 let to = body["project"].as_str().unwrap().to_owned();
@@ -981,14 +1109,28 @@ impl World {
                     w.set_state(&name, &action)
                 })
             }
+            // The whole instance, as an edit or the clean up of a copy sends it.
+            ("PUT", ["instances", name]) if body["restore"].is_null() => {
+                let name = name.to_string();
+                self.start_operation("update", &name.clone(), move |w| w.put(&name, body))
+            }
             ("PUT", ["instances", name]) => {
                 let snap = body["restore"].as_str().unwrap().to_owned();
                 let name = name.to_string();
                 self.start_operation("restore", &name.clone(), move |w| w.restore(&name, &snap))
             }
             ("GET", ["instances", name, "snapshots"]) => {
-                let snapshots = self.instances[*name]["snapshots"].as_array().unwrap();
-                let records = snapshots.iter().map(|snap| json!({"name": snap}));
+                let instance = &self.instances[*name];
+                let uuid = instance["config"]["volatile.uuid"]
+                    .as_str()
+                    .unwrap_or_default();
+                let snapshots = instance["snapshots"].as_array().unwrap();
+                let records = snapshots.iter().map(|snap| {
+                    let key = (uuid.to_owned(), snap.as_str().unwrap().to_owned());
+                    let kept = self.snapshots.get(&key);
+                    let devices = kept.map_or_else(|| json!({}), |kept| kept["devices"].clone());
+                    json!({"name": snap, "devices": devices})
+                });
                 sync(records.collect())
             }
             ("POST", ["instances", name, "snapshots"]) => {
@@ -1016,6 +1158,9 @@ impl World {
                 self.start_operation("delete", &name.clone(), move |w| {
                     if w.status(&name) != "Stopped" {
                         return Err("Instance is running".into());
+                    }
+                    if w.record(&name)["expanded_config"]["security.protection.delete"] == "true" {
+                        return Err("Instance is protected".into());
                     }
                     if w.is_in_unlocked_cleanup(&name) {
                         return Err("Failed to unmount: device or resource busy".into());
@@ -1136,6 +1281,50 @@ impl World {
         Ok(())
     }
 
+    /// As `migrateInstance` of 7.0.2 moves a stopped instance to another pool:
+    /// a copy under a temporary name, with a root disk of its own on that
+    /// pool, then the source is deleted and the copy gets its name.
+    fn move_pool(&mut self, from: &str, pool: &str) -> Result<(), String> {
+        if self.status(from) != "Stopped" {
+            return Err("Live storage pool changes aren't supported for containers".into());
+        }
+        let record = self.record(from);
+        let devices = record["expanded_devices"].as_object().unwrap().iter();
+        let mut root = devices.filter(|(_, d)| d["type"] == "disk" && d["path"] == "/");
+        let (disk, root) = root.next().unwrap();
+        if root["pool"] == pool {
+            return Err("Requested storage pool is the same as current pool".into());
+        }
+        if pool != "default" && !self.pools.iter().any(|p| p == pool) {
+            return Err(format!(
+                "Can't find a storage pool '{pool}' for the instance to use"
+            ));
+        }
+        let uuid = record["config"]["volatile.uuid"].as_str().unwrap();
+        let name = split(from).1;
+        let temp = kept_as(split(from).0, &temporary_name(uuid));
+        self.free(&temp)?;
+        let mut copy = self.instances[from].clone();
+        copy["name"] = split(&temp).1.into();
+        copy["devices"][disk] = root.clone();
+        copy["devices"][disk]["pool"] = pool.into();
+        copy["config"]["volatile.apply_template"] = "copy".into();
+        self.instances.insert(temp.clone(), copy);
+        let cut = self.move_cut.take_if(|(of, _)| of == from).map(|c| c.1);
+        if cut == Some(MoveCut::AfterCopy) {
+            return Err("Failed to delete the source".into());
+        }
+        self.instances.remove(from);
+        if cut == Some(MoveCut::AfterDelete) {
+            return Err("Failed to rename the copy".into());
+        }
+        let mut moved = self.instances.remove(&temp).unwrap();
+        moved["name"] = name.into();
+        moved["config"]["volatile.apply_template"] = "rename".into();
+        self.instances.insert(from.to_owned(), moved);
+        Ok(())
+    }
+
     /// The operation is done (or failed) by the time its `wait` is asked for.
     fn start_operation(
         &mut self,
@@ -1162,13 +1351,27 @@ impl World {
                 .push((id.clone(), name.to_owned(), Box::new(effect)));
             None
         } else {
-            Some(effect(self))
+            Some(self.finish(&id, effect))
         };
         self.operations.insert(id.clone(), result);
         (
             202,
             json!({"type": "async", "operation": format!("/1.0/operations/{id}"), "metadata": {}}),
         )
+    }
+
+    /// Do what the operation `id` does, and give how it ends.
+    fn finish(
+        &mut self,
+        id: &str,
+        effect: impl FnOnce(&mut World) -> Result<(), String>,
+    ) -> Result<(), String> {
+        effect(self)?;
+        let fails = |(part, _): &(String, String)| id.contains(part.as_str());
+        match self.fail_after.iter().position(fails) {
+            Some(i) => Err(self.fail_after.remove(i).1),
+            None => Ok(()),
+        }
     }
 
     /// It fails to start once its hooks are set up.
@@ -1267,20 +1470,21 @@ impl World {
         let instance = self.instances.get_mut(name).unwrap();
         let snapshots = instance["snapshots"].as_array_mut().unwrap();
         snapshots.push(snap.into());
-        let config = instance["config"].clone();
-        let uuid = config["volatile.uuid"].as_str().unwrap().to_owned();
-        self.snapshots.insert((uuid, snap.to_owned()), config);
+        let kept = json!({"config": instance["config"], "devices": instance["devices"]});
+        let uuid = instance["config"]["volatile.uuid"].as_str().unwrap();
+        self.snapshots
+            .insert((uuid.to_owned(), snap.to_owned()), kept);
     }
 
     /// The whole config becomes the snapshot's, marks and MACs included.
     fn restore(&mut self, name: &str, snap: &str) -> Result<(), String> {
         let instance = self.instances.get_mut(name).unwrap();
         let uuid = instance["config"]["volatile.uuid"].as_str().unwrap();
-        let config = self
+        let kept = self
             .snapshots
             .get(&(uuid.to_owned(), snap.to_owned()))
             .ok_or("Instance snapshot not found")?;
-        instance["config"] = config.clone();
+        instance["config"] = kept["config"].clone();
         Ok(())
     }
 
@@ -1314,6 +1518,9 @@ impl World {
         record["status"] = self.status(name);
         record["project"] = split(name).0.into();
         let mut config = json!({"environment.SHARED": PROFILE_SECRET});
+        if let Some(profile) = self.profiles.get(split(name).0) {
+            merge(&mut config, &profile["config"]);
+        }
         merge(&mut config, &record["config"]);
         record["expanded_config"] = config;
         let mut devices = json!({
@@ -1366,6 +1573,40 @@ impl World {
             "config": config, "devices": body["devices"], "snapshots": [],
         });
         self.instances.insert(name.to_owned(), instance);
+        Ok(())
+    }
+
+    /// As `createFromCopy` of 7.0.2 does it: every device and every key of
+    /// `from` that the request lacks, but of the `volatile` ones only the image
+    /// it was made from.
+    fn copy(&mut self, from: &str, name: &str, body: Value) -> Result<(), String> {
+        self.free(name)?;
+        let source = self.instances[from].clone();
+        let mut config = source["config"].clone();
+        config.as_object_mut().unwrap().retain(|key, _| {
+            !key.starts_with("volatile.")
+                || ["volatile.base_image", "volatile.last_state.idmap"].contains(&key.as_str())
+        });
+        merge(&mut config, &body["config"]);
+        config["volatile.uuid"] = self.uuid().into();
+        let mut devices = source["devices"].clone();
+        merge(&mut devices, &body["devices"]);
+        let only = body["source"]["instance_only"] == true;
+        let instance = json!({
+            "name": split(name).1, "description": body["description"].as_str().unwrap_or(""),
+            "type": source["type"], "status": "Stopped", "ephemeral": false,
+            "profiles": source["profiles"], "config": config, "devices": devices,
+            "snapshots": if only { json!([]) } else { source["snapshots"].clone() },
+        });
+        self.instances.insert(name.to_owned(), instance);
+        Ok(())
+    }
+
+    fn put(&mut self, name: &str, body: Value) -> Result<(), String> {
+        let instance = self.instances.get_mut(name).unwrap();
+        for part in ["config", "description", "devices", "ephemeral", "profiles"] {
+            instance[part] = body[part].clone();
+        }
         Ok(())
     }
 

@@ -95,6 +95,7 @@ class _MoveDialogState extends ConsumerState<_MoveDialog> {
       title: 'Move ${instance.name}',
       action: 'Move',
       hostId: instance.hostId,
+      codeReason: 'In that project the instance gets more access to the host.',
       start: () {
         if (to == null) return null;
         final api = ref.read(apiProvider).projects;

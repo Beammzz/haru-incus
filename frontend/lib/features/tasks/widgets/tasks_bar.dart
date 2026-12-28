@@ -129,7 +129,7 @@ class _Target extends ConsumerWidget {
         if (after != null) TextSpan(text: '$after '),
         TextSpan(
           text:
-              task.target ??
+              task.shownTarget ??
               (task.namesHost ? _hostName(ref, task) : 'an instance'),
           style: codeStyle,
         ),

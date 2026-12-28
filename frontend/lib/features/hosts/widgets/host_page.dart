@@ -14,6 +14,7 @@ import '../../../core/tokens.dart';
 import '../../../core/usage_bar.dart';
 import '../../files/data/file_paths.dart';
 import '../../files/widgets/files_tab.dart';
+import '../../images/data/image_view.dart' show imagesPath;
 import '../../instances/data/instance_availability.dart';
 import '../../instances/data/instance_view.dart';
 import '../../instances/providers/instances_provider.dart';
@@ -21,6 +22,7 @@ import '../../instances/widgets/instance_status.dart';
 import '../../instances/widgets/project_label.dart';
 import '../../instances/widgets/version_note.dart';
 import '../../networks/providers/networks_provider.dart' show networksPath;
+import '../../profiles/providers/profiles_provider.dart' show profilesPath;
 import '../../projects/providers/projects_provider.dart' show projectsPath;
 import '../../shell_layout/data/destinations.dart';
 import '../../shell_layout/widgets/page_header.dart';
@@ -322,6 +324,8 @@ class _Elsewhere extends StatelessWidget {
       children: [
         row(Destination.storage, storagePath(host: host.id)),
         row(Destination.networks, networksPath(host: host.id)),
+        row(Destination.profiles, profilesPath(host: host.id)),
+        row(Destination.images, imagesPath(host: host.id)),
         row(Destination.projects, projectsPath(host: host.id)),
       ],
     );

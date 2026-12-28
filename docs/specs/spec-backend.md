@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-27
+updated: 2026-12-28
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -22,6 +22,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
   `hosts`, `instances` (cache, model, API), `storage`, `networks`, `projects`, `oci`, `images` (list of the image server, create of containers and VMs),
+  `local_images` (the images a host keeps), `transfers` (rename, copy, pool move, export, import),
   `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
@@ -145,6 +146,176 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Every per-instance endpoint checks in this order: body, names (`400 bad_request`), known host (`404 not_found`), host online (`409 host_offline`, at once).
 - A read that Incus refuses: its `404` → `404 not_found`; the agent's `timeout` → `504 timeout`; `busy` → `503 busy`; anything else → `502 incus_error` with Incus's text.
 
+## Instance editing
+- What and why: [spec-instance-editing](spec-instance-editing.md). Code: `instances/edit/`. People only (`403 key_forbidden`).
+- `GET .../{name}/editable?project=` → `{version, kind: container|vm|oci, running, description, ephemeral, profiles, config: [{key, value}], devices, inherited, gpus: [{pci, name}]}`,
+  read live, `Cache-Control: no-store`. `config` and `devices` are the instance's own, without `volatile.*`, `image.*` and `user.incusui.*`.
+  `inherited` are the devices its profiles give, each with its `profile`, also those an own device takes the place of. `gpus` are the PCI cards of
+  Incus's `/1.0/resources`, empty if that read fails. `version` is a SHA-256 of what can be edited (description, ephemeral, profiles, the config and
+  devices as above), so what Incus keeps for itself doesn't change it.
+- `GET .../{name}/yaml?project=` → `{version, yaml}`: the same own settings and devices as YAML, `no-store`, with the same `version`.
+- Writes, each `202 {job_id}` with job kind `instance.config`:
+  - `PATCH .../{name}/settings` `SettingsUpdate {version, description?, profiles?, set, unset}`: only the keys that have a form.
+  - `PUT .../{name}/devices/{device}` `DeviceUpdate {version, device: {kind: root_disk|host_path|nic|port_forward|gpu|removed, ...}}`.
+    A new `host_path` in a container gets `shift=true`. A new device's name is 1 to 63 letters, digits, `.`, `_`, `-`; one the instance or a
+    profile has may be any Incus took, without control characters (percent-encoded in the path). `host_path` starts only from a disk with a
+    `path`, `gpu` only from one whose `gputype` is unset or `physical`; else the device is replaced whole.
+  - `DELETE .../{name}/devices/{device}?version=`: an own device only (`400`).
+  - `PUT .../{name}/yaml` `YamlDocument {version, yaml}`: what is the instance's own becomes what the YAML says
+    ([what it takes](spec-instance-editing.md#edit-as-yaml)). `400` has the line or the key, never a value.
+  - A `PATCH` or `PUT` body of the wrong shape, or over 2 MiB, is `400` "body: not what this endpoint takes": nothing of it is
+    quoted, as it can hold passwords.
+- A save reads the instance, changes the editable part and `PUT`s the whole instance with that read's ETag as `If-Match`, its hidden keys kept.
+  `409 conflict` before the `202` if `version` differs ("it was changed meanwhile; read it again"; Incus's `412` fails the job with the same text),
+  if it is a kept or unfinished version of an OCI update, or while an update or rollback runs. An agent without `etag` is `409 agent_too_old`.
+- Fresh TOTP (`403 reauth_required`) if the profiles and own config and devices together then reach into the host in a way they didn't
+  (`host_openings`, [spec-create-linux](spec-create-linux.md#hub)), or a new or altered network card is on a `physical` or `sriov` network.
+  An empty value of an own key counts as not set, so the profile's applies.
+- The job's message has `***` for env values, cloud-init text, `systemd.credential*` and `smbios11.*`, old and new, the
+  profiles' too, also as Go's `%q` escapes them, which is how Incus quotes a value.
+- A save has the host's turn (`Locks::host_wide`, after the instance's write guard) from its first read to the end of its job,
+  so no profile is changed between its check and its write ([Profiles](#profiles)). It waits up to 10 s in the request for what
+  else has it, then answers `409 conflict` ("something else is being changed on this host; try again") with nothing applied.
+- A job waits for the turn as long as it takes. A snapshot restore changes the profiles that apply, so it takes it too, in its
+  job. A move to another project does as well, from the request on ([projects](#snapshots-and-delete)).
+
+## Profiles
+- What and why: [spec-profiles](spec-profiles.md). Code: `profiles/`. People only (`403 key_forbidden`).
+- `GET /api/v1/hosts/{host}/profiles` → `[{name, project, description, devices, used_by: [{project, name}]}]`, those of every project,
+  read live with `GET /1.0/profiles?recursion=1&all-projects=true`. `default`'s come first, then by project and name. `devices` are the
+  names; `used_by` are the instances of every project that have the profile, `default`'s first (a project without profiles of its own
+  uses those of `default`).
+- `GET .../profiles/{profile}?project=` → `{editable, used_by, used_by_digest}`, `Cache-Control: no-store`. `editable` is that of
+  [Instance editing](#instance-editing), with `kind: profile`: `running` and `ephemeral` are false, `profiles` and `inherited` empty,
+  and `version` is made the same way. `used_by_digest` is a SHA-256 of the users. An agent without `etag` is `409 agent_too_old`;
+  no such profile is `404 not_found`.
+- A profile that is there may have any name without `/` or control characters (spaces too), percent-encoded into Incus's path.
+  `.` and `..` are `400 bad_request`, as they change what is asked for.
+- Editing takes the bodies of [Instance editing](#instance-editing), with `?project=`, and each write is `202 {job_id}` with job kind
+  `profile.update` (`profiles/write.rs`). All four take `used_by_digest=` in the query, the one the person was shown:
+  - `PATCH .../{profile}/settings`: `profiles` is `400`, as a profile has none. `limits.cpu` and `limits.memory` can be set besides
+    the keys an instance's form has, as a profile has no limits endpoint.
+  - `PUT` and `DELETE .../{profile}/devices/{device}`: nothing is inherited. A new `host_path` gets `shift=true`, as in a container:
+    a profile can serve one. Incus refuses `shift`, for a VM too, in a project with restricted disk paths; the YAML can leave it out.
+    `root_disk` is `400`: it is changed in the YAML.
+  - `GET` and `PUT .../{profile}/yaml`: `description`, `config` and `devices`, all three; `ephemeral` and `profiles` are unknown keys.
+- A save is that of an instance: the version, `If-Match` (`412` fails the job), the hidden keys kept, a new line end refused in YAML,
+  nothing quoted of a body of the wrong shape, `409 agent_too_old`. Incus gets `{config, description, devices}`.
+- A profile that instances have is saved only if `used_by_digest` is that of its users now, else (also without one) it is `409 conflict`
+  ("the instances that use it changed, so nothing was saved; try again to see them") with nothing written. It is compared under the
+  turn, before the `202`. An instance that Incus is creating right then is not in the list yet.
+- It changes every instance that has the profile. Fresh TOTP (`403 reauth_required`) if the profile itself, or any of those
+  instances, then reaches into the host in a way it didn't, a `physical` or `sriov` network of an added or altered card included.
+  For the instances the hub reads all instances and all profiles (`?recursion=1&all-projects=true`): taking something from a profile
+  can bring what another of an instance's profiles gives.
+- `409 conflict`, naming it, if the list doesn't show one of them with its profiles, this one among them: Incus lists an instance
+  that it can't load without profiles and config.
+- Incus saves the profile even when some instances can't take the change: the job then fails with Incus's text, which names them and
+  says so. `***` replaces the secrets as for an instance, those of the profile and of every instance that has it.
+  A write that got no answer fails with "(the profile may still have been saved)". One that the agent gave up on after 30 s
+  (`timeout`) of a profile that instances have fails with "(the profile may have been saved, and some instances that use it may not
+  have the change yet)": Incus updates them one by one for as long as the request lasts.
+- One save at a time on a host, from its first read to the end of its job, and none while an instance is saved, restored or moved
+  (`Locks::host_wide`), for which it waits as an instance save does: 10 s, then `409`. It takes no instance's lock, so it isn't
+  refused while an OCI update or rollback of one that has the profile runs.
+- Creating, copying, renaming and deleting are `202 {job_id}` too, with `?project=`. They take the same turn as a save, from the first
+  read to the end of the job, as they change what a name stands for.
+  - `POST /hosts/{host}/profiles {name, description?}` → `profile.create`: an empty profile. In a project without profiles of its own
+    Incus keeps it in `default`, which the job then says; no such project is `404 not_found`.
+  - `POST .../{profile}/copy {name}` → `profile.create`: the source's `description`, `config` and `devices` as Incus has them, hidden
+    keys too, in the same project. Fresh TOTP if it reaches into the host, a `physical` or `sriov` network included.
+  - `POST .../{profile}/rename {name}` → `profile.rename`, the job's `target` the old name. The instances that have it keep it.
+  - `DELETE .../{profile}` → `profile.delete`. `409 conflict` naming the first instance that has it, checked before the `202` and again
+    right before the delete, as creating an instance takes no turn.
+  - Renaming or deleting a profile that has any config or devices needs a fresh TOTP (`403 reauth_required`), judged from what is read
+    under the turn; an empty one needs none. An image or ISO create and an OCI update check profiles by name, and Incus links them by
+    name later, inside the operation: without this, another profile could take a checked name meanwhile. It is wider than what reaches
+    the host, as a profile that only keeps another's access away must not be swapped either.
+  - A new name is 1 to 63 of letters, digits, `-`, `_` and `.`, starting and ending with a letter or digit (`400`). A name that the
+    project already sees is `409 conflict`. `default` is never renamed or deleted (`409 conflict`). Errors of a copy show `***` for the
+    source's secrets. A write that got no answer fails with "(the profile may still have been created)", "renamed" or "deleted".
+
+## Local images
+- What and why: [spec-images](spec-images.md). Code: `local_images/` (`/images` is the image server's list). People only (`403 key_forbidden`).
+- `GET /api/v1/hosts/{host}/local-images` → `[{fingerprint, project, aliases, description, kind: container|vm, oci, architecture, size,
+  created_at, cached, cloud_init}]`, those of every project, read live with `GET /1.0/images?recursion=1&all-projects=true`. Newest
+  first; one without a time (`created_at: null`) is last. `oci` is the property `type: oci`; `cloud_init` is a `variant` with `cloud` in it.
+- Writes take `?project=` and are `202 {job_id}`, the job's `target` the fingerprint in the path (12 to 64 hex digits, else `400`).
+  No such image is `404 not_found`, before the `202`.
+  - `PATCH .../local-images/{fingerprint} {aliases, description}` → `image.update`. Both fields are needed: `aliases` are all the names
+    the image is to have. The job adds the new ones (`POST /1.0/images/aliases`), writes the description, then removes the others, so a
+    refused name (one that is taken) takes nothing away; names added before the refused one stay.
+  - A change that stops says why, and then of each of its writes what happened: "('a' was added; 'b' was not added; the description
+    was not saved; 'old' was not removed)". One that Incus didn't answer "may still have been" added, saved or removed; so too a
+    delete, "(the image may still have been deleted)".
+  - The description is a property: a `PUT` of the image with all its `properties`, `public`, `auto_update`, `expires_at` and `profiles`,
+    with the read's ETag as `If-Match` (changed meanwhile: the job fails with "it was changed meanwhile; read it again"). Empty takes
+    the property away. Nothing is written if it is the same. An agent without `etag` is `409 agent_too_old`.
+  - A new name is 1 to 63 of letters, digits, `-`, `_`, `.`, `:` and `/`, starting and ending with a letter or digit (as Incus
+    asks), with no empty, `.` or `..` part between slashes (`400`). One that the image has may be anything Incus took and can be kept.
+  - To remove a name it goes into Incus's path with its `/` as they are, each part percent-encoded: Incus takes all after
+    `images/aliases/` as the name. One with an empty, `.` or `..` part (Incus takes `a//b`) can't go into a path: removing it is
+    `400`, naming it, with nothing written. It goes when the image is deleted.
+  - `DELETE` of the same path → `image.delete`. Instances made from the image are not touched.
+- Download (code: `local_images/transfer.rs`), through the agent's `image.download` ([spec-agent](spec-agent.md#images)). Both need a
+  fresh TOTP (`403 reauth_required`): an image is a whole disk, passwords too.
+  - `GET .../local-images/{fingerprint}/files?project=` → `{files: [{part, name}]}`, one or two. `no-store`.
+  - `GET .../local-images/{fingerprint}/files/{part}?project=` → the file, a plain `GET` that a browser can save with its cookie:
+    `attachment` with Incus's file name, `nosniff`, CSP `sandbox`, `no-store`. An unknown part, or one the image hasn't, is `404`.
+  - No `Content-Length`: the size of one file of two isn't known. A failure before the first byte has a status; after it the
+    connection is cut, as it is when the session is signed out or the client takes nothing for a minute. HTTP/1.0 is `505`:
+    there a cut would look like the end, so a proxy in front must speak HTTP/1.1 to the hub.
+  - Each holds one of the host's 16 streams (`503 busy`). The hub asks for the list before the file, to have its name.
+- Upload (code: `local_images/transfer.rs`), through the agent's `image.upload` ([spec-agent](spec-agent.md#images)):
+  `PUT /hosts/{host}/local-image-uploads/{alias}?project=&description=&vm=&metadata_size=` → `202`, job `image.upload` (`target`
+  the alias).
+  - The body is the unified file, or the metadata file and the disk file joined, with `metadata_size` the length of the first;
+    `vm` says that the second is a VM's disk. It needs a `Content-Length` (`411`).
+  - Needs a fresh TOTP (`403 reauth_required`, [why](spec-images.md#rules)), asked before anything of the body is read.
+  - Checked before the agent gets any of it: `alias` is a new name as above (a `/` is sent as `%2F`), `description` at most
+    1024 characters without control characters, `metadata_size` less than the size, the size not 0 (`400`). A name that an image
+    has where this one lands is `409 conflict`, as for a publish. Too little room on the host is `400`, with the agent's message.
+  - The answer comes once Incus has all of it; the job is what Incus then does. A part leaves nothing behind. It ends with the
+    session. It holds one of the host's 16 streams.
+  - A description is written by the job once the image is there, with `PATCH /1.0/images/{fingerprint}?project=`
+    `{"properties": {"description": …}}`, the fingerprint from the finished operation: given with the upload, it can crash
+    Incus ([spec-agent](spec-agent.md#images)). Incus merges it into the image's properties and leaves the rest. If the write
+    fails, or the operation names no fingerprint, the job fails and says "(the image was stored without its description)",
+    or, without an answer, that the description may not have been saved. Without one, the image keeps what its metadata says.
+  - A job that fails with Incus's refusal ("Image with same fingerprint already exists", a file that is no tarball or has no
+    `metadata.yaml`) left nothing. Not so a metadata tarball without a root file system sent as one file: Incus 7.0.2 (by its
+    source) refuses it with "Invalid instance type" only after moving it into its `images/` directory. No image is listed, but
+    the file stays on the host's disk until Incus starts again. The job adds "the file has no root file system; an image of two
+    files needs both".
+    One that fails on the name says "(the image may exist without its name)", one that can't be followed "(the image may exist)";
+    so does the answer to the `PUT` when Incus had all of it and no reply came. None of these has had its description written.
+- Create from one: `POST /hosts/{host}/instances {kind: image, alias: <fingerprint>, local: true, ...}`
+  ([spec-create-linux](spec-create-linux.md#from-an-image-of-the-host)).
+- Publish: `POST /hosts/{host}/instances/{name}/publish?project= {alias, description, snapshot?}` → `202`, job `image.publish`
+  (`target` the instance). Code: `local_images/publish.rs`.
+  - Without `snapshot` the job has the instance's name to itself (`Locks::publish`): Incus looks only once whether it runs, so a
+    start while it is read would give an image of a changing disk and a job that succeeds. Every write on it (action, snapshot,
+    delete, settings, limits, volumes, move, update, rollback, another publish) is `409 conflict` "it is being published as an image;
+    try again when that is done" until the job ends, and the publish is `409` while another write or an update or rollback of it
+    runs. Nothing waits for it.
+  - With `snapshot` it shares the instance's write lock like other writes: `409` while an update or rollback needs the name, or the
+    instance is being published as it is. An update whose download ends meanwhile waits 2 minutes for it, then fails.
+  - Not held: a profile save (a profile's root disk size can change the volume being read), what doesn't go through the hub
+    (the Incus CLI, autostart when the host boots), and the Files page's writes. The hold ends with the job, so after
+    "(the image may exist)" Incus may still be publishing. It is in memory: a restart of the hub loses it.
+  - While the job follows the operation, a lost link (`host_offline`, `busy`, `incus_unavailable`, Incus's `503`) doesn't end
+    it: it asks for the same operation again every second, keeping the hold, for what is left of the about one hour.
+  - Without `snapshot` the instance must be `Stopped`, else `409 conflict` "stop it first, or pick a snapshot". No such instance or
+    snapshot is `404`. `alias` is a new name as above; `description` is needed, and empty gives the image none.
+  - A name that an image already has is `409 conflict`, naming the project, before anything is made. The names looked at are those
+    where the image lands: the instance's project, or `default` if that one has no images of its own (`features.images`).
+  - The job sends `POST /1.0/images {source: {type: instance|snapshot, name: "<name>[/<snapshot>]"}, aliases: [{name}], properties:
+    {description}}` in the instance's project and waits for the operation. Incus adds `description` to the instance's image properties.
+    It publishes one image at a time on a host, so the time a publish waits for others counts against the hub's about one hour.
+  - Incus makes the image first and names it after. A name taken meanwhile fails the job with Incus's text and "(the image may exist
+    without its name)". With no answer to the `POST`, an operation that is gone (Incus restarted), or when the hub stops
+    following (about an hour), it says "(the image may exist)".
+
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI
   instance its app's output. At most the last 256 KiB, cut at a character (`truncated: true`). Escape sequences are left in; the app strips them.
@@ -168,7 +339,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Auth: a person's session (bearer token or session cookie) or a live API key (`Caller`). A cookie request needs an `Origin` equal to `public_origin`
   (rule R10); a cookie request with no `Origin` is refused too, because browsers always send one on a WebSocket: `403 csrf`.
   Not signed in (or key off/expired): `401`. An API key with none of `hosts`, `instances` or `updates` at `read` or above: `403 key_forbidden`. Signed in but not a WebSocket upgrade: `400 bad_request`.
-- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed`, `networks.changed` or `projects.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
+- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed`, `networks.changed`, `projects.changed`, `profiles.changed` or `local_images.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
 - Messages (server to app, one JSON text message each, `type` first; the `AppEvent` schema in `openapi.json` describes them):
   | `type` | Other fields | When |
   |---|---|---|
@@ -181,6 +352,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   | `storage.changed` | `host_id` | Incus raised a `storage-*` lifecycle event (volume, bucket, key or pool; of any project, not `*-retrieved`): read the host's storage again |
   | `networks.changed` | `host_id` | the same for a `network-*` event: read the host's networks again |
   | `projects.changed` | `host_id` | the same for a `project-*` event: read the host's projects again |
+  | `profiles.changed` | `host_id` | the same for a `profile-*` event: read the host's profiles again |
+  | `local_images.changed` | `host_id` | the same for an `image-*` event (images and their aliases): read the host's local images again |
   | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`), got on (`progress`, at most once a second) or ended (`success`, `failure`) |
   | `resync` | none | this client was too slow and missed events, or its API key's permissions changed: read the lists again |
 - `host.removed` and the `instance.removed` of that host's instances may arrive in either order (they come from two channels).
@@ -224,8 +397,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   Unknown host `404 not_found`, host not `online` `409 host_offline` at once, bad name (letters, digits, `-`, up to 63) or body `400 bad_request`.
 - A start or restart reads the instance first. If it is marked as a version of another one that exists and has the same `user.incusui.image`, it is refused, as both would write to the same volumes:
   "it is the kept version of `<x>`; restore it as `<x>` instead" or "it is the unfinished new version of `<x>`". A stop is never refused for that.
-- Env values and cloud-init text, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
-- Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI).
+- Env values, cloud-init text, `systemd.credential*` and `smbios11.*`, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
+- Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI), "it is being renamed; try again when that is done" while a rename has it ([Rename](#rename)), "it is being copied; try again when that is done" on the name of a copy that is being made ([Copy](#copy)), and "it is being published as an image; ..." while a publish has it ([Local images](#local-images)).
 
 ## Projects
 - Read live from Incus, people only ([spec-projects](spec-projects.md)). Code: `projects/`. Writes are jobs: `project.create|update|delete`, `target` the project, and `instance.move`, `action` the project it goes to.
@@ -241,7 +414,87 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `409` for a memory or CPU cap while a kept or unfinished version runs.
   - A job of a project holds the write locks of all its instances with their `-old` and `-new`, so it is `409` while one is updated.
 - `POST /hosts/{host}/instances/{name}/move?project= {to}`: `409` if it runs, is or has an unfinished version, or the target has a `<name>` or `<name>-old`. The locks of a rollback, in both projects.
+  - The request takes the host's turn after the claims, waiting up to 10 s (`409`), and the job keeps it until it ends.
+  - Under it, the instance and its kept version are expanded with the profiles that their names stand for in the target, and
+    the networks of their cards are read there. Fresh TOTP (`403 reauth_required`) if either then reaches into the host in a way it
+    doesn't now (`host_openings`, or a card on a `physical` or `sriov` network). A profile or network that the target lacks is `404`.
   - The kept version goes first, then the instance; if that fails, the first goes back. A lost link is waited out, then where the instance is says what is left to do. A move cut short in between can be asked for again.
+
+## Rename
+- `POST /hosts/{host}/instances/{name}/rename?project= {to}` (`renameInstance`, people only) → `202`, job `instance.rename`, `target` the old name. Code: `transfers/rename.rs`.
+- `to` is a new name as for a create, and not `name`: `400`. `409 conflict` before anything moves if it runs, is a kept or unfinished version
+  (`previous_of`, `new_for`), its update or rollback was cut short, or `to` or `<to>-old` is taken. Its own name doesn't count (`db-old` → `db`).
+- Its kept version has to be stopped, and is renamed with it: `<name>-old` → `<to>-old`, then `previous_of = <to>` on it, then the instance.
+  So its rollback works under the new name. It is `<name>-old` with `previous_of = <name>` and `successor` the instance's uuid (without that mark: the same image).
+  Else it is whichever instance of the project has a name ending in `-old`, that `successor` and a `previous_of`, where a rename that was cut short left it;
+  two of those are `409`. A copy of it, or one renamed to keep it, under a name without `-old` stays where it is.
+- Where `<to>-old` is `name` itself (`db-old` → `db`), the instance goes first, then its kept version and the mark.
+- Locks: `name`, `to`, the `-old` and `-new` of both, and a kept version found under another name, from before it is read until the job ends. Refused while another
+  write, an update, a rollback or a publish has one of them. Whoever asks for one meanwhile is told "it is being renamed; try again when that is done".
+- The job first waits, as a rollback does, up to 2 min for operations still running on these names (a dead hub may have left one), and up to 15 s while
+  `volatile.last_state.power` of an instance it renames reads `RUNNING` ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)); then it reads and checks
+  all of it again. It waits so again before it puts anything back.
+- A lost link is waited out: each operation is followed for up to about an hour (`incus::follow`, as for a publish). If the answer to a write is lost, or Incus no longer
+  knows the operation, the job waits for the host.
+- After a step that didn't succeed, the host is read first: Incus can fail a rename after its database has the new name. A step that is done counts as done, and the job
+  goes on; if Incus reported an error for it, the job ends as "renamed to `<to>`, but Incus reported: …".
+- Only when Incus says that a step failed, and the host shows that it isn't done, does the job put the earlier ones back: the mark, the kept version's name, the
+  instance's. Else nothing is moved back, and the message says what may have happened and what finishes it: the same rename again, or, where the instance has its new
+  name already (only `db-old` → `db`), renaming it to another name and back.
+
+## Move to pool
+- `POST /hosts/{host}/instances/{name}/pool?project= {pool}` (`moveInstancePool`, people only) → `202`, job `instance.pool`, `action` the pool. Code: `transfers/pool.rs`.
+- `404` for a pool the host lacks, `400` if it and its kept version are on it already. `409` if either runs, or `name` is a version or its update was cut short.
+  The locks of a rollback, and of a kept version found under another name (as [Rename](#rename) finds it). Waits as a rename does.
+- The kept version goes first, then the instance, each with `POST /1.0/instances/{x} {name: x, migration: true, pool}`; one already on the pool is skipped, so asking
+  again finishes a move cut short. If the second fails, the first goes back. A lost link and a failure are checked and undone as for a rename.
+- Incus 7.0.2 copies to `move-of-<number from the uuid>` with the snapshots, deletes the source and renames the copy. Config, MACs and uuid stay; the instance gets a
+  root disk of its own (also where a profile gave it, and going back keeps it); cloud-init runs again. A project with limits needs room for both for a moment.
+  - Source deleted, copy not renamed: the job renames it, or a later move to the same pool does (with a kept version), or a rename (without).
+  - Source and copy both there: the job fails naming the copy, which is not deleted: it may be the only whole one.
+
+## Copy
+- `POST /hosts/{host}/instances/{name}/copy?project= {to, project?, pool?, snapshots, keep?}` (`copyInstance`, people only) → `202`, job `instance.copy`, `target` the
+  source, `project` the source's. Code: `transfers/copy.rs`. The source may run, and may be a kept or unfinished version.
+- `to` is a new name as for a create, `project` the copy's (the source's if not given), `pool` that of its root disk. `409 conflict` if `to` is taken there.
+- Left out unless `keep` names them, of its own devices: disks with a `source` (a volume or a host path; not those Incus makes: `agent:config`,
+  `cloud-init:config`, `tmpfs:`, `tmpfs-overlay:`), proxies, and what hands over hardware of the host (`unix-block`, `unix-char`, `unix-hotplug`, `usb`, `gpu`,
+  `pci`, `infiniband`, a NIC with `nictype: physical` or on a `network` of type `physical`, in the source's project or the copy's). A name in `keep` that is none of these is `400`. What a profile gives comes along.
+- `400` before the job, too:
+  - with `snapshots`, a snapshot has one of these that `keep` doesn't name: Incus can't change a snapshot's devices, so restoring it would bring the device back.
+    The message names them. A snapshot is looked at by device name only.
+  - a kept disk with a `pool`, into a project that sees other custom volumes (`features.storage.volumes`): the same name is another volume there.
+  - the instance has a `dependent` disk: its volume is copied with it, and Incus 7.0.2 refuses or fails a copy that has a `none` in its place or leaves it as it is.
+- A fresh TOTP is needed if the copy reaches the host at all (as for a create, and a NIC on a `physical` or `sriov` network): what it keeps of its own, with the
+  profiles that the source's names stand for in the copy's project. A profile that is missing there is `404`.
+- The create is `source: {type: "copy", source, project, instance_only}` with `boot.autostart: "false"` and the source's description; with `pool`, the root disk too.
+  Incus adds every key and device of the source that the request lacks, and the request's device of a name wins (7.0.2, `createFromCopy`). So it has
+  `{"type": "none"}` for each left-out device, and each own NIC without `hwaddr`, `host_name`, `ipv4.address`, `ipv6.address` (`none` stays), `ipv4.routes`,
+  `ipv6.routes`, their `.external` forms, and `ipv4.address.external` and `ipv6.address.external`. With a CIDR `ipvN.address` its `ipvN.gateway` goes too,
+  unless it is `none`. The copy has none of that from the start, whatever becomes of the job.
+- The job then writes the copy once: no `user.incusui.*` key, no `none` of its making, the source's own `boot.autostart` (a version's is in its mark), and for a
+  parked source its own limits. A `none` stays where the profiles of the copy's project have a device of that name, which would show without it.
+  Incus itself copies no `volatile.*` but the image's, so the copy gets new MACs and no last power state. It is never started.
+  Its snapshots are the source's as they were, addresses and marks too.
+- A copy has no `user.incusui.image`, so one of an app container can't be updated.
+- Locks: `to`, `<to>-old` and `<to>-new` from before the reads until the job ends ("it is being copied; try again when that is done"), so nothing starts, attaches to
+  or deletes a copy that isn't cleaned up; a source that is one of these names isn't locked. The source has a write lock, so it can't be renamed meanwhile, and an
+  update doesn't swap it.
+- The create is followed through a lost link (`incus::follow`). If it fails, or its end can't be learned (the answer to the create is lost, Incus restarted),
+  nothing is deleted or changed, and the message says that an instance of the name may be there, and isn't cleaned up.
+- If the write of the clean up fails, the copy that the job made (by its `volatile.uuid`) is deleted, its delete protection taken off first. A lost answer is
+  checked: a copy that is clean stays. If the delete fails too, the message says to delete it.
+- A hub that stops during the job leaves the copy as far as it got; it doesn't start by itself.
+
+## Export and import
+Code: `transfers/backup.rs`. Both need a fresh TOTP code, checked before anything else, and refuse API keys.
+- `GET /api/v1/hosts/{host}/instances/{name}/export?project=&snapshots=` streams `<name>-<yyyymmdd>.tar.gz` without a `Content-Length`.
+  What fails before the first byte is a JSON error, what fails later cuts the reply. HTTP/1.0 is `505`. It holds the instance's write lock as long as it runs.
+- `PUT /api/v1/hosts/{host}/instance-imports/{name}?project=&pool=`, the file as the body → `202 {job_id}` (`instance.import`). Refused before anything is sent:
+  a bad or taken name, no `Content-Length` (`411`), a pool with less free space than the file. The names are locked ("it is being imported; ...") until the job ends.
+- Once Incus has made it, the job sets `boot.autostart` to `false` and takes off the `user.incusui.*` keys and each `volatile.<nic>.hwaddr` that another instance of the host has.
+  It never starts or deletes the instance. Where Incus's end or the clean-up fails, the message says that it may be there and wasn't cleaned up; so also after a restart of the hub.
+- An Incus error that may quote the file's settings is replaced with a fixed text.
 
 ## Storage and networks
 - Read live from Incus, people only ([spec-storage-networks](spec-storage-networks.md)). Code: `storage/`, `networks/`.
@@ -252,7 +505,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `s3`: `{mode, address, network, certificate, server_name}` from `core.storage_buckets_address`. `mode` is `off` (none), `everywhere` (no host part, `0.0.0.0`, `[::]`),
     `bridge` (the address of a managed bridge) or `broken` (anything else). No port means `9000`, Incus's own default.
   - A bucket's `url` uses the bridge's address, or `server_name` when everywhere; null when off or broken.
-- `GET /api/v1/hosts/{host}/networks` → `[{name, kind, managed, description, ipv4, ipv6, other, instances, profiles}]`, without `loopback`.
+- `GET /api/v1/hosts/{host}/networks?project=` → `[{name, kind, managed, description, ipv4, ipv6, other, instances, profiles}]`, without `loopback`:
+  what an instance of that project can use, `default` if it isn't given.
   - `ipv4` and `ipv6`: `{address, nat, dhcp, ranges}`; `address` is null for `none` or unset. Unset `nat` is false and unset `dhcp` true. `other` is every other config key.
 - Network writes are jobs (`network.create|update|delete`), `target` the network. They take no instance's lock.
   - `POST /hosts/{host}/networks {name, description?, ipv4, ipv6}` makes a `bridge`. A new name is 2 to 15 of letters, digits, `.`, `_`, `-`, starting with a letter.
@@ -315,9 +569,20 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/storage` | pools, volumes, ISOs, buckets and S3 ([Storage and networks](#storage-and-networks)). Not for API keys |
 | GET, POST | `/hosts/{host}/projects` | the host's Incus projects / create one ([Projects](#projects)). Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/projects/{project}` | change / delete one. Not for API keys |
+| GET | `/hosts/{host}/profiles`, `.../{profile}` | the host's profiles / one, with what uses it ([Profiles](#profiles)). Not for API keys |
+| POST, DELETE | `/hosts/{host}/profiles`, `.../{profile}`, `.../{profile}/copy`, `.../{profile}/rename` | create, delete, copy, rename a profile ([Profiles](#profiles)). Not for API keys |
+| PATCH, PUT, DELETE, GET | `.../profiles/{profile}/settings`, `.../devices/{device}`, `.../yaml` | change a profile ([Profiles](#profiles)). Not for API keys |
+| GET | `/hosts/{host}/local-images` | the images the host keeps ([Local images](#local-images)). Not for API keys |
+| PATCH, DELETE | `/hosts/{host}/local-images/{fingerprint}` | change its names and description / delete it. Not for API keys |
+| GET | `/hosts/{host}/local-images/{fingerprint}/files`, `.../files/{part}` | the image's files / download one; needs a fresh TOTP ([Local images](#local-images)). Not for API keys |
+| PUT | `/hosts/{host}/local-image-uploads/{alias}` | upload an image; needs a fresh TOTP ([Local images](#local-images)). Not for API keys |
+| POST | `/hosts/{host}/instances/{name}/publish` | publish it or a snapshot as an image ([Local images](#local-images)). Not for API keys |
 | GET, PUT | `/hosts/{host}/projects/{project}/limits` | the limits of a project and its instances. Not for API keys |
 | PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/move` | move an instance to another project. Not for API keys |
+| POST | `/hosts/{host}/instances/{name}/rename` | rename a stopped instance and its kept version ([Rename](#rename)). Not for API keys |
+| POST | `/hosts/{host}/instances/{name}/copy` | copy it on its host ([Copy](#copy)). Not for API keys |
+| POST | `/hosts/{host}/instances/{name}/pool` | move it to another storage pool ([Move to pool](#move-to-pool)). Not for API keys |
 | GET, POST | `/hosts/{host}/networks` | the host's networks / create a bridge. Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/networks/{name}` | change a bridge / delete a network ([Storage and networks](#storage-and-networks)). Not for API keys |
 | POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |
@@ -339,6 +604,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET, POST | `.../{name}/snapshots` | list / create `{name?}` |
 | POST, DELETE | `.../{name}/snapshots/{snap}[/restore]` | restore / delete |
 | GET | `.../{name}/log` | console log (OCI app output) |
+| GET | `.../{name}/editable` | its own settings and devices, and what its profiles give ([Instance editing](#instance-editing)). Not for API keys |
+| PATCH | `.../{name}/settings` | description, profiles and settings. Not for API keys |
+| PUT, DELETE | `.../{name}/devices/{device}` | set / remove a device. Not for API keys |
+| GET, PUT | `.../{name}/yaml` | read / write the same as YAML. Not for API keys |
 | GET | `.../{name}/oci/update-check` | `{image, running_digest, latest_digest, update_available}` |
 | POST | `.../{name}/oci/update`, `.../{name}/oci/rollback` | swap to the newest image / back to the kept version (see OCI) |
 | GET | `/registries` | configured OCI registries |
@@ -496,17 +765,19 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `GET .../{name}/oci/update-check` → `{image, running_digest, latest_digest, update_available}` (`Cache-Control: no-store`), asked live. `running_digest` is null
   if it isn't recorded. Without a `user.incusui.image` from a known registry: `409 not_updatable`; the same for an update.
 - `POST .../{name}/oci/update` → `202 {job_id}`.
-- Locks (`oci/lock.rs`), in memory, by host, project and name; a refusal is `409 conflict` and takes nothing:
+- Locks (`oci/lock.rs`), in memory, by host, project and name; a refusal is `409 conflict` and takes nothing (a rename, a copy and a pool move take them too, see [Rename](#rename), [Copy](#copy) and [Move to pool](#move-to-pool)):
   - An update or rollback of `<name>` has `<name>`, `<name>-old` and `<name>-new` until its job ends. Another one that needs any of them: "an update or rollback of it is running".
   - Other writes are refused with the same text on `<name>-old` and `<name>-new` from the start; on `<name>` from the start of a rollback, but in an update only once the download is done:
     it can take many minutes, and the container can be stopped meanwhile.
   - A write job that runs on a name the swap has to lock from the start refuses the swap: "something else is running on it; try again".
 - Update (`instance.update`), a swap ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)):
   1. Refused with nothing changed: ephemeral, neither `Running` nor `Stopped`, a name over 59 characters, "already up to date", the kept or unfinished version of another
-     (`previous_of`, `new_for`), and one that carries such a mark for its own name: "its last update was cut short; roll back first".
+     (`previous_of`, `new_for`), one that carries such a mark for its own name: "its last update was cut short; roll back first",
+     and `security.protection.delete` on in the expanded config: "delete protection is on; turn it off to update".
   2. `<name>-old` must be absent, or stopped with `user.incusui.previous_of = <name>`; `<name>-new` absent, or a stopped leftover with `user.incusui.new_for = <name>`
      (deleted). Else "… is in the way; rename or delete it first". So is a kept version whose `user.incusui.successor` isn't the `volatile.uuid` of `<name>`: it was kept for an earlier container of that name,
      and may be all that is left of it. One without that mark (kept before 1.0.4) must have the same `user.incusui.image`. The other marks are read again right before each of these deletes.
+     A `<name>-old` with delete protection on refuses the update too, before anything is stopped.
   3. Create `<name>-new` from the new digest with the same own config, devices, profiles and description. Left out: `volatile.*`, `image.*`, `user.incusui.*`,
      and `oci.*` values equal to those in `defaults`, so the new image's apply; ones changed by hand stay. It is marked `new_for`, with `boot.autostart = false` and its own value in
      `user.incusui.autostart`: a leftover must not start at boot beside the old version, on the same volumes.
@@ -545,7 +816,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Rollback of an unmarked `<name>` whose `<name>-old` has `previous_of = <name>`: the same swap with `<name>-old`. What was `<name>` is the new `<name>-old`, so a second
   rollback goes forward again. It is started if `<name>` runs or the kept version's `user.incusui.running` is `true`: a new version that crashed is a main reason to roll back.
   Both must have the same `user.incusui.image`, as an update copies it. Else `<name>` is someone else's, made after the container was deleted: "`<name>` is in the way; rename or delete it first".
-  The mark on `<name>-old` alone doesn't prove that `<name>` is ours. State and name are refused as in an update; so is a kept version that isn't stopped. A leftover `<name>-new` is deleted first, as in an update.
+  The mark on `<name>-old` alone doesn't prove that `<name>` is ours. State, name and delete protection are refused as in an update ("… turn it off to roll back"); so is a kept version that isn't stopped. A leftover `<name>-new` is deleted first, as in an update.
   A failed one is undone and deletes nothing.
 - Repair, when `<name>` is missing or carries a mark for itself (the hub restarted in a swap or its undo, or an undo failed). The version to bring back is the first of `<name>`, `<name>-old`,
   `<name>-new` with `previous_of = <name>`; the others are the rest that carry a mark for `<name>`:

@@ -9,9 +9,11 @@ use std::time::Duration;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use protocol::RpcError;
 use serde_json::{Value, json};
+use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::agents::registry::Registry;
 use crate::error::ApiError;
+use crate::oci::steps::is_lost;
 
 /// Hub-side wait for one `incus.request`; a little over the agent's own 30 s,
 /// so the agent's `timeout` error wins the race.
@@ -20,6 +22,12 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(35);
 const WAIT_SECS: u32 = 30;
 /// Polls before a job gives up on an operation (about an hour).
 const MAX_POLLS: u32 = 120;
+/// About how long an operation is followed: every poll, to its end.
+pub const FOLLOWS_FOR: Duration = Duration::from_secs((WAIT_SECS * MAX_POLLS) as u64);
+/// The message of [`wait`] when it gives up: Incus may still finish.
+pub const GAVE_UP: &str = "gave up waiting for the operation";
+/// Between two looks of [`follow`] while the host can't be reached.
+const LOST_PAUSE: Duration = Duration::from_secs(1);
 
 /// The `code` of an error that is Incus's own reply, not the link's or agent's.
 pub const INCUS_ERROR: &str = "incus_error";
@@ -212,11 +220,16 @@ fn unwrap_reply(reply: &Value) -> Result<Value, IncusError> {
 /// repeated `wait?timeout=30` polls. A failed or cancelled operation is an
 /// `incus_error` with its message.
 pub async fn wait(reg: &Registry, host: &str, operation: &str) -> Result<(), IncusError> {
+    wait_for(reg, host, operation).await.map(drop)
+}
+
+/// [`wait`], and give the record of the operation that ended.
+pub async fn wait_for(reg: &Registry, host: &str, operation: &str) -> Result<Value, IncusError> {
     let path = format!("{operation}/wait?timeout={WAIT_SECS}");
     for _ in 0..MAX_POLLS {
         match get(reg, host, &path).await {
             Ok(op) => match op["status_code"].as_u64().unwrap_or(0) {
-                200 => return Ok(()),
+                200 => return Ok(op),
                 // 100 created, 103 running, 104 pending; 109 cancelling.
                 100 | 103 | 104 | 109 | 0 => {}
                 code => {
@@ -233,7 +246,59 @@ pub async fn wait(reg: &Registry, host: &str, operation: &str) -> Result<(), Inc
             Err(e) => return Err(e),
         }
     }
-    Err(IncusError::incus("gave up waiting for the operation"))
+    Err(IncusError::incus(GAVE_UP))
+}
+
+/// [`wait`], but a lost link is waited out, within the same hour or so: Incus
+/// goes on with the operation, so a job that holds the instance for it must not
+/// end and let go.
+pub async fn follow(reg: &Registry, host: &str, operation: &str) -> Result<(), IncusError> {
+    let deadline = Instant::now() + FOLLOWS_FOR;
+    loop {
+        let waited = timeout_at(deadline, wait(reg, host, operation)).await;
+        match waited.unwrap_or_else(|_| Err(IncusError::incus(GAVE_UP))) {
+            Err(e) if is_lost(&e) && Instant::now() < deadline => sleep(LOST_PAUSE).await,
+            result => return result,
+        }
+    }
+}
+
+/// How a [`send_and_follow`] didn't succeed.
+#[derive(Debug)]
+pub enum NotDone {
+    /// Incus says that it failed, so what was done before it can be put back.
+    Failed(IncusError),
+    /// Nothing says how it ended: it may be done, or still to come.
+    Unknown(IncusError),
+}
+
+/// [`follow`], and tell a failed operation from one whose end isn't known.
+pub async fn follow_end(reg: &Registry, host: &str, operation: &str) -> Result<(), NotDone> {
+    follow(reg, host, operation).await.map_err(|e| {
+        // Only the end of the operation says that it failed: not an error reply
+        // to a look at it, nor giving up on it.
+        let ended = e.code == INCUS_ERROR && e.http.is_none() && e.message != GAVE_UP;
+        match ended {
+            true => NotDone::Failed(e),
+            false => NotDone::Unknown(e),
+        }
+    })
+}
+
+/// [`send`], then [`follow`] the operation if Incus starts one.
+pub async fn send_and_follow(
+    reg: &Registry,
+    host: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<(), NotDone> {
+    match send(reg, host, method, path, body).await {
+        Ok(Value::String(operation)) => follow_end(reg, host, &operation).await,
+        Ok(_) => Ok(()),
+        Err(e) if e.http.is_some() && !is_lost(&e) => Err(NotDone::Failed(e)),
+        Err(e) => Err(NotDone::Unknown(e)),
+    }
 }
 
 #[cfg(test)]

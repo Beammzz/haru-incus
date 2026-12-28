@@ -22,7 +22,8 @@ use axum::routing::{any, get, post};
 use futures_util::StreamExt;
 use protocol::{AgentMsg, Hello};
 use serde_json::{Value, json};
-use tokio::io::DuplexStream;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -648,4 +649,89 @@ impl Log {
     pub fn text(&self) -> String {
         String::from_utf8(self.text.lock().unwrap().clone()).unwrap()
     }
+}
+
+/// What came with one `POST`.
+#[derive(Debug, Default)]
+pub struct Posted {
+    /// The request line and the headers, in lower case.
+    pub head: String,
+    /// The same as they came.
+    pub raw_head: String,
+    pub body: Vec<u8>,
+    /// Whether the body came to its proper end.
+    pub ended: bool,
+}
+
+/// What a socket that acts as Incus does with a `POST`.
+#[derive(Clone, Copy)]
+pub enum OnPost {
+    Takes,
+    /// Answers an error before it has the body, as when its disk is full.
+    Refuses,
+    /// Reads no body.
+    Hangs,
+}
+
+/// Take a chunked `POST`, answer it with `operation` if its body is ended, and
+/// tell what came.
+pub async fn take_post(
+    stream: UnixStream,
+    on: OnPost,
+    operation: &str,
+    tx: mpsc::UnboundedSender<Posted>,
+) {
+    let mut stream = BufReader::new(stream);
+    let mut posted = Posted::default();
+    while !posted.raw_head.ends_with("\r\n\r\n") {
+        if stream.read_line(&mut posted.raw_head).await.unwrap() == 0 {
+            return;
+        }
+    }
+    posted.head = posted.raw_head.to_lowercase();
+    // The link asks for the version by itself.
+    if posted.head.starts_with("get ") {
+        return;
+    }
+    match on {
+        OnPost::Takes => {}
+        OnPost::Refuses => {
+            let body = json!({"type": "error", "error": "no space left on device"});
+            answer(&mut stream, "500 Internal Server Error", &body).await;
+            let _ = stream.get_mut().shutdown().await;
+            let _ = stream.read_to_end(&mut Vec::new()).await;
+            return;
+        }
+        OnPost::Hangs => std::future::pending().await,
+    }
+    loop {
+        let mut size = String::new();
+        if stream.read_line(&mut size).await.unwrap_or(0) == 0 {
+            break;
+        }
+        let size = usize::from_str_radix(size.trim(), 16).unwrap();
+        let mut chunk = vec![0; size + 2];
+        if stream.read_exact(&mut chunk).await.is_err() {
+            break;
+        }
+        if size == 0 {
+            posted.ended = true;
+            break;
+        }
+        posted.body.extend(&chunk[..size]);
+    }
+    if posted.ended {
+        let body = json!({"type": "async", "operation": operation, "metadata": {}});
+        answer(&mut stream, "202 Accepted", &body).await;
+    }
+    let _ = tx.send(posted);
+}
+
+async fn answer(stream: &mut BufReader<UnixStream>, status: &str, body: &Value) {
+    let body = body.to_string();
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all((head + &body).as_bytes()).await.unwrap();
 }

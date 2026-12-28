@@ -84,7 +84,7 @@ async fn swap_back(
     if image.is_empty() || image != config_value(kept, IMAGE) {
         return Err(in_the_way(name));
     }
-    if let Some(why) = refusal(name, current) {
+    if let Some(why) = refusal(name, current, "roll back") {
         return Err(why);
     }
     let status = kept["status"].as_str().unwrap_or_default();

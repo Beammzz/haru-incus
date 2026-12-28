@@ -35,6 +35,24 @@ FakeHub hubWithLog(String text, {bool truncated = false}) => signedInHub()
       ),
     ),
   )
+  ..reply(
+    'GET',
+    '$web/editable',
+    FakeReply(
+      200,
+      editable(
+        config: {
+          'cloud-init.user-data': 'chpasswd: root:tops3cret',
+          'environment.DB_PASSWORD': 'hunter2',
+          'limits.memory': '384MB',
+          'user.vendor-data': 'v3ndor',
+        },
+        devices: {
+          'root': {'type': 'disk', 'path': '/', 'pool': 'nvme'},
+        },
+      ),
+    ),
+  )
   ..reply('GET', log, FakeReply(200, {'text': text, 'truncated': truncated}));
 
 Finder key(String value) => find.byKey(ValueKey(value));
@@ -133,12 +151,14 @@ void main() {
     await pumpApp(tester, hub: hubWithLog(''));
     await openTab(tester, 'config');
     expect(find.text('384MB'), findsOneWidget);
-    expect(find.text('nvme'), findsOneWidget);
+    expect(find.textContaining('nvme'), findsOneWidget);
     expect(find.textContaining('hunter2'), findsNothing);
     expect(find.textContaining('tops3cret'), findsNothing);
     expect(find.textContaining('v3ndor'), findsNothing);
     expect(find.text('••••••'), findsNWidgets(3));
 
+    await tester.ensureVisible(key('reveal:environment.DB_PASSWORD'));
+    await tester.pump();
     await tester.tap(key('reveal:environment.DB_PASSWORD'));
     await tester.pump();
     expect(find.text('hunter2'), findsOneWidget);

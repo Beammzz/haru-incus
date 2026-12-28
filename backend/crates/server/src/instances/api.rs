@@ -3,7 +3,7 @@
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,6 +11,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::app::AppState;
 use crate::error::{ApiError, ErrorResponse};
+use crate::instances::edit::api as edit;
 use crate::instances::model::InstanceSummary;
 use crate::instances::target::{self, ActionResponse};
 use crate::instances::{detail, log, snapshots};
@@ -34,6 +35,22 @@ pub fn routes() -> Router<AppState> {
             get(detail::detail).delete(snapshots::remove_instance),
         )
         .route("/api/v1/hosts/{host}/instances/{name}/log", get(log::log))
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/editable",
+            get(edit::editable),
+        )
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/settings",
+            patch(edit::update_settings),
+        )
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/devices/{device}",
+            put(edit::set_instance_device).delete(edit::remove_instance_device),
+        )
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/yaml",
+            get(edit::get_instance_yaml).put(edit::set_instance_yaml),
+        )
         .route(
             "/api/v1/hosts/{host}/instances/{name}/snapshots",
             get(snapshots::list).post(snapshots::create),

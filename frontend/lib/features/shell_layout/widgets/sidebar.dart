@@ -42,7 +42,7 @@ class Sidebar extends ConsumerWidget {
 
   /// Below this height, with text of the usual size, even the pages scroll: a
   /// phone on its side with its keyboard open.
-  static const _roomForPages = 440.0;
+  static const _roomForPages = 530.0;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -94,6 +94,8 @@ class Sidebar extends ConsumerWidget {
       page(Destination.hosts, end: count(online, hosts.length, 'online')),
       page(Destination.storage),
       page(Destination.networks),
+      page(Destination.profiles),
+      page(Destination.images),
       page(Destination.projects),
       page(Destination.dashboard),
       page(

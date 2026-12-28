@@ -110,6 +110,10 @@ class HubFiles {
   static const writeTimeout = Duration(minutes: 2);
 
   /// The same for an ISO: Incus writes gigabytes, and the hub waits for that.
+  /// Longer than the hub waits for an export's next bytes: Incus may have to
+  /// convert a disk first.
+  static const exportTimeout = Duration(minutes: 11);
+
   static const isoTimeout = Duration(minutes: 5);
 }
 

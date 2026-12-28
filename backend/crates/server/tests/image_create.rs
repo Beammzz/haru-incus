@@ -4,9 +4,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use server::images::{Images, SERVER};
+use server::keys::access::{KeyHosts, Level, Permissions};
+use server::keys::store::{self, NewKey};
 
 mod common;
 
@@ -20,6 +22,8 @@ const INSTANCES: &str = "/1.0/instances";
 const INSTANCE: &str = "/1.0/instances/web";
 const STATE: &str = "/1.0/instances/web/state";
 const PROFILES: &str = "/1.0/profiles?recursion=1";
+/// The image the host keeps.
+const FP: &str = "06b86454720d36b20f94e31c6812e05ec51c1b568cf3a8abd273769d213394bb";
 const USER_DATA: &str = "#cloud-config\nuser:\n  name: harumi\npackages: [git]\n";
 /// Longer than a session stays fresh.
 const STALE: Duration = Duration::from_secs(11 * 60);
@@ -31,6 +35,8 @@ struct Script {
     profiles: Value,
     /// `config` of the record read after the create.
     config: Value,
+    /// The record of [`FP`], in the project it says.
+    image: Value,
     /// `(method, path, text)`.
     fail: Vec<(&'static str, &'static str, &'static str)>,
 }
@@ -44,9 +50,23 @@ impl Default for Script {
                 profile("lan", json!({}), json!({})),
             ]),
             config: json!({}),
+            image: kept(json!({})),
             fail: Vec::new(),
         }
     }
+}
+
+/// A container image of the host without cloud-init, with `changes`.
+fn kept(changes: Value) -> Value {
+    let mut record = json!({
+        "fingerprint": FP, "project": "default", "type": "container",
+        "architecture": "aarch64", "aliases": [],
+        "properties": {"description": "Mine", "variant": "default"},
+    });
+    for (key, value) in changes.as_object().unwrap() {
+        record[key] = value.clone();
+    }
+    record
 }
 
 /// A profile with a root disk and a NIC beside `devices`.
@@ -84,7 +104,21 @@ fn answer(script: &Script, call: &Call) -> (u16, Value) {
             )
         };
     }
-    match (call.method.as_str(), call.path.as_str()) {
+    let in_media = call.path.ends_with("project=media");
+    let path = call.path.replace("?project=media", "");
+    let path = path.replace("&project=media", "");
+    match (call.method.as_str(), path.as_str()) {
+        ("GET", image) if image.starts_with("/1.0/images/") => {
+            let found = image.strip_prefix("/1.0/images/").unwrap();
+            let project = if in_media { "media" } else { "default" };
+            // Incus takes the start of a fingerprint.
+            if FP.starts_with(found) && script.image["project"] == project {
+                sync(script.image.clone())
+            } else {
+                let error = json!({"type": "error", "error": "Image not found"});
+                (404, error)
+            }
+        }
         ("GET", "/1.0") => sync(json!({"environment": {"driver": script.drivers}})),
         ("GET", "/1.0/warnings?recursion=1") => sync(json!([{
             "type": "Instance type not operational",
@@ -516,6 +550,16 @@ async fn a_profile_with_host_access_needs_a_fresh_code() {
         ),
         device("no-ends", json!({"type": "proxy"})),
         device("no-type", json!({"source": "a"})),
+        device("card", json!({"type": "nic", "nictype": "physical"})),
+        device(
+            "virtual-function",
+            json!({"type": "nic", "nictype": "sriov"}),
+        ),
+        device(
+            "from-inside",
+            json!({"type": "proxy", "bind": "instance",
+                   "listen": "tcp:127.0.0.1:80", "connect": "tcp:127.0.0.1:80"}),
+        ),
     ];
     for kind in [
         "unix-block",
@@ -715,4 +759,235 @@ async fn a_later_start_hides_it_too() {
     assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
     let job = env.finished(reply["job_id"].as_str().unwrap()).await;
     assert_eq!(job["message"], "bad ***");
+}
+
+/// [`request`] from [`FP`], with `changes`.
+fn local(changes: Value) -> Value {
+    let mut body = with(json!({"local": true, "alias": FP}));
+    for (key, value) in changes.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    body
+}
+
+/// The create body for `changes`, from the image `record`.
+async fn local_body(record: Value, changes: Value) -> Value {
+    let env = setup(Script {
+        image: record,
+        ..Script::default()
+    })
+    .await;
+    created(&env, local(changes)).await;
+    body_of(&env, "POST", INSTANCES).pop().unwrap()
+}
+
+/// The refusal of `body`, which must write nothing.
+async fn refused(env: &Env, body: Value) -> (StatusCode, Value) {
+    let (status, reply) = env.hub.post(&url(&env.host), body).await;
+    assert!(lines(env).iter().all(|l| l.starts_with("GET ")));
+    (status, reply["error"].clone())
+}
+
+#[tokio::test]
+async fn from_a_local_image() {
+    let env = setup(Script::default()).await;
+    // The start of the fingerprint will do, as for Incus.
+    let mut body = everything();
+    body["local"] = true.into();
+    body["alias"] = FP[..12].into();
+    created(&env, body).await;
+    assert_eq!(
+        lines(&env),
+        [
+            format!("GET /1.0/images/{}", &FP[..12]).as_str(),
+            "GET /1.0/profiles?recursion=1",
+            "POST /1.0/instances",
+            "GET /1.0/operations/create/wait?timeout=30",
+            "PUT /1.0/instances/web/state",
+            "GET /1.0/operations/start/wait?timeout=30",
+        ]
+    );
+    let mut expected = full("container");
+    expected["source"] = json!({"type": "image", "fingerprint": FP});
+    assert_eq!(body_of(&env, "POST", INSTANCES), [expected]);
+}
+
+/// As Incus reads the properties: it would refuse to start the VM without.
+#[tokio::test]
+async fn a_local_vm_image_says_what_it_needs() {
+    let record =
+        |properties: Value| kept(json!({"type": "virtual-machine", "properties": properties}));
+    let vm = json!({"type": "vm"});
+    for (off, on) in [("false", "true"), ("False", "1")] {
+        let needs = json!({
+            "requirements.secureboot": off, "requirements.cdrom_agent": on,
+        });
+        let body = local_body(record(needs), vm.clone()).await;
+        assert_eq!(body["type"], "virtual-machine");
+        assert_eq!(body["config"], json!({"security.secureboot": "false"}));
+        assert_eq!(
+            body["devices"],
+            json!({"agent": {"type": "disk", "source": "agent:config"}})
+        );
+    }
+    let needs = json!({
+        "requirements.secureboot": "true", "requirements.cdrom_agent": "false",
+    });
+    for properties in [needs, json!({})] {
+        let body = local_body(record(properties), vm.clone()).await;
+        assert_eq!(body["config"], json!({}));
+        assert_eq!(body["devices"], json!({}));
+    }
+    // A container gets neither.
+    let needs = json!({"properties": {
+        "requirements.secureboot": "false", "requirements.cdrom_agent": "true",
+    }});
+    let body = local_body(kept(needs), json!({})).await;
+    assert_eq!(body["config"], json!({}));
+    assert_eq!(body["devices"], json!({}));
+}
+
+#[tokio::test]
+async fn a_local_image_that_does_not_fit() {
+    let cases = [
+        (
+            json!({}),
+            json!({"type": "vm"}),
+            "type: the image is a container",
+        ),
+        (
+            json!({"type": "virtual-machine"}),
+            json!({}),
+            "type: the image is a virtual machine",
+        ),
+        (
+            json!({"architecture": "x86_64"}),
+            json!({}),
+            "alias: the image is for x86_64, the host is aarch64",
+        ),
+        (
+            json!({"project": "media"}),
+            json!({}),
+            "alias: no such image in this project",
+        ),
+    ];
+    for (record, changes, text) in cases {
+        let env = setup(Script {
+            image: kept(record),
+            ..Script::default()
+        })
+        .await;
+        let (status, error) = refused(&env, local(changes)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}: {error}");
+        assert_eq!(error["message"], text);
+    }
+}
+
+#[tokio::test]
+async fn a_local_fingerprint_is_checked_before_it_goes_into_a_path() {
+    let env = setup(Script::default()).await;
+    let long = "a".repeat(65);
+    for alias in [
+        "",
+        "debian/13",
+        &FP[..11],
+        &long,
+        "06b86454720d/../../instances",
+        "06b86454720d?project=media",
+    ] {
+        let (status, error) = refused(&env, local(json!({"alias": alias}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{alias}: {error}");
+        assert_eq!(error["message"], "alias: 12 to 64 hex digits", "{alias}");
+    }
+    assert_eq!(lines(&env), [] as [&str; 0]);
+}
+
+#[tokio::test]
+async fn an_oci_image_is_refused() {
+    let env = setup(Script {
+        image: kept(json!({"properties": {"type": "oci"}})),
+        ..Script::default()
+    })
+    .await;
+    let (status, error) = refused(&env, local(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(
+        error["message"],
+        "alias: an app image; the OCI form makes those"
+    );
+}
+
+/// The image needn't say that it has cloud-init: the app warns.
+#[tokio::test]
+async fn user_data_is_allowed() {
+    let body = local_body(kept(json!({})), json!({"user_data": USER_DATA})).await;
+    assert_eq!(body["config"], json!({"cloud-init.user-data": USER_DATA}));
+}
+
+#[tokio::test]
+async fn the_project_of_the_image() {
+    let env = setup(Script {
+        image: kept(json!({"project": "media"})),
+        ..Script::default()
+    })
+    .await;
+    let media = format!("{}?project=media", url(&env.host));
+    let (status, reply) = env.hub.post(&media, local(json!({}))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    let job = env.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
+    assert_eq!(
+        lines(&env)[..3],
+        [
+            format!("GET /1.0/images/{FP}?project=media").as_str(),
+            "GET /1.0/profiles?recursion=1&project=media",
+            "POST /1.0/instances?project=media",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_local_image_needs_the_same_fresh_code() {
+    let privileged = json!({"security.privileged": "true"});
+    let env = setup(Script {
+        profiles: json!([profile("default", privileged, json!({}))]),
+        ..Script::default()
+    })
+    .await;
+    env.hub.clock.advance(STALE);
+    let (status, error) = refused(&env, local(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{error}");
+    assert_eq!(error["code"], "reauth_required");
+}
+
+/// Whatever it may do, and before anything about the images is told.
+#[tokio::test]
+async fn a_key_may_not_create_from_a_local_image() {
+    let env = setup(Script::default()).await;
+    let key = NewKey {
+        name: "agent".into(),
+        hosts: KeyHosts::All,
+        permissions: Permissions {
+            instances: Level::Write,
+            ..Permissions::default()
+        },
+        host_shell_until: Some(T as i64 + 3600),
+        expires_at: T as i64 + 3600,
+    };
+    let (_, token) = store::create(&env.hub.state.db, &key, T as i64)
+        .await
+        .unwrap();
+    for body in [
+        local(json!({})),
+        local(json!({"name": "1web", "alias": "no"})),
+    ] {
+        let url = url(&env.host);
+        let (status, reply) = env
+            .hub
+            .request(Method::POST, &url, Some(&token), &[], Some(body))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+        assert_eq!(reply["error"]["code"], "key_forbidden", "{reply}");
+    }
+    assert_eq!(lines(&env), [] as [&str; 0]);
 }

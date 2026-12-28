@@ -33,6 +33,24 @@ Future<bool> withFreshCode(
   return true;
 }
 
+/// Has the session fresh before something that can't answer `reauth_required`,
+/// such as a browser's own download: asks for a code unless `getMe` says it is.
+/// False when the code wasn't given.
+Future<bool> ensureFresh(
+  BuildContext context,
+  WidgetRef ref, {
+  String? reason,
+}) async {
+  final auth = ref.read(apiProvider).auth;
+  if ((await auth.getMe()).fresh) return true;
+  if (!context.mounted) return false;
+  final fresh = await showDialog<bool>(
+    context: context,
+    builder: (_) => _CodeDialog(auth, reason),
+  );
+  return fresh == true;
+}
+
 /// Asks for a code until the hub takes one (`true`) or it is closed.
 class _CodeDialog extends StatefulWidget {
   const _CodeDialog(this.auth, this.reason);

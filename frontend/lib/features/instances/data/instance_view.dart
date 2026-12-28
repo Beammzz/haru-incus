@@ -37,6 +37,16 @@ String instancePath(InstanceRef instance, {String? tab, String? view}) {
       '${query.isEmpty ? '' : '?${query.join('&')}'}';
 }
 
+/// The app route of an instance's YAML editor.
+String instanceYamlPath(InstanceRef instance) {
+  final project = switch (instance.queryProject) {
+    final project? => '?project=${Uri.encodeQueryComponent(project)}',
+    null => '',
+  };
+  return '/hosts/${Uri.encodeComponent(instance.hostId)}'
+      '/instances/${Uri.encodeComponent(instance.name)}/yaml$project';
+}
+
 extension InstanceRemovedRef on AppEventInstanceRemoved {
   InstanceRef get ref =>
       (hostId: hostId, project: project ?? defaultProject, name: name);

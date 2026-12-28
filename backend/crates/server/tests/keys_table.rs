@@ -79,9 +79,41 @@ const RULES: &[(&str, Rule)] = &[
     ("updateProject", Rule::Never),
     ("deleteProject", Rule::Never),
     ("moveInstance", Rule::Never),
+    ("renameInstance", Rule::Never),
+    ("copyInstance", Rule::Never),
+    ("moveInstancePool", Rule::Never),
+    ("exportInstance", Rule::Never),
+    ("importInstance", Rule::Never),
     ("getProjectLimits", Rule::Never),
     ("setProjectLimits", Rule::Never),
     ("setInstanceLimits", Rule::Never),
+    // Never: profiles
+    ("listProfiles", Rule::Never),
+    ("getProfile", Rule::Never),
+    ("updateProfileSettings", Rule::Never),
+    ("setProfileDevice", Rule::Never),
+    ("removeProfileDevice", Rule::Never),
+    ("getProfileYaml", Rule::Never),
+    ("setProfileYaml", Rule::Never),
+    ("createProfile", Rule::Never),
+    ("copyProfile", Rule::Never),
+    ("renameProfile", Rule::Never),
+    ("deleteProfile", Rule::Never),
+    // Never: the images a host keeps
+    ("listLocalImages", Rule::Never),
+    ("updateLocalImage", Rule::Never),
+    ("deleteLocalImage", Rule::Never),
+    ("listLocalImageFiles", Rule::Never),
+    ("downloadLocalImage", Rule::Never),
+    ("uploadLocalImage", Rule::Never),
+    ("publishImage", Rule::Never),
+    // Never: changing an instance
+    ("getEditableInstance", Rule::Never),
+    ("updateInstanceSettings", Rule::Never),
+    ("setInstanceDevice", Rule::Never),
+    ("removeInstanceDevice", Rule::Never),
+    ("getInstanceYaml", Rule::Never),
+    ("setInstanceYaml", Rule::Never),
     // AnyKey
     ("currentKey", Rule::AnyKey),
     ("getJob", Rule::AnyKey),
@@ -241,7 +273,10 @@ fn materialize(op_id: &str, path: &str, host: &str) -> (String, Option<Value>) {
     let mut uri = path
         .replace("{host}", host)
         .replace("{name}", "web")
-        .replace("{snap}", "snap-1");
+        .replace("{snap}", "snap-1")
+        .replace("{profile}", "default")
+        .replace("{fingerprint}", "0123456789ab")
+        .replace("{alias}", "site");
     if uri.contains("{id}") {
         let id = match op_id {
             "getHost" | "deleteHost" => host,

@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-26
+updated: 2026-12-28
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -135,6 +135,9 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   - `files.read {instance?, path}` and `files.write {instance?, path, size, overwrite}`: contents of a file. Folders are the ops
     `files.list`, `files.mkdir`, `files.move` and `files.remove`. Without `instance` it is the host (see [spec-files](spec-files.md)).
   - `iso.upload {pool, name, size}` and `iso.download {pool, name, url, sha256?}`: an ISO for Incus (see [ISOs](#isos)).
+  - `image.upload {project?, alias, vm, size, metadata_size?}` and `image.download {project?, fingerprint, part?}`:
+    an image for Incus, and the files of one that it keeps (see [Images](#images)).
+  - `backup.export {project?, name, snapshots}` and `backup.import {project?, name, pool, size}`: an instance as one file (see [Backups](#backups)).
   - `host.shell {cols, rows}`: `login -f <shell_user>` (default `root`) on a PTY (see [Host shell](#host-shell)).
 - Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation&all-projects=true` and forwards each message as `event`.
   Connecting (socket + WebSocket handshake) times out after 10 s. It resubscribes with the same backoff if Incus restarts or the connect fails. Events only flow while the hub link is up: they are dropped, never buffered.
@@ -166,9 +169,21 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
 - The console (`POST .../console`, `type: "console"`) has the same two sockets and no exit code. A second one is a `500` "This console is already connected. Force is required to take it over."; `force: true` drops the first.
   Incus drops what is typed on a console right after `opened`, until its own side is ready: about 1 s in the VM test, on Incus 7.0.2.
 
+## Backups
+What Incus does was read in its 7.0.2 source, not tried on a host. Code: `backup.rs`, `tar_end.rs`.
+- `backup.export` asks `POST /1.0/instances/{name}/backups?project=` with `Accept: application/octet-stream` and
+  `{"instance_only": !snapshots, "optimized_storage": false, "compression_algorithm": "none"}`, so Incus keeps nothing.
+  It sends the reply as gzip.
+- Incus ends the reply of a failed export cleanly. So the tar is walked, and only if its end (a zero header between entries)
+  came is the gzip stream finished and the stream ended without an error. Codes: `not_found`, `incus_error`, `incus_unavailable`.
+- `backup.import` takes and answers pieces as `files.write` does, and passes them on (`import.rs`) as
+  `POST /1.0/instances?project=` (`Content-Type: application/octet-stream`, `X-Incus-name`, `X-Incus-pool`, chunked).
+  A body that is cut leaves nothing. The last line is `{"operation": …}`. `no_space` is looked for before the start, on the
+  file system of `/var/lib/incus/backups`.
+
 ## ISOs
 What Incus does was read in its 7.0.2 source. Code: `iso.rs`.
-- Both streams pass the file on as `POST /1.0/storage-pools/{pool}/volumes/custom` (`Content-Type: application/octet-stream`, `X-Incus-type: iso`, `X-Incus-name`, chunked), on a connection of its own. Nothing is kept on the way:
+- Both streams pass the file on (`import.rs`) as `POST /1.0/storage-pools/{pool}/volumes/custom` (`Content-Type: application/octet-stream`, `X-Incus-type: iso`, `X-Incus-name`, chunked), on a connection of its own. Nothing is kept on the way:
   a slow Incus slows down the server or the hub.
 - The body is ended only when all is there and right: the exact size where it is known, the SHA-256 if one was given, and `CD001` or `BEA01` at byte 32,769. Else the connection is cut.
   Incus takes that for an error, deletes its temporary file in `/var/lib/incus/isos`, and makes no volume.
@@ -181,6 +196,37 @@ What Incus does was read in its 7.0.2 source. Code: `iso.rs`.
 - The URL can hold a token. It is in no log and no error, and goes to no other server as `Referer`.
 - TLS roots are the host's (`/etc/ssl/certs`), read at run time, also by the static binary.
 - Codes: `bad_args`, `no_space` (the file system of `/var/lib/incus` has less room than the size, or than 1 GiB if that isn't known), `not_iso`, `wrong_sum`, `download_failed`, `incus_unavailable`, and those of [Incus exec](#incus-exec-and-console).
+
+## Images
+What Incus does was read in its 7.0.2 source, not tried on a host. Code: `image.rs`.
+- `image.download` asks `GET /1.0/images/{fingerprint}/export?project=` on a connection of its own. Nothing is kept: a slow hub slows down Incus.
+  `fingerprint` is 12 to 64 hex digits and `part` one of `image`, `metadata`, `rootfs`, `rootfs.img`, else `bad_args`.
+- Without `part` it sends one line `{"parts": [{"part": …, "file": …}, …]}`, `file` as Incus names it; with `part`, that file's bytes.
+  A part the image doesn't have is `not_found`.
+- An image of one file is the part `image`. Its reply needs a `Content-Length`, and all of it has to come.
+- An image of two is one chunked `multipart/form-data` reply (split with `multer`): `metadata`, then `rootfs` (a container's) or
+  `rootfs.img` (a VM's). The parts have no lengths, and the closing delimiter alone proves nothing: Incus closes the writer also
+  when a file broke off, and appends its error after it. So `metadata` is whole only once the second part's head follows it, and the
+  second only if the reply then ends, with its last chunk, in exactly the closing delimiter.
+  The image record's `size` can't stand in for lengths: an OCI image's is that of its registry layers, not of its two files.
+- The stream ends without an error only if the part was whole. Codes: `bad_args`, `not_found`, `incus_error`, `incus_unavailable`.
+- `image.upload` takes and answers pieces as `files.write` does, and passes them on (`import.rs`, as for an ISO) as
+  `POST /1.0/images?project=`, chunked, on a connection of its own. `size` bytes are one file, or with `metadata_size` two: the
+  first that many are the metadata, the rest the root file system, or with `vm` the VM disk.
+  - One file is `application/octet-stream`; two are `multipart/form-data` with a random boundary, parts `metadata` then `rootfs`
+    or `rootfs.img`. `X-Incus-aliases: alias=…` is URL-encoded.
+  - No `X-Incus-properties`: by the source, Incus panics, and its daemon ends, if it gets one for an image whose
+    `metadata.yaml` has no `properties`. The hub writes the description once the image is there ([spec-backend](spec-backend.md#local-images)).
+  - The body is ended (with the closing delimiter, for two) only when all `size` bytes came. Else the connection is cut, and
+    Incus, which writes the whole body to its disk first, deletes what it has.
+  - The last line is `{"operation": …}`, in which Incus makes the image of it. It only then finds that an image or a name is
+    there already, or that the file is no image.
+  - Incus reads a body that starts as a JSON object as a request of its own, whatever its type (such as to fetch an image from
+    a link). So one file that starts with `{` or white space is `bad_args`; no image does.
+  - Codes: `bad_args`, `no_space`, `incus_error`, `incus_unavailable`. `no_space` is looked for before the start, on the file
+    system of `/var/lib/incus/images` (a link to another one with `storage.images_volume`; `/var/lib/incus` if there is no
+    such folder). One file needs its size, as Incus writes it once and renames it; two need twice theirs, as the body stays
+    while both files are taken out of it.
 
 ## Host shell
 - `login -f` and not a shell started by the agent itself. Compared in a NixOS VM (2026-12-22):
