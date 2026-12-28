@@ -34,14 +34,14 @@ use crate::images::{self, Images};
 use crate::instances::cache::Cache;
 use crate::jobs::Jobs;
 use crate::metrics::Metrics;
-use crate::oci::lock::Locks;
+use crate::oci::lock::{self, Locks};
 use crate::oci::registry::Registries;
 use crate::oci::{steps, swap};
 use crate::packages::{self, Packages};
 use crate::updates::{self, Updates};
 use crate::{
-    access_log, diag, files, host_logs, hosts, instances, jobs, keys, metrics, networks, oci,
-    projects, shells, storage, tasks,
+    access_log, diag, files, host_logs, hosts, instances, jobs, keys, local_images, metrics,
+    networks, oci, profiles, projects, shells, storage, tasks, transfers,
 };
 
 /// State shared by all handlers.
@@ -83,6 +83,9 @@ pub struct AppState {
     /// How long a swap waits for a host whose link is lost
     /// ([`steps::LINK_WAIT`]; tests lower it).
     pub link_wait: Duration,
+    /// How long a save waits in its request for the host's turn
+    /// ([`lock::TURN_WAIT`]; tests lower it).
+    pub turn_wait: Duration,
     /// Changes the hub makes itself (jobs, instance cache), for the event
     /// stream. Agent and host events come from `registry.subscribe()`.
     pub changes: broadcast::Sender<AppEvent>,
@@ -134,6 +137,7 @@ impl AppState {
             swap_settle: swap::SETTLE,
             hook_wait: steps::HOOK_WAIT,
             link_wait: steps::LINK_WAIT,
+            turn_wait: lock::TURN_WAIT,
             changes,
             ping_every: events::PING_EVERY,
             ended_sessions: broadcast::channel(guard::CAPACITY).0,
@@ -195,15 +199,18 @@ pub fn router(state: AppState) -> Router {
         .merge(instances::api::routes())
         .merge(jobs::routes())
         .merge(keys::api::routes())
+        .merge(local_images::routes())
         .merge(metrics::api::routes())
         .merge(networks::routes())
         .merge(oci::routes())
         .merge(packages::routes())
+        .merge(profiles::routes())
         .merge(projects::routes())
         .merge(shells::routes())
         .merge(snippets::routes())
         .merge(storage::routes())
         .merge(tasks::routes())
+        .merge(transfers::routes())
         .merge(updates::api::routes())
         .fallback(move |req: Request| {
             let web = web.clone();

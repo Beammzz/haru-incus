@@ -3,7 +3,7 @@ id: spec-create-linux
 type: spec
 status: active
 tags: [backend, frontend, incus-api, cloud-init]
-updated: 2026-12-25
+updated: 2026-12-28
 summary: Create normal containers and VMs from the images: server, with limits, profile, network and cloud-init.
 ---
 
@@ -19,9 +19,9 @@ summary: Create normal containers and VMs from the images: server, with limits, 
 - Never offer what can't work: a VM on a host without KVM, an image for another architecture, cloud-init on an image without it.
 
 ## Non-goals
-- Own image servers, local images, copying an instance.
+- Own image servers, copying an instance. Creating from an image that a host keeps came later ([spec-images](spec-images.md)).
 - Cloud-init for a VM from an ISO: the installer ignores it. The ISOs themselves are in [spec-storage-networks](spec-storage-networks.md).
-- Editing profiles, networks or pools. They are only picked.
+- Editing profiles, networks or pools here. They are only picked. Profiles are edited on their own pages ([spec-profiles](spec-profiles.md)).
 - Changing limits or cloud-init of an existing instance. Cloud-init runs on the first start only.
 - Update and roll back for these instances. They update themselves with their package manager.
 
@@ -133,6 +133,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 - `POST /hosts/{host}/instances` also takes
   `{kind: "image", name, type: container|vm, alias, cpus?, memory_mib?, disk_gib?, profile, network?, user_data?}`.
   Same name rule and `202 {job_id}` as OCI. What needs the host or the image list is checked after the host is known to be online.
+  With `local: true` the image is one that the host keeps ([From an image of the host](#from-an-image-of-the-host)); the next two points and the job's image source are then as said there.
   - `alias` must be in the list for that host and type. `user_data` needs a cloud variant.
   - `user_data`: at most 64 KiB. Its first line (ignoring trailing spaces, tabs and CR) is `#cloud-config` (followed by a YAML mapping), starts with `#!` (a script) or is `## template: jinja` (not checked further). Anything else is refused, since cloud-init would mostly ignore it without a word.
     The error gives line and column, never the text. Also refused: a setting given twice (cloud-init would take the last one), more than one YAML document (it drops such a text), and more than 100 levels of nesting.
@@ -145,10 +146,24 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   - Failures as for OCI: a lost link during create notes that the instance may still have been created; a failed start keeps it: "created, but it didn't start: …".
   - Incus's own errors can quote the text. `***` takes the place of the text, of each of its lines and of the values in a line (with and without quotes, brackets and comment), if at least 4 characters long. Later actions on the instance do the same.
 - A profile that can open the host needs a fresh code, as a host path does in the OCI form. OCI creates check the profile `default` the same way.
-  - Devices: only `nic`, `none`, a `disk` without a host path and a `proxy` with `tcp:` or `udp:` at both ends need none. Any other type or form does, also one the hub doesn't know.
+  - Devices: only `none`, a `nic` whose `nictype` isn't `physical` or `sriov`, a `disk` without a host path, and a `proxy` with `tcp:` or `udp:` at both ends
+    that listens on the host (`bind` empty or `host`) need none. Any other type or form does, also one the hub doesn't know.
   - Config: `security.privileged` when it is on, and any `raw.*`, `security.syscalls.intercept.*`, `security.bpffs.delegate_*`, `linux.kernel_modules` or `security.idmap.base`
     (a base of 0 makes the container's root the host's).
   - The hub has to read the profile for this, so this check comes last, after the host is known to be online. If that read fails, so does the create, with its reason.
+
+### From an image of the host
+- `{kind: "image", ..., alias: <fingerprint>, local: true}`, for people only: an API key gets `403 key_forbidden`, before anything about the host's images is told.
+- `alias` is 12 to 64 hex digits (else `400`, before it goes into any path) and names an image of the project the instance is made in,
+  read with `GET /1.0/images/{fingerprint}` there. Incus answers with those of `default` for a project without images of its own.
+- `400`, in this order: no such image, an app image (property `type: oci`; the OCI form makes those), a `type` that isn't the image's,
+  an image for another architecture than the host's. Then, as above: a VM on a host without VMs, the profile, the disk, the fresh code.
+- `user_data` is allowed whether or not the image says that it has cloud-init; the app warns.
+- The job's `source` is `{type: "image", fingerprint}`, the full one. The image server isn't asked.
+- The VM requirements are the image's properties `requirements.secureboot` and `requirements.cdrom_agent`, with the same effect,
+  and read as Incus reads them (`false`, `0`, `no`, `off`; `true`, `1`, `yes`, `on`; any case).
+
+### From an ISO
 - `POST /hosts/{host}/instances` also takes
   `{kind: "iso", name, pool, iso, cpus?, memory_mib?, disk_gib, profile, network?, secure_boot, windows}`, a VM that installs from an ISO.
   - Name, limits, profile, network, job and failures as above. Not for API keys: `403 key_forbidden`, before anything about the host's ISOs is told.
@@ -157,6 +172,8 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   - Refusals are checked in this order: key, name, limits, `pool` and `iso` given, unknown host, offline host, no such ISO (also a volume of another kind), a host without VMs, unknown profile,
     a profile without a root disk, a profile with a device that the VM's own would replace (`iso`; `tpm` for Windows, unless it is a TPM itself), fresh code.
 - In the app: "Image | ISO" under Virtual machine, see [spec-frontend](spec-frontend.md#vm-from-an-iso). The driver ISO for Windows isn't part of the create: it is attached afterwards.
+
+### Snippets
 - **Snippets:** a table `cloud_init_snippets` (id, unique name, text, updated_at) and
   `GET, POST /cloud-init/snippets`, `GET, PUT, DELETE /cloud-init/snippets/{id}`. The list has no texts. Same checks as `user_data`.
   The name is trimmed, 1 to 60 characters without control characters; a taken one is `409 conflict` (case counts).

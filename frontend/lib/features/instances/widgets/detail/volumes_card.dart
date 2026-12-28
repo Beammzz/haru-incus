@@ -163,58 +163,91 @@ class _VolumesCardState extends ConsumerState<VolumesCard> {
 
   Future<void> _detach(VolumeDevice device, {required bool iso}) async {
     final instance = widget.instance;
-    final messenger = ScaffoldMessenger.of(context);
-    final say = failureSayer(context);
-    final verb = iso ? 'Eject' : 'Detach';
-    final sure = await confirm(
+    await detachAsking(
       context,
-      title: '$verb ${device.source}?',
-      text:
-          '$verb ${device.source} from ${instance.name}? '
-          '${iso ? 'The ISO stays' : 'The volume and what is in it stay'} '
-          'on the host.',
-      action: verb,
+      ref,
+      instance: instance,
+      device: device.device,
+      source: device.source,
+      iso: iso,
+      running: widget.detail.summary.isRunning,
+      // The name may stand for something else by now, or for nothing.
+      unchanged: () {
+        final now = mounted
+            ? volumeDevices(widget.detail)
+                  .where((d) => d.device == device.device)
+                  .firstOrNull
+            : null;
+        return now?.pool == device.pool && now?.source == device.source;
+      },
+      onStart: () => setState(() => _detaching.add(device.device)),
+      onEnd: () {
+        if (!mounted) return;
+        setState(() => _detaching.remove(device.device));
+        // The event that says so can get lost.
+        ref.read(instanceDetailProvider(instance).notifier).refresh();
+      },
     );
-    if (!sure) return;
-    // The name may stand for something else by now, or for nothing.
-    final now = mounted
-        ? volumeDevices(widget.detail)
-              .where((d) => d.device == device.device)
-              .firstOrNull
-        : null;
-    if (now?.pool != device.pool || now?.source != device.source) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            '${device.source} changed meanwhile, so it was not '
-            '${iso ? 'ejected' : 'detached'}.',
-          ),
-        ),
-      );
-      return;
-    }
-    final actions = ref.read(volumeActionsProvider);
-    final running = widget.detail.summary.isRunning;
-    setState(() => _detaching.add(device.device));
-    try {
-      await actions.run(
-        instance.hostId,
-        (storage) => storage.detachVolume(
-          host: instance.hostId,
-          project: instance.queryProject,
-          name: instance.name,
-          device: device.device,
-        ),
-      );
-    } on Object catch (error) {
-      final why = iso
-          ? ejectError(error, instance: instance.name, running: running)
-          : errorMessage(error);
-      say("Couldn't ${verb.toLowerCase()} ${device.source}: $why");
-    }
-    if (!mounted) return;
-    setState(() => _detaching.remove(device.device));
-    // The event that says so can get lost.
-    ref.read(instanceDetailProvider(instance).notifier).refresh();
   }
+}
+
+/// Asks, then detaches the volume [source] that is the [device] of [instance]
+/// (an [iso] is ejected). Nothing is sent if it isn't [unchanged] by then.
+/// [onStart] runs when it is sent, [onEnd] when its job is over.
+Future<void> detachAsking(
+  BuildContext context,
+  WidgetRef ref, {
+  required InstanceRef instance,
+  required String device,
+  required String source,
+  required bool iso,
+  required bool running,
+  required bool Function() unchanged,
+  required VoidCallback onStart,
+  required VoidCallback onEnd,
+}) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final say = failureSayer(context);
+  final verb = iso ? 'Eject' : 'Detach';
+  final sure = await confirm(
+    context,
+    title: '$verb $source?',
+    text:
+        '$verb $source from ${instance.name}? '
+        '${iso ? 'The ISO stays' : 'The volume and what is in it stay'} '
+        'on the host.',
+    action: verb,
+  );
+  if (!sure) return;
+  if (!unchanged()) {
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          '$source changed meanwhile, so it was not '
+          '${iso ? 'ejected' : 'detached'}.',
+        ),
+      ),
+    );
+    return;
+  }
+  // The caller's `ref` is still there: `unchanged` says so.
+  final actions = ref.read(volumeActionsProvider);
+  onStart();
+  try {
+    await actions.run(
+      instance.hostId,
+      (storage) => storage.detachVolume(
+        host: instance.hostId,
+        project: instance.queryProject,
+        name: instance.name,
+        device: device,
+      ),
+    );
+  } on Object catch (error) {
+    final why = iso
+        ? ejectError(error, instance: instance.name, running: running)
+        : errorMessage(error);
+    say("Couldn't ${verb.toLowerCase()} $source: $why");
+  }
+  onEnd();
 }

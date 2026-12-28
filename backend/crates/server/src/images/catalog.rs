@@ -163,7 +163,7 @@ fn starts_with_digit(name: &str) -> bool {
 }
 
 /// The image server's name for what an agent reports.
-fn server_arch(arch: &str) -> Option<&'static str> {
+pub(super) fn server_arch(arch: &str) -> Option<&'static str> {
     match arch {
         "x86_64" => Some("amd64"),
         "aarch64" => Some("arm64"),

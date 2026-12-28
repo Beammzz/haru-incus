@@ -1,9 +1,9 @@
 ---
 id: plan-phase-8-redesign
 type: plan
-status: active
+status: done
 tags: [plan, frontend, flutter, backend, web, android]
-updated: 2026-12-25
+updated: 2026-12-28
 summary: Build plan for the redesign's part 1: task history in the hub, sidebar, Tasks bar and every screen in the new look.
 ---
 

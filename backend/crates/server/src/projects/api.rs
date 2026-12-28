@@ -214,7 +214,7 @@ fn valid_new_name(name: &str) -> bool {
 }
 
 /// The project as Incus has it. `404` if there is none.
-pub(super) async fn read(registry: &Registry, host: &str, name: &str) -> Result<Value, ApiError> {
+pub(crate) async fn read(registry: &Registry, host: &str, name: &str) -> Result<Value, ApiError> {
     if Project::named(name).is_none() {
         return Err(ApiError::not_found("no such project"));
     }

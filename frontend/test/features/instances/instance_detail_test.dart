@@ -566,7 +566,8 @@ void main() {
   });
 
   testWidgets('a failed reload can be retried on any tab', (tester) async {
-    final hub = detailHub();
+    final hub = detailHub()
+      ..reply('GET', '$db/editable', FakeReply(200, editable()));
     final events = FakeEvents();
     await pumpApp(tester, hub: hub, events: events);
     await open(tester, 'h-a/db1');

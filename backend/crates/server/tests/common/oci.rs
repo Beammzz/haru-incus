@@ -149,7 +149,11 @@ impl Test {
             .map(|c| {
                 let detail = match c.method.as_str() {
                     "PUT" if !c.path.starts_with("/1.0/projects/") => {
-                        format!(" {}", c.body["action"].as_str().unwrap_or("restore"))
+                        let what = match c.body["restore"].is_null() {
+                            true => "update",
+                            false => "restore",
+                        };
+                        format!(" {}", c.body["action"].as_str().unwrap_or(what))
                     }
                     "POST" => format!(" {}", c.body["name"].as_str().unwrap()),
                     _ => String::new(),

@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, future, stream};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use protocol::{RpcError, STREAM_CHUNK};
 use serde::{Deserialize, Serialize};
@@ -42,7 +42,7 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(45);
 /// Deleting a folder with all in it.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// A transfer ends if neither side gets on for this long.
-const STALLED: Duration = Duration::from_secs(60);
+pub(crate) const STALLED: Duration = Duration::from_secs(60);
 /// For the last step of an upload: the agent has all of the file put on the
 /// disk, for which it waits up to 100 seconds.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(115);
@@ -323,43 +323,16 @@ impl Files {
         let Head { size } = serde_json::from_slice(&head)
             .map_err(|e| ApiError::agent_error(format!("malformed files.read reply: {e}")))?;
 
-        let (tx, mut rx) = mpsc::channel(1);
-        tokio::spawn(async move {
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let mut res = attachment(name, |tx| async move {
             let _slot = slot;
             let mut guard = guard;
-            let ended = tokio::select! {
+            tokio::select! {
                 biased;
                 () = guard.ended() => Err("access ended".to_owned()),
                 sent = send_rest(stream, rest, size, &tx) => sent,
-            };
-            if let Err(why) = ended {
-                // Cuts the connection, so half a file doesn't look like all.
-                let _ = tx.send_timeout(Err(why), STALLED).await;
             }
         });
-        let name = path.rsplit('/').next().unwrap_or_default();
-        let name = utf8_percent_encode(name, NON_ALPHANUMERIC);
-        let disposition = format!("attachment; filename*=UTF-8''{name}");
-        let mut res = Response::new(Body::from_stream(stream::poll_fn(move |cx| {
-            rx.poll_recv(cx)
-        })));
-        // Nothing in the file may run in the app's origin.
-        for (name, value) in [
-            (header::CONTENT_TYPE, "application/octet-stream"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; sandbox",
-            ),
-            (header::CACHE_CONTROL, "no-store"),
-        ] {
-            res.headers_mut()
-                .insert(name, HeaderValue::from_static(value));
-        }
-        res.headers_mut().insert(
-            header::CONTENT_DISPOSITION,
-            HeaderValue::try_from(disposition).expect("percent-encoded"),
-        );
         res.headers_mut()
             .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
         Ok(res)
@@ -443,7 +416,7 @@ async fn send_rest(
     stream: AgentStream,
     first: Vec<u8>,
     size: u64,
-    tx: &mpsc::Sender<Result<Bytes, String>>,
+    tx: &mpsc::Sender<Bytes>,
 ) -> Result<(), String> {
     let mut left = size;
     let mut bytes = Bytes::from(first);
@@ -452,7 +425,7 @@ async fn send_rest(
             .checked_sub(bytes.len() as u64)
             .ok_or("the agent sent more than the file's size")?;
         if !bytes.is_empty() {
-            tx.send_timeout(Ok(bytes), STALLED)
+            tx.send_timeout(bytes, STALLED)
                 .await
                 .map_err(|_| "the client stopped reading")?;
         }
@@ -470,17 +443,31 @@ async fn send_rest(
 }
 
 /// The body of an upload.
-pub(crate) struct Pieces(axum::body::BodyDataStream);
+pub(crate) struct Pieces {
+    body: axum::body::BodyDataStream,
+    /// How much [`send_upload`] has had of it.
+    taken: u64,
+}
 
 impl Pieces {
     pub(crate) fn new(body: Body) -> Pieces {
-        Pieces(body.into_data_stream())
+        Pieces {
+            body: body.into_data_stream(),
+            taken: 0,
+        }
+    }
+
+    pub(crate) fn taken(&self) -> u64 {
+        self.taken
     }
 
     async fn next(&mut self) -> Result<Option<Bytes>, ApiError> {
-        match timeout(STALLED, self.0.next()).await {
+        match timeout(STALLED, self.body.next()).await {
             Ok(None) => Ok(None),
-            Ok(Some(Ok(bytes))) => Ok(Some(bytes)),
+            Ok(Some(Ok(bytes))) => {
+                self.taken += bytes.len() as u64;
+                Ok(Some(bytes))
+            }
             // Nobody may be there to read these.
             Ok(Some(Err(_))) => Err(ApiError::bad_request("the upload was cut off")),
             Err(_) => Err(ApiError {
@@ -496,7 +483,7 @@ impl Pieces {
     pub(crate) async fn drain(&mut self) {
         let _ = timeout(DRAIN_TIMEOUT, async {
             let mut size = 0;
-            while let Some(Ok(bytes)) = self.0.next().await {
+            while let Some(Ok(bytes)) = self.body.next().await {
                 size += bytes.len();
                 if size > MAX_DRAIN {
                     break;
@@ -590,8 +577,48 @@ impl Answers {
     }
 }
 
+/// A download of the file `name`, whose body `send` puts into the channel, in a
+/// task of its own. It ends well only if `send` says that all of it is there.
+/// Else it is cut, also when it gave up on a client that doesn't read, or
+/// panicked: a part must not look like the whole, and the end of the channel
+/// alone doesn't tell. Nothing in the file may run in the app's origin.
+pub(crate) fn attachment<F>(name: &str, send: impl FnOnce(mpsc::Sender<Bytes>) -> F) -> Response
+where
+    F: Future<Output = Result<(), String>> + Send + 'static,
+{
+    let (tx, mut rx) = mpsc::channel(1);
+    let sent = tokio::spawn(send(tx));
+    let pieces = stream::poll_fn(move |cx| rx.poll_recv(cx)).map(Ok);
+    let end = stream::once(sent).filter_map(|sent| {
+        future::ready(match sent {
+            Ok(sent) => sent.err().map(Err),
+            Err(e) => Some(Err(e.to_string())),
+        })
+    });
+    let name = utf8_percent_encode(name, NON_ALPHANUMERIC);
+    let disposition = format!("attachment; filename*=UTF-8''{name}");
+    let mut res = Response::new(Body::from_stream(pieces.chain(end)));
+    for (name, value) in [
+        (header::CONTENT_TYPE, "application/octet-stream"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox",
+        ),
+        (header::CACHE_CONTROL, "no-store"),
+    ] {
+        res.headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    res.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::try_from(disposition).expect("percent-encoded"),
+    );
+    res
+}
+
 /// What the agent's error means to the app.
-fn refused(err: RpcError) -> ApiError {
+pub(crate) fn refused(err: RpcError) -> ApiError {
     let with = |status, code| ApiError {
         status,
         code,
@@ -1049,4 +1076,27 @@ async fn upload_host(
 ) -> Result<StatusCode, ApiError> {
     let files = Files::of_host(state, caller, host).await?;
     files.upload(&headers, query, body).await
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::BodyExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_sender_that_says_so_ends_a_download_well() {
+        for ends in ["well", "with an error", "in a panic"] {
+            let res = attachment("x", |tx| async move {
+                let _ = tx.send(Bytes::from_static(b"half")).await;
+                match ends {
+                    "well" => Ok(()),
+                    "with an error" => Err("cut off".to_owned()),
+                    _ => panic!("it gave up"),
+                }
+            });
+            let read = res.into_body().collect().await;
+            assert_eq!(read.is_ok(), ends == "well", "{ends}");
+        }
+    }
 }

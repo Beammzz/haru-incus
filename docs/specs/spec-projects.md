@@ -47,6 +47,8 @@ summary: Incus projects: instances of every project in the app, a Projects page,
 - **Delete:** only when nothing is in it, never `default`; asks to type the name. Images that Incus only cached don't count and are deleted first.
 - **Move** an instance: it must be stopped. Its kept version (`-old`) goes with it, and the profile names must exist in the target. Incus refuses a volume that the target doesn't have; the message names the version that uses it.
   An unfinished update has to be rolled back first. An instance or kept version of that name in the target refuses the move.
+  The same names can stand for other profiles and networks there: a move that gives the instance or its kept version more
+  access to the host asks for a fresh code ([spec-instance-editing](spec-instance-editing.md#access-to-the-host)).
 
 ## Limits
 - Of a project: memory, CPU count, disk; each optional. **Incus adds up the limits given to the instances, not what they use.** So it's a fixed split: what one doesn't use, another can't borrow. The page shows how much is given out.

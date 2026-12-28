@@ -82,7 +82,7 @@ class ProjectsClient {
 
   /// Move a stopped instance to another Incus project
   ///
-  /// The version that its last update kept goes with it.
+  /// The version that its last update kept goes with it. Both get the profiles of the same names in the other project.
   Future<models.ActionResponse> moveInstance({
     Map<String, Object?> extra = const {
       "openapi.security": [

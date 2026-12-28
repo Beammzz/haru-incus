@@ -10,7 +10,7 @@ use tokio::time::{Instant, sleep};
 use crate::agents::rpc;
 use crate::app::AppState;
 use crate::hosts::status::HostStatus;
-use crate::incus::{self, IncusError};
+use crate::incus::{self, IncusError, NotDone};
 use crate::oci::image::ImageRef;
 use crate::oci::parking;
 use crate::projects::{Project, project_path};
@@ -234,8 +234,8 @@ pub struct Target {
     pub state: AppState,
     pub host: String,
     pub project: Project,
-    /// Env values and cloud-init text to take out of Incus's error texts,
-    /// longest first.
+    /// Env values, cloud-init text and credentials to take out of Incus's
+    /// error texts.
     secrets: Vec<String>,
     /// The uuids of instances whose cleanup was waited for in vain.
     unclean: Mutex<HashSet<String>>,
@@ -252,21 +252,25 @@ impl Target {
         }
     }
 
-    /// From here on, errors show `***` for the values of the `environment.*`
-    /// keys of `config` and for its cloud-init text: Incus quotes them in some,
-    /// and they must not reach a job message or the log.
+    /// From here on, errors show `***` for the values of the `environment.*`,
+    /// `systemd.credential*` and `smbios11.*` keys of `config` and for its
+    /// cloud-init text: Incus quotes them in some, and they must not reach a job
+    /// message or the log.
     pub fn hide_secrets(&mut self, config: &Map<String, Value>) {
         for (key, value) in config {
             let Some(value) = value.as_str() else {
                 continue;
             };
-            if key.starts_with("environment.") && !value.is_empty() {
+            if key.starts_with("environment.") {
                 self.hide(value);
             } else if is_cloud_init(key) {
                 self.hide_text(value);
+            } else if key.starts_with("systemd.credential") || key.starts_with("smbios11.") {
+                // Whole, also a short one, and by line.
+                self.hide(value);
+                self.hide_text(value);
             }
         }
-        self.sort_secrets();
     }
 
     /// From here on, errors show `***` for the YAML or script, for each of its
@@ -293,20 +297,17 @@ impl Target {
                 self.hide(part);
             }
         }
-        self.sort_secrets();
     }
 
     fn hide(&mut self, secret: &str) {
-        // Also as it looks between quotes, with `"` and `\` escaped.
-        let quoted = Value::from(secret).to_string();
-        self.secrets.push(quoted[1..quoted.len() - 1].to_owned());
-        self.secrets.push(secret.to_owned());
+        if !secret.is_empty() {
+            self.secrets.push(secret.to_owned());
+        }
     }
 
-    /// A secret can be a part of another: the longer one is replaced first.
-    fn sort_secrets(&mut self) {
-        self.secrets
-            .sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    /// `text` of Incus with `***` for what was hidden.
+    pub fn hide_in(&self, text: &str) -> String {
+        redact(text, &self.secrets)
     }
 
     /// One request to the host's Incus, in the project, waiting for the
@@ -324,10 +325,32 @@ impl Target {
                 if BUSY_TEXTS.iter().any(|text| e.message.contains(text)) {
                     e.code = INSTANCE_BUSY.to_owned();
                 }
-                for secret in &self.secrets {
-                    e.message = e.message.replace(secret, "***");
-                }
+                e.message = self.hide_in(&e.message);
                 e
+            })
+    }
+
+    /// [`Target::call`] for a write whose operation is [followed] to its end,
+    /// also through a lost link.
+    ///
+    /// [followed]: incus::follow
+    pub async fn send_and_follow(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(), NotDone> {
+        let path = self.project.path(path);
+        let registry = &self.state.registry;
+        let hide = |mut e: IncusError| {
+            e.message = self.hide_in(&e.message);
+            e
+        };
+        incus::send_and_follow(registry, &self.host, method, &path, body)
+            .await
+            .map_err(|not| match not {
+                NotDone::Failed(e) => NotDone::Failed(hide(e)),
+                NotDone::Unknown(e) => NotDone::Unknown(hide(e)),
             })
     }
 
@@ -428,16 +451,7 @@ impl Target {
         let began = Instant::now();
         let mut pause = FIRST_PAUSE;
         while !is_clean(&record) {
-            let give_up = if is_in_cleanup(&record) {
-                began.elapsed() >= self.state.link_wait
-            } else {
-                // Once is enough for one that stays like that, as after a power
-                // loss.
-                let known = self.unclean.lock().unwrap().contains(uuid(&record));
-                known || began.elapsed() >= self.state.hook_wait
-            };
-            if give_up {
-                self.unclean.lock().unwrap().insert(uuid(&record).into());
+            if self.gives_up(&record, began) {
                 break;
             }
             sleep(pause).await;
@@ -458,6 +472,38 @@ impl Target {
             _ => {}
         }
         Ok(true)
+    }
+
+    /// [`Target::wait_clean`] for a write that is no [`Change`]: it only waits,
+    /// whatever the instance `name` is like after that.
+    pub async fn wait_cleanup(&self, name: &str) -> Result<(), String> {
+        let began = Instant::now();
+        let mut pause = FIRST_PAUSE;
+        while let Some(record) = self.read(name).await? {
+            if is_clean(&record) || self.gives_up(&record, began) {
+                break;
+            }
+            sleep(pause).await;
+            pause = next_pause(pause);
+        }
+        Ok(())
+    }
+
+    /// Whether the instance of `record`, which isn't clean, has been waited for
+    /// long enough since `began`.
+    fn gives_up(&self, record: &Value, began: Instant) -> bool {
+        let give_up = if is_in_cleanup(record) {
+            began.elapsed() >= self.state.link_wait
+        } else {
+            // Once is enough for one that stays like that, as after a power
+            // loss.
+            let known = self.unclean.lock().unwrap().contains(uuid(record));
+            known || began.elapsed() >= self.state.hook_wait
+        };
+        if give_up {
+            self.unclean.lock().unwrap().insert(uuid(record).into());
+        }
+        give_up
     }
 
     /// The record of the instance `change` is still to be made on, `None` if it
@@ -721,4 +767,107 @@ fn is_stale(record: &Value, image: &ImageRef, server: &str, digest: &str) -> boo
         && record["update_source"]["server"] == server
         && repo.is_some_and(|other| other.repo == image.repo)
         && !id.ends_with(digest)
+}
+
+/// `text` with `***` for the secrets, as they are and as Go's `%q` writes them,
+/// which is how Incus quotes a value. What overlaps or touches is one `***`.
+fn redact(text: &str, secrets: &[String]) -> String {
+    let (plain, from) = unquote(text);
+    let mut hidden = vec![false; text.len()];
+    for secret in secrets {
+        for (at, found) in text.match_indices(secret.as_str()) {
+            hidden[at..at + found.len()].fill(true);
+        }
+        for (at, found) in plain.match_indices(secret.as_str()) {
+            hidden[from[at]..from[at + found.len()]].fill(true);
+        }
+    }
+    let mut out = String::new();
+    let mut before = false;
+    for (at, c) in text.char_indices() {
+        if !hidden[at] {
+            out.push(c);
+        } else if !before {
+            out += "***";
+        }
+        before = hidden[at];
+    }
+    out
+}
+
+/// `text` with Go's escapes undone, and for each byte of that, and for its end,
+/// where in `text` it comes from.
+fn unquote(text: &str) -> (String, Vec<usize>) {
+    let mut plain = String::new();
+    let mut from = Vec::new();
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let (c, length) = escape(&text[at..]).unwrap_or((c, c.len_utf8()));
+        plain.push(c);
+        from.resize(plain.len(), at);
+        at += length;
+    }
+    from.push(text.len());
+    (plain, from)
+}
+
+/// The character of the escape that `text` starts with, and the escape's length.
+fn escape(text: &str) -> Option<(char, usize)> {
+    let hex = |digits: usize| {
+        let code = text.get(2..2 + digits)?;
+        if !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let code = u32::from_str_radix(code, 16).ok()?;
+        Some((char::from_u32(code)?, 2 + digits))
+    };
+    let c = match text.strip_prefix('\\')?.chars().next()? {
+        'a' => '\u{7}',
+        'b' => '\u{8}',
+        'f' => '\u{c}',
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'v' => '\u{b}',
+        c @ ('\\' | '"') => c,
+        // Above ASCII, `\x` is a byte of text that isn't UTF-8.
+        'x' => return hex(2).filter(|(c, _)| c.is_ascii()),
+        'u' => return hex(4),
+        'U' => return hex(8),
+        _ => return None,
+    };
+    Some((c, 2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Incus quotes values with Go's `%q`, which escapes more than JSON does.
+    #[test]
+    fn a_secret_is_hidden_however_go_quotes_it() {
+        for (secret, quoted) in [
+            (r#"pa"ss\word"#, r#"pa\"ss\\word"#),
+            ("li\nne\r\tx", r"li\nne\r\tx"),
+            ("a\u{7}\u{8}\u{b}\u{c}b", r"a\a\b\v\fb"),
+            ("esc\u{1b}del\u{7f}", r"esc\x1bdel\x7f"),
+            ("nb\u{a0}sp\u{2028}\u{feff}", r"nb\u00a0sp\u2028\ufeff"),
+            ("tag\u{e0001}é", r"tag\U000e0001é"),
+        ] {
+            let secrets = [secret.to_owned()];
+            let text = format!("bad \"{quoted}\": no {secret}.");
+            assert_eq!(redact(&text, &secrets), r#"bad "***": no ***."#, "{quoted}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_secret_stays_as_it_was() {
+        let secrets = [r"a\nb".to_owned(), "hunter2".to_owned(), "ter2x".to_owned()];
+        // Escapes that are none, and one cut short.
+        let text = r#"é "q\"q" \q \x4 \u12 \ud800 end\"#;
+        assert_eq!(redact(text, &secrets), text);
+        // As typed, and two that overlap.
+        assert_eq!(redact(r"é a\nb é hunter2x é", &secrets), "é *** é *** é");
+        assert_eq!(redact("hunter2 hunter2", &[]), "hunter2 hunter2");
+    }
 }

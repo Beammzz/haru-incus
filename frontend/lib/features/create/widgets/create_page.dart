@@ -14,6 +14,8 @@ import '../../auth/providers/auth_controller.dart';
 import '../../cloud_init/data/cloud_config.dart';
 import '../../hosts/data/host_view.dart';
 import '../../hosts/providers/hosts_provider.dart';
+import '../../images/data/image_view.dart';
+import '../../images/providers/images_provider.dart';
 import '../../instances/data/instance_view.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
@@ -41,7 +43,10 @@ const _maxWidthCloudInit = Widths.pageWide;
 /// `/create`: a new OCI container, Linux container or VM. The page has the
 /// host, the name and the mode; the rest is in [OciFields] and [LinuxFields].
 class CreatePage extends ConsumerStatefulWidget {
-  const CreatePage({super.key});
+  const CreatePage({super.key, this.preset});
+
+  /// An image of a host that the form is to start with.
+  final ImagePreset? preset;
 
   @override
   ConsumerState<CreatePage> createState() => _CreatePageState();
@@ -83,6 +88,9 @@ class _CreatePageState extends ConsumerState<CreatePage> {
 
   bool get _fromIso => _mode == CreateMode.vm && _iso.picked;
 
+  /// The image of [CreatePage.preset], until the host's list has it.
+  ImagePreset? _wanted;
+
   // Read at the start, as dispose needs them and has no ref.
   late final ProviderContainer _container;
   late final Map<CreateDraftKey, CreateDraft> _drafts;
@@ -114,6 +122,19 @@ class _CreatePageState extends ConsumerState<CreatePage> {
     _linux = kept?.linux ?? LinuxForm();
     _iso = kept?.iso ?? IsoForm();
     _mode = kept?.mode ?? CreateMode.oci;
+    if (widget.preset case final preset?) _start(preset);
+  }
+
+  void _start(ImagePreset preset) {
+    _wanted = preset;
+    _mode = preset.kind == ImageType.vm ? CreateMode.vm : CreateMode.container;
+    _form
+      ..useHost(preset.host)
+      ..useProject(preset.project);
+    _iso.picked = false;
+    _linux
+      ..image = null
+      ..local = null;
   }
 
   @override
@@ -129,6 +150,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
           _form.ports.isNotEmpty ||
           _form.volumes.isNotEmpty ||
           _linux.image != null ||
+          _linux.local != null ||
           _linux.cpus.isNotEmpty ||
           _linux.memory.isNotEmpty ||
           _linux.disk.isNotEmpty ||
@@ -315,7 +337,12 @@ class _CreatePageState extends ConsumerState<CreatePage> {
         ? null
         : ref.watch(storageProvider(hostId));
     if (storage?.value case final value?) _iso.useHost(value.volumes);
+    final local = oci || fromIso || hostId == null
+        ? null
+        : _localImages(hostId, _picked(all)?.arch);
     if (!oci) {
+      _takePreset(local?.value);
+      _linux.useLocal(local?.value ?? [?_linux.local]);
       if (options?.value case final value?) {
         // Until its list is there, the picked image stays.
         _linux.useHost(images?.value ?? [?_linux.image], value);
@@ -326,7 +353,12 @@ class _CreatePageState extends ConsumerState<CreatePage> {
     final ready =
         oci ||
         hostId == null ||
-        (fromIso ? storage?.value != null : images?.value != null) &&
+        (fromIso
+                ? storage?.value != null
+                // One of the host's doesn't need the image server.
+                : _linux.local != null
+                ? local?.value != null
+                : images?.value != null) &&
             options?.value != null;
     final errors = _tried ? _errors() : const <String, String>{};
     final side = pageEdge(context);
@@ -425,6 +457,7 @@ class _CreatePageState extends ConsumerState<CreatePage> {
                                     mode: _mode,
                                     where: _form.where,
                                     images: images,
+                                    local: local,
                                     options: options,
                                     errors: errors,
                                     onChanged: _changed,
@@ -467,6 +500,42 @@ class _CreatePageState extends ConsumerState<CreatePage> {
         },
       ),
     );
+  }
+
+  /// The images that the host keeps, of the picked project and for its
+  /// architecture [arch]; loading while that isn't known.
+  AsyncValue<List<LocalImage>> _localImages(String hostId, String? arch) {
+    final read = ref.watch(imagesProvider(hostId));
+    final projects = ref.watch(projectsProvider(hostId)).value;
+    final separate =
+        projects?.any((p) => p.name == _form.project && p.separate) ?? false;
+    if (arch == null) return const AsyncLoading();
+    return read.whenData(
+      (all) => [
+        for (final image in imagesOfProject(
+          all,
+          _form.project,
+          separate: separate,
+        ))
+          if (!image.oci && image.runsOn(arch)) image,
+      ],
+    );
+  }
+
+  /// Pick the image of the preset once [images] has it, unless another one was
+  /// picked meanwhile.
+  void _takePreset(List<LocalImage>? images) {
+    final wanted = _wanted;
+    if (wanted == null) return;
+    if (_linux.image != null || _linux.local != null) {
+      _wanted = null;
+      return;
+    }
+    if (images == null || wanted.host != _form.hostId) return;
+    _linux.local = images
+        .where((i) => i.fingerprint == wanted.fingerprint)
+        .firstOrNull;
+    _wanted = null;
   }
 
   /// Below this height, such as over a phone's keyboard, the buttons scroll with

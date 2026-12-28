@@ -259,6 +259,47 @@ void main() {
       expect(_at(tester), '/hosts/h-a/instances/web1?project=media');
     });
 
+    testWidgets('asks_for_a_code_when_the_move_reaches_the_host', (
+      tester,
+    ) async {
+      final fake = hub()
+        ..reply('POST', '/api/v1/auth/reauth', const FakeReply(204));
+      fake.on(
+        'POST',
+        '$at/move',
+        (_) => fake.sent('POST', '/api/v1/auth/reauth').isEmpty
+            ? FakeReply.error(403, 'reauth_required', 'a fresh code is needed')
+            : _accepted,
+      );
+      final events = await _open(
+        tester,
+        fake,
+        path: '/hosts/h-a/instances/web1',
+      );
+      await _tap(tester, 'move-instance');
+      await tester.tap(_key('confirm'));
+      await deliver(tester);
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+        find.text('In that project the instance gets more access to the host.'),
+        findsOne,
+      );
+      await tester.enterText(_key('code'), '123456');
+      await tester.tap(_key('confirm-code'));
+      await deliver(tester);
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+        [for (final r in fake.sent('POST', '$at/move')) r.json],
+        [
+          {'to': 'media'},
+          {'to': 'media'},
+        ],
+      );
+      await _done(tester, events, 'instance.move');
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(_at(tester), '/hosts/h-a/instances/web1?project=media');
+    });
+
     testWidgets('stays_where_one_has_gone_meanwhile', (tester) async {
       final events = await _open(
         tester,

@@ -156,7 +156,37 @@ impl ApiError {
         "conflict",
         "an update or rollback of it is running",
     );
-    /// A write is in the way of an update or rollback.
+    /// The name is held by a rename, as the one it has or the one it gets.
+    pub const RENAMING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "it is being renamed; try again when that is done",
+    );
+    /// The answer to a write on the name of a copy that is being made.
+    pub const COPYING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "it is being copied; try again when that is done",
+    );
+    /// The answer to a write on the name of an instance that is being imported.
+    pub const IMPORTING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "it is being imported; try again when that is done",
+    );
+    /// The name is held by a publish of the instance as it is.
+    pub const PUBLISHING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "it is being published as an image; try again when that is done",
+    );
+    /// Another change has the host's turn for longer than a request waits.
+    pub const TURN_TAKEN: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "something else is being changed on this host; try again",
+    );
+    /// A write is in the way of an update, rollback, rename or publish.
     pub const WRITE_RUNNING: Self = Self::new(
         StatusCode::CONFLICT,
         "conflict",

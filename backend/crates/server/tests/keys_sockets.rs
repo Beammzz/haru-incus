@@ -657,7 +657,7 @@ async fn dropped_sockets_free_their_place() {
 }
 
 #[tokio::test]
-async fn keys_hear_nothing_of_storage_and_networks() {
+async fn keys_hear_nothing_of_storage_networks_profiles_and_images() {
     let hub = Hub::new().await;
     let host = hub.host("phone-1", None).await;
     let addr = serve(&hub).await;
@@ -683,6 +683,12 @@ async fn keys_hear_nothing_of_storage_and_networks() {
         AppEvent::NetworksChanged {
             host_id: host.clone(),
         },
+        AppEvent::ProfilesChanged {
+            host_id: host.clone(),
+        },
+        AppEvent::LocalImagesChanged {
+            host_id: host.clone(),
+        },
     ] {
         hub.state.changes.send(event).unwrap();
     }
@@ -690,6 +696,20 @@ async fn keys_hear_nothing_of_storage_and_networks() {
         .state
         .jobs
         .spawn(NewJob::new("volume.create", &host), async { Ok(()) });
+    for kind in [
+        "profile.create",
+        "profile.update",
+        "profile.rename",
+        "profile.delete",
+        "image.update",
+        "image.delete",
+        "image.publish",
+        "image.upload",
+    ] {
+        hub.state
+            .jobs
+            .spawn(NewJob::new(kind, &host), async { Ok(()) });
+    }
     hub.state
         .changes
         .send(AppEvent::HostRemoved {
@@ -701,6 +721,8 @@ async fn keys_hear_nothing_of_storage_and_networks() {
         let event = next_json(&mut ws).await;
         assert_ne!(event["type"], "storage.changed");
         assert_ne!(event["type"], "networks.changed");
+        assert_ne!(event["type"], "profiles.changed");
+        assert_ne!(event["type"], "local_images.changed");
         assert_ne!(event["type"], "job.updated");
         if event["type"] == "host.removed" {
             break;

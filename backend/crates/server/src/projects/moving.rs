@@ -7,13 +7,18 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 
 use super::{InProject, Project, ProjectQuery, api};
+use crate::agents::registry::Registry;
 use crate::app::AppState;
 use crate::auth::extract::AuthUser;
+use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
+use crate::images::create::host_openings;
+use crate::instances::edit::api::{expanded, takes_a_host_card};
+use crate::instances::edit::draft::Draft;
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
@@ -35,7 +40,8 @@ pub struct MoveToProject {
     to: String,
 }
 
-fn stopped(name: &str, record: &Value) -> Result<(), ApiError> {
+/// `409 conflict` unless the instance `name`, with this record, is stopped.
+pub(crate) fn stopped(name: &str, record: &Value) -> Result<(), ApiError> {
     if record["status"] == "Stopped" {
         return Ok(());
     }
@@ -44,8 +50,9 @@ fn stopped(name: &str, record: &Value) -> Result<(), ApiError> {
     )))
 }
 
-/// The instances to move, in that order; an error if one can't be.
-async fn to_move(from: &Target, to: &Target, name: &str) -> Result<Vec<String>, ApiError> {
+/// The instances to move, in that order, with their records; an error if one
+/// can't be.
+async fn to_move(from: &Target, to: &Target, name: &str) -> Result<Vec<(String, Value)>, ApiError> {
     let (old, new) = (format!("{name}-old"), format!("{name}-new"));
     let web = from.find(name).await?.ok_or(ApiError::INSTANCE_NOT_FOUND)?;
     for mark in [NEW_FOR, PREVIOUS_OF] {
@@ -64,22 +71,21 @@ async fn to_move(from: &Target, to: &Target, name: &str) -> Result<Vec<String>, 
         )));
     }
     stopped(name, &web)?;
-    let mut names = Vec::new();
+    let mut moving = Vec::new();
     let kept = from.find(&old).await?;
     if let Some(kept) =
         kept.filter(|kept| config_value(kept, PREVIOUS_OF) == name && is_kept_for(kept, &web))
     {
         stopped(&old, &kept)?;
-        names.push(old.clone());
+        moving.push((old.clone(), kept));
     }
-    names.push(name.to_owned());
     for name in [name, &old] {
         let Some(there) = to.find(name).await? else {
             continue;
         };
         // Its own kept version, from a move that was cut short.
         let is_own = name == old
-            && names.len() == 1
+            && moving.is_empty()
             && !uuid(&web).is_empty()
             && config_value(&there, SUCCESSOR) == uuid(&web);
         if !is_own {
@@ -89,7 +95,42 @@ async fn to_move(from: &Target, to: &Target, name: &str) -> Result<Vec<String>, 
             )));
         }
     }
-    Ok(names)
+    moving.push((name.to_owned(), web));
+    Ok(moving)
+}
+
+/// Whether one of `moving` gets more of the host in `to` than it has in `from`.
+/// A move keeps the names of its profiles and networks, and in another project
+/// they can stand for other ones.
+async fn opens_more(
+    registry: &Registry,
+    host: &str,
+    from: &Project,
+    to: &Project,
+    moving: &[(String, Value)],
+) -> Result<bool, ApiError> {
+    let none = json!({});
+    for (_, record) in moving {
+        let draft = Draft::from_record(record);
+        let (config, devices) = expanded(registry, host, to, &draft).await?;
+        let before = &record["expanded_devices"];
+        let had = host_openings(&record["expanded_config"], before);
+        if !host_openings(&config, &devices).is_subset(&had) {
+            return Ok(true);
+        }
+        // A card can take one of the host's by its network alone, so the same
+        // card is asked about in both.
+        for (name, device) in devices.as_object().into_iter().flatten() {
+            let card = Value::Object(Map::from_iter([(name.clone(), device.clone())]));
+            if takes_a_host_card(registry, host, [(to, &none, &card)]).await?
+                && !(before.get(name) == Some(device)
+                    && takes_a_host_card(registry, host, [(from, &none, &card)]).await?)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Move one stopped instance. A lost link is waited out: Incus goes on with a
@@ -162,7 +203,7 @@ async fn run(from: &Target, to: &Target, names: &[String]) -> Result<(), String>
     path = "/api/v1/hosts/{host}/instances/{name}/move",
     operation_id = "moveInstance",
     summary = "Move a stopped instance to another Incus project",
-    description = "The version that its last update kept goes with it.",
+    description = "The version that its last update kept goes with it. Both get the profiles of the same names in the other project.",
     tag = "projects",
     security(("bearer" = []), ("cookie" = [])),
     params(
@@ -175,9 +216,9 @@ async fn run(from: &Target, to: &Target, names: &[String]) -> Result<(), String>
         (status = 202, description = "Started", body = ActionResponse),
         (status = 400, description = "Bad instance name, or not another project", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
-        (status = 403, description = "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
-        (status = 404, description = "No such host, instance or project", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), its agent is from before projects (`agent_too_old`), or the instance runs, its update was cut short, something else writes to it, or the project has one of that name (`conflict`)", body = ErrorResponse),
+        (status = 403, description = "An API key (`key_forbidden`), a move that gives the instance or its kept version more access to the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host, instance or project, or the other project lacks a profile or network that it has", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is from before projects (`agent_too_old`), or the instance runs, its update was cut short, something else writes to it, the project has one of that name, or something else is being changed on this host (`conflict`)", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
@@ -202,16 +243,23 @@ pub async fn move_instance(
         [&project, &to].map(|project| state.locks.claim_rollback(&host, &project.key(&name)));
     let [own, other] = claims;
     let claims = (own?, other?);
+    // Held until the move ends, so that the profiles it was checked against
+    // are those it gets. Last, as `Locks::host_wide` asks.
+    let turn = state.locks.host_turn(&host, state.turn_wait).await?;
     let new_target = |project: &Project| Target::new(state.clone(), host.clone(), project.clone());
     let (from, there) = (new_target(&project), new_target(&to));
-    let names = to_move(&from, &there, &name).await?;
+    let moving = to_move(&from, &there, &name).await?;
+    let caller = Caller::Person(user);
+    if opens_more(&state.registry, &host, &project, &to, &moving).await? {
+        caller.host_access(&host, unix(state.clock.now()))?;
+    }
+    let names: Vec<String> = moving.into_iter().map(|(name, _)| name).collect();
     let job = NewJob::new("instance.move", &host)
         .action(to.name())
         .target(&name)
         .project(&project);
-    let caller = Caller::Person(user);
     Ok(target::spawn_host_job(&state, &caller, job, async move {
-        let _claims = claims;
+        let _held = (claims, turn);
         run(&from, &there, &names).await
     }))
 }

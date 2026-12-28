@@ -107,6 +107,10 @@ void main() {
     ('network.create', 'Create network'),
     ('network.update', 'Edit network'),
     ('network.delete', 'Delete network'),
+    ('profile.create', 'Create profile'),
+    ('profile.update', 'Edit profile'),
+    ('profile.rename', 'Rename profile'),
+    ('profile.delete', 'Delete profile'),
     ('project.create', 'Create project'),
     ('project.update', 'Edit project'),
     ('project.delete', 'Delete project'),
@@ -141,6 +145,8 @@ void main() {
     ('bucket.create', 'web1', '/storage?tab=buckets&host=h-a'),
     ('s3.set', null, '/storage?tab=buckets&host=h-a'),
     ('network.update', 'web1', '/networks?host=h-a'),
+    // Also when an instance has the same name.
+    ('profile.update', 'web1', '/profiles?host=h-a'),
     ('project.update', 'web1', '/projects?host=h-a'),
   ]) {
     testWidgets('a $kind task opens $path', (tester) async {

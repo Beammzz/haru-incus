@@ -125,8 +125,8 @@ pub struct VolumeMount {
     path: String,
 }
 
-/// The names of volumes and pools.
-fn valid_volume_name(name: &str) -> bool {
+/// The names of volumes, pools and devices.
+pub(crate) fn valid_volume_name(name: &str) -> bool {
     (1..=63).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
@@ -134,7 +134,7 @@ fn valid_volume_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-fn valid_env_key(key: &str) -> bool {
+pub(crate) fn valid_env_key(key: &str) -> bool {
     key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && key
             .chars()
@@ -143,12 +143,12 @@ fn valid_env_key(key: &str) -> bool {
 
 /// Incus writes these strings into the container's LXC config, which liblxc
 /// reads line by line: a line break would add directives, hooks included.
-fn has_control(text: &str, tab_ok: bool) -> bool {
+pub(crate) fn has_control(text: &str, tab_ok: bool) -> bool {
     text.chars()
         .any(|c| c.is_control() && !(tab_ok && c == '\t'))
 }
 
-fn absolute(path: &str) -> bool {
+pub(crate) fn absolute(path: &str) -> bool {
     path.starts_with('/') && !path.split('/').any(|part| part == "..")
 }
 
@@ -362,7 +362,8 @@ async fn run(
 
 /// `POST /api/v1/hosts/{host}/instances` → `202 {job_id}`. A mounted host path
 /// is as strong as a host shell, so it needs a fresh TOTP, and so does a profile
-/// that gives access to the host. API keys may not create a VM from an ISO.
+/// that gives access to the host. API keys may not create a VM from an ISO, nor
+/// from an image of the host.
 #[utoipa::path(
     post,
     path = "/api/v1/hosts/{host}/instances",
@@ -376,7 +377,7 @@ async fn run(
         (status = 202, description = "Started", body = ActionResponse),
         (status = 400, description = "Bad body; the message names the field", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
-        (status = 403, description = "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), an API key with `kind: iso` (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 403, description = "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), an API key with `kind: iso` or with `local: true` (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
         (status = 409, description = "The host is not online (`host_offline`), or an update or rollback needs that name (`conflict`)", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message), or, for an image, its list can't be read (`registry_error`)", body = ErrorResponse),

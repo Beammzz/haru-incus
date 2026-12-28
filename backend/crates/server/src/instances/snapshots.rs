@@ -54,9 +54,10 @@ fn valid_new_name(name: &str) -> bool {
         && !matches!(name, "." | "..")
 }
 
-/// The name of a snapshot that may exist: Incus's own patterns and other
-/// tools allow more than [`valid_new_name`], such as spaces and `:`.
-fn valid_existing_name(name: &str) -> bool {
+/// The name of a snapshot or a profile that may exist: Incus and other tools
+/// allow more than the hub makes, such as spaces and `:`. It can be a segment
+/// of a path, percent-encoded: no `/`, and not `.` or `..`.
+pub(crate) fn valid_existing_name(name: &str) -> bool {
     (1..=255).contains(&name.len())
         && !name.chars().any(|c| c == '/' || c.is_control())
         && !matches!(name, "." | "..")
@@ -241,7 +242,14 @@ pub async fn restore(
     }
     target::check(&state, &host, &project, &name).await?;
     let target = Target::new(state.clone(), host.clone(), project.clone());
-    let job = run_restore(target, name.clone(), snap);
+    let turn = state.locks.host_wide(&host);
+    let instance = name.clone();
+    let job = async move {
+        // It brings back the snapshot's profiles and settings, which a change
+        // of a profile goes by.
+        let _turn = turn.lock().await;
+        run_restore(target, instance, snap).await
+    };
     let new = NewJob::new("snapshot.restore", &host);
     target::spawn_write(&state, &caller, new, &host, &project, &name, job)
 }

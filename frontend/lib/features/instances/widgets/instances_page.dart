@@ -2,12 +2,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../api/incus_ui_api.dart' show HostSummary;
 import '../../../core/api.dart';
 import '../../../core/theme.dart';
 import '../../../core/tokens.dart';
+import '../../hosts/data/host_view.dart';
+import '../../hosts/providers/hosts_provider.dart';
 import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/shell_layout.dart';
 import '../data/instance_view.dart';
+import '../../transfers/widgets/import_dialog.dart';
 import '../providers/instances_provider.dart';
 import 'instance_filters_bar.dart';
 import 'instance_row.dart';
@@ -31,6 +35,17 @@ class InstancesPage extends ConsumerWidget {
     );
     final edge = pageEdge(context);
     final page = EdgeInsets.fromLTRB(edge, 0, edge, edge);
+    final online = [
+      for (final host
+          in ref.watch(hostsProvider).value ?? const <HostSummary>[])
+        if (host.isOnline) host,
+    ];
+    final import = online.isEmpty
+        ? null
+        : () => showDialog<void>(
+            context: context,
+            builder: (_) => ImportDialog(online),
+          );
     return CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
@@ -42,6 +57,21 @@ class InstancesPage extends ConsumerWidget {
                 ? '${all.length}'
                 : '${shown.length} of ${all.length}',
             actions: [
+              // Without its word on a phone, where the title would not fit.
+              if (wide)
+                OutlinedButton.icon(
+                  key: const ValueKey('import'),
+                  onPressed: import,
+                  icon: const Icon(Icons.upload_outlined),
+                  label: const Text('Import'),
+                )
+              else
+                IconButton.outlined(
+                  key: const ValueKey('import'),
+                  tooltip: 'Import',
+                  onPressed: import,
+                  icon: const Icon(Icons.upload_outlined),
+                ),
               FilledButton.icon(
                 key: const ValueKey('create'),
                 onPressed: () => context.go('/create'),

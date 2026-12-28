@@ -1,6 +1,7 @@
 import '../../../api/incus_ui_api.dart';
 import '../../cloud_init/data/cloud_config.dart';
 import '../../cloud_init/data/user_data.dart';
+import '../../images/data/image_view.dart';
 import 'compute_limits.dart';
 import 'create_form.dart';
 
@@ -32,7 +33,33 @@ class LinuxForm with ComputeLimits {
   /// stays.
   set image(LinuxImage? image) {
     _image = image;
-    if (image != null && image.cloudAlias == null) cloudInit = false;
+    if (image == null) return;
+    _local = null;
+    if (image.cloudAlias == null) cloudInit = false;
+  }
+
+  LocalImage? _local;
+
+  /// An image that the host keeps, picked in place of [image].
+  LocalImage? get local => _local;
+
+  /// One that doesn't say it has cloud-init switches [cloudInit] off when it is
+  /// picked; it can be switched on all the same.
+  set local(LocalImage? image) {
+    if (image != null) {
+      final other = image.fingerprint != _local?.fingerprint;
+      if (other && !image.cloudInit) cloudInit = false;
+      _image = null;
+    }
+    _local = image;
+  }
+
+  /// Drop the host's image if it isn't one of [images], those the host has for
+  /// the project.
+  void useLocal(List<LocalImage> images) {
+    local = images
+        .where((i) => i.fingerprint == local?.fingerprint)
+        .firstOrNull;
   }
 
   /// In GiB. Empty is the profile's, as for the other limits.
@@ -64,11 +91,13 @@ class LinuxForm with ComputeLimits {
   /// Drop an image that can't be of this type.
   void useMode(CreateMode mode) {
     if (image?.fits(mode) == false) image = null;
+    if (local?.fits(mode) == false) local = null;
   }
 
   /// What the hub would refuse, by field.
   Map<String, String> errors(CreateMode mode) => {
-    if (image?.fits(mode) != true) 'image': 'Pick an image.',
+    if (image?.fits(mode) != true && local?.fits(mode) != true)
+      'image': 'Pick an image.',
     ...limitErrors(),
     if (cloudInit) 'user_data': ?userDataError(userData),
   };
@@ -89,7 +118,9 @@ class LinuxForm with ComputeLimits {
       kind: CreateInstanceImageKind.image,
       name: name,
       type: mode == CreateMode.vm ? ImageType.vm : ImageType.container,
-      alias: cloudInit ? image!.cloudAlias! : image!.alias,
+      alias:
+          local?.fingerprint ?? (cloudInit ? image!.cloudAlias! : image!.alias),
+      local: local == null ? null : true,
       cpus: cpuCount,
       memoryMib: memoryMib,
       diskGib: diskGib,

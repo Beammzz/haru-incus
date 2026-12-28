@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -8,6 +10,7 @@ import '../../../../core/format.dart';
 import '../../../../core/section.dart';
 import '../../../../core/theme.dart';
 import '../../../../core/tokens.dart';
+import '../../../images/widgets/publish_dialog.dart';
 import '../../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../../data/instance_op.dart';
 import '../../data/instance_view.dart';
@@ -189,15 +192,23 @@ class _SnapshotsTabState extends ConsumerState<SnapshotsTab> {
             color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
         ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: _buttons(snapshot, enabled),
+        Align(
+          alignment: Alignment.centerRight,
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            children: _buttons(snapshot, enabled),
+          ),
         ),
       ],
     ),
   );
 
   List<Widget> _buttons(Snapshot snapshot, bool enabled) => [
+    TextButton(
+      key: ValueKey('publish-snapshot:${snapshot.name}'),
+      onPressed: enabled ? () => _publish(snapshot.name) : null,
+      child: const Text('Publish as image'),
+    ),
     TextButton(
       key: ValueKey('restore:${snapshot.name}'),
       onPressed: enabled ? () => _restore(snapshot.name) : null,
@@ -230,6 +241,13 @@ class _SnapshotsTabState extends ConsumerState<SnapshotsTab> {
     // Not what was typed meanwhile, for the next one.
     if (done && mounted && _name.text == typed) _name.clear();
   }
+
+  void _publish(String snapshot) => unawaited(
+    showDialog<void>(
+      context: context,
+      builder: (_) => PublishDialog(instance, snapshot: snapshot),
+    ),
+  );
 
   Future<void> _restore(String snapshot) async {
     final sure = await confirm(
