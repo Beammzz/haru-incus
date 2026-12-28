@@ -22,7 +22,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
   `hosts`, `instances` (cache, model, API), `storage`, `networks`, `projects`, `oci`, `images` (list of the image server, create of containers and VMs),
-  `local_images` (the images a host keeps),
+  `local_images` (the images a host keeps), `transfers` (rename),
   `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
@@ -398,7 +398,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - A start or restart reads the instance first. If it is marked as a version of another one that exists and has the same `user.incusui.image`, it is refused, as both would write to the same volumes:
   "it is the kept version of `<x>`; restore it as `<x>` instead" or "it is the unfinished new version of `<x>`". A stop is never refused for that.
 - Env values, cloud-init text, `systemd.credential*` and `smbios11.*`, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
-- Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI), and "it is being published as an image; ..." while a publish has it ([Local images](#local-images)).
+- Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI), "it is being renamed; try again when that is done" while a rename has it ([Rename](#rename)), and "it is being published as an image; ..." while a publish has it ([Local images](#local-images)).
 
 ## Projects
 - Read live from Incus, people only ([spec-projects](spec-projects.md)). Code: `projects/`. Writes are jobs: `project.create|update|delete`, `target` the project, and `instance.move`, `action` the project it goes to.
@@ -419,6 +419,19 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     the networks of their cards are read there. Fresh TOTP (`403 reauth_required`) if either then reaches into the host in a way it
     doesn't now (`host_openings`, or a card on a `physical` or `sriov` network). A profile or network that the target lacks is `404`.
   - The kept version goes first, then the instance; if that fails, the first goes back. A lost link is waited out, then where the instance is says what is left to do. A move cut short in between can be asked for again.
+
+## Rename
+- `POST /hosts/{host}/instances/{name}/rename?project= {to}` (`renameInstance`, people only) → `202`, job `instance.rename`, `target` the old name. Code: `transfers/rename.rs`.
+- `to` is a new name as for a create, and not `name`: `400`. `409 conflict` before anything moves if it runs, is a kept or unfinished version
+  (`previous_of`, `new_for`), its update or rollback was cut short, or `to` or `<to>-old` is taken. Its own name doesn't count (`db-old` → `db`).
+- Its kept version (`previous_of = <name>`, and `successor` its uuid, or for one without that mark the same image) has to be stopped, and is renamed with it:
+  `<name>-old` → `<to>-old`, then `previous_of = <to>` on it, then the instance. So its rollback works under the new name.
+- Locks: `name`, `to` and the `-old` and `-new` of both, from before the reads until the job ends. Refused while another write, an update, a rollback or a publish has one of them.
+  Whoever asks for one meanwhile is told "it is being renamed; try again when that is done".
+- A lost link is waited out: each operation is followed for up to about an hour (`incus::follow`, as for a publish). If the answer to a write is lost, or Incus no longer
+  knows the operation, the job waits for the host and reads whether it is done.
+- Only when Incus says that a step failed does the job put the earlier ones back: the mark, then the name. If its end can't be learned, nothing is moved back, and the
+  message says what may have happened. Asking for the same rename again finishes it: a `<to>-old` whose `successor` is the instance's uuid, marked for `name` or `to`, is its own.
 
 ## Storage and networks
 - Read live from Incus, people only ([spec-storage-networks](spec-storage-networks.md)). Code: `storage/`, `networks/`.
@@ -504,6 +517,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET, PUT | `/hosts/{host}/projects/{project}/limits` | the limits of a project and its instances. Not for API keys |
 | PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/move` | move an instance to another project. Not for API keys |
+| POST | `/hosts/{host}/instances/{name}/rename` | rename a stopped instance and its kept version ([Rename](#rename)). Not for API keys |
 | GET, POST | `/hosts/{host}/networks` | the host's networks / create a bridge. Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/networks/{name}` | change a bridge / delete a network ([Storage and networks](#storage-and-networks)). Not for API keys |
 | POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |
@@ -686,7 +700,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `GET .../{name}/oci/update-check` → `{image, running_digest, latest_digest, update_available}` (`Cache-Control: no-store`), asked live. `running_digest` is null
   if it isn't recorded. Without a `user.incusui.image` from a known registry: `409 not_updatable`; the same for an update.
 - `POST .../{name}/oci/update` → `202 {job_id}`.
-- Locks (`oci/lock.rs`), in memory, by host, project and name; a refusal is `409 conflict` and takes nothing:
+- Locks (`oci/lock.rs`), in memory, by host, project and name; a refusal is `409 conflict` and takes nothing (a rename takes them too, see [Rename](#rename)):
   - An update or rollback of `<name>` has `<name>`, `<name>-old` and `<name>-new` until its job ends. Another one that needs any of them: "an update or rollback of it is running".
   - Other writes are refused with the same text on `<name>-old` and `<name>-new` from the start; on `<name>` from the start of a rollback, but in an update only once the download is done:
     it can take many minutes, and the container can be stopped meanwhile.

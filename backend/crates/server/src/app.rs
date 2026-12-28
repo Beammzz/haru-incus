@@ -41,7 +41,7 @@ use crate::packages::{self, Packages};
 use crate::updates::{self, Updates};
 use crate::{
     access_log, diag, files, host_logs, hosts, instances, jobs, keys, local_images, metrics,
-    networks, oci, profiles, projects, shells, storage, tasks,
+    networks, oci, profiles, projects, shells, storage, tasks, transfers,
 };
 
 /// State shared by all handlers.
@@ -210,6 +210,7 @@ pub fn router(state: AppState) -> Router {
         .merge(snippets::routes())
         .merge(storage::routes())
         .merge(tasks::routes())
+        .merge(transfers::routes())
         .merge(updates::api::routes())
         .fallback(move |req: Request| {
             let web = web.clone();

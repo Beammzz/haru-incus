@@ -10,7 +10,7 @@ use tokio::time::{Instant, sleep};
 use crate::agents::rpc;
 use crate::app::AppState;
 use crate::hosts::status::HostStatus;
-use crate::incus::{self, IncusError};
+use crate::incus::{self, IncusError, NotDone};
 use crate::oci::image::ImageRef;
 use crate::oci::parking;
 use crate::projects::{Project, project_path};
@@ -327,6 +327,30 @@ impl Target {
                 }
                 e.message = self.hide_in(&e.message);
                 e
+            })
+    }
+
+    /// [`Target::call`] for a write whose operation is [followed] to its end,
+    /// also through a lost link.
+    ///
+    /// [followed]: incus::follow
+    pub async fn send_and_follow(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(), NotDone> {
+        let path = self.project.path(path);
+        let registry = &self.state.registry;
+        let hide = |mut e: IncusError| {
+            e.message = self.hide_in(&e.message);
+            e
+        };
+        incus::send_and_follow(registry, &self.host, method, &path, body)
+            .await
+            .map_err(|not| match not {
+                NotDone::Failed(e) => NotDone::Failed(hide(e)),
+                NotDone::Unknown(e) => NotDone::Unknown(hide(e)),
             })
     }
 

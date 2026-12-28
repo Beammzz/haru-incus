@@ -40,7 +40,8 @@ pub struct MoveToProject {
     to: String,
 }
 
-fn stopped(name: &str, record: &Value) -> Result<(), ApiError> {
+/// `409 conflict` unless the instance `name`, with this record, is stopped.
+pub(crate) fn stopped(name: &str, record: &Value) -> Result<(), ApiError> {
     if record["status"] == "Stopped" {
         return Ok(());
     }

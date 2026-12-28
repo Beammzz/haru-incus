@@ -1,14 +1,11 @@
 //! Publishing an instance, or one of its snapshots, as an image of its host.
 
-use std::time::Duration;
-
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::time::{Instant, sleep, timeout_at};
 use utoipa::ToSchema;
 
 use super::check_new_alias;
@@ -27,9 +24,6 @@ use crate::projects::{InProject, Project, ProjectQuery, project_path};
 use crate::storage::{self, missing};
 
 const RUNNING: &str = "stop it first, or pick a snapshot";
-
-/// Between two looks at an operation while its host can't be reached.
-const LOST_PAUSE: Duration = Duration::from_secs(1);
 
 /// Incus makes the image first and names it after: a job that fails with one of
 /// these leaves the image.
@@ -111,27 +105,13 @@ pub(super) fn failed(e: &IncusError, started: bool) -> String {
     why.clone()
 }
 
-/// [`incus::wait`], but a lost link is waited out, within the same hour or so:
-/// Incus goes on reading the disk, so the job must not end and let go of the
-/// instance.
-async fn follow(registry: &Registry, host: &str, operation: &str) -> Result<(), IncusError> {
-    let deadline = Instant::now() + incus::FOLLOWS_FOR;
-    loop {
-        let waited = timeout_at(deadline, incus::wait(registry, host, operation)).await;
-        match waited.unwrap_or_else(|_| Err(IncusError::incus(incus::GAVE_UP))) {
-            Err(e) if is_lost(&e) && Instant::now() < deadline => sleep(LOST_PAUSE).await,
-            result => return result,
-        }
-    }
-}
-
 /// The `image.publish` job.
 async fn run(registry: &Registry, host: &str, path: &str, body: Value) -> Result<(), String> {
     let reply = incus::send(registry, host, "POST", path, Some(body))
         .await
         .map_err(|e| failed(&e, false))?;
     match reply {
-        Value::String(operation) => follow(registry, host, &operation)
+        Value::String(operation) => incus::follow(registry, host, &operation)
             .await
             .map_err(|e| failed(&e, true)),
         _ => Ok(()),

@@ -72,6 +72,7 @@ export 'instances/models/kind.dart';
 export 'instances/models/network_role.dart';
 export 'instances/models/port_map.dart';
 export 'instances/models/port_protocol.dart';
+export 'instances/models/rename_instance.dart';
 export 'instances/models/run_state.dart';
 export 'instances/models/settings_update.dart';
 export 'instances/models/snapshot.dart';

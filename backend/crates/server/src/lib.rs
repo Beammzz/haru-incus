@@ -34,4 +34,5 @@ pub mod projects;
 pub mod shells;
 pub mod storage;
 pub mod tasks;
+pub mod transfers;
 pub mod updates;

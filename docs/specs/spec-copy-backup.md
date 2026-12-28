@@ -3,7 +3,7 @@ id: spec-copy-backup
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, storage, oci]
-updated: 2026-12-27
+updated: 2026-12-28
 summary: Rename, copy and move instances between pools, export one to your device, and import it again.
 ---
 
@@ -39,6 +39,7 @@ summary: Rename, copy and move instances between pools, export one to your devic
 ## Rules
 - **Rename:** stopped only. A kept version (`<name>-old`) is renamed with it and its marks follow. A kept or unfinished version
   can't be renamed itself; an unfinished update has to be rolled back first. Pins follow; usage history starts again.
+  A rename that was cut short is finished by asking for it again ([spec-backend](spec-backend.md#rename)).
 - **Copy:** name, project, pool, with or without snapshots. It isn't started, gets new MAC addresses and none of incus-ui's marks.
   Its own volumes and host ports would be shared or clash: the form lists each, left out unless ticked.
   What a profile gives comes along, and the form says so.

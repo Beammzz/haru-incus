@@ -1,6 +1,6 @@
-//! Who may write to an instance: a swap has its names for itself, a publish
-//! of an instance has its name, and any number of other writes may share one.
-//! In memory, by host and name.
+//! Who may write to an instance: a swap or a rename has its names for itself, a
+//! publish of an instance has its name, and any number of other writes may share
+//! one. In memory, by host and name.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -22,12 +22,33 @@ type Key = (String, String);
 struct Entry {
     /// The [`WriteGuard`]s on it.
     writes: usize,
-    /// A swap has it: no other swap gets it.
+    /// A [`Claim`] has it: no other gets it.
     claimed: bool,
-    /// That swap also keeps new writes out.
+    /// That claim also keeps new writes out.
     locked: bool,
+    /// That claim is a rename's, not a swap's.
+    renaming: bool,
     /// The one write on it is a publish, which lets no other in.
     publishing: bool,
+}
+
+impl Entry {
+    /// What the one is told who wants a name that a [`Claim`] has.
+    fn taken(&self) -> ApiError {
+        match self.renaming {
+            true => ApiError::RENAMING,
+            false => ApiError::SWAP_RUNNING,
+        }
+    }
+}
+
+/// `<name>`, and the names of its two versions.
+fn versions(name: &str) -> [String; 3] {
+    [
+        name.to_owned(),
+        format!("{name}-old"),
+        format!("{name}-new"),
+    ]
 }
 
 #[derive(Default)]
@@ -44,15 +65,16 @@ pub struct Locks {
 
 impl Locks {
     /// For a write job on `name`, from before it is spawned until it ends.
-    /// `409 conflict` while a swap has locked the name, or a publish has it.
+    /// `409 conflict` while a swap or a rename has locked the name, or a publish
+    /// has it.
     pub fn write(self: &Arc<Self>, host: &str, name: &str) -> Result<WriteGuard, ApiError> {
         let key = (host.to_owned(), name.to_owned());
         let mut entries = self.entries.lock().unwrap();
         if entries.get(&key).is_some_and(|entry| entry.publishing) {
             return Err(ApiError::PUBLISHING);
         }
-        if entries.get(&key).is_some_and(|entry| entry.locked) {
-            return Err(ApiError::SWAP_RUNNING);
+        if let Some(entry) = entries.get(&key).filter(|entry| entry.locked) {
+            return Err(entry.taken());
         }
         entries.entry(key.clone()).or_default().writes += 1;
         drop(entries);
@@ -64,8 +86,8 @@ impl Locks {
 
     /// The [`Locks::write`] of a job that publishes the instance `name` as it
     /// is, whose disk nothing may change meanwhile: it has the name to itself.
-    /// `409 conflict`, never a wait, while a swap has the name or a write runs
-    /// on it.
+    /// `409 conflict`, never a wait, while a swap or a rename has the name or a
+    /// write runs on it.
     pub fn publish(self: &Arc<Self>, host: &str, name: &str) -> Result<WriteGuard, ApiError> {
         let key = (host.to_owned(), name.to_owned());
         let mut entries = self.entries.lock().unwrap();
@@ -73,7 +95,7 @@ impl Locks {
             return Err(if entry.publishing {
                 ApiError::PUBLISHING
             } else if entry.claimed {
-                ApiError::SWAP_RUNNING
+                entry.taken()
             } else {
                 ApiError::WRITE_RUNNING
             });
@@ -132,44 +154,71 @@ impl Locks {
     /// For an update of `name`: `<name>-old` and `<name>-new` are locked, but
     /// `name` itself only from [`Claim::lock_container`] on.
     pub fn claim_update(self: &Arc<Self>, host: &str, name: &str) -> Result<Claim, ApiError> {
-        self.claim(host, name, false)
+        let [name, old, new] = versions(name);
+        self.claim(host, vec![(name, false), (old, true), (new, true)], false)
     }
 
     /// For a rollback of `name`: all three names are locked.
     pub fn claim_rollback(self: &Arc<Self>, host: &str, name: &str) -> Result<Claim, ApiError> {
-        self.claim(host, name, true)
+        let names = versions(name).map(|name| (name, true));
+        self.claim(host, names.to_vec(), false)
     }
 
-    /// `409 conflict`, with nothing taken, if a publish or another swap has one
-    /// of the names or a write runs on one to lock.
-    fn claim(self: &Arc<Self>, host: &str, name: &str, all: bool) -> Result<Claim, ApiError> {
-        let keys = [
-            name.to_owned(),
-            format!("{name}-old"),
-            format!("{name}-new"),
-        ]
-        .map(|name| (host.to_owned(), name));
-        let locked = |i: usize| all || i > 0;
+    /// For a rename of `name` to `to`: both, and the names of their versions,
+    /// are locked.
+    pub fn claim_rename(
+        self: &Arc<Self>,
+        host: &str,
+        name: &str,
+        to: &str,
+    ) -> Result<Claim, ApiError> {
+        let mut names = versions(name).to_vec();
+        // One may be a version of the other, and a name is let go of only once.
+        for to in versions(to) {
+            if !names.contains(&to) {
+                names.push(to);
+            }
+        }
+        let names = names.into_iter().map(|name| (name, true)).collect();
+        self.claim(host, names, true)
+    }
+
+    /// Take `names`, each with whether new writes are kept out. `409 conflict`,
+    /// with nothing taken, if a publish or another claim has one of them or a
+    /// write runs on one to lock.
+    fn claim(
+        self: &Arc<Self>,
+        host: &str,
+        names: Vec<(String, bool)>,
+        renaming: bool,
+    ) -> Result<Claim, ApiError> {
+        let keys: Vec<(Key, bool)> = (names.into_iter())
+            .map(|(name, locked)| ((host.to_owned(), name), locked))
+            .collect();
         let mut entries = self.entries.lock().unwrap();
-        let held = |i: usize| entries.get(&keys[i]);
-        if (0..3).any(|i| held(i).is_some_and(|entry| entry.publishing)) {
+        let held = || keys.iter().filter_map(|(key, _)| entries.get(key));
+        if held().any(|entry| entry.publishing) {
             return Err(ApiError::PUBLISHING);
         }
-        if (0..3).any(|i| held(i).is_some_and(|entry| entry.claimed)) {
-            return Err(ApiError::SWAP_RUNNING);
+        if let Some(entry) = held().find(|entry| entry.claimed) {
+            return Err(entry.taken());
         }
-        if (0..3).any(|i| locked(i) && held(i).is_some_and(|entry| entry.writes > 0)) {
+        let is_written = |(key, locked): &(Key, bool)| {
+            *locked && entries.get(key).is_some_and(|entry| entry.writes > 0)
+        };
+        if keys.iter().any(is_written) {
             return Err(ApiError::WRITE_RUNNING);
         }
-        for (i, key) in keys.iter().enumerate() {
+        for (key, locked) in &keys {
             let entry = entries.entry(key.clone()).or_default();
             entry.claimed = true;
-            entry.locked = locked(i);
+            entry.locked = *locked;
+            entry.renaming = renaming;
         }
         drop(entries);
         Ok(Claim {
             locks: self.clone(),
-            keys,
+            keys: keys.into_iter().map(|(key, _)| key).collect(),
         })
     }
 
@@ -202,11 +251,12 @@ impl Drop for WriteGuard {
     }
 }
 
-/// The right to swap one instance, until it is dropped.
+/// The right to swap or rename one instance, until it is dropped.
 pub struct Claim {
     locks: Arc<Locks>,
-    /// `<name>`, `<name>-old` and `<name>-new`.
-    keys: [Key; 3],
+    /// `<name>` first, then `<name>-old` and `<name>-new`; for a rename also
+    /// those of the new name.
+    keys: Vec<Key>,
 }
 
 impl Claim {
@@ -240,6 +290,7 @@ impl Drop for Claim {
             self.locks.release(key, |entry| {
                 entry.claimed = false;
                 entry.locked = false;
+                entry.renaming = false;
             });
         }
     }
@@ -303,6 +354,36 @@ mod tests {
         let refused = message(locks.publish("h", "web"));
         assert_eq!(refused, ApiError::SWAP_RUNNING.message);
         drop(claim);
+        assert!(is_free(&locks));
+    }
+
+    #[test]
+    fn a_rename_has_both_names_and_their_versions() {
+        let locks = Arc::new(Locks::default());
+        let renaming = ApiError::RENAMING.message;
+        let names = ["web", "web-old", "web-new", "app", "app-old", "app-new"];
+        let held = locks.claim_rename("h", "web", "app").unwrap();
+        for name in names {
+            assert_eq!(message(locks.write("h", name)), renaming, "{name}");
+            assert_eq!(message(locks.publish("h", name)), renaming, "{name}");
+            assert_eq!(message(locks.claim_update("h", name)), renaming, "{name}");
+            let again = locks.claim_rename("h", "db", name);
+            assert_eq!(message(again), renaming, "{name}");
+        }
+        locks.write("h", "db").unwrap();
+        locks.write("other", "web").unwrap();
+        drop(held);
+        assert!(is_free(&locks));
+
+        for name in names {
+            let write = locks.write("h", name).unwrap();
+            let refused = message(locks.claim_rename("h", "web", "app"));
+            assert_eq!(refused, ApiError::WRITE_RUNNING.message, "{name}");
+            drop(write);
+            assert!(is_free(&locks), "{name}");
+        }
+        // One name is a version of the other.
+        drop(locks.claim_rename("h", "web", "web-old").unwrap());
         assert!(is_free(&locks));
     }
 
