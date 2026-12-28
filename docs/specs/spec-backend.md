@@ -398,7 +398,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - A start or restart reads the instance first. If it is marked as a version of another one that exists and has the same `user.incusui.image`, it is refused, as both would write to the same volumes:
   "it is the kept version of `<x>`; restore it as `<x>` instead" or "it is the unfinished new version of `<x>`". A stop is never refused for that.
 - Env values, cloud-init text, `systemd.credential*` and `smbios11.*`, those of the profiles too, are replaced with `***` in the errors of an action and a snapshot restore, as for a create (see OCI). So a stop reads the instance first too.
-- Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI), "it is being renamed; try again when that is done" while a rename has it ([Rename](#rename)), and "it is being published as an image; ..." while a publish has it ([Local images](#local-images)).
+- Every write on an instance (action, snapshot create, restore and delete, delete, create) answers `409 conflict` "an update or rollback of it is running" while a swap has its name (see OCI), "it is being renamed; try again when that is done" while a rename has it ([Rename](#rename)), "it is being copied; try again when that is done" on the name of a copy that is being made ([Copy](#copy)), and "it is being published as an image; ..." while a publish has it ([Local images](#local-images)).
 
 ## Projects
 - Read live from Incus, people only ([spec-projects](spec-projects.md)). Code: `projects/`. Writes are jobs: `project.create|update|delete`, `target` the project, and `instance.move`, `action` the project it goes to.
@@ -441,6 +441,29 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Only when Incus says that a step failed, and the host shows that it isn't done, does the job put the earlier ones back: the mark, the kept version's name, the
   instance's. Else nothing is moved back, and the message says what may have happened and what finishes it: the same rename again, or, where the instance has its new
   name already (only `db-old` → `db`), renaming it to another name and back.
+
+## Copy
+- `POST /hosts/{host}/instances/{name}/copy?project= {to, project?, pool?, snapshots, keep?}` (`copyInstance`, people only) → `202`, job `instance.copy`, `target` the
+  source, `project` the source's. Code: `transfers/copy.rs`. The source may run, and may be a kept or unfinished version.
+- `to` is a new name as for a create, `project` the copy's (the source's if not given), `pool` that of its root disk. `409 conflict` if `to` is taken there.
+- Own disks with a `source` (a volume or a host path; not those Incus makes: `agent:config`, `cloud-init:config`, `tmpfs:`, `tmpfs-overlay:`) and own proxies are
+  left out, unless `keep` names them. A name in `keep` that is none of these is `400`. What a profile gives comes along.
+- A fresh TOTP is needed if the copy reaches the host at all (as for a create, and a NIC on a `physical` or `sriov` network): what it keeps of its own, with the
+  profiles that the source's names stand for in the copy's project. A profile that is missing there is `404`.
+- The create is `source: {type: "copy", source, project, instance_only}` with `boot.autostart: "false"` and the source's description; with `pool`, the root disk too.
+  Incus adds every other key and device of the source, so the job then writes the copy once: no `user.incusui.*` key, no left-out device, no `hwaddr`,
+  `ipv4.address` or `ipv6.address` on an own NIC (`none` stays), the source's own `boot.autostart` (a version's is in its mark), and for a parked source its own limits.
+  Incus itself copies no `volatile.*` but the image's (7.0.2, `createFromCopy`), so the copy gets new MACs and no last power state. It is never started.
+  Its snapshots are the source's as they were, devices and marks too.
+- A copy has no `user.incusui.image`, so one of an app container can't be updated.
+- Locks: `to`, `<to>-old` and `<to>-new` from before the reads until the job ends ("it is being copied; try again when that is done"), so nothing starts, attaches to
+  or deletes a copy that isn't cleaned up; a source that is one of these names isn't locked. The source has a write lock, so it can't be renamed meanwhile, and an
+  update doesn't swap it.
+- The create is followed through a lost link (`incus::follow`). If it fails, or its end can't be learned (the answer to the create is lost, Incus restarted),
+  nothing is deleted or changed, and the message says that an instance of the name may be there, and isn't cleaned up.
+- If the write of the clean up fails, the copy that the job made (by its `volatile.uuid`) is deleted, its delete protection taken off first. A lost answer is
+  checked: a copy that is clean stays. If the delete fails too, the message says to delete it.
+- A hub that stops during the job leaves the copy as far as it got; it doesn't start by itself.
 
 ## Storage and networks
 - Read live from Incus, people only ([spec-storage-networks](spec-storage-networks.md)). Code: `storage/`, `networks/`.
@@ -527,6 +550,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/move` | move an instance to another project. Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/rename` | rename a stopped instance and its kept version ([Rename](#rename)). Not for API keys |
+| POST | `/hosts/{host}/instances/{name}/copy` | copy it on its host ([Copy](#copy)). Not for API keys |
 | GET, POST | `/hosts/{host}/networks` | the host's networks / create a bridge. Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/networks/{name}` | change a bridge / delete a network ([Storage and networks](#storage-and-networks)). Not for API keys |
 | POST | `/hosts/{host}/volumes` | create a volume. Volume writes: [Storage and networks](#storage-and-networks), not for API keys |
@@ -709,7 +733,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `GET .../{name}/oci/update-check` → `{image, running_digest, latest_digest, update_available}` (`Cache-Control: no-store`), asked live. `running_digest` is null
   if it isn't recorded. Without a `user.incusui.image` from a known registry: `409 not_updatable`; the same for an update.
 - `POST .../{name}/oci/update` → `202 {job_id}`.
-- Locks (`oci/lock.rs`), in memory, by host, project and name; a refusal is `409 conflict` and takes nothing (a rename takes them too, see [Rename](#rename)):
+- Locks (`oci/lock.rs`), in memory, by host, project and name; a refusal is `409 conflict` and takes nothing (a rename and a copy take them too, see [Rename](#rename) and [Copy](#copy)):
   - An update or rollback of `<name>` has `<name>`, `<name>-old` and `<name>-new` until its job ends. Another one that needs any of them: "an update or rollback of it is running".
   - Other writes are refused with the same text on `<name>-old` and `<name>-new` from the start; on `<name>` from the start of a rollback, but in an update only once the download is done:
     it can take many minutes, and the container can be stopped meanwhile.

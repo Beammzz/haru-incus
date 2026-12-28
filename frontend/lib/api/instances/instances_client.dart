@@ -6,6 +6,7 @@ import 'package:dio/dio.dart' show Dio, Options, ResponseType, CancelToken;
 
 import '../storage/models/action_response.dart' as models show ActionResponse;
 import 'models/action_request.dart' as models show ActionRequest;
+import 'models/copy_instance.dart' as models show CopyInstance;
 import 'models/create_instance.dart' as models show CreateInstance;
 import 'models/create_snapshot_request.dart'
     as models
@@ -234,6 +235,70 @@ class InstancesClient {
           "/instances/" +
           Uri.encodeComponent(name) +
           "/actions",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      data: convert.jsonEncode(body),
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
+  }
+
+  /// Copy an instance
+  ///
+  /// The copy isn't started, gets new MAC addresses and none of incus-ui's marks. Own disks with a volume or a host path and own proxies are left out unless `keep` names them. What a profile gives comes along.
+  Future<models.ActionResponse> copyInstance({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Instance name
+    required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+    required models.CopyInstance body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(name))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "POST",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/instances/" +
+          Uri.encodeComponent(name) +
+          "/copy",
       options: _options,
       queryParameters: <String, Object?>{
         if (project != null) "project": project,

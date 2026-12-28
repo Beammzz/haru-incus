@@ -456,6 +456,7 @@ mod tests {
             "instance.rollback",
             "instance.delete",
             "instance.rename",
+            "instance.copy",
             "snapshot.create",
             "snapshot.restore",
             "snapshot.delete",

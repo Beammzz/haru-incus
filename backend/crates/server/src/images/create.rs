@@ -282,8 +282,9 @@ pub(super) async fn profile_named(
         .ok_or_else(|| ApiError::bad_request("profile: not on this host"))
 }
 
-/// The name and device of the profile's root disk.
-pub(super) fn root_disk(profile: &Value) -> Option<(&String, &Value)> {
+/// The name and device of the root disk of a profile, or of any record with
+/// `devices`.
+pub(crate) fn root_disk(profile: &Value) -> Option<(&String, &Value)> {
     let mut devices = profile["devices"].as_object().into_iter().flatten();
     devices.find(|(_, device)| device["type"] == "disk" && device["path"] == "/")
 }

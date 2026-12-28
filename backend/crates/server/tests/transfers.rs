@@ -760,3 +760,607 @@ async fn waits_for_the_cleanup_of_a_crashed_container() {
     succeeds(&mut t, "web", "app").await;
     assert!(began.elapsed() >= hook_wait);
 }
+
+// Copy, `.../{name}/copy`.
+
+const COPYING: &str = "it is being copied; try again when that is done";
+/// Longer than a session stays fresh.
+const STALE: Duration = Duration::from_secs(3600);
+
+/// `name` is what follows `/instances/`, and may have a query. Snapshots go
+/// along unless `body` says otherwise.
+async fn post_copy(t: &Test, name: &str, mut body: Value) -> (StatusCode, Value) {
+    let (name, query) = name.split_once('?').unwrap_or((name, ""));
+    let url = format!("{}/{name}/copy?{query}", instances_url(t));
+    if body.get("snapshots").is_none() {
+        body["snapshots"] = true.into();
+    }
+    t.env.hub.post(&url, body).await
+}
+
+/// The job of an accepted copy, ended.
+async fn copied(t: &mut Test, name: &str, body: Value) -> Value {
+    let (status, reply) = post_copy(t, name, body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["kind"], "instance.copy");
+    assert_eq!(job["target"], name.split('?').next().unwrap());
+    job
+}
+
+async fn copies(t: &mut Test, name: &str, body: Value) {
+    let job = copied(t, name, body).await;
+    assert_eq!(job["state"], "success", "{job}");
+}
+
+/// The message of a copy that fails.
+async fn copy_fails(t: &mut Test, name: &str, body: Value) -> String {
+    let job = copied(t, name, body).await;
+    assert_eq!(job["state"], "failure", "{job}");
+    job["message"].as_str().unwrap().to_owned()
+}
+
+/// Nothing changes while the request is refused; gives the error.
+async fn copy_refused(t: &Test, name: &str, body: Value, status: StatusCode) -> Value {
+    let before = t.incus.instances();
+    let writes = t.writes();
+    let (got, reply) = post_copy(t, name, body.clone()).await;
+    assert_eq!(got, status, "{name} {body}: {reply}");
+    assert_eq!(t.incus.instances(), before);
+    assert_eq!(t.writes(), writes);
+    reply["error"].clone()
+}
+
+fn set_device(t: &Test, instance: &str, device: &str, props: Value) {
+    t.incus.edit(instance, |i| i["devices"][device] = props);
+}
+
+fn keys(map: &Value) -> Vec<&str> {
+    let map = map.as_object().unwrap();
+    map.keys().map(String::as_str).collect()
+}
+
+fn marks(t: &Test, name: &str) -> Vec<String> {
+    let instance = t.incus.instance(name);
+    let keys = keys(&instance["config"]).into_iter();
+    let marks = keys.filter(|key| key.starts_with("user.incusui."));
+    marks.map(str::to_owned).collect()
+}
+
+/// The body of the create that the hub sent.
+fn request(t: &Test) -> (String, Value) {
+    let calls = t.env.fake.calls();
+    let mut sent = calls.iter().rev();
+    let call = sent.find(|c| c.method == "POST" && c.path.starts_with("/1.0/instances"));
+    let call = call.unwrap();
+    (call.path.clone(), call.body.clone())
+}
+
+#[tokio::test]
+async fn the_request() {
+    let mut t = setup().await;
+    copies(&mut t, "web", json!({"to": "app"})).await;
+    let body = json!({
+        "name": "app", "description": "my site",
+        "source": {"type": "copy", "source": "web", "project": "default", "instance_only": false},
+        "config": {"boot.autostart": "false"},
+    });
+    assert_eq!(request(&t), ("/1.0/instances".to_owned(), body));
+    // It is written once more, and not started.
+    assert_eq!(
+        t.writes(),
+        ["POST /1.0/instances app", "PUT /1.0/instances/app update"]
+    );
+    assert_eq!(t.incus.instance("app")["snapshots"], json!(["snap0"]));
+
+    t.incus.add_project("media", false);
+    let body = json!({"to": "app", "project": "media", "snapshots": false});
+    copies(&mut t, "web", body).await;
+    let (path, sent) = request(&t);
+    assert_eq!(path, "/1.0/instances?project=media");
+    assert_eq!(
+        sent["source"],
+        json!({"type": "copy", "source": "web", "project": "default", "instance_only": true})
+    );
+    assert_eq!(t.incus.instance("media_app")["snapshots"], json!([]));
+    assert_eq!(
+        t.writes().last().unwrap(),
+        "PUT /1.0/instances/app?project=media update"
+    );
+}
+
+#[tokio::test]
+async fn then_it_is_cleaned() {
+    let mut t = setup().await;
+    let disk = |source: &str, path: &str| json!({"type": "disk", "source": source, "path": path});
+    set_device(&t, "web", "host", disk("/srv", "/srv"));
+    set_device(&t, "web", "tmp", disk("tmpfs:", "/tmp"));
+    set_device(
+        &t,
+        "web",
+        "agent",
+        json!({"type": "disk", "source": "agent:config"}),
+    );
+    let nic = json!({
+        "type": "nic", "name": "eth0", "network": "incusbr0", "hwaddr": "00:16:3e:11:22:33",
+        "ipv4.address": "192.0.2.10", "ipv6.address": "2001:db8::10",
+    });
+    set_device(&t, "web", "eth0", nic);
+    // Not an address: it keeps the card without one.
+    let dark = json!({
+        "type": "nic", "network": "incusbr0", "ipv4.address": "none", "ipv6.address": "none",
+    });
+    set_device(&t, "web", "eth1", dark.clone());
+    let web = t.incus.instance("web");
+
+    copies(&mut t, "web", json!({"to": "app", "keep": ["vol-0"]})).await;
+
+    assert_eq!(t.incus.instance("web"), web);
+    let app = t.incus.instance("app");
+    assert_eq!(app["status"], "Stopped");
+    assert_eq!(marks(&t, "app"), [""; 0]);
+    assert_eq!(
+        keys(&app["devices"]),
+        ["agent", "eth0", "eth1", "tmp", "vol-0"]
+    );
+    assert_eq!(app["devices"]["eth1"], dark);
+    assert_eq!(app["devices"]["vol-0"], web["devices"]["vol-0"]);
+    assert_eq!(
+        app["devices"]["eth0"],
+        json!({"type": "nic", "name": "eth0", "network": "incusbr0"})
+    );
+    assert_eq!(app["config"]["boot.autostart"], "true");
+    for key in ["environment.TOKEN", "image.description", "oci.entrypoint"] {
+        assert_eq!(app["config"][key], web["config"][key], "{key}");
+    }
+    // Its own, not the source's.
+    assert_eq!(app["config"].get("volatile.eth0.hwaddr"), None);
+    assert_eq!(app["config"].get("volatile.last_state.power"), None);
+    assert_ne!(
+        app["config"]["volatile.uuid"],
+        web["config"]["volatile.uuid"]
+    );
+    assert_eq!(app["profiles"], web["profiles"]);
+
+    // One that the source doesn't set, the copy doesn't either.
+    t.incus.edit("web", |web| {
+        web["config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("boot.autostart");
+    });
+    copies(&mut t, "web", json!({"to": "other"})).await;
+    assert_eq!(
+        t.incus.instance("other")["config"].get("boot.autostart"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_failed_clean_up_deletes_the_copy() {
+    // The operation fails, and Incus refuses the write at once.
+    for (method, part, text, said) in [
+        ("GET", "update:app:", "no room", "no room"),
+        ("PUT", "/1.0/instances/app", "bad \"hush\"", "bad \"***\""),
+    ] {
+        let mut t = setup().await;
+        let before = t.incus.instances();
+        t.incus.fail_next(method, part, text);
+        let message = copy_fails(&mut t, "web", json!({"to": "app"})).await;
+        assert_eq!(message, format!("{said}; the copy was deleted"));
+        assert_eq!(t.incus.instances(), before);
+        assert_eq!(t.writes().last().unwrap(), "DELETE /1.0/instances/app");
+    }
+
+    // A copy has the protection of its source.
+    let mut t = setup().await;
+    set_config(&t, "web", "security.protection.delete", "true".into());
+    let before = t.incus.instances();
+    t.incus.fail_next("GET", "update:app:", "no room");
+    let message = copy_fails(&mut t, "web", json!({"to": "app"})).await;
+    assert_eq!(message, "no room; the copy was deleted");
+    assert_eq!(t.incus.instances(), before);
+
+    let mut t = setup().await;
+    t.incus.fail_next("GET", "update:app:", "no room");
+    t.incus.fail_next("GET", "delete:app:", "it is busy");
+    let message = copy_fails(&mut t, "web", json!({"to": "app"})).await;
+    assert_eq!(
+        message,
+        "no room; deleting the copy failed: it is busy; app is not cleaned up and may share \
+         what web has: delete it"
+    );
+}
+
+/// The answer to the write of the clean up is lost: the host says whether it
+/// was made.
+#[tokio::test]
+async fn a_clean_up_whose_end_is_lost() {
+    // Made all the same.
+    for (method, part) in [("PUT", "/1.0/instances/app"), ("GET", "update:app:")] {
+        let mut t = setup().await;
+        t.incus.drop_link_after(method, part);
+        copies(&mut t, "web", json!({"to": "app"})).await;
+        assert_eq!(marks(&t, "app"), [""; 0], "{part}");
+    }
+
+    // Incus restarted before it was made.
+    let mut t = setup().await;
+    t.incus.hold_next("update:app:");
+    let (status, reply) = post_copy(&t, "web", json!({"to": "app"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("update:app:")).await;
+    t.incus.reboot();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["message"], "Operation not found; the copy was deleted");
+    assert_eq!(all_names(&t), ["web"]);
+
+    // Someone else's instance has the name by then: it stays.
+    let mut t = setup().await;
+    t.incus.hold_next("update:app:");
+    let (status, reply) = post_copy(&t, "web", json!({"to": "app"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("update:app:")).await;
+    t.incus.add_oci("app", NEW);
+    stop(&t, "app");
+    // So that the reboot doesn't start it.
+    set_config(&t, "app", "boot.autostart", "false".into());
+    let theirs = t.incus.instance("app");
+    t.incus.reboot();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(
+        job["message"],
+        "Operation not found; app is another instance by now, and was left as it is"
+    );
+    assert_eq!(t.incus.instance("app")["config"], theirs["config"]);
+    assert_eq!(t.incus.instance("app")["devices"], theirs["devices"]);
+}
+
+/// Only what Incus made for the job is deleted, and only its end shows that.
+#[tokio::test]
+async fn a_failed_copy_deletes_nothing() {
+    let writes_of = |t: &Test| t.writes();
+    let only_the_create = ["POST /1.0/instances app"];
+
+    let mut t = setup().await;
+    t.incus.fail_next("GET", "copy:app:", "no space");
+    assert_eq!(
+        copy_fails(&mut t, "web", json!({"to": "app"})).await,
+        "no space"
+    );
+    assert_eq!(all_names(&t), ["web"]);
+    assert_eq!(writes_of(&t), only_the_create);
+
+    // Made, and then failed.
+    let mut t = setup().await;
+    t.incus.fail_after("copy:app:", "no space");
+    assert_eq!(
+        copy_fails(&mut t, "web", json!({"to": "app"})).await,
+        "no space; there is an instance app: it was not cleaned up, so if it is this copy, \
+         delete it"
+    );
+    assert_eq!(writes_of(&t), only_the_create);
+
+    // Someone else's instance took the name while Incus worked.
+    let mut t = setup().await;
+    t.incus.hold_next("copy:app:");
+    let (status, reply) = post_copy(&t, "web", json!({"to": "app"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("copy:app:")).await;
+    t.incus.add_oci("app", NEW);
+    let theirs = t.incus.instance("app");
+    t.incus.release();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    let message = job["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Instance \"app\" already exists; "),
+        "{message}"
+    );
+    assert_eq!(t.incus.instance("app"), theirs);
+    assert_eq!(writes_of(&t), only_the_create);
+
+    // The answer to the create is lost, so nothing says which operation it is.
+    let mut t = setup().await;
+    t.incus.drop_link_after("POST", "/1.0/instances");
+    let message = copy_fails(&mut t, "web", json!({"to": "app"})).await;
+    let said = "; there is an instance app now that may be this copy: it was not cleaned up and \
+                may share what web has; delete it and copy again";
+    assert!(message.ends_with(said), "{message}");
+    assert_eq!(writes_of(&t), only_the_create);
+
+    // Incus restarted, and forgot the operation.
+    let mut t = setup().await;
+    t.incus.hold_next("copy:app:");
+    let (status, reply) = post_copy(&t, "web", json!({"to": "app"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("copy:app:")).await;
+    t.incus.reboot();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(
+        job["message"],
+        "Operation not found; app may have been made: if it is there, it was not cleaned up \
+         and may share what web has; delete it"
+    );
+    assert_eq!(writes_of(&t), only_the_create);
+}
+
+#[tokio::test]
+async fn a_lost_link_while_copying_is_waited_out() {
+    let mut t = setup().await;
+    t.incus.drop_link_after("GET", "copy:app:");
+    copies(&mut t, "web", json!({"to": "app"})).await;
+    assert_eq!(marks(&t, "app"), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_copy_with_a_host_path_kept_needs_a_fresh_code() {
+    async fn asks(t: &Test, name: &str, body: Value) {
+        let error = copy_refused(t, name, body, StatusCode::FORBIDDEN).await;
+        assert_eq!(error["code"], "reauth_required", "{error}");
+    }
+    let disk = json!({"type": "disk", "source": "/srv", "path": "/srv"});
+
+    let mut t = setup().await;
+    set_device(&t, "web", "host", disk.clone());
+    t.env.hub.clock.advance(STALE);
+    asks(&t, "web", json!({"to": "app", "keep": ["host"]})).await;
+    // Left out, it isn't in the copy.
+    copies(&mut t, "web", json!({"to": "app", "keep": ["vol-0"]})).await;
+
+    // A proxy that listens inside reaches ports that only the host sees.
+    let proxy = json!({
+        "type": "proxy", "bind": "instance",
+        "listen": "tcp:127.0.0.1:80", "connect": "tcp:127.0.0.1:80",
+    });
+    set_device(&t, "web", "in", proxy);
+    asks(&t, "web", json!({"to": "other", "keep": ["in"]})).await;
+
+    // What isn't shared comes along whatever is kept.
+    let t = setup().await;
+    set_config(&t, "web", "security.privileged", "true".into());
+    t.env.hub.clock.advance(STALE);
+    asks(&t, "web", json!({"to": "app"})).await;
+
+    // A card of the host, by the type of its network alone.
+    let t = setup().await;
+    set_device(
+        &t,
+        "web",
+        "eth1",
+        json!({"type": "nic", "network": "uplink"}),
+    );
+    t.incus.set_network("default", "uplink", "physical");
+    t.env.hub.clock.advance(STALE);
+    asks(&t, "web", json!({"to": "app"})).await;
+
+    // With a fresh code it is kept.
+    let mut t = setup().await;
+    set_device(&t, "web", "host", disk.clone());
+    copies(&mut t, "web", json!({"to": "app", "keep": ["host"]})).await;
+    assert_eq!(t.incus.instance("app")["devices"]["host"], disk);
+}
+
+/// The profiles that apply to the copy are those of its project.
+#[tokio::test]
+async fn the_profiles_of_the_copys_project_decide_the_code() {
+    let disk = json!({"type": "disk", "source": "/srv", "path": "/srv"});
+    let mut t = setup().await;
+    t.incus.add_project("media", true);
+    t.incus.add_to_profile("media", "host", disk.clone());
+    t.env.hub.clock.advance(STALE);
+    let body = json!({"to": "app", "project": "media"});
+    let error = copy_refused(&t, "web", body, StatusCode::FORBIDDEN).await;
+    assert_eq!(error["code"], "reauth_required", "{error}");
+    copies(&mut t, "web", json!({"to": "app"})).await;
+
+    let mut t = setup().await;
+    t.incus.add_project("media", true);
+    t.incus.add_to_profile("default", "host", disk);
+    t.env.hub.clock.advance(STALE);
+    let error = copy_refused(&t, "web", json!({"to": "app"}), StatusCode::FORBIDDEN).await;
+    assert_eq!(error["code"], "reauth_required", "{error}");
+    copies(&mut t, "web", json!({"to": "app", "project": "media"})).await;
+}
+
+#[tokio::test]
+async fn taken_name() {
+    let mut t = setup().await;
+    t.incus.add_oci("app", OLD);
+    for to in ["app", "web"] {
+        let error = copy_refused(&t, "web", json!({ "to": to }), StatusCode::CONFLICT).await;
+        assert_eq!(
+            error["message"],
+            format!("there is already an instance named {to}")
+        );
+    }
+    // Each project has its own names.
+    t.incus.add_project("media", false);
+    t.incus.add_oci("media_db", OLD);
+    let body = json!({"to": "db", "project": "media"});
+    copy_refused(&t, "web", body, StatusCode::CONFLICT).await;
+    copies(&mut t, "web", json!({"to": "web", "project": "media"})).await;
+    copies(&mut t, "web?project=media", json!({"to": "data"})).await;
+    let (_, sent) = request(&t);
+    assert_eq!(sent["source"]["project"], "media");
+    // The copy went to its source's project.
+    assert_eq!(
+        all_names(&t),
+        ["app", "media_data", "media_db", "media_web", "web"]
+    );
+}
+
+#[tokio::test]
+async fn a_kept_version_can_be_copied() {
+    let mut t = with_kept().await;
+    for (key, value) in [
+        ("limits.memory", "1"),
+        ("limits.cpu", "1"),
+        (
+            "user.incusui.limits",
+            r#"{"limits.memory":"512MiB","limits.cpu":""}"#,
+        ),
+    ] {
+        set_config(&t, "web-old", key, value.into());
+    }
+    let old = t.incus.instance("web-old");
+
+    copies(&mut t, "web-old", json!({"to": "app"})).await;
+
+    assert_eq!(t.incus.instance("web-old"), old);
+    assert_eq!(marks(&t, "app"), [""; 0]);
+    let config = &t.incus.instance("app")["config"];
+    // What it had before it was put aside.
+    assert_eq!(config["boot.autostart"], "true");
+    assert_eq!(config["limits.memory"], "512MiB");
+    assert_eq!(config.get("limits.cpu"), None);
+
+    // One that set none of its own gets none.
+    t.incus.edit("web-old", |old| {
+        let config = old["config"].as_object_mut().unwrap();
+        config.remove("user.incusui.autostart");
+    });
+    copies(&mut t, "web-old", json!({"to": "other"})).await;
+    assert_eq!(
+        t.incus.instance("other")["config"].get("boot.autostart"),
+        None
+    );
+
+    // A name whose `-old` is the source.
+    let mut t = setup().await;
+    t.incus.add_oci("db-old", OLD);
+    copies(&mut t, "db-old", json!({"to": "db"})).await;
+    assert_eq!(all_names(&t), ["db", "db-old", "web"]);
+}
+
+#[tokio::test]
+async fn the_pool_of_its_root_disk() {
+    let mut t = setup().await;
+    copies(&mut t, "web", json!({"to": "app", "pool": "fast"})).await;
+    let root = json!({"type": "disk", "path": "/", "pool": "fast"});
+    assert_eq!(request(&t).1["devices"], json!({"root": root}));
+    assert_eq!(t.incus.instance("app")["devices"]["root"], root);
+
+    // Its own root disk, with the rest of it.
+    let own = json!({"type": "disk", "path": "/", "pool": "default", "size": "5GiB"});
+    set_device(&t, "web", "zdisk", own);
+    copies(&mut t, "web", json!({"to": "other", "pool": "fast"})).await;
+    let root = json!({"type": "disk", "path": "/", "pool": "fast", "size": "5GiB"});
+    assert_eq!(request(&t).1["devices"], json!({"zdisk": root}));
+}
+
+#[tokio::test]
+async fn a_copy_refused_before_anything_is_made() {
+    let t = setup().await;
+    for to in ["", "1app", "app-", "a_b", "a/b", &"a".repeat(60)] {
+        let error = copy_refused(&t, "web", json!({ "to": to }), StatusCode::BAD_REQUEST).await;
+        let message = error["message"].as_str().unwrap();
+        assert!(message.starts_with("to: "), "{to}: {message}");
+    }
+    let body = json!({"to": "app", "project": "a/b"});
+    copy_refused(&t, "web", body, StatusCode::BAD_REQUEST).await;
+    copy_refused(
+        &t,
+        "web?project=a/b",
+        json!({"to": "app"}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let body = json!({"to": "app", "project": "none"});
+    copy_refused(&t, "web", body, StatusCode::NOT_FOUND).await;
+    copy_refused(&t, "nothing", json!({"to": "app"}), StatusCode::NOT_FOUND).await;
+    // A name that no own shared device has.
+    for keep in ["eth0", "none"] {
+        let body = json!({"to": "app", "keep": [keep]});
+        let error = copy_refused(&t, "web", body, StatusCode::BAD_REQUEST).await;
+        assert_eq!(
+            error["message"],
+            format!("keep: web has no volume, host path or proxy of its own named {keep}")
+        );
+    }
+    // The project lacks a profile of the source.
+    t.incus
+        .edit("web", |web| web["profiles"] = json!(["default", "lan"]));
+    copy_refused(&t, "web", json!({"to": "app"}), StatusCode::NOT_FOUND).await;
+    let (status, _) = t
+        .env
+        .hub
+        .post(
+            "/api/v1/hosts/none/instances/web/copy",
+            json!({"to": "app", "snapshots": true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Nothing is left locked.
+    let mut t = t;
+    t.incus
+        .edit("web", |web| web["profiles"] = json!(["default"]));
+    copies(&mut t, "web", json!({"to": "app"})).await;
+}
+
+/// The new name and those of its versions are the copy's until it is cleaned
+/// up. The source is only written to.
+#[tokio::test]
+async fn nothing_touches_the_copy_until_it_is_cleaned() {
+    let mut t = setup().await;
+    // Made, and not yet cleaned up.
+    t.incus.hold_next("update:app:");
+    let (status, reply) = post_copy(&t, "web", json!({"to": "app"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("update:app:")).await;
+
+    let writes = t.writes();
+    let url = instances_url(&t);
+    for name in ["app", "app-old", "app-new"] {
+        let create = json!({
+            "kind": "oci", "name": name, "registry": "docker.io", "image": "nginx",
+            "tag": "alpine", "env": [], "ports": [], "volumes": [],
+        });
+        for (method, path, body) in [
+            (
+                Method::POST,
+                format!("/{name}/actions"),
+                Some(json!({"action": "start"})),
+            ),
+            (Method::DELETE, format!("/{name}"), None),
+            (Method::POST, format!("/{name}/snapshots"), Some(json!({}))),
+            (Method::POST, format!("/{name}/oci/update"), None),
+            (Method::POST, format!("/{name}/oci/rollback"), None),
+            (
+                Method::POST,
+                format!("/{name}/rename"),
+                Some(json!({"to": "other"})),
+            ),
+            (
+                Method::POST,
+                "/web/copy".to_owned(),
+                Some(json!({"to": name, "snapshots": true})),
+            ),
+            (Method::POST, String::new(), Some(create)),
+        ] {
+            let hub = &t.env.hub;
+            let (status, reply) = hub
+                .request(
+                    method.clone(),
+                    &format!("{url}{path}"),
+                    Some(&hub.session),
+                    &[],
+                    body,
+                )
+                .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{method} {path}: {reply}");
+            assert_eq!(reply["error"]["message"], COPYING, "{method} {path}");
+        }
+    }
+    // Neither renamed nor, while the copy is made, updated to the end.
+    let message = refused(&t, "web", "data", StatusCode::CONFLICT).await;
+    assert_eq!(message, WRITING);
+    assert_eq!(t.writes(), writes);
+    let (status, stop) = t.env.action("web", json!({"action": "stop"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{stop}");
+
+    t.incus.release();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
+    // And freed by the end.
+    succeeds(&mut t, "app", "data").await;
+}

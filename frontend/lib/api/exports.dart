@@ -46,6 +46,7 @@ export 'instances/models/action.dart';
 export 'instances/models/action_request.dart';
 export 'instances/models/address.dart';
 export 'instances/models/config_entry.dart';
+export 'instances/models/copy_instance.dart';
 export 'instances/models/create_instance.dart';
 export 'instances/models/create_instance_image_kind.dart';
 export 'instances/models/create_instance_iso_kind.dart';

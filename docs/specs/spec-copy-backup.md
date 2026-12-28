@@ -40,9 +40,10 @@ summary: Rename, copy and move instances between pools, export one to your devic
 - **Rename:** stopped only. A kept version (`<name>-old`) is renamed with it and its marks follow. A kept or unfinished version
   can't be renamed itself; an unfinished update has to be rolled back first. Pins follow; usage history starts again.
   A rename that was cut short is finished by asking for it again ([spec-backend](spec-backend.md#rename)).
-- **Copy:** name, project, pool, with or without snapshots. It isn't started, gets new MAC addresses and none of incus-ui's marks.
-  Its own volumes and host ports would be shared or clash: the form lists each, left out unless ticked.
-  What a profile gives comes along, and the form says so.
+- **Copy:** name, project, pool, with or without snapshots. It isn't started, gets new MAC addresses and none of incus-ui's marks,
+  and no fixed IP address on its own network cards. So a copy of an app container can't be updated.
+  Its own volumes, host paths and host ports would be shared or clash: the form lists each, left out unless ticked.
+  What a profile gives comes along, and the form says so. A copy that reaches the host needs a fresh code.
 - **Move to pool:** only on a host with two or more pools, and stopped. Snapshots and a kept version go along;
   if the second move fails, the first goes back.
 - **Export:** with or without snapshots, in the form any pool can import. Attached volumes aren't in it, and the form says so.

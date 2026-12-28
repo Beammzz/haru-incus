@@ -162,6 +162,12 @@ impl ApiError {
         "conflict",
         "it is being renamed; try again when that is done",
     );
+    /// The answer to a write on the name of a copy that is being made.
+    pub const COPYING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "it is being copied; try again when that is done",
+    );
     /// The name is held by a publish of the instance as it is.
     pub const PUBLISHING: Self = Self::new(
         StatusCode::CONFLICT,

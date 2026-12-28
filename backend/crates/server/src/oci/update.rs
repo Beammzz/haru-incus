@@ -112,7 +112,7 @@ pub async fn check(
 
 /// Whether Incus deletes nothing of this instance, by its own config or a
 /// profile's.
-fn is_protected(record: &Value) -> bool {
+pub(crate) fn is_protected(record: &Value) -> bool {
     is_true(record["expanded_config"]["security.protection.delete"].as_str())
 }
 

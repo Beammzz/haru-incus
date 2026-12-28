@@ -2375,6 +2375,135 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/instances/{name}/copy": {
+      "post": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Copy an instance",
+        "description": "The copy isn't started, gets new MAC addresses and none of incus-ui's marks. Own disks with a volume or a host path and own proxies are left out unless `keep` names them. What a profile gives comes along.",
+        "operationId": "copyInstance",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyInstance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad instance name, project or new name, or `keep` names no shared device of its own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), a copy that reaches the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, instance or project, or the copy's project lacks a profile or network that it gets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is from before projects (`agent_too_old`), the new name is taken, or something else is running on the instance or on the new name (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/instances/{name}/devices/{device}": {
       "put": {
         "tags": [
@@ -13749,6 +13878,38 @@
           },
           "value": {
             "type": "string"
+          }
+        }
+      },
+      "CopyInstance": {
+        "type": "object",
+        "required": [
+          "to",
+          "snapshots"
+        ],
+        "properties": {
+          "keep": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Those to keep of the source's own disks with a volume or a host path,\nand of its own proxies. The others are left out."
+          },
+          "pool": {
+            "type": "string",
+            "description": "The pool of the copy's root disk; if it isn't given, the one of the\nsource's own root disk, else of the profile's."
+          },
+          "project": {
+            "type": "string",
+            "description": "The copy's project; the source's if it isn't given."
+          },
+          "snapshots": {
+            "type": "boolean",
+            "description": "Whether the snapshots go along."
+          },
+          "to": {
+            "type": "string",
+            "description": "The copy's name: 1 to 59 letters, digits or `-`, starting with a letter\nand not ending with `-`."
           }
         }
       },

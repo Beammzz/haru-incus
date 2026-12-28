@@ -946,6 +946,7 @@ impl World {
                     })
                 }))
             }
+            ("GET", ["profiles", _]) => refused(404, "Profile not found"),
             ("PUT", ["profiles", "default"]) => {
                 self.profiles.insert(project.to_owned(), body);
                 sync(json!({}))
@@ -974,6 +975,22 @@ impl World {
             ("GET", ["instances"]) => {
                 let own = self.instances.keys().filter(|key| split(key).0 == project);
                 sync(own.map(|key| self.record(key)).collect())
+            }
+            ("POST", ["instances"]) if body["source"]["type"] == "copy" => {
+                let name = key(body["name"].as_str().unwrap());
+                if self.instances.contains_key(&name) {
+                    let taken = format!("Instance {:?} already exists", split(&name).1);
+                    return refused(409, &taken);
+                }
+                let source = &body["source"];
+                let from = kept_as(
+                    source["project"].as_str().unwrap(),
+                    source["source"].as_str().unwrap(),
+                );
+                if !self.instances.contains_key(&from) {
+                    return refused(404, "Instance not found");
+                }
+                self.start_operation("copy", &name.clone(), move |w| w.copy(&from, &name, body))
             }
             ("POST", ["instances"]) => {
                 let name = key(body["name"].as_str().unwrap());
@@ -1036,6 +1053,11 @@ impl World {
                     w.set_state(&name, &action)
                 })
             }
+            // The whole instance, as an edit or the clean up of a copy sends it.
+            ("PUT", ["instances", name]) if body["restore"].is_null() => {
+                let name = name.to_string();
+                self.start_operation("update", &name.clone(), move |w| w.put(&name, body))
+            }
             ("PUT", ["instances", name]) => {
                 let snap = body["restore"].as_str().unwrap().to_owned();
                 let name = name.to_string();
@@ -1071,6 +1093,9 @@ impl World {
                 self.start_operation("delete", &name.clone(), move |w| {
                     if w.status(&name) != "Stopped" {
                         return Err("Instance is running".into());
+                    }
+                    if w.record(&name)["expanded_config"]["security.protection.delete"] == "true" {
+                        return Err("Instance is protected".into());
                     }
                     if w.is_in_unlocked_cleanup(&name) {
                         return Err("Failed to unmount: device or resource busy".into());
@@ -1438,6 +1463,40 @@ impl World {
             "config": config, "devices": body["devices"], "snapshots": [],
         });
         self.instances.insert(name.to_owned(), instance);
+        Ok(())
+    }
+
+    /// As `createFromCopy` of 7.0.2 does it: every device and every key of
+    /// `from` that the request lacks, but of the `volatile` ones only the image
+    /// it was made from.
+    fn copy(&mut self, from: &str, name: &str, body: Value) -> Result<(), String> {
+        self.free(name)?;
+        let source = self.instances[from].clone();
+        let mut config = source["config"].clone();
+        config.as_object_mut().unwrap().retain(|key, _| {
+            !key.starts_with("volatile.")
+                || ["volatile.base_image", "volatile.last_state.idmap"].contains(&key.as_str())
+        });
+        merge(&mut config, &body["config"]);
+        config["volatile.uuid"] = self.uuid().into();
+        let mut devices = source["devices"].clone();
+        merge(&mut devices, &body["devices"]);
+        let only = body["source"]["instance_only"] == true;
+        let instance = json!({
+            "name": split(name).1, "description": body["description"].as_str().unwrap_or(""),
+            "type": source["type"], "status": "Stopped", "ephemeral": false,
+            "profiles": source["profiles"], "config": config, "devices": devices,
+            "snapshots": if only { json!([]) } else { source["snapshots"].clone() },
+        });
+        self.instances.insert(name.to_owned(), instance);
+        Ok(())
+    }
+
+    fn put(&mut self, name: &str, body: Value) -> Result<(), String> {
+        let instance = self.instances.get_mut(name).unwrap();
+        for part in ["config", "description", "devices", "ephemeral", "profiles"] {
+            instance[part] = body[part].clone();
+        }
         Ok(())
     }
 
