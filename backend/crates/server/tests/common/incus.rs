@@ -383,6 +383,9 @@ struct World {
     held: Vec<(String, String, Effect)>,
     hold: Option<String>,
     fail: Vec<(String, String, String)>,
+    /// Operations that are done and then fail all the same, see
+    /// [`FakeIncus::fail_after`].
+    fail_after: Vec<(String, String)>,
     drop_after: Option<(String, String)>,
     fault: Option<(usize, Fault)>,
     /// Becomes `fault` once that one has come up.
@@ -646,6 +649,14 @@ impl FakeIncus {
         self.0.lock().unwrap().fail.push(fail);
     }
 
+    /// The next operation with this in its id is done, and then fails with
+    /// `text`: Incus renames an instance in its database, and can still fail
+    /// after that.
+    pub fn fail_after(&self, operation: &str, text: &str) {
+        let fail = (operation.to_owned(), text.to_owned());
+        self.0.lock().unwrap().fail_after.push(fail);
+    }
+
     /// Forget what [`FakeIncus::fail_next`] asked for and never came up.
     pub fn forget_failures(&self) {
         self.0.lock().unwrap().fail.clear();
@@ -710,7 +721,7 @@ impl FakeIncus {
         let mut world = self.0.lock().unwrap();
         for (id, name, effect) in std::mem::take(&mut world.held) {
             if id.contains(operation) {
-                let result = effect(&mut world);
+                let result = world.finish(&id, effect);
                 world.operations.insert(id, Some(result));
             } else {
                 world.held.push((id, name, effect));
@@ -1206,13 +1217,27 @@ impl World {
                 .push((id.clone(), name.to_owned(), Box::new(effect)));
             None
         } else {
-            Some(effect(self))
+            Some(self.finish(&id, effect))
         };
         self.operations.insert(id.clone(), result);
         (
             202,
             json!({"type": "async", "operation": format!("/1.0/operations/{id}"), "metadata": {}}),
         )
+    }
+
+    /// Do what the operation `id` does, and give how it ends.
+    fn finish(
+        &mut self,
+        id: &str,
+        effect: impl FnOnce(&mut World) -> Result<(), String>,
+    ) -> Result<(), String> {
+        effect(self)?;
+        let fails = |(part, _): &(String, String)| id.contains(part.as_str());
+        match self.fail_after.iter().position(fails) {
+            Some(i) => Err(self.fail_after.remove(i).1),
+            None => Ok(()),
+        }
     }
 
     /// It fails to start once its hooks are set up.

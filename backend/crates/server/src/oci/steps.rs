@@ -451,16 +451,7 @@ impl Target {
         let began = Instant::now();
         let mut pause = FIRST_PAUSE;
         while !is_clean(&record) {
-            let give_up = if is_in_cleanup(&record) {
-                began.elapsed() >= self.state.link_wait
-            } else {
-                // Once is enough for one that stays like that, as after a power
-                // loss.
-                let known = self.unclean.lock().unwrap().contains(uuid(&record));
-                known || began.elapsed() >= self.state.hook_wait
-            };
-            if give_up {
-                self.unclean.lock().unwrap().insert(uuid(&record).into());
+            if self.gives_up(&record, began) {
                 break;
             }
             sleep(pause).await;
@@ -481,6 +472,38 @@ impl Target {
             _ => {}
         }
         Ok(true)
+    }
+
+    /// [`Target::wait_clean`] for a write that is no [`Change`]: it only waits,
+    /// whatever the instance `name` is like after that.
+    pub async fn wait_cleanup(&self, name: &str) -> Result<(), String> {
+        let began = Instant::now();
+        let mut pause = FIRST_PAUSE;
+        while let Some(record) = self.read(name).await? {
+            if is_clean(&record) || self.gives_up(&record, began) {
+                break;
+            }
+            sleep(pause).await;
+            pause = next_pause(pause);
+        }
+        Ok(())
+    }
+
+    /// Whether the instance of `record`, which isn't clean, has been waited for
+    /// long enough since `began`.
+    fn gives_up(&self, record: &Value, began: Instant) -> bool {
+        let give_up = if is_in_cleanup(record) {
+            began.elapsed() >= self.state.link_wait
+        } else {
+            // Once is enough for one that stays like that, as after a power
+            // loss.
+            let known = self.unclean.lock().unwrap().contains(uuid(record));
+            known || began.elapsed() >= self.state.hook_wait
+        };
+        if give_up {
+            self.unclean.lock().unwrap().insert(uuid(record).into());
+        }
+        give_up
     }
 
     /// The record of the instance `change` is still to be made on, `None` if it

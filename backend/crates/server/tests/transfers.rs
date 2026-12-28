@@ -1,14 +1,18 @@
 //! `/api/v1/hosts/{host}/instances/{name}/rename` against a fake Incus that
 //! keeps state.
 
+use std::time::{Duration, Instant};
+
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
+use server::incus;
 
 mod common;
 
 use common::hub::wait_until;
 use common::oci::{NEW, OLD, Test, setup, with_a_kept_one};
 
+const WRITING: &str = "something else is running on it; try again";
 const RENAMING: &str = "it is being renamed; try again when that is done";
 const SWAPPING: &str = "an update or rollback of it is running";
 
@@ -437,4 +441,290 @@ async fn nothing_touches_either_name_during_a_rename() {
     assert_eq!(job["state"], "success", "{job}");
     // And freed by the end.
     succeeds(&mut t, "app", "web").await;
+}
+
+/// As an operation of a hub that died: no lock of this one knows it.
+async fn leftover_operation(t: &Test, name: &str) {
+    t.incus.hold_next(&format!("snapshot:{name}:"));
+    let path = format!("/1.0/instances/{name}/snapshots");
+    let registry = &t.env.hub.state.registry;
+    let body = Some(json!({"name": "left"}));
+    incus::send(registry, &t.env.host, "POST", &path, body)
+        .await
+        .unwrap();
+}
+
+/// Put the instance at `from` at `to`, as a rename that was cut short did.
+fn put_at(t: &Test, from: &str, to: &str) {
+    let mut instances = t.incus.instances();
+    let mut instance = instances.remove(from).unwrap();
+    instance["name"] = to.into();
+    instances.insert(to.to_owned(), instance);
+    t.incus.set_instances(instances);
+}
+
+fn set_config(t: &Test, name: &str, key: &str, value: Value) {
+    t.incus
+        .edit(name, |instance| instance["config"][key] = value);
+}
+
+/// `web`, and `db-old`, a plain container by its name, with its kept version.
+async fn with_db_old() -> Test {
+    let t = setup().await;
+    t.incus.add_oci("db-old", OLD);
+    stop(&t, "db-old");
+    t.incus.add_oci("db-old-old", NEW);
+    stop(&t, "db-old-old");
+    let successor = config(&t, "db-old", "volatile.uuid");
+    set_config(&t, "db-old-old", "user.incusui.successor", successor);
+    set_config(
+        &t,
+        "db-old-old",
+        "user.incusui.previous_of",
+        "db-old".into(),
+    );
+    set_config(&t, "db-old-old", "boot.autostart", "false".into());
+    t
+}
+
+/// Incus can fail a rename after its database has the new name.
+#[tokio::test]
+async fn renamed_though_incus_says_it_failed() {
+    for part in ["rename:web-old:", "rename:web:"] {
+        let mut t = with_kept().await;
+        t.incus.fail_after(part, "no room");
+        let message = fails(&mut t, "web", "app").await;
+        assert_eq!(message, "renamed to app, but Incus reported: no room");
+        assert_eq!(all_names(&t), ["app", "app-old"], "{part}");
+        assert_eq!(config(&t, "app-old", "user.incusui.previous_of"), "app");
+    }
+    let mut t = setup().await;
+    stop(&t, "web");
+    t.incus.fail_after("rename:web:", "no room");
+    let message = fails(&mut t, "web", "app").await;
+    assert_eq!(message, "renamed to app, but Incus reported: no room");
+    assert_eq!(all_names(&t), ["app"]);
+}
+
+#[tokio::test]
+async fn a_way_back_that_fails_after_renaming_counts() {
+    let mut t = with_kept().await;
+    let before = t.incus.instances();
+    t.incus.hold_next("rename:web:");
+    let (status, reply) = rename(&t, "web", "app").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("rename:web:")).await;
+    t.incus.edit("web", |web| web["status"] = "Running".into());
+    t.incus.fail_after("rename:app-old:", "no room");
+    t.incus.release();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["message"], "Renaming of running instance not allowed");
+    stop(&t, "web");
+    assert_eq!(t.incus.instances(), before);
+}
+
+/// Where the host can't say whether the failed step is done, nothing moves.
+#[tokio::test]
+async fn a_failure_that_cannot_be_checked_moves_nothing_back() {
+    let mut t = with_kept().await;
+    t.incus.hold_next("rename:web:");
+    let (status, reply) = rename(&t, "web", "app").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("rename:web:")).await;
+    t.incus.edit("web", |web| web["status"] = "Running".into());
+    t.incus
+        .fail_next("GET", "/1.0/instances/web", "cannot read");
+    t.incus.release();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(
+        job["message"],
+        "Renaming of running instance not allowed; web may be renamed to app; \
+         its kept version is app-old now; if web still has its name, \
+         renaming web to app again finishes it"
+    );
+    assert_eq!(all_names(&t), ["app-old", "web"]);
+}
+
+/// The mark was never written, so there is nothing to restore before the name.
+#[tokio::test]
+async fn a_mark_that_cannot_be_written_does_not_keep_it_from_going_back() {
+    let mut t = with_kept().await;
+    let before = t.incus.instances();
+    t.incus
+        .fail_next("PATCH", "/1.0/instances/app-old", "no room");
+    t.incus
+        .fail_next("PATCH", "/1.0/instances/app-old", "still no room");
+    assert_eq!(fails(&mut t, "web", "app").await, "no room");
+    assert_eq!(t.incus.instances(), before);
+}
+
+/// A rename that was cut short left the kept version under another name: it is
+/// known by its `successor`, and comes along.
+#[tokio::test]
+async fn the_kept_version_comes_from_wherever_it_is() {
+    for (at, of) in [("app-old", "web"), ("app-old", "app"), ("backup", "web")] {
+        let mut t = with_kept().await;
+        put_at(&t, "web-old", at);
+        set_config(&t, at, "user.incusui.previous_of", of.into());
+        succeeds(&mut t, "web", "db").await;
+        assert_eq!(all_names(&t), ["db", "db-old"], "{at} {of}");
+        assert_eq!(config(&t, "db-old", "user.incusui.previous_of"), "db");
+        assert_eq!(
+            config(&t, "db-old", "user.incusui.successor"),
+            config(&t, "db", "volatile.uuid")
+        );
+    }
+
+    // Where the instance's rename fails, it goes to its place again.
+    let mut t = with_kept().await;
+    let before = t.incus.instances();
+    put_at(&t, "web-old", "app-old");
+    t.incus.fail_next("GET", "rename:web:", "no room");
+    assert_eq!(fails(&mut t, "web", "db").await, "no room");
+    assert_eq!(t.incus.instances(), before);
+
+    // Which of two it is, nobody can tell.
+    put_at(&t, "web-old", "app-old");
+    let copy = t.incus.instance("app-old");
+    let mut instances = t.incus.instances();
+    instances.insert("backup".to_owned(), copy);
+    t.incus.set_instances(instances);
+    t.incus
+        .edit("backup", |copy| copy["name"] = "backup".into());
+    let message = refused(&t, "web", "db", StatusCode::CONFLICT).await;
+    assert_eq!(
+        message,
+        "app-old and backup are both marked as the kept version of web; delete one first"
+    );
+}
+
+/// One found under another name is held like the rest.
+#[tokio::test]
+async fn a_kept_version_elsewhere_is_locked_too() {
+    let t = with_kept().await;
+    put_at(&t, "web-old", "app-old");
+    t.incus.hold_next("delete:app-old:");
+    let hub = &t.env.hub;
+    let url = format!("{}/app-old", instances_url(&t));
+    let (status, delete) = hub.delete(&url).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{delete}");
+    wait_until(|| t.incus.holds("delete:app-old:")).await;
+    let message = refused(&t, "web", "db", StatusCode::CONFLICT).await;
+    assert_eq!(message, WRITING);
+    let mut t = with_kept().await;
+    put_at(&t, "web-old", "app-old");
+    t.incus.hold_next("rename:web:");
+    let (status, reply) = rename(&t, "web", "db").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("rename:web:")).await;
+    let url = format!("{}/app-old", instances_url(&t));
+    let (status, body) = t.env.hub.delete(&url).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["message"], RENAMING);
+    t.incus.release();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
+}
+
+/// `db-old` becomes `db`: the kept version gets the name it has, so it goes
+/// after it.
+#[tokio::test]
+async fn an_instance_gives_its_name_to_its_kept_version() {
+    let mut t = with_db_old().await;
+    succeeds(&mut t, "db-old", "db").await;
+    assert_eq!(all_names(&t), ["db", "db-old", "web"]);
+    assert_eq!(config(&t, "db-old", "user.incusui.previous_of"), "db");
+    assert_eq!(config(&t, "db-old", "user.incusui.digest"), NEW);
+    assert_eq!(
+        t.writes(),
+        [
+            "POST /1.0/instances/db-old db",
+            "POST /1.0/instances/db-old-old db-old",
+            "PATCH /1.0/instances/db-old",
+        ]
+    );
+
+    for (method, part) in [
+        ("GET", "rename:db-old:"),
+        ("GET", "rename:db-old-old:"),
+        ("PATCH", "/1.0/instances/db-old"),
+    ] {
+        let mut t = with_db_old().await;
+        let before = t.incus.instances();
+        t.incus.fail_next(method, part, "no room");
+        assert_eq!(fails(&mut t, "db-old", "db").await, "no room", "{part}");
+        assert_eq!(t.incus.instances(), before, "{part}");
+    }
+
+    // Left in between, any rename of it brings the kept version along.
+    let mut t = with_db_old().await;
+    t.incus.hold_next("rename:db-old-old:");
+    let (status, reply) = rename(&t, "db-old", "db").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("rename:db-old-old:")).await;
+    t.incus.reboot();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(
+        job["message"],
+        "Operation not found; db-old is db now; the kept version may not have followed; \
+         renaming db to another name and back finishes it"
+    );
+    stop(&t, "db");
+    succeeds(&mut t, "db", "data").await;
+    succeeds(&mut t, "data", "db").await;
+    assert_eq!(all_names(&t), ["db", "db-old", "web"]);
+    assert_eq!(config(&t, "db-old", "user.incusui.previous_of"), "db");
+}
+
+#[tokio::test]
+async fn waits_for_an_operation_that_was_left_running() {
+    // Before the first write.
+    let mut t = with_kept().await;
+    leftover_operation(&t, "web").await;
+    let writes = t.writes();
+    let (status, reply) = rename(&t, "web", "app").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(t.writes(), writes);
+    t.incus.release();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
+
+    // And before going back.
+    let mut t = with_kept().await;
+    t.incus.hold_next("rename:web:");
+    let (status, reply) = rename(&t, "web", "app").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    wait_until(|| t.incus.holds("rename:web:")).await;
+    leftover_operation(&t, "app-old").await;
+    t.incus.edit("web", |web| web["status"] = "Running".into());
+    let writes = t.writes();
+    t.incus.release_only("rename:web:");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(t.writes(), writes);
+    t.incus.release();
+    let job = t.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["message"], "Renaming of running instance not allowed");
+    assert_eq!(all_names(&t), ["web", "web-old"]);
+}
+
+/// Incus cleans up after a crashed container by the name it had.
+#[tokio::test]
+async fn waits_for_the_cleanup_of_a_crashed_container() {
+    let mut t = setup().await;
+    let hook_wait = t.env.hub.state.hook_wait;
+    t.env.hub.state.hook_wait = Duration::from_secs(60);
+    // They come once the request has read what it needs.
+    t.incus.set_hook_timing(Some([8, 1, 1]));
+    t.incus.crash("web");
+    succeeds(&mut t, "web", "app").await;
+    assert_eq!(config(&t, "app", "volatile.last_state.power"), "STOPPED");
+
+    // After a power loss none come, and it stays like that.
+    let mut t = setup().await;
+    t.incus.set_hook_timing(None);
+    t.incus.crash("web");
+    let began = Instant::now();
+    succeeds(&mut t, "web", "app").await;
+    assert!(began.elapsed() >= hook_wait);
 }

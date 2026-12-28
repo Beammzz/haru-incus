@@ -424,14 +424,22 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `POST /hosts/{host}/instances/{name}/rename?project= {to}` (`renameInstance`, people only) → `202`, job `instance.rename`, `target` the old name. Code: `transfers/rename.rs`.
 - `to` is a new name as for a create, and not `name`: `400`. `409 conflict` before anything moves if it runs, is a kept or unfinished version
   (`previous_of`, `new_for`), its update or rollback was cut short, or `to` or `<to>-old` is taken. Its own name doesn't count (`db-old` → `db`).
-- Its kept version (`previous_of = <name>`, and `successor` its uuid, or for one without that mark the same image) has to be stopped, and is renamed with it:
-  `<name>-old` → `<to>-old`, then `previous_of = <to>` on it, then the instance. So its rollback works under the new name.
-- Locks: `name`, `to` and the `-old` and `-new` of both, from before the reads until the job ends. Refused while another write, an update, a rollback or a publish has one of them.
-  Whoever asks for one meanwhile is told "it is being renamed; try again when that is done".
+- Its kept version has to be stopped, and is renamed with it: `<name>-old` → `<to>-old`, then `previous_of = <to>` on it, then the instance.
+  So its rollback works under the new name. It is `<name>-old` with `previous_of = <name>` and `successor` the instance's uuid (without that mark: the same image).
+  Else it is whichever instance of the project has that `successor` and a `previous_of`, where a rename that was cut short left it; two of those are `409`.
+- Where `<to>-old` is `name` itself (`db-old` → `db`), the instance goes first, then its kept version and the mark.
+- Locks: `name`, `to`, the `-old` and `-new` of both, and a kept version found under another name, from before it is read until the job ends. Refused while another
+  write, an update, a rollback or a publish has one of them. Whoever asks for one meanwhile is told "it is being renamed; try again when that is done".
+- The job first waits, as a rollback does, up to 2 min for operations still running on these names (a dead hub may have left one), and up to 15 s while
+  `volatile.last_state.power` of an instance it renames reads `RUNNING` ([decision-oci-update-swap](../decisions/decision-oci-update-swap.md)); then it reads and checks
+  all of it again. It waits so again before it puts anything back.
 - A lost link is waited out: each operation is followed for up to about an hour (`incus::follow`, as for a publish). If the answer to a write is lost, or Incus no longer
-  knows the operation, the job waits for the host and reads whether it is done.
-- Only when Incus says that a step failed does the job put the earlier ones back: the mark, then the name. If its end can't be learned, nothing is moved back, and the
-  message says what may have happened. Asking for the same rename again finishes it: a `<to>-old` whose `successor` is the instance's uuid, marked for `name` or `to`, is its own.
+  knows the operation, the job waits for the host.
+- After a step that didn't succeed, the host is read first: Incus can fail a rename after its database has the new name. A step that is done counts as done, and the job
+  goes on; if Incus reported an error for it, the job ends as "renamed to `<to>`, but Incus reported: …".
+- Only when Incus says that a step failed, and the host shows that it isn't done, does the job put the earlier ones back: the mark, the kept version's name, the
+  instance's. Else nothing is moved back, and the message says what may have happened and what finishes it: the same rename again, or, where the instance has its new
+  name already (only `db-old` → `db`), renaming it to another name and back.
 
 ## Storage and networks
 - Read live from Incus, people only ([spec-storage-networks](spec-storage-networks.md)). Code: `storage/`, `networks/`.

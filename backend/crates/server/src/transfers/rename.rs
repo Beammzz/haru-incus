@@ -17,6 +17,7 @@ use crate::incus::NotDone;
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
+use crate::oci::lock::Claim;
 use crate::oci::steps::{
     NEW_FOR, PREVIOUS_OF, SUCCESSOR, Target, config_value, is_kept_for, is_same, is_version, uuid,
 };
@@ -43,28 +44,145 @@ struct Rename {
 /// The version that the last update of the instance kept.
 struct Kept {
     uuid: String,
-    /// A rename to `to` that was cut short has renamed it already.
-    moved: bool,
+    /// Its name: `<name>-old`, or where a rename that was cut short left it.
+    at: String,
 }
 
-impl Rename {
-    /// For a message that may leave the two apart.
-    fn again(&self) -> String {
-        let Rename { name, to, .. } = self;
-        format!("renaming {name} to {to} again finishes it")
-    }
+/// What a rename writes, see [`Rename::order`].
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    /// The instance gets its new name.
+    Instance,
+    /// The kept version gets `<to>-old`.
+    Move,
+    /// The kept version says that it is `to`'s.
+    Mark,
 }
 
 fn old(name: &str) -> String {
     format!("{name}-old")
 }
 
+impl Rename {
+    /// The instance may have the name that the kept version gets, as `db-old`
+    /// that becomes `db`: then it has to go first.
+    fn order(&self) -> &'static [Part] {
+        match self.kept {
+            None => &[Part::Instance],
+            Some(_) if old(&self.to) == self.name => &[Part::Instance, Part::Move, Part::Mark],
+            Some(_) => &[Part::Move, Part::Mark, Part::Instance],
+        }
+    }
+
+    /// The write of `part`; `None` if there is nothing to do.
+    fn step(&self, part: Part) -> Option<Step> {
+        let Rename { name, to, uuid, .. } = self;
+        let there = old(to);
+        match (part, &self.kept) {
+            (Part::Instance, _) => Some(Step::rename(name, to, uuid)),
+            (Part::Move, Some(kept)) if kept.at != there => {
+                Some(Step::rename(&kept.at, &there, &kept.uuid))
+            }
+            (Part::Mark, Some(_)) => Some(Step::mark(&there, to)),
+            _ => None,
+        }
+    }
+
+    /// Every name that it reads or writes.
+    fn names(&self) -> Vec<String> {
+        let (name, to) = (&self.name, &self.to);
+        let mut names = vec![name.clone(), old(name), format!("{name}-new")];
+        names.extend([to.clone(), old(to)]);
+        names.extend(self.kept.as_ref().map(|kept| kept.at.clone()));
+        names
+    }
+
+    /// What finishes it, for a message that may leave the two apart. Once the
+    /// instance is `renamed`, this can't be asked for again.
+    fn finish(&self, renamed: bool) -> String {
+        let Rename { name, to, .. } = self;
+        match renamed {
+            true => format!("renaming {to} to another name and back finishes it"),
+            false => format!("renaming {name} to {to} again finishes it"),
+        }
+    }
+
+    /// The message where nothing says how the write of `part` ended.
+    fn unknown(&self, part: Part, why: &str) -> String {
+        let Rename { name, to, .. } = self;
+        let there = old(to);
+        let Some(kept) = &self.kept else {
+            return format!("{why}; {name} may be renamed to {to}");
+        };
+        let again = self.finish(false);
+        let left = match (part, there == *name) {
+            (Part::Move, false) => format!(
+                "{} may be renamed to {there}; {name} was not renamed; {again}",
+                kept.at
+            ),
+            (Part::Mark, false) => {
+                format!("the kept version is {there} now; {name} was not renamed; {again}")
+            }
+            (Part::Instance, false) => format!(
+                "{name} may be renamed to {to}; its kept version is {there} now; \
+                 if {name} still has its name, {again}"
+            ),
+            (Part::Instance, true) => format!(
+                "{name} may be renamed to {to}; its kept version is still {}; \
+                 if {name} still has its name, {again}; else {}",
+                kept.at,
+                self.finish(true)
+            ),
+            (Part::Move | Part::Mark, true) => format!(
+                "{name} is {to} now; the kept version may not have followed; {}",
+                self.finish(true)
+            ),
+        };
+        format!("{why}; {left}")
+    }
+}
+
 fn taken(name: &str) -> ApiError {
     ApiError::conflict(format!("there is already an instance named {name}"))
 }
 
-/// What is to be renamed; an error if it can't be.
-async fn check(target: &mut Target, name: &str, to: &str) -> Result<Rename, ApiError> {
+/// The kept version of the instance of `record` under another name than
+/// `<name>-old`, where a rename that was cut short left it: its `successor`
+/// tells.
+async fn elsewhere(
+    target: &Target,
+    name: &str,
+    record: &Value,
+) -> Result<Option<(String, Value)>, ApiError> {
+    if uuid(record).is_empty() {
+        return Ok(None);
+    }
+    let list = target
+        .call("GET", "/1.0/instances?recursion=1", None)
+        .await?;
+    let mut found = (list.as_array().into_iter().flatten())
+        .filter(|other| {
+            config_value(other, SUCCESSOR) == uuid(record)
+                && !config_value(other, PREVIOUS_OF).is_empty()
+        })
+        .filter_map(|other| Some((other["name"].as_str()?.to_owned(), other.clone())));
+    let first = found.next();
+    if let (Some((one, _)), Some((two, _))) = (&first, found.next()) {
+        return Err(ApiError::conflict(format!(
+            "{one} and {two} are both marked as the kept version of {name}; delete one first"
+        )));
+    }
+    Ok(first)
+}
+
+/// What is to be renamed; an error if it can't be. A kept version that is found
+/// elsewhere is added to the claim.
+async fn check(
+    target: &mut Target,
+    claim: &mut Claim,
+    name: &str,
+    to: &str,
+) -> Result<Rename, ApiError> {
     let record = target.find(name).await?;
     let record = record.ok_or(ApiError::INSTANCE_NOT_FOUND)?;
     hide_secrets(target, &record);
@@ -92,32 +210,30 @@ async fn check(target: &mut Target, name: &str, to: &str) -> Result<Rename, ApiE
         return Err(taken(to));
     }
 
-    let kept = target.find(&old(name)).await?;
-    let mut kept = kept
-        .filter(|kept| config_value(kept, PREVIOUS_OF) == name && is_kept_for(kept, &record))
-        .map(|kept| (old(name), kept, false));
-    // The instance itself may have that name, and gives it up.
-    let there = match old(to) == name && kept.is_none() {
-        true => None,
-        false => target.find(&old(to)).await?,
+    let at = old(name);
+    let kept = target.find(&at).await?;
+    let kept =
+        kept.filter(|kept| config_value(kept, PREVIOUS_OF) == name && is_kept_for(kept, &record));
+    let kept = match kept {
+        Some(kept) => Some((at, kept)),
+        None => elsewhere(target, name, &record).await?,
     };
-    if let Some(there) = there {
-        // Its own kept version, from a rename that was cut short.
-        let is_own = kept.is_none()
-            && !uuid(&record).is_empty()
-            && config_value(&there, SUCCESSOR) == uuid(&record)
-            && [name, to].contains(&config_value(&there, PREVIOUS_OF));
-        if !is_own {
-            return Err(taken(&old(to)));
-        }
-        kept = Some((old(to), there, true));
+    if let Some((at, _)) = &kept {
+        claim.also(&target.project.key(at))?;
+    }
+    // Free, unless the instance itself has that name and gives it up, or its
+    // kept version is there already.
+    let there = old(to);
+    let is_kept_there = kept.as_ref().is_some_and(|(at, _)| *at == there);
+    if there != name && !is_kept_there && target.find(&there).await?.is_some() {
+        return Err(taken(&there));
     }
     let kept = match kept {
-        Some((at, kept, moved)) => {
+        Some((at, kept)) => {
             hide_secrets(target, &kept);
             stopped(&at, &kept)?;
             let uuid = uuid(&kept).to_owned();
-            Some(Kept { uuid, moved })
+            Some(Kept { uuid, at })
         }
         None => None,
     };
@@ -130,17 +246,32 @@ async fn check(target: &mut Target, name: &str, to: &str) -> Result<Rename, ApiE
 }
 
 /// One write of a rename.
-enum Step<'a> {
+enum Step {
     Rename {
-        from: &'a str,
-        to: &'a str,
-        uuid: &'a str,
+        from: String,
+        to: String,
+        uuid: String,
     },
     /// Say whose kept version `name` is.
-    Mark { name: &'a str, of: &'a str },
+    Mark { name: String, of: String },
 }
 
-impl Step<'_> {
+impl Step {
+    fn rename(from: &str, to: &str, uuid: &str) -> Step {
+        Step::Rename {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            uuid: uuid.to_owned(),
+        }
+    }
+
+    fn mark(name: &str, of: &str) -> Step {
+        Step::Mark {
+            name: name.to_owned(),
+            of: of.to_owned(),
+        }
+    }
+
     fn request(&self) -> (&'static str, String, Value) {
         let path = |name: &str| format!("/1.0/instances/{name}");
         match self {
@@ -152,133 +283,146 @@ impl Step<'_> {
         }
     }
 
-    /// Whether Incus shows that it is done.
-    async fn is_done(&self, target: &Target) -> bool {
+    fn names(&self) -> Vec<&str> {
         match self {
-            Step::Rename { from, to, uuid } => matches!(
-                (target.find(from).await, target.find(to).await),
-                (Ok(None), Ok(Some(there))) if is_same(&there, uuid)
-            ),
-            Step::Mark { name, of } => matches!(
-                target.find(name).await,
-                Ok(Some(record)) if config_value(&record, PREVIOUS_OF) == *of
-            ),
-        }
-    }
-}
-
-/// Make the step. Where its end got lost, the host says whether it is done once
-/// nothing runs on the instance any more.
-async fn make(target: &Target, step: Step<'_>) -> Result<(), NotDone> {
-    let (method, path, body) = step.request();
-    let Err(not) = target.send_and_follow(method, &path, Some(body)).await else {
-        return Ok(());
-    };
-    if let NotDone::Unknown(_) = not {
-        let names = match step {
             Step::Rename { from, to, .. } => vec![from, to],
             Step::Mark { name, .. } => vec![name],
-        };
-        if target.wait_idle(&names).await.is_ok() && step.is_done(target).await {
-            return Ok(());
         }
     }
-    Err(not)
+
+    /// Whether the host shows that it is done; `None` if it can't tell.
+    async fn is_done(&self, target: &Target) -> Option<bool> {
+        match self {
+            Step::Rename { from, to, uuid } => {
+                if let Some(record) = target.read(from).await.ok()? {
+                    return is_same(&record, uuid).then_some(false);
+                }
+                let there = target.read(to).await.ok()??;
+                is_same(&there, uuid).then_some(true)
+            }
+            Step::Mark { name, of } => {
+                let record = target.read(name).await.ok()??;
+                Some(config_value(&record, PREVIOUS_OF) == of)
+            }
+        }
+    }
 }
 
-/// Put the kept version back after `why`, which Incus says failed, and give the
-/// message for the job. Its mark goes first: under its old name with the new
-/// mark it would be nobody's.
-async fn back(target: &Target, rename: &Rename, kept: &Kept, why: &str) -> String {
-    let Rename { name, to, .. } = rename;
-    let (from, there) = (old(name), old(to));
-    let mark = Step::Mark {
-        name: &there,
-        of: name,
+/// Make the step. Whatever Incus or the link says, it is done if the host shows
+/// so: Incus can fail after it has renamed. `Some` then is what Incus reported.
+async fn make(target: &Target, step: &Step) -> Result<Option<String>, NotDone> {
+    let (method, path, body) = step.request();
+    let Err(not) = target.send_and_follow(method, &path, Some(body)).await else {
+        return Ok(None);
     };
-    let unmove = Step::Rename {
-        from: &there,
-        to: &from,
-        uuid: &kept.uuid,
-    };
-    for step in [mark, unmove] {
-        let (e, is) = match make(target, step).await {
-            Ok(()) => continue,
-            Err(NotDone::Failed(e)) => (e, "is"),
-            Err(NotDone::Unknown(e)) => (e, "may be"),
+    // Where its end got lost, only once nothing runs on the instance any more.
+    if matches!(not, NotDone::Unknown(_)) && target.wait_idle(&step.names()).await.is_err() {
+        return Err(not);
+    }
+    match (step.is_done(target).await, not) {
+        (Some(true), NotDone::Failed(e)) => Ok(Some(e.message)),
+        (Some(true), NotDone::Unknown(_)) => Ok(None),
+        (Some(false), not) => Err(not),
+        (None, NotDone::Failed(e) | NotDone::Unknown(e)) => Err(NotDone::Unknown(e)),
+    }
+}
+
+/// Wait, as a rollback does, for what a hub that died left running on the names
+/// of `rename`, and for Incus to clean up after those `to_rename` that crashed.
+async fn wait(target: &Target, rename: &Rename, to_rename: &[&str]) -> Result<(), String> {
+    let names = rename.names();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    target.wait_idle(&names).await?;
+    for name in to_rename {
+        target.wait_cleanup(name).await?;
+    }
+    Ok(())
+}
+
+/// Put back the parts `done` after `why`, which Incus says failed, and give the
+/// message for the job: the kept version to `<name>-old`, then the instance.
+/// The mark goes first: under its old name with the new mark it would be
+/// nobody's.
+async fn back(target: &Target, rename: &Rename, done: &[Part], why: &str) -> String {
+    let Rename { name, to, uuid, .. } = rename;
+    let renamed = done.contains(&Part::Instance);
+    let there = old(to);
+    let mut steps = Vec::new();
+    if let Some(kept) = rename.kept.as_ref().filter(|_| done.contains(&Part::Move)) {
+        steps.push((Part::Mark, Step::mark(&there, name)));
+        steps.push((Part::Move, Step::rename(&there, &old(name), &kept.uuid)));
+    }
+    if renamed {
+        steps.push((Part::Instance, Step::rename(to, name, uuid)));
+    }
+    if steps.is_empty() {
+        return why.to_owned();
+    }
+    // Where going back stops at `part`.
+    let failed = |part: Part, e: &str, is: &str| {
+        let left = match part {
+            Part::Instance => format!("{name} {is} {to} now"),
+            _ if renamed => format!("the kept version {is} {there} now; {name} is {to} now"),
+            _ => format!("the kept version {is} {there} now"),
         };
-        return format!(
-            "{why}; going back failed: {e}; the kept version {is} {there} now; {}",
-            rename.again()
-        );
+        let finish = rename.finish(renamed);
+        format!("{why}; going back failed: {e}; {left}; {finish}")
+    };
+    let to_rename: Vec<&str> = (steps.iter())
+        .filter_map(|(_, step)| match step {
+            Step::Rename { from, .. } => Some(from.as_str()),
+            Step::Mark { .. } => None,
+        })
+        .collect();
+    if let Err(e) = wait(target, rename, &to_rename).await {
+        return failed(steps[0].0, &e, "is");
+    }
+    for (part, step) in &steps {
+        match make(target, step).await {
+            Ok(_) => {}
+            Err(NotDone::Failed(e)) => return failed(*part, &e.message, "is"),
+            Err(NotDone::Unknown(e)) => return failed(*part, &e.message, "may be"),
+        }
     }
     why.to_owned()
 }
 
-/// The `instance.rename` job: the kept version, its mark, then the instance.
-/// What Incus says has failed is undone. What may still happen is left, and
-/// the message says what that can be.
-async fn run(target: &Target, rename: &Rename) -> Result<(), String> {
-    let Rename {
-        name,
-        to,
-        uuid,
-        kept,
-    } = rename;
-    if let Some(kept) = kept {
-        let (from, there) = (old(name), old(to));
-        if !kept.moved {
-            let step = Step::Rename {
-                from: &from,
-                to: &there,
-                uuid: &kept.uuid,
-            };
-            make(target, step).await.map_err(|not| match not {
-                NotDone::Failed(e) => e.message,
-                NotDone::Unknown(e) => format!(
-                    "{e}; {from} may be renamed to {there}; {name} was not renamed; {}",
-                    rename.again()
-                ),
-            })?;
-        }
-        let mark = Step::Mark {
-            name: &there,
-            of: to,
+/// Make the writes of the rename. What Incus says has failed is undone. What
+/// may still happen is left, and the message says what that can be.
+async fn write(target: &Target, rename: &Rename) -> Result<(), String> {
+    let order = rename.order();
+    let mut reported = None;
+    for (i, &part) in order.iter().enumerate() {
+        let Some(step) = rename.step(part) else {
+            continue;
         };
-        match make(target, mark).await {
-            Ok(()) => {}
-            Err(NotDone::Failed(e)) => return Err(back(target, rename, kept, &e.message).await),
-            Err(NotDone::Unknown(e)) => {
-                return Err(format!(
-                    "{e}; the kept version is {there} now; {name} was not renamed; {}",
-                    rename.again()
-                ));
+        match make(target, &step).await {
+            Ok(said) => reported = reported.or(said),
+            Err(NotDone::Failed(e)) => {
+                return Err(back(target, rename, &order[..i], &e.message).await);
             }
+            Err(NotDone::Unknown(e)) => return Err(rename.unknown(part, &e.message)),
         }
     }
-    let step = Step::Rename {
-        from: name,
-        to,
-        uuid,
-    };
-    match make(target, step).await {
-        Ok(()) => Ok(()),
-        Err(NotDone::Failed(e)) => Err(match kept {
-            Some(kept) => back(target, rename, kept, &e.message).await,
-            None => e.message,
-        }),
-        Err(NotDone::Unknown(e)) => {
-            let kept = match kept {
-                Some(_) => format!(
-                    "; its kept version is {} now; if {name} still has its name, {}",
-                    old(to),
-                    rename.again()
-                ),
-                None => String::new(),
-            };
-            Err(format!("{e}; {name} may be renamed to {to}{kept}"))
-        }
+    match reported {
+        None => Ok(()),
+        Some(why) => Err(format!(
+            "renamed to {}, but Incus reported: {why}",
+            rename.to
+        )),
     }
+}
+
+/// The `instance.rename` job. What the request checked is read again once
+/// nothing else is at work on it.
+async fn run(mut target: Target, mut claim: Claim, checked: Rename) -> Result<(), String> {
+    let mut to_rename = vec![checked.name.as_str()];
+    to_rename.extend(checked.kept.as_ref().map(|kept| kept.at.as_str()));
+    wait(&target, &checked, &to_rename).await?;
+    let rename = check(&mut target, &mut claim, &checked.name, &checked.to)
+        .await
+        .map_err(|e| e.message.into_owned())?;
+    write(&target, &rename).await
 }
 
 /// `POST .../{name}/rename` → `202 {job_id}`.
@@ -323,17 +467,15 @@ pub async fn rename(
     }
     target::check(&state, &host, &project, &name).await?;
     // Before the reads, so that what was read is still there when the job runs.
-    let claim = state
+    let mut claim = state
         .locks
         .claim_rename(&host, &project.key(&name), &project.key(&to))?;
     let mut target = Target::new(state.clone(), host.clone(), project.clone());
-    let checked = check(&mut target, &name, &to).await?;
+    let checked = check(&mut target, &mut claim, &name, &to).await?;
     let job = NewJob::new("instance.rename", &host)
         .target(&name)
         .project(&project);
     let caller = Caller::Person(user);
-    Ok(target::spawn_host_job(&state, &caller, job, async move {
-        let _claim = claim;
-        run(&target, &checked).await
-    }))
+    let run = run(target, claim, checked);
+    Ok(target::spawn_host_job(&state, &caller, job, run))
 }

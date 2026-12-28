@@ -255,11 +255,22 @@ impl Drop for WriteGuard {
 pub struct Claim {
     locks: Arc<Locks>,
     /// `<name>` first, then `<name>-old` and `<name>-new`; for a rename also
-    /// those of the new name.
+    /// those of the new name, and what it took with [`Claim::also`].
     keys: Vec<Key>,
 }
 
 impl Claim {
+    /// Take `name` too, which a rename finds that it has to move.
+    pub fn also(&mut self, name: &str) -> Result<(), ApiError> {
+        if self.keys.iter().any(|(_, held)| held == name) {
+            return Ok(());
+        }
+        let host = self.keys[0].0.clone();
+        let mut more = (self.locks).claim(&host, vec![(name.to_owned(), true)], true)?;
+        self.keys.append(&mut more.keys);
+        Ok(())
+    }
+
     /// Keep new writes off the container too, and wait up to `wait` for those
     /// that run on it. False if they didn't end in time; it stays locked.
     pub async fn lock_container(&self, wait: Duration) -> bool {
@@ -384,6 +395,24 @@ mod tests {
         }
         // One name is a version of the other.
         drop(locks.claim_rename("h", "web", "web-old").unwrap());
+        assert!(is_free(&locks));
+    }
+
+    #[test]
+    fn a_rename_can_take_one_more_name() {
+        let locks = Arc::new(Locks::default());
+        let mut claim = locks.claim_rename("h", "web", "db").unwrap();
+        let write = locks.write("h", "app-old").unwrap();
+        let refused = message(claim.also("app-old"));
+        assert_eq!(refused, ApiError::WRITE_RUNNING.message);
+        drop(write);
+        claim.also("app-old").unwrap();
+        // One it has already.
+        claim.also("web-old").unwrap();
+        let refused = message(locks.write("h", "app-old"));
+        assert_eq!(refused, ApiError::RENAMING.message);
+        locks.write("h", "app").unwrap();
+        drop(claim);
         assert!(is_free(&locks));
     }
 
