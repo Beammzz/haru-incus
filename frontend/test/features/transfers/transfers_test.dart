@@ -84,6 +84,67 @@ void main() {
     expect(find.text('Stop it first'), findsWidgets);
   });
 
+  testWidgets('copy_lists_what_is_shared_and_sends_the_ticked_ones', (
+    tester,
+  ) async {
+    final hub = _hub()
+      ..reply(
+        'GET',
+        '$_db1/editable',
+        FakeReply(
+          200,
+          editable(
+            devices: {
+              'data': {
+                'type': 'disk',
+                'pool': 'default',
+                'source': 'vol',
+                'path': '/data',
+              },
+              'www': {'type': 'disk', 'source': '/srv', 'path': '/www'},
+              'web': {'type': 'proxy', 'listen': 'tcp:0.0.0.0:80'},
+              'lan': {'type': 'nic', 'network': 'uplink'},
+              'eth0': {'type': 'nic', 'network': 'incusbr0'},
+            },
+          ),
+        ),
+      )
+      ..reply(
+        'GET',
+        '/api/v1/hosts/h-a/networks',
+        FakeReply(200, [hostNetwork('uplink', kind: 'physical')]),
+      )
+      ..reply(
+        'POST',
+        '$_db1/copy',
+        FakeReply.error(400, 'bad_request', 'snapshots have web'),
+      );
+    await _open(tester, hub, '/hosts/h-a/instances/db1', size: narrow);
+    await _menu(tester, 'db1');
+    await _press(tester, 'copy:h-a/db1');
+    await tester.pumpAndSettle();
+    for (final name in ['data', 'www', 'web', 'lan']) {
+      final box = tester.widget<CheckboxListTile>(_key('keep:$name'));
+      expect(box.value, isFalse, reason: name);
+    }
+    expect(_key('keep:eth0'), findsNothing);
+    expect(
+      find.textContaining('What its profiles give comes along'),
+      findsOneWidget,
+    );
+    await tester.enterText(_key('copy-to'), 'db2');
+    await tester.pump();
+    await _press(tester, 'keep:www');
+    await _press(tester, 'confirm');
+    await tester.pumpAndSettle();
+    expect(hub.sent('POST', '$_db1/copy').single.json, {
+      'to': 'db2',
+      'snapshots': false,
+      'keep': ['www'],
+    });
+    expect(find.text('snapshots have web'), findsOneWidget);
+  });
+
   testWidgets('a_pin_follows_a_rename', (tester) async {
     final hub = _hub();
     final events = await _open(tester, hub, '/hosts/h-a/instances/db1');
