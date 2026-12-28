@@ -50,6 +50,8 @@ pub struct HostNow {
     pub memory_total: Option<u64>,
     pub disk_used: Option<u64>,
     pub disk_total: Option<u64>,
+    /// Battery charge, 0 to 1, when the host has one.
+    pub battery: Option<f64>,
     /// Bytes received and sent since the host started.
     pub net: Option<(u64, u64)>,
     /// The reading of `net` that the next rate starts from.
@@ -80,6 +82,9 @@ impl Metrics {
     pub fn host_stats(&self, host_id: &str, data: &Value, now: SystemTime) {
         let number = |key: &str| data[key].as_u64();
         let net = number("net_rx").zip(number("net_tx"));
+        let battery = data["battery_percent"]
+            .as_f64()
+            .map(|v| (v / 100.0).clamp(0.0, 1.0));
         let mut inner = self.inner.lock().unwrap();
         let earlier = inner.hosts.get(host_id).and_then(|h| h.base);
         let (rate, base) = match (earlier, net) {
@@ -97,6 +102,7 @@ impl Metrics {
             memory_total: number("mem_total"),
             disk_used: number("disk_used"),
             disk_total: number("disk_total"),
+            battery,
             net,
             base,
         };
@@ -110,6 +116,7 @@ impl Metrics {
             at: unix(now),
             cpu: host.cpu,
             memory,
+            battery,
             net_rx: rate.map(|r| r.0),
             net_tx: rate.map(|r| r.1),
         });
