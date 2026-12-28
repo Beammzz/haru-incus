@@ -2258,6 +2258,9 @@ mod file {
             "volatile.eth0.hwaddr": MAC,
             "volatile.eth1.hwaddr": OWN,
             "volatile.last_state.power": "RUNNING",
+        }, "devices": {
+            "lan": {"type": "nic", "nictype": "bridged", "parent": "br0", "hwaddr": MAC.to_uppercase()},
+            "dmz": {"type": "nic", "nictype": "bridged", "parent": "br0", "hwaddr": OWN},
         }, "expanded_devices": {}})
     }
 
@@ -2491,6 +2494,8 @@ mod file {
             "user.incusui.previous_of": "",
             "user.incusui.image": "",
             "volatile.eth0.hwaddr": "",
+        }, "devices": {
+            "lan": {"type": "nic", "nictype": "bridged", "parent": "br0"},
         }});
         let patch = ("PATCH".to_owned(), "/1.0/instances/web".to_owned(), config);
         assert_eq!(s.writes, [patch]);

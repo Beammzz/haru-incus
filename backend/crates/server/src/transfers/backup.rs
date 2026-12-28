@@ -355,7 +355,23 @@ async fn clean(there: &Target, name: &str) -> Result<(), String> {
     // Else one that ran when it was exported starts at the host's next boot.
     config.insert("boot.autostart".into(), "false".into());
     let path = format!("/1.0/instances/{name}");
-    let body = json!({ "config": config });
+    // A card may also name its MAC address itself; it is sent without it, and
+    // Incus makes one up.
+    let mut cards = Map::new();
+    for (card, device) in record["devices"].as_object().into_iter().flatten() {
+        let mac = device["hwaddr"].as_str();
+        if mac.is_some_and(|mac| taken.contains(&mac.to_lowercase())) {
+            let mut device = device.clone();
+            if let Some(device) = device.as_object_mut() {
+                device.remove("hwaddr");
+            }
+            cards.insert(card.clone(), device);
+        }
+    }
+    let mut body = json!({ "config": config });
+    if !cards.is_empty() {
+        body["devices"] = cards.into();
+    }
     match there.send_and_follow("PATCH", &path, Some(body)).await {
         Ok(()) => Ok(()),
         Err(NotDone::Failed(e) | NotDone::Unknown(e)) => Err(without_settings(&e.message)),
