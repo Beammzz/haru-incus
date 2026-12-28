@@ -69,7 +69,8 @@ const _months = [
 enum Measure {
   cpu('CPU'),
   memory('Memory'),
-  network('Network, in and out');
+  network('Network, in and out'),
+  battery('Battery');
 
   const Measure(this.label);
 
@@ -79,6 +80,7 @@ enum Measure {
   List<double?> line(HostHistory h) => switch (this) {
     cpu => _doubles(h.cpu),
     memory => _doubles(h.memory),
+    battery => _doubles(h.battery),
     network => [
       for (final (i, rx) in h.netRx.indexed)
         if ((rx, h.netTx[i]) case (final rx?, final tx?))
@@ -91,6 +93,7 @@ enum Measure {
   List<double?> peaks(HostHistory h) => switch (this) {
     cpu => _doubles(h.cpuMax),
     memory => _doubles(h.memoryMax),
+    battery => _doubles(h.batteryMax),
     network => _doubles(h.netMax),
   };
 
