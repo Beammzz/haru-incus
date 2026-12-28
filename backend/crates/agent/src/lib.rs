@@ -6,6 +6,7 @@ pub mod backup;
 pub mod enroll;
 pub mod exec;
 pub mod files;
+pub mod firewall;
 pub mod host_shell;
 pub mod image;
 mod import;

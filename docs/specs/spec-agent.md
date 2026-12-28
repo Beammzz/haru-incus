@@ -19,14 +19,14 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 ## Runtime
 - Rust, same Cargo workspace as the backend (`backend/crates/agent`), sharing `backend/crates/protocol`.
 - systemd service as root: it needs `/var/lib/incus/unix.socket` and must open root shells. It must build for `x86_64` and `aarch64`.
-- On NixOS it's a module (`services.incus-ui-agent = { enable; shellUser ? "root"; }`, `nixosModules.agent` in the flake): unit `incus-ui-agent`,
+- On NixOS it's a module (`services.incus-ui-agent = { enable; shellUser ? "root"; firewall.enable ? true; }`, `nixosModules.agent` in the flake): unit `incus-ui-agent`,
   `run --state-dir /var/lib/incus-ui-agent`, `StateDirectory` 0700, `Requires=`/`After=incus.service`, `Restart=always`, `RestartSec=5`,
   and `ConditionPathExists=/var/lib/incus-ui-agent/hub.toml`, so it is skipped until enrolled. Enrolling is manual:
   `incus-ui-agent enroll - --state-dir /var/lib/incus-ui-agent` (token on stdin), then `systemctl start incus-ui-agent`
   ([guide-dev-setup](../guides/guide-dev-setup.md)). Tested by the flake's `checks.<system>.modules` VM test.
 - State in `/var/lib/incus-ui-agent/` (0700, `--state-dir`): `agent.crt`, `agent.key` (0600), `hub.toml` (`hub_urls`, `hub_fingerprint`, `host_id`).
 - CLI: `incus-ui-agent enroll <token|-> [--state-dir DIR] [--force]` and
-  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root] [--login-program login] [--sftp-server PATH]`.
+  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root] [--login-program login] [--sftp-server PATH] [--disable-auto-firewall]`.
   `enroll -` reads the token from stdin (whitespace trimmed) and is the preferred form, since an argument shows in `/proc/<pid>/cmdline`;
   the token as an argument still works. `run` without a `hub.toml` logs "not enrolled; run `incus-ui-agent enroll <token>`" and exits 0, so systemd doesn't restart-loop on it.
   `--sftp-server` is OpenSSH's, for the files of the host itself; without it they are `unsupported`. The module passes it.
@@ -73,7 +73,9 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   A link that stayed up at least 60 s resets the backoff to 1 s.
 - Ping every 15 s, and push `stats` (the `host.info` data, and `cpu_used`) every 15 s.
   `cpu_used` is the part (0 to 1) of all cores' time since the last push that was busy, from `/proc/stat`; waiting for the disk is idle. The first reading is taken when the link opens. It is left out if it can't be known.
-  `net_rx` and `net_tx` are the bytes since boot of all hardware interfaces (`/sys/class/net/*/device`), left out if there are none, and once when the set of interfaces changes: one that comes back from an instance would look like traffic. The hub marks the host `offline` 30 s after the last message
+  `net_rx` and `net_tx` are the bytes since boot of all hardware interfaces (`/sys/class/net/*/device`), left out if there are none, and once when the set of interfaces changes: one that comes back from an instance would look like traffic.
+  `battery_percent` (0–100) and optional `battery_status` (`Charging`, `Discharging`, `Full`, ...) come from the first present system `Battery` under `/sys/class/power_supply` (skipping `scope == "Device"`), left out on hosts without one.
+  The hub marks the host `offline` 30 s after the last message
   (checked every second; the silent link is then dropped) or at once when the link drops.
   The agent drops the link if nothing (not even a pong) came from the hub for 45 s, or if one send to the hub is stuck for 45 s.
 - The hub pings every 15 s too, so a healthy link never trips the agent's 45 s limit; a send to the agent stuck for 30 s drops the link.
@@ -177,7 +179,8 @@ What Incus does was read in its 7.0.2 source, not tried on a host. Code: `backup
 - Incus ends the reply of a failed export cleanly. So the tar is walked, and only if its end (a zero header between entries)
   came is the gzip stream finished and the stream ended without an error. Codes: `not_found`, `incus_error`, `incus_unavailable`.
 - `backup.import` takes and answers pieces as `files.write` does, and passes them on (`import.rs`) as
-  `POST /1.0/instances?project=` (`Content-Type: application/octet-stream`, `X-Incus-name`, `X-Incus-pool`, chunked).
+  `POST /1.0/instances?project=` (`Content-Type: application/octet-stream`, `X-Incus-name`, `X-Incus-pool`, `X-Incus-copy: true`, `X-Incus-config: boot.autostart=false`, chunked).
+  `X-Incus-copy: true` makes Incus generate a fresh `volatile.uuid` (Incus rejects overriding `volatile.uuid` in `X-Incus-config`).
   A body that is cut leaves nothing. The last line is `{"operation": …}`. `no_space` is looked for before the start, on the
   file system of `/var/lib/incus/backups`.
 
@@ -255,6 +258,12 @@ What Incus does was read in its 7.0.2 source, not tried on a host. Code: `image.
   So Ctrl-C doesn't stop what runs in it, and that lives on when the host shell ends, also at a sign-out. `sudo -iu <user>` has neither problem.
 - When the agent itself stops or crashes, the kernel closes its PTYs: the same hangup, but nobody kills a shell that ignores it.
 - `error.code`: `bad_args`, and `shell_failed` when `login` can't be started, or the PTY or the wait for `login` fails.
+
+## Automatic firewall
+- On by default (`services.incus-ui-agent.firewall.enable = true`; opt out with `false` or `--disable-auto-firewall`). Code: `firewall.rs`.
+- Every 10 s the agent reads `GET /1.0/instances?recursion=1&all-projects=true` and collects `tcp`/`udp` host-bound `proxy` devices of `Running` instances (`bind` not `instance`/`guest`/`container`, non-loopback `listen` IP, port != 0).
+- At runtime it picks `nftables` (`inet nixos-fw`, dedicated chain `incus-ui-proxy` jumped from `input-allow` or `input`) or `iptables`/`ip6tables` (`nixos-fw` or `INPUT`, dedicated chain `INCUS_UI_PROXY`). Only rewrites rules when the port set changes or the jump rule is missing (e.g. after a firewall reload).
+- Rules are left in place if the agent restarts, and reconciled again on start.
 
 ## Security
 - The agent is root, so the hub is effectively root on every host. Hub-side safeguards:

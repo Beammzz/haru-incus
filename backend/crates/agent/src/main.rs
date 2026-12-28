@@ -66,6 +66,9 @@ enum Command {
         /// Mark this host as the one running the hub.
         #[arg(long)]
         is_hub_host: bool,
+        /// Disable automatically opening firewall ports for running instances' proxy devices.
+        #[arg(long)]
+        disable_auto_firewall: bool,
     },
     /// Internal detached runner invoked via `systemd-run`.
     #[command(hide = true)]
@@ -200,6 +203,7 @@ async fn main() -> ExitCode {
             allow_reboot,
             reboot_note,
             is_hub_host,
+            disable_auto_firewall,
         } => {
             let update = match validate_update_flags(
                 update_flake,
@@ -239,6 +243,10 @@ async fn main() -> ExitCode {
                 protocol::PROTOCOL_VERSION,
                 state.hub.host_id
             );
+            if !disable_auto_firewall {
+                let fw_incus = Arc::new(incus::Incus::new(incus_socket.clone()));
+                tokio::spawn(agent::firewall::run(fw_incus));
+            }
             let ctx = Arc::new(Ctx {
                 incus: incus::Incus::new(incus_socket),
                 root: PathBuf::from("/"),

@@ -56,4 +56,31 @@ extension HostUsage on HostSummary {
       _ => null,
     };
   }
+
+  /// The host's battery level, when it has one and is online.
+  BatteryInfo? get battery {
+    final percent = _number('battery_percent');
+    if (percent == null) return null;
+    final status = switch (hostInfo?.additionalProperties['battery_status']) {
+      final String text when text.isNotEmpty => text,
+      _ => null,
+    };
+    return BatteryInfo(percent.round().clamp(0, 100), status: status);
+  }
+}
+
+/// Charge level of a host's battery (from `/sys/class/power_supply`).
+class BatteryInfo {
+  const BatteryInfo(this.percent, {this.status});
+
+  /// 0 to 100.
+  final int percent;
+
+  /// Kernel status text (for example `Charging`, `Discharging`, `Full`).
+  final String? status;
+
+  bool get isCharging => status?.toLowerCase() == 'charging';
+  bool get isDischarging => status?.toLowerCase() == 'discharging';
+
+  String get text => status == null ? '$percent%' : '$percent% · $status';
 }

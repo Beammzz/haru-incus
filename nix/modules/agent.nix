@@ -37,6 +37,18 @@ in
       description = "User whose login shell the host shell runs.";
     };
 
+    firewall = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Automatically open firewall ports for running instances' non-loopback
+          Incus proxy devices, like Docker's published ports. Auto-detects
+          `nftables` (`inet nixos-fw`) or `iptables`/`ip6tables` at runtime.
+        '';
+      };
+    };
+
     update = {
       enable = lib.mkOption {
         type = lib.types.bool;
@@ -135,6 +147,10 @@ in
       path = [
         config.systemd.package
       ]
+      ++ lib.optionals cfg.firewall.enable [
+        pkgs.nftables
+        pkgs.iptables
+      ]
       ++ lib.optionals update.enable [
         config.nix.package
         pkgs.git
@@ -156,6 +172,7 @@ in
             "--sftp-server"
             "${config.services.openssh.package}/libexec/sftp-server"
           ]
+          ++ lib.optional (!cfg.firewall.enable) "--disable-auto-firewall"
           ++ lib.optionals update.enable (
             [
               "--update-flake=${update.flake}"
