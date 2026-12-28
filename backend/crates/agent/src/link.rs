@@ -232,6 +232,12 @@ where
                             data["net_rx"] = rx.into();
                             data["net_tx"] = tx.into();
                         }
+                        if let Some(battery) = info::battery(&ctx.root) {
+                            data["battery_percent"] = battery.percent.into();
+                            if let Some(status) = battery.status {
+                                data["battery_status"] = status.into();
+                            }
+                        }
                         send(sink, text(&AgentMsg::Stats { data })).await?;
                     }
                     Err(e) => tracing::warn!("host stats: {e:#}"),

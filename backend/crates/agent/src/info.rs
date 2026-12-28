@@ -114,6 +114,52 @@ impl NetBytes {
     }
 }
 
+/// Host battery reading from `/sys/class/power_supply`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Battery {
+    /// Charge level, 0 to 100.
+    pub percent: u8,
+    /// Kernel status text (for example `Charging`, `Discharging`, `Full`).
+    pub status: Option<String>,
+}
+
+/// Read the first present system battery under `<root>/sys/class/power_supply`.
+/// Skips peripheral batteries (`scope == "Device"`) and non-battery supplies.
+pub fn battery(root: &Path) -> Option<Battery> {
+    let mut entries: Vec<_> = std::fs::read_dir(root.join("sys/class/power_supply"))
+        .ok()?
+        .flatten()
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let dir = entry.path();
+        let field = |name: &str| {
+            std::fs::read_to_string(dir.join(name))
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        };
+        if !field("type").is_some_and(|t| t.eq_ignore_ascii_case("battery")) {
+            continue;
+        }
+        if field("present").as_deref() == Some("0") {
+            continue;
+        }
+        if field("scope").is_some_and(|s| s.eq_ignore_ascii_case("device")) {
+            continue;
+        }
+        let Some(percent) = field("capacity").and_then(|c| c.parse::<u8>().ok()) else {
+            continue;
+        };
+        let status = field("status").filter(|s| !s.eq_ignore_ascii_case("unknown"));
+        return Some(Battery {
+            percent: percent.min(100),
+            status,
+        });
+    }
+    None
+}
+
 /// The kernel's hostname, or `unknown`.
 pub fn hostname(root: &Path) -> String {
     read(root, "proc/sys/kernel/hostname")
@@ -308,6 +354,60 @@ mod tests {
             Some("/nix/store/kern-1")
         );
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn battery_reads_first_present_system_battery() {
+        let dir = std::env::temp_dir().join(format!("incus-ui-agent-bat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(battery(&dir), None);
+
+        let add = |name: &str, files: &[(&str, &str)]| {
+            let one = dir.join("sys/class/power_supply").join(name);
+            std::fs::create_dir_all(&one).unwrap();
+            for (k, v) in files {
+                std::fs::write(one.join(k), format!("{v}\n")).unwrap();
+            }
+        };
+        // Non-battery supply, absent battery, and peripheral battery are skipped.
+        add("AC", &[("type", "Mains"), ("online", "1")]);
+        add(
+            "BAT0",
+            &[("type", "Battery"), ("present", "0"), ("capacity", "50")],
+        );
+        add(
+            "hid-mouse",
+            &[("type", "Battery"), ("scope", "Device"), ("capacity", "30")],
+        );
+        assert_eq!(battery(&dir), None);
+
+        add(
+            "bms",
+            &[
+                ("type", "Battery"),
+                ("present", "1"),
+                ("capacity", "84"),
+                ("status", "Charging"),
+            ],
+        );
+        assert_eq!(
+            battery(&dir),
+            Some(Battery {
+                percent: 84,
+                status: Some("Charging".to_owned()),
+            })
+        );
+
+        std::fs::write(dir.join("sys/class/power_supply/bms/status"), "Unknown\n").unwrap();
+        std::fs::write(dir.join("sys/class/power_supply/bms/capacity"), "105\n").unwrap();
+        assert_eq!(
+            battery(&dir),
+            Some(Battery {
+                percent: 100,
+                status: None,
+            })
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

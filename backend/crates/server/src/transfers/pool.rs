@@ -275,7 +275,7 @@ async fn move_one(
     }
     match look(target, name, id, pool).await {
         Found::Moved => {}
-        Found::NotMoved if failed => return Err(Stop::Failed(why)),
+        Found::NotMoved if failed => return Err(Stop::Failed(with_limit_note(why))),
         Found::NotMoved | Found::CannotTell => return Err(Stop::Unknown(why)),
         // What is left of Incus's move is made here.
         Found::Unnamed(at) => {
@@ -286,6 +286,20 @@ async fn move_one(
         }
     }
     Ok(failed.then_some(why))
+}
+
+/// Add a clear note when Incus refuses the temporary copy because of a
+/// project's aggregate limit (`limits.cpu`, `limits.memory`, `limits.disk`).
+fn with_limit_note(why: String) -> String {
+    if why.contains("Reached maximum aggregate value") {
+        format!(
+            "{why}. Incus needs room for a temporary copy inside the project during a move: \
+             temporarily raise or remove this limit under Projects, move the instance, then set \
+             it back."
+        )
+    } else {
+        why
+    }
 }
 
 /// The message for one that is on `pool` under the temporary name `at`. A
@@ -458,4 +472,21 @@ pub async fn move_to_pool(
     let caller = Caller::Person(user);
     let run = run(target, claim, name, pool, moving);
     Ok(target::spawn_host_job(&state, &caller, job, run))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_note_for_project_aggregate_limit_errors() {
+        let raw = r#"Failed requesting instance create on destination: Failed checking if instance creation allowed: Reached maximum aggregate value "2" for "limits.cpu" in project "Windows""#;
+        let out = with_limit_note(raw.to_owned());
+        assert!(out.starts_with(raw));
+        assert!(out.contains("temporary copy inside the project"));
+        assert!(out.contains("Projects"));
+
+        let other = "no space left on device";
+        assert_eq!(with_limit_note(other.to_owned()), other);
+    }
 }
