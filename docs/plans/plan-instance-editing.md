@@ -1,9 +1,9 @@
 ---
 id: plan-instance-editing
 type: plan
-status: active
+status: done
 tags: [plan, backend, frontend, incus-api, auth]
-updated: 2026-12-27
+updated: 2026-12-28
 summary: Build plan for instance editing: a versioned draft, typed settings and devices, YAML, and the Config tab.
 ---
 
