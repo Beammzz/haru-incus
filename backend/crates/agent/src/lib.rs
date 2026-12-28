@@ -2,6 +2,7 @@
 //! its unix socket, host shells and host facts. The binary in `main.rs` is a thin CLI.
 
 pub mod backoff;
+pub mod backup;
 pub mod enroll;
 pub mod exec;
 pub mod files;
@@ -20,5 +21,6 @@ pub mod sftp;
 pub mod spice;
 pub mod state;
 pub mod streams;
+pub mod tar_end;
 pub mod tls;
 pub mod updates;

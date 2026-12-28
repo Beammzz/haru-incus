@@ -22,7 +22,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
 - `server` modules: `config`, `db`, `auth`, `access_log`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `incus` (typed calls over `incus.request`),
   `hosts`, `instances` (cache, model, API), `storage`, `networks`, `projects`, `oci`, `images` (list of the image server, create of containers and VMs),
-  `local_images` (the images a host keeps), `transfers` (rename, pool move),
+  `local_images` (the images a host keeps), `transfers` (rename, copy, pool move, export, import),
   `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
@@ -485,6 +485,16 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - If the write of the clean up fails, the copy that the job made (by its `volatile.uuid`) is deleted, its delete protection taken off first. A lost answer is
   checked: a copy that is clean stays. If the delete fails too, the message says to delete it.
 - A hub that stops during the job leaves the copy as far as it got; it doesn't start by itself.
+
+## Export and import
+Code: `transfers/backup.rs`. Both need a fresh TOTP code, checked before anything else, and refuse API keys.
+- `GET /api/v1/hosts/{host}/instances/{name}/export?project=&snapshots=` streams `<name>-<yyyymmdd>.tar.gz` without a `Content-Length`.
+  What fails before the first byte is a JSON error, what fails later cuts the reply. HTTP/1.0 is `505`. It holds the instance's write lock as long as it runs.
+- `PUT /api/v1/hosts/{host}/instance-imports/{name}?project=&pool=`, the file as the body → `202 {job_id}` (`instance.import`). Refused before anything is sent:
+  a bad or taken name, no `Content-Length` (`411`), a pool with less free space than the file. The names are locked ("it is being imported; ...") until the job ends.
+- Once Incus has made it, the job sets `boot.autostart` to `false` and takes off the `user.incusui.*` keys and each `volatile.<nic>.hwaddr` that another instance of the host has.
+  It never starts or deletes the instance. Where Incus's end or the clean-up fails, the message says that it may be there and wasn't cleaned up; so also after a restart of the hub.
+- An Incus error that may quote the file's settings is replaced with a fixed text.
 
 ## Storage and networks
 - Read live from Incus, people only ([spec-storage-networks](spec-storage-networks.md)). Code: `storage/`, `networks/`.

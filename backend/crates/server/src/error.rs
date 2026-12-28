@@ -168,6 +168,12 @@ impl ApiError {
         "conflict",
         "it is being copied; try again when that is done",
     );
+    /// The answer to a write on the name of an instance that is being imported.
+    pub const IMPORTING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "it is being imported; try again when that is done",
+    );
     /// The name is held by a publish of the instance as it is.
     pub const PUBLISHING: Self = Self::new(
         StatusCode::CONFLICT,

@@ -272,6 +272,19 @@ pub enum NotDone {
     Unknown(IncusError),
 }
 
+/// [`follow`], and tell a failed operation from one whose end isn't known.
+pub async fn follow_end(reg: &Registry, host: &str, operation: &str) -> Result<(), NotDone> {
+    follow(reg, host, operation).await.map_err(|e| {
+        // Only the end of the operation says that it failed: not an error reply
+        // to a look at it, nor giving up on it.
+        let ended = e.code == INCUS_ERROR && e.http.is_none() && e.message != GAVE_UP;
+        match ended {
+            true => NotDone::Failed(e),
+            false => NotDone::Unknown(e),
+        }
+    })
+}
+
 /// [`send`], then [`follow`] the operation if Incus starts one.
 pub async fn send_and_follow(
     reg: &Registry,
@@ -281,15 +294,7 @@ pub async fn send_and_follow(
     body: Option<Value>,
 ) -> Result<(), NotDone> {
     match send(reg, host, method, path, body).await {
-        Ok(Value::String(operation)) => follow(reg, host, &operation).await.map_err(|e| {
-            // Only the end of the operation says that it failed: not an error
-            // reply to a look at it, nor giving up on it.
-            let ended = e.code == INCUS_ERROR && e.http.is_none() && e.message != GAVE_UP;
-            match ended {
-                true => NotDone::Failed(e),
-                false => NotDone::Unknown(e),
-            }
-        }),
+        Ok(Value::String(operation)) => follow_end(reg, host, &operation).await,
         Ok(_) => Ok(()),
         Err(e) if e.http.is_some() && !is_lost(&e) => Err(NotDone::Failed(e)),
         Err(e) => Err(NotDone::Unknown(e)),

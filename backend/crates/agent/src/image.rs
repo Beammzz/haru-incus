@@ -426,16 +426,15 @@ fn broke_off() -> RpcError {
 }
 
 /// Incus's reply to an export, once its head is there.
-struct Export {
+pub(crate) struct Export {
     headers: HeaderMap,
-    body: Incoming,
+    pub(crate) body: Incoming,
     /// Closed with this.
     _connection: JoinSet<()>,
 }
 
 impl Export {
     async fn get(incus: &Incus, project: Option<&str>, fingerprint: &str) -> Result<Export> {
-        let unavailable = |e: anyhow::Error| err("incus_unavailable", format!("{e:#}"));
         let mut path = format!("/1.0/images/{fingerprint}/export");
         if let Some(project) = project {
             path = format!("{path}?project={}", segment(project));
@@ -444,6 +443,18 @@ impl Export {
             .header(header::HOST, "localhost")
             .body(Empty::<Bytes>::new())
             .map_err(|e| err("bad_args", e.to_string()))?;
+        Export::send(incus, request).await
+    }
+
+    /// Send `request` on a connection of its own, which lasts as long as the
+    /// reply is read.
+    pub(crate) async fn send<B>(incus: &Incus, request: Request<B>) -> Result<Export>
+    where
+        B: Body + Send + 'static,
+        B::Data: Send,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let unavailable = |e: anyhow::Error| err("incus_unavailable", format!("{e:#}"));
         let connect = async {
             let stream = UnixStream::connect(incus.socket()).await?;
             let builder = hyper::client::conn::http1::Builder::new()

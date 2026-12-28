@@ -1,5 +1,5 @@
-//! Who may write to an instance: a swap, a rename or a copy has its names for
-//! itself, a publish of an instance has its name, and any number of other writes
+//! Who may write to an instance: a swap, a rename, a copy or an import has its
+//! names for itself, a publish of an instance has its name, and any number of other writes
 //! may share one. In memory, by host and name.
 
 use std::collections::HashMap;
@@ -39,6 +39,7 @@ enum Holder {
     Swap,
     Rename,
     Copy,
+    Import,
 }
 
 impl Entry {
@@ -48,6 +49,7 @@ impl Entry {
             Holder::Swap => ApiError::SWAP_RUNNING,
             Holder::Rename => ApiError::RENAMING,
             Holder::Copy => ApiError::COPYING,
+            Holder::Import => ApiError::IMPORTING,
         }
     }
 }
@@ -206,6 +208,13 @@ impl Locks {
         let names = versions(name).into_iter().filter(|name| name != source);
         let names = names.map(|name| (name, true)).collect();
         self.claim(host, names, Holder::Copy)
+    }
+
+    /// For an import that is to be `name`: that and the names of its versions
+    /// are locked.
+    pub fn claim_import(self: &Arc<Self>, host: &str, name: &str) -> Result<Claim, ApiError> {
+        let names = versions(name).map(|name| (name, true));
+        self.claim(host, names.to_vec(), Holder::Import)
     }
 
     /// Take `names`, each with whether new writes are kept out. `409 conflict`,

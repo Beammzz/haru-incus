@@ -2192,3 +2192,325 @@ async fn a_move_waits_for_the_cleanup_of_a_crashed_container() {
     moves(&mut t, "web", "fast").await;
     assert_eq!(config(&t, "web", "volatile.last_state.power"), "STOPPED");
 }
+
+/// Export and import, with a hand-rolled agent that keeps to
+/// `docs/specs/spec-agent.md`.
+mod file {
+    use std::time::Duration;
+
+    use axum::body::Body;
+    use axum::http::{Method, Request, Response, StatusCode, header};
+    use http_body_util::BodyExt;
+    use protocol::{AgentMsg, HubMsg, RpcError};
+    use serde_json::{Value, json};
+    use server::app::router;
+    use server::auth::session;
+    use server::clock::Clock;
+    use tokio::task::JoinHandle;
+    use tokio::time::timeout;
+    use tower::ServiceExt;
+
+    use super::common::hub::{Hub, TestAgent, res_ok};
+    use super::common::incus::{operation, sync};
+    use super::common::tls::AgentCert;
+
+    const OPERATION: &str = "/1.0/operations/0a-1b";
+    const WAIT: &str = "/1.0/operations/0a-1b/wait?timeout=30";
+    const ALL: &str = "/1.0/instances?recursion=1&all-projects=true";
+    const MAC: &str = "00:16:3e:aa:bb:cc";
+    const OWN: &str = "00:16:3e:11:22:33";
+
+    struct Setup {
+        hub: Hub,
+        agent: TestAgent,
+        host: String,
+        /// How Incus's operation goes.
+        ends: (u16, Value),
+        /// Whether the instance is there.
+        made: bool,
+        /// The writes that Incus was asked for.
+        writes: Vec<(String, String, Value)>,
+    }
+
+    async fn setup() -> Setup {
+        let mut hub = Hub::new().await;
+        hub.state.session_check = Duration::from_millis(100);
+        let cert = AgentCert::new();
+        let host = hub.host("homelab", Some(&cert)).await;
+        let agent = hub.agent(&host, &cert).await;
+        Setup {
+            hub,
+            agent,
+            host,
+            ends: operation(200, ""),
+            made: false,
+            writes: Vec::new(),
+        }
+    }
+
+    type Answer = JoinHandle<Response<Body>>;
+
+    /// The instance as Incus has it after the import.
+    fn imported() -> Value {
+        json!({"name": "web", "project": "default", "config": {
+            "user.incusui.previous_of": "web",
+            "user.incusui.image": "docker.io/library/nginx",
+            "volatile.eth0.hwaddr": MAC,
+            "volatile.eth1.hwaddr": OWN,
+            "volatile.last_state.power": "RUNNING",
+        }, "expanded_devices": {}})
+    }
+
+    impl Setup {
+        fn send(&self, method: Method, rest: &str, size: Option<u64>, body: &str) -> Answer {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(format!("/api/v1/hosts/{}/{rest}", self.host))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", self.hub.session),
+                );
+            if let Some(size) = size {
+                request = request.header(header::CONTENT_LENGTH, size);
+            }
+            let app = router(self.hub.state.clone());
+            let request = request.body(Body::from(body.to_owned())).unwrap();
+            tokio::spawn(async move { app.oneshot(request).await.unwrap() })
+        }
+
+        fn export(&self) -> Answer {
+            self.send(Method::GET, "instances/web/export", None, "")
+        }
+
+        fn import(&self, size: Option<u64>) -> Answer {
+            let rest = "instance-imports/web?pool=tank";
+            self.send(Method::PUT, rest, size, "hello")
+        }
+
+        async fn reply(&mut self, id: u64, args: &Value) {
+            let path = args["path"].as_str().unwrap().to_owned();
+            let method = args["method"].as_str().unwrap().to_owned();
+            let missing = (404, json!({"type": "error", "error": "not found"}));
+            let (status, body) = match (method.as_str(), path.as_str()) {
+                ("GET", "/1.0/instances/web") if self.made => sync(imported()),
+                ("GET", "/1.0/storage-pools/tank/resources") => {
+                    sync(json!({"space": {"total": 1000, "used": 900}}))
+                }
+                ("GET", ALL) => sync(json!([
+                    imported(),
+                    {"name": "web", "project": "media", "config": {},
+                        "expanded_devices": {"eth0": {"type": "nic", "hwaddr": MAC}}},
+                ])),
+                ("GET", WAIT) => {
+                    self.made = self.ends == operation(200, "");
+                    self.ends.clone()
+                }
+                ("GET", _) => missing,
+                _ => {
+                    self.writes.push((method, path, args["body"].clone()));
+                    sync(json!({}))
+                }
+            };
+            let data = json!({"status": status, "body": body});
+            self.agent.send(&res_ok(id, data)).await;
+        }
+
+        /// Answer what the hub asks Incus until it opens a stream.
+        async fn opening(&mut self) -> (u32, String, Value) {
+            loop {
+                match self.agent.msg().await {
+                    HubMsg::Req { id, args, .. } => self.reply(id, &args).await,
+                    HubMsg::StreamOpen {
+                        stream_id,
+                        kind,
+                        args,
+                    } => return (stream_id, kind, args),
+                    HubMsg::StreamAck { .. } | HubMsg::StreamClose { .. } => {}
+                    other => panic!("expected stream_open, got {other:?}"),
+                }
+            }
+        }
+
+        async fn opened(&mut self) -> (u32, String, Value) {
+            let (stream_id, kind, args) = self.opening().await;
+            self.agent.send(&AgentMsg::StreamOpened { stream_id }).await;
+            (stream_id, kind, args)
+        }
+
+        async fn close(&mut self, stream_id: u32, error: Option<&str>) {
+            let error = error.map(|message| RpcError {
+                code: "incus_error".into(),
+                message: message.into(),
+            });
+            let close = AgentMsg::StreamClose {
+                stream_id,
+                code: None,
+                error,
+            };
+            self.agent.send(&close).await;
+        }
+
+        /// The answer to a request that opens no stream.
+        async fn refused(&mut self, mut answer: Answer) -> (u16, String) {
+            let res = loop {
+                tokio::select! {
+                    res = &mut answer => break res.unwrap(),
+                    msg = self.agent.msg() => match msg {
+                        HubMsg::Req { id, args, .. } => self.reply(id, &args).await,
+                        other => panic!("unexpected {other:?}"),
+                    },
+                }
+            };
+            error_of(res).await
+        }
+
+        /// Upload `hello` and give the job that follows, ended.
+        async fn imported(&mut self) -> Value {
+            let answer = self.import(Some(5));
+            let (id, kind, args) = self.opened().await;
+            assert_eq!(kind, "backup.import");
+            assert_eq!(args, json!({"name": "web", "pool": "tank", "size": 5}));
+            let (_, bytes) = self.agent.next_binary().await;
+            assert_eq!(bytes, b"hello");
+            self.agent.binary(id, &5u32.to_be_bytes()).await;
+            let line = format!("{}\n", json!({"operation": OPERATION}));
+            self.agent.binary(id, line.as_bytes()).await;
+            self.close(id, None).await;
+            let res = answer.await.unwrap();
+            assert_eq!(res.status(), StatusCode::ACCEPTED);
+            let id = json_of(res).await["job_id"].as_str().unwrap().to_owned();
+            for _ in 0..500 {
+                let (_, job) = self.hub.get(&format!("/api/v1/jobs/{id}")).await;
+                if job["state"] != "running" {
+                    assert_eq!(job["kind"], "instance.import");
+                    return job;
+                }
+                let soon = timeout(Duration::from_millis(10), self.agent.msg()).await;
+                if let Ok(HubMsg::Req { id, args, .. }) = soon {
+                    self.reply(id, &args).await;
+                }
+            }
+            panic!("the job never finished");
+        }
+    }
+
+    async fn json_of(res: Response<Body>) -> Value {
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn error_of(res: Response<Body>) -> (u16, String) {
+        let status = res.status().as_u16();
+        let body = json_of(res).await;
+        (
+            status,
+            body["error"]["message"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn both_need_a_fresh_code() {
+        let mut s = setup().await;
+        s.hub.clock.advance(session::FRESH);
+        for answer in [s.export(), s.import(Some(5))] {
+            assert_eq!(s.refused(answer).await.0, 403);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_export_is_a_download_that_holds_the_instance() {
+        let mut s = setup().await;
+        let answer = s.export();
+        let (id, kind, args) = s.opened().await;
+        assert_eq!(kind, "backup.export");
+        assert_eq!(args, json!({"name": "web", "snapshots": false}));
+        s.agent.binary(id, b"gzip").await;
+        let res = answer.await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(!res.headers().contains_key(header::CONTENT_LENGTH));
+        let date = time::OffsetDateTime::from_unix_timestamp(
+            s.hub
+                .clock
+                .now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64,
+        )
+        .unwrap()
+        .date();
+        let name = format!(
+            "web%2D{:04}{:02}{:02}%2Etar%2Egz",
+            date.year(),
+            u8::from(date.month()),
+            date.day()
+        );
+        assert_eq!(
+            res.headers()[header::CONTENT_DISPOSITION],
+            format!("attachment; filename*=UTF-8''{name}")
+        );
+        // A later failure cuts the body.
+        s.close(id, Some("broke off")).await;
+        assert!(res.into_body().collect().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_export_that_fails_at_once_is_an_error_reply() {
+        let mut s = setup().await;
+        let answer = s.export();
+        let (id, ..) = s.opened().await;
+        s.close(id, Some("no such volume")).await;
+        let got = error_of(answer.await.unwrap()).await;
+        assert_eq!(got, (502, "no such volume".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn an_import_is_refused_before_the_stream() {
+        let mut s = setup().await;
+        let answer = s.import(None);
+        assert_eq!(s.refused(answer).await.0, 411);
+        let answer = s.import(Some(101));
+        let (status, message) = s.refused(answer).await;
+        assert_eq!(status, 400, "{message}");
+        assert!(message.starts_with("the pool has only"), "{message}");
+        s.made = true;
+        let answer = s.import(Some(5));
+        let got = s.refused(answer).await;
+        assert_eq!(
+            got,
+            (409, "there is already an instance named web".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_import_is_cleaned_up_and_not_started() {
+        let mut s = setup().await;
+        let job = s.imported().await;
+        assert_eq!(job["state"], "success", "{job}");
+        let config = json!({"config": {
+            "boot.autostart": "false",
+            "user.incusui.previous_of": "",
+            "user.incusui.image": "",
+            "volatile.eth0.hwaddr": "",
+        }});
+        let patch = ("PATCH".to_owned(), "/1.0/instances/web".to_owned(), config);
+        assert_eq!(s.writes, [patch]);
+    }
+
+    #[tokio::test]
+    async fn incuss_refusal_is_the_jobs_without_settings() {
+        for (why, shown) in [
+            ("No space left on device", "No space left on device"),
+            (
+                "Invalid value for environment.TOKEN: hunter2",
+                "Incus refused a setting in the file; the host's Incus log says which",
+            ),
+        ] {
+            let mut s = setup().await;
+            s.ends = operation(400, why);
+            let job = s.imported().await;
+            assert_eq!(job["state"], "failure", "{job}");
+            assert_eq!(job["message"], shown);
+            assert!(s.writes.is_empty());
+        }
+    }
+}

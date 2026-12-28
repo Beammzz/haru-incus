@@ -39,6 +39,8 @@ num-bigint = "0.4"
 sha1 = "0.10"
 png = "0.18.1"
 jpeg-encoder = "0.7.1"
+# Compresses an export of an instance.
+flate2 = "1.1"
 # Incus answers an export of a split image with both files in one reply.
 multer = { version = "3.1.0", default-features = false }
 tracing = "0.1.45"

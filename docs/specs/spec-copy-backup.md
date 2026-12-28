@@ -52,7 +52,7 @@ summary: Rename, copy and move instances between pools, export one to your devic
   The file holds all files and settings, passwords too, so it needs a fresh code. The size isn't known before;
   the app shows what has come.
 - **Import:** a file, a name, a pool. It always needs a fresh code: the file can carry any setting, one that opens the host too,
-  and the hub can't check before Incus has made it. The instance is left stopped. Incus needs the space twice for a moment.
+  and the hub can't check before Incus has made it. The instance is left stopped, with its autostart off so that it doesn't start at the host's next boot. Incus needs the space twice for a moment.
   The hub takes incus-ui's marks off, and a MAC that another instance of the host has.
   A name that is taken, or a volume that the host lacks, is refused with Incus's text.
 - Through the proxy about 2.9 MB/s: 10 GB is about an hour. An import needs the app open.

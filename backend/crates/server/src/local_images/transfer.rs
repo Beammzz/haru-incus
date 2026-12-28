@@ -4,6 +4,8 @@
 //! whole disk, passwords too, and a crafted one that is put in looks able to
 //! reach the host.
 
+use std::time::Duration;
+
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::QueryRejection;
@@ -73,10 +75,11 @@ async fn arguments(
     Ok(args)
 }
 
-/// The next bytes of `stream`; `None` at its end, when the agent had all.
-async fn next(stream: &AgentStream) -> Result<Option<Bytes>, ApiError> {
+/// The next bytes of `stream`, which may take `quiet`; `None` at its end, when
+/// the agent had all.
+pub(crate) async fn next(stream: &AgentStream, quiet: Duration) -> Result<Option<Bytes>, ApiError> {
     loop {
-        match timeout(STALLED, stream.next()).await {
+        match timeout(quiet, stream.next()).await {
             Err(_) => return Err(ApiError::HOST_TIMEOUT),
             Ok(StreamEvent::Opened) => {}
             Ok(StreamEvent::Data(bytes)) => return Ok(Some(bytes)),
@@ -94,7 +97,7 @@ async fn parts(state: &AppState, host: &str, args: Value) -> Result<Vec<ImageFil
     }
     let stream = files::open(&state.registry, host, KIND, args).await?;
     let mut line = Vec::new();
-    while let Some(bytes) = next(&stream).await? {
+    while let Some(bytes) = next(&stream, STALLED).await? {
         stream.ack(bytes.len());
         line.extend_from_slice(&bytes);
         if line.len() > MAX_LIST {
@@ -107,10 +110,11 @@ async fn parts(state: &AppState, host: &str, args: Value) -> Result<Vec<ImageFil
 }
 
 /// Pass on all that comes, `bytes` first.
-async fn send(
+pub(crate) async fn send(
     stream: AgentStream,
     mut bytes: Bytes,
     tx: &mpsc::Sender<Bytes>,
+    quiet: Duration,
 ) -> Result<(), String> {
     loop {
         let len = bytes.len();
@@ -119,12 +123,24 @@ async fn send(
             .map_err(|_| "the client stopped reading")?;
         // There is room for one more piece here, no matter how slow the client.
         stream.ack(len);
-        match next(&stream).await {
+        match next(&stream, quiet).await {
             Ok(Some(more)) => bytes = more,
             Ok(None) => return Ok(()),
             Err(e) => return Err(e.message.into_owned()),
         }
     }
+}
+
+/// Without chunks, a body of unknown size ends with its connection.
+pub(crate) fn check_chunked(version: Version) -> Result<(), ApiError> {
+    if version < Version::HTTP_11 {
+        return Err(ApiError {
+            status: StatusCode::HTTP_VERSION_NOT_SUPPORTED,
+            code: "bad_request",
+            message: "a download needs HTTP/1.1: set the proxy to use it".into(),
+        });
+    }
+    Ok(())
 }
 
 /// `GET .../local-images/{fingerprint}/files` → [`ImageFiles`].
@@ -202,14 +218,7 @@ pub async fn download(
     version: Version,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    // Without chunks, a body of unknown size ends with its connection.
-    if version < Version::HTTP_11 {
-        return Err(ApiError {
-            status: StatusCode::HTTP_VERSION_NOT_SUPPORTED,
-            code: "bad_request",
-            message: "a download needs HTTP/1.1: set the proxy to use it".into(),
-        });
-    }
+    check_chunked(version)?;
     if !PARTS.contains(&part.as_str()) {
         return Err(ApiError::not_found(NO_PART));
     }
@@ -223,13 +232,13 @@ pub async fn download(
     args["part"] = part.into();
     let stream = files::open(&state.registry, &host, KIND, args).await?;
     // What fails before the first byte still gets a proper answer.
-    let first = next(&stream).await?;
+    let first = next(&stream, STALLED).await?;
     let first = first.ok_or_else(|| ApiError::agent_error("it sent nothing"))?;
     Ok(files::attachment(&name, |tx| async move {
         tokio::select! {
             biased;
             () = guard.ended() => Err("access ended".to_owned()),
-            sent = send(stream, first, &tx) => sent,
+            sent = send(stream, first, &tx, STALLED) => sent,
         }
     }))
 }

@@ -137,6 +137,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   - `iso.upload {pool, name, size}` and `iso.download {pool, name, url, sha256?}`: an ISO for Incus (see [ISOs](#isos)).
   - `image.upload {project?, alias, vm, size, metadata_size?}` and `image.download {project?, fingerprint, part?}`:
     an image for Incus, and the files of one that it keeps (see [Images](#images)).
+  - `backup.export {project?, name, snapshots}` and `backup.import {project?, name, pool, size}`: an instance as one file (see [Backups](#backups)).
   - `host.shell {cols, rows}`: `login -f <shell_user>` (default `root`) on a PTY (see [Host shell](#host-shell)).
 - Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation&all-projects=true` and forwards each message as `event`.
   Connecting (socket + WebSocket handshake) times out after 10 s. It resubscribes with the same backoff if Incus restarts or the connect fails. Events only flow while the hub link is up: they are dropped, never buffered.
@@ -167,6 +168,18 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
 
 - The console (`POST .../console`, `type: "console"`) has the same two sockets and no exit code. A second one is a `500` "This console is already connected. Force is required to take it over."; `force: true` drops the first.
   Incus drops what is typed on a console right after `opened`, until its own side is ready: about 1 s in the VM test, on Incus 7.0.2.
+
+## Backups
+What Incus does was read in its 7.0.2 source, not tried on a host. Code: `backup.rs`, `tar_end.rs`.
+- `backup.export` asks `POST /1.0/instances/{name}/backups?project=` with `Accept: application/octet-stream` and
+  `{"instance_only": !snapshots, "optimized_storage": false, "compression_algorithm": "none"}`, so Incus keeps nothing.
+  It sends the reply as gzip.
+- Incus ends the reply of a failed export cleanly. So the tar is walked, and only if its end (a zero header between entries)
+  came is the gzip stream finished and the stream ended without an error. Codes: `not_found`, `incus_error`, `incus_unavailable`.
+- `backup.import` takes and answers pieces as `files.write` does, and passes them on (`import.rs`) as
+  `POST /1.0/instances?project=` (`Content-Type: application/octet-stream`, `X-Incus-name`, `X-Incus-pool`, chunked).
+  A body that is cut leaves nothing. The last line is `{"operation": …}`. `no_space` is looked for before the start, on the
+  file system of `/var/lib/incus/backups`.
 
 ## ISOs
 What Incus does was read in its 7.0.2 source. Code: `iso.rs`.

@@ -114,6 +114,8 @@ impl Modify for Security {
         crate::transfers::rename::rename,
         crate::transfers::copy::copy,
         crate::transfers::pool::move_to_pool,
+        crate::transfers::backup::export,
+        crate::transfers::backup::import,
         crate::oci::list,
         crate::oci::create::create,
         crate::oci::options::options,
