@@ -2381,7 +2381,7 @@
           "instances"
         ],
         "summary": "Copy an instance",
-        "description": "The copy isn't started, gets new MAC addresses and none of incus-ui's marks. Own disks with a volume or a host path and own proxies are left out unless `keep` names them. What a profile gives comes along.",
+        "description": "The copy isn't started, gets new MAC addresses and none of incus-ui's marks. Own disks with a volume or a host path, own proxies and own devices that hand over hardware of the host are left out unless `keep` names them. What a profile gives comes along.",
         "operationId": "copyInstance",
         "parameters": [
           {
@@ -2434,7 +2434,7 @@
             }
           },
           "400": {
-            "description": "Bad instance name, project or new name, or `keep` names no shared device of its own",
+            "description": "Bad instance name, project or new name; `keep` names no device that can be left out, or a volume that the copy's project doesn't see; snapshots hold a device that is left out; or the instance has dependent volumes",
             "content": {
               "application/json": {
                 "schema": {
@@ -13893,7 +13893,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Those to keep of the source's own disks with a volume or a host path,\nand of its own proxies. The others are left out."
+            "description": "Those to keep of the source's own disks with a volume or a host path,\nits own proxies, and its own devices that hand over hardware of the\nhost. The others are left out."
           },
           "pool": {
             "type": "string",

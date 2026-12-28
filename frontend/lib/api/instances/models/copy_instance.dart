@@ -3,7 +3,8 @@
 class CopyInstance {
   const CopyInstance({
     /// Those to keep of the source's own disks with a volume or a host path,
-    /// and of its own proxies. The others are left out.
+    /// its own proxies, and its own devices that hand over hardware of the
+    /// host. The others are left out.
     this.keep,
 
     /// The pool of the copy's root disk; if it isn't given, the one of the
@@ -37,7 +38,8 @@ class CopyInstance {
   );
 
   /// Those to keep of the source's own disks with a volume or a host path,
-  /// and of its own proxies. The others are left out.
+  /// its own proxies, and its own devices that hand over hardware of the
+  /// host. The others are left out.
   final List<String>? keep;
 
   /// The pool of the copy's root disk; if it isn't given, the one of the

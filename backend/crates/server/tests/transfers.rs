@@ -767,13 +767,14 @@ const COPYING: &str = "it is being copied; try again when that is done";
 /// Longer than a session stays fresh.
 const STALE: Duration = Duration::from_secs(3600);
 
-/// `name` is what follows `/instances/`, and may have a query. Snapshots go
-/// along unless `body` says otherwise.
+/// `name` is what follows `/instances/`, and may have a query. Snapshots stay
+/// behind unless `body` says otherwise: the fixture's one holds its volume and
+/// its port.
 async fn post_copy(t: &Test, name: &str, mut body: Value) -> (StatusCode, Value) {
     let (name, query) = name.split_once('?').unwrap_or((name, ""));
     let url = format!("{}/{name}/copy?{query}", instances_url(t));
     if body.get("snapshots").is_none() {
-        body["snapshots"] = true.into();
+        body["snapshots"] = false.into();
     }
     t.env.hub.post(&url, body).await
 }
@@ -840,10 +841,12 @@ fn request(t: &Test) -> (String, Value) {
 async fn the_request() {
     let mut t = setup().await;
     copies(&mut t, "web", json!({"to": "app"})).await;
+    // Incus can't leave a device out, but the request's of a name wins.
     let body = json!({
         "name": "app", "description": "my site",
-        "source": {"type": "copy", "source": "web", "project": "default", "instance_only": false},
+        "source": {"type": "copy", "source": "web", "project": "default", "instance_only": true},
         "config": {"boot.autostart": "false"},
+        "devices": {"port-tcp-8080": {"type": "none"}, "vol-0": {"type": "none"}},
     });
     assert_eq!(request(&t), ("/1.0/instances".to_owned(), body));
     // It is written once more, and not started.
@@ -851,18 +854,21 @@ async fn the_request() {
         t.writes(),
         ["POST /1.0/instances app", "PUT /1.0/instances/app update"]
     );
-    assert_eq!(t.incus.instance("app")["snapshots"], json!(["snap0"]));
+    assert_eq!(t.incus.instance("app")["devices"], json!({}));
+    assert_eq!(t.incus.instance("app")["snapshots"], json!([]));
 
     t.incus.add_project("media", false);
-    let body = json!({"to": "app", "project": "media", "snapshots": false});
+    let keep = json!(["port-tcp-8080", "vol-0"]);
+    let body = json!({"to": "app", "project": "media", "snapshots": true, "keep": keep});
     copies(&mut t, "web", body).await;
     let (path, sent) = request(&t);
     assert_eq!(path, "/1.0/instances?project=media");
     assert_eq!(
         sent["source"],
-        json!({"type": "copy", "source": "web", "project": "default", "instance_only": true})
+        json!({"type": "copy", "source": "web", "project": "default", "instance_only": false})
     );
-    assert_eq!(t.incus.instance("media_app")["snapshots"], json!([]));
+    assert_eq!(sent.get("devices"), None);
+    assert_eq!(t.incus.instance("media_app")["snapshots"], json!(["snap0"]));
     assert_eq!(
         t.writes().last().unwrap(),
         "PUT /1.0/instances/app?project=media update"
@@ -883,7 +889,9 @@ async fn then_it_is_cleaned() {
     );
     let nic = json!({
         "type": "nic", "name": "eth0", "network": "incusbr0", "hwaddr": "00:16:3e:11:22:33",
-        "ipv4.address": "192.0.2.10", "ipv6.address": "2001:db8::10",
+        "host_name": "veth-web", "ipv4.address": "192.0.2.10", "ipv6.address": "2001:db8::10",
+        "ipv4.routes": "198.51.100.0/24", "ipv6.routes": "2001:db8:1::/64",
+        "ipv4.routes.external": "203.0.113.0/24", "ipv6.routes.external": "2001:db8:2::/64",
     });
     set_device(&t, "web", "eth0", nic);
     // Not an address: it keeps the card without one.
@@ -896,6 +904,13 @@ async fn then_it_is_cleaned() {
     copies(&mut t, "web", json!({"to": "app", "keep": ["vol-0"]})).await;
 
     assert_eq!(t.incus.instance("web"), web);
+    // Nothing of it is ever the source's, also should the job stop here.
+    let card = json!({"type": "nic", "name": "eth0", "network": "incusbr0"});
+    let none = json!({"type": "none"});
+    assert_eq!(
+        request(&t).1["devices"],
+        json!({"eth0": card, "eth1": dark, "host": none, "port-tcp-8080": none})
+    );
     let app = t.incus.instance("app");
     assert_eq!(app["status"], "Stopped");
     assert_eq!(marks(&t, "app"), [""; 0]);
@@ -905,10 +920,7 @@ async fn then_it_is_cleaned() {
     );
     assert_eq!(app["devices"]["eth1"], dark);
     assert_eq!(app["devices"]["vol-0"], web["devices"]["vol-0"]);
-    assert_eq!(
-        app["devices"]["eth0"],
-        json!({"type": "nic", "name": "eth0", "network": "incusbr0"})
-    );
+    assert_eq!(app["devices"]["eth0"], card);
     assert_eq!(app["config"]["boot.autostart"], "true");
     for key in ["environment.TOKEN", "image.description", "oci.entrypoint"] {
         assert_eq!(app["config"][key], web["config"][key], "{key}");
@@ -967,8 +979,7 @@ async fn a_failed_clean_up_deletes_the_copy() {
     let message = copy_fails(&mut t, "web", json!({"to": "app"})).await;
     assert_eq!(
         message,
-        "no room; deleting the copy failed: it is busy; app is not cleaned up and may share \
-         what web has: delete it"
+        "no room; deleting the copy failed: it is busy; app is not cleaned up: delete it"
     );
 }
 
@@ -1039,6 +1050,12 @@ async fn a_failed_copy_deletes_nothing() {
         "no space; there is an instance app: it was not cleaned up, so if it is this copy, \
          delete it"
     );
+    // Not cleaned up, it still has nothing of the source's.
+    let none = json!({"type": "none"});
+    assert_eq!(
+        t.incus.instance("app")["devices"],
+        json!({"port-tcp-8080": none, "vol-0": none})
+    );
     assert_eq!(writes_of(&t), only_the_create);
 
     // Someone else's instance took the name while Incus worked.
@@ -1063,8 +1080,8 @@ async fn a_failed_copy_deletes_nothing() {
     let mut t = setup().await;
     t.incus.drop_link_after("POST", "/1.0/instances");
     let message = copy_fails(&mut t, "web", json!({"to": "app"})).await;
-    let said = "; there is an instance app now that may be this copy: it was not cleaned up and \
-                may share what web has; delete it and copy again";
+    let said = "; there is an instance app now that may be this copy: it was not cleaned up; \
+                delete it and copy again";
     assert!(message.ends_with(said), "{message}");
     assert_eq!(writes_of(&t), only_the_create);
 
@@ -1078,8 +1095,8 @@ async fn a_failed_copy_deletes_nothing() {
     let job = t.finished(reply["job_id"].as_str().unwrap()).await;
     assert_eq!(
         job["message"],
-        "Operation not found; app may have been made: if it is there, it was not cleaned up \
-         and may share what web has; delete it"
+        "Operation not found; app may have been made: if it is there, it was not cleaned up; \
+         delete it"
     );
     assert_eq!(writes_of(&t), only_the_create);
 }
@@ -1121,6 +1138,17 @@ async fn a_copy_with_a_host_path_kept_needs_a_fresh_code() {
     t.env.hub.clock.advance(STALE);
     asks(&t, "web", json!({"to": "app"})).await;
 
+    // What hands over hardware of the host is left out, unless it is kept.
+    let mut t = setup().await;
+    set_device(&t, "web", "gpu", json!({"type": "gpu"}));
+    let card = json!({"type": "nic", "nictype": "physical", "parent": "eth1"});
+    set_device(&t, "web", "lan", card);
+    t.env.hub.clock.advance(STALE);
+    asks(&t, "web", json!({"to": "app", "keep": ["gpu"]})).await;
+    asks(&t, "web", json!({"to": "app", "keep": ["lan"]})).await;
+    copies(&mut t, "web", json!({"to": "app"})).await;
+    assert_eq!(t.incus.instance("app")["devices"], json!({}));
+
     // A card of the host, by the type of its network alone.
     let t = setup().await;
     set_device(
@@ -1160,6 +1188,121 @@ async fn the_profiles_of_the_copys_project_decide_the_code() {
     let error = copy_refused(&t, "web", json!({"to": "app"}), StatusCode::FORBIDDEN).await;
     assert_eq!(error["code"], "reauth_required", "{error}");
     copies(&mut t, "web", json!({"to": "app", "project": "media"})).await;
+}
+
+/// Where the profiles of the copy's project have a device of the name, a `none`
+/// stays: without it, theirs would show on a copy whose source never used it.
+#[tokio::test]
+async fn a_mask_stays_over_a_device_of_the_profiles() {
+    let none = json!({"type": "none"});
+    let mut t = setup().await;
+    let disk = json!({"type": "disk", "source": "/srv", "path": "/srv"});
+    set_device(&t, "web", "host", disk.clone());
+    // One that masks on the source stays as it is.
+    set_device(&t, "web", "eth0", none.clone());
+    t.incus.add_project("media", true);
+    t.incus.add_to_profile("media", "host", disk);
+    t.env.hub.clock.advance(STALE);
+
+    // The profile's host path isn't in the copy, so it needs no code.
+    copies(&mut t, "web", json!({"to": "app", "project": "media"})).await;
+
+    assert_eq!(
+        t.incus.instance("media_app")["devices"],
+        json!({"eth0": none, "host": none})
+    );
+}
+
+/// A snapshot keeps its devices, and Incus can't change them: restoring one on
+/// the copy would bring back what was left out.
+#[tokio::test]
+async fn snapshots_that_hold_what_is_left_out() {
+    let mut t = setup().await;
+    let error = |message: &str| json!({"code": "bad_request", "message": message});
+    for (keep, named) in [
+        (json!([]), "port-tcp-8080, vol-0"),
+        (json!(["vol-0"]), "port-tcp-8080"),
+    ] {
+        let body = json!({"to": "app", "snapshots": true, "keep": keep});
+        let got = copy_refused(&t, "web", body, StatusCode::BAD_REQUEST).await;
+        let message = format!(
+            "snapshots have {named}, which the copy goes without: keep them, or copy without \
+             snapshots"
+        );
+        assert_eq!(got, error(&message));
+    }
+    let keep = json!(["port-tcp-8080", "vol-0"]);
+    let body = json!({"to": "app", "snapshots": true, "keep": keep});
+    copies(&mut t, "web", body.clone()).await;
+
+    // One that the instance doesn't have any more can't be kept.
+    let disk = json!({"type": "disk", "source": "/srv", "path": "/srv"});
+    set_device(&t, "web", "old", disk);
+    t.incus.take_snapshot("web", "snap1");
+    t.incus.edit("web", |web| {
+        web["devices"].as_object_mut().unwrap().remove("old");
+    });
+    let mut body = body;
+    body["to"] = "other".into();
+    let got = copy_refused(&t, "web", body, StatusCode::BAD_REQUEST).await;
+    let message = "snapshots have old, which the copy goes without: copy without snapshots";
+    assert_eq!(got, error(message));
+    copies(&mut t, "web", json!({"to": "other"})).await;
+}
+
+/// Projects that don't share their volumes have others under the same names.
+#[tokio::test]
+async fn a_kept_volume_needs_the_same_volumes() {
+    let mut t = setup().await;
+    let disk = json!({"type": "disk", "source": "/srv", "path": "/srv"});
+    set_device(&t, "web", "host", disk);
+    // Their own volumes, and those of `default`.
+    t.incus.add_project("media", true);
+    t.incus.add_project("shared", false);
+
+    let body = json!({"to": "app", "project": "media", "keep": ["vol-0"]});
+    let error = copy_refused(&t, "web", body, StatusCode::BAD_REQUEST).await;
+    assert_eq!(
+        error["message"],
+        "keep: vol-0 can't go along: default and media don't share their volumes, so in media \
+         it would be another one"
+    );
+    // A host path is the same everywhere.
+    let body = json!({"to": "app", "project": "media", "keep": ["host"]});
+    copies(&mut t, "web", body).await;
+    let body = json!({"to": "app", "project": "shared", "keep": ["vol-0"]});
+    copies(&mut t, "web", body).await;
+    // Out of a project with its own volumes, and within it.
+    let own = json!({"type": "disk", "pool": "default", "source": "media-data", "path": "/m"});
+    set_device(&t, "media_app", "data", own);
+    let body = json!({"to": "back", "project": "default", "keep": ["data"]});
+    let error = copy_refused(&t, "app?project=media", body, StatusCode::BAD_REQUEST).await;
+    assert_eq!(
+        error["message"],
+        "keep: data can't go along: media and default don't share their volumes, so in default \
+         it would be another one"
+    );
+    let body = json!({"to": "more", "keep": ["data", "host"]});
+    copies(&mut t, "app?project=media", body).await;
+}
+
+/// A volume that is part of its instance can't be left out of a copy, nor kept.
+#[tokio::test]
+async fn a_dependent_volume_is_refused() {
+    let t = setup().await;
+    let disk = json!({
+        "type": "disk", "pool": "default", "source": "web-scratch", "path": "/scratch",
+        "dependent": "true",
+    });
+    set_device(&t, "web", "scratch", disk);
+    for keep in [json!([]), json!(["scratch"])] {
+        let body = json!({"to": "app", "keep": keep});
+        let error = copy_refused(&t, "web", body, StatusCode::BAD_REQUEST).await;
+        assert_eq!(
+            error["message"],
+            "web has volumes that are part of it (scratch), which incus-ui can't copy"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1237,15 +1380,16 @@ async fn the_pool_of_its_root_disk() {
     let mut t = setup().await;
     copies(&mut t, "web", json!({"to": "app", "pool": "fast"})).await;
     let root = json!({"type": "disk", "path": "/", "pool": "fast"});
-    assert_eq!(request(&t).1["devices"], json!({"root": root}));
-    assert_eq!(t.incus.instance("app")["devices"]["root"], root);
+    assert_eq!(request(&t).1["devices"]["root"], root);
+    assert_eq!(t.incus.instance("app")["devices"], json!({"root": root}));
 
     // Its own root disk, with the rest of it.
     let own = json!({"type": "disk", "path": "/", "pool": "default", "size": "5GiB"});
     set_device(&t, "web", "zdisk", own);
     copies(&mut t, "web", json!({"to": "other", "pool": "fast"})).await;
     let root = json!({"type": "disk", "path": "/", "pool": "fast", "size": "5GiB"});
-    assert_eq!(request(&t).1["devices"], json!({"zdisk": root}));
+    assert_eq!(request(&t).1["devices"]["zdisk"], root);
+    assert_eq!(t.incus.instance("other")["devices"], json!({"zdisk": root}));
 }
 
 #[tokio::test]
@@ -1274,7 +1418,7 @@ async fn a_copy_refused_before_anything_is_made() {
         let error = copy_refused(&t, "web", body, StatusCode::BAD_REQUEST).await;
         assert_eq!(
             error["message"],
-            format!("keep: web has no volume, host path or proxy of its own named {keep}")
+            format!("keep: web has no device of its own that can be left out named {keep}")
         );
     }
     // The project lacks a profile of the source.

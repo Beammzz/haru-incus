@@ -446,15 +446,24 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `POST /hosts/{host}/instances/{name}/copy?project= {to, project?, pool?, snapshots, keep?}` (`copyInstance`, people only) → `202`, job `instance.copy`, `target` the
   source, `project` the source's. Code: `transfers/copy.rs`. The source may run, and may be a kept or unfinished version.
 - `to` is a new name as for a create, `project` the copy's (the source's if not given), `pool` that of its root disk. `409 conflict` if `to` is taken there.
-- Own disks with a `source` (a volume or a host path; not those Incus makes: `agent:config`, `cloud-init:config`, `tmpfs:`, `tmpfs-overlay:`) and own proxies are
-  left out, unless `keep` names them. A name in `keep` that is none of these is `400`. What a profile gives comes along.
+- Left out unless `keep` names them, of its own devices: disks with a `source` (a volume or a host path; not those Incus makes: `agent:config`,
+  `cloud-init:config`, `tmpfs:`, `tmpfs-overlay:`), proxies, and what hands over hardware of the host (`unix-block`, `unix-char`, `unix-hotplug`, `usb`, `gpu`,
+  `pci`, `infiniband`, a NIC with `nictype: physical`). A name in `keep` that is none of these is `400`. What a profile gives comes along.
+- `400` before the job, too:
+  - with `snapshots`, a snapshot has one of these that `keep` doesn't name: Incus can't change a snapshot's devices, so restoring it would bring the device back.
+    The message names them. A snapshot is looked at by device name only.
+  - a kept disk with a `pool`, into a project that sees other custom volumes (`features.storage.volumes`): the same name is another volume there.
+  - the instance has a `dependent` disk: its volume is copied with it, and Incus 7.0.2 refuses or fails a copy that has a `none` in its place or leaves it as it is.
 - A fresh TOTP is needed if the copy reaches the host at all (as for a create, and a NIC on a `physical` or `sriov` network): what it keeps of its own, with the
   profiles that the source's names stand for in the copy's project. A profile that is missing there is `404`.
 - The create is `source: {type: "copy", source, project, instance_only}` with `boot.autostart: "false"` and the source's description; with `pool`, the root disk too.
-  Incus adds every other key and device of the source, so the job then writes the copy once: no `user.incusui.*` key, no left-out device, no `hwaddr`,
-  `ipv4.address` or `ipv6.address` on an own NIC (`none` stays), the source's own `boot.autostart` (a version's is in its mark), and for a parked source its own limits.
-  Incus itself copies no `volatile.*` but the image's (7.0.2, `createFromCopy`), so the copy gets new MACs and no last power state. It is never started.
-  Its snapshots are the source's as they were, devices and marks too.
+  Incus adds every key and device of the source that the request lacks, and the request's device of a name wins (7.0.2, `createFromCopy`). So it has
+  `{"type": "none"}` for each left-out device, and each own NIC without `hwaddr`, `host_name`, `ipv4.address`, `ipv6.address` (`none` stays), `ipv4.routes`,
+  `ipv6.routes` and their `.external` forms. The copy has none of that from the start, whatever becomes of the job.
+- The job then writes the copy once: no `user.incusui.*` key, no `none` of its making, the source's own `boot.autostart` (a version's is in its mark), and for a
+  parked source its own limits. A `none` stays where the profiles of the copy's project have a device of that name, which would show without it.
+  Incus itself copies no `volatile.*` but the image's, so the copy gets new MACs and no last power state. It is never started.
+  Its snapshots are the source's as they were, addresses and marks too.
 - A copy has no `user.incusui.image`, so one of an app container can't be updated.
 - Locks: `to`, `<to>-old` and `<to>-new` from before the reads until the job ends ("it is being copied; try again when that is done"), so nothing starts, attaches to
   or deletes a copy that isn't cleaned up; a source that is one of these names isn't locked. The source has a write lock, so it can't be renamed meanwhile, and an

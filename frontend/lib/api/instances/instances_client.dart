@@ -249,7 +249,7 @@ class InstancesClient {
 
   /// Copy an instance
   ///
-  /// The copy isn't started, gets new MAC addresses and none of incus-ui's marks. Own disks with a volume or a host path and own proxies are left out unless `keep` names them. What a profile gives comes along.
+  /// The copy isn't started, gets new MAC addresses and none of incus-ui's marks. Own disks with a volume or a host path, own proxies and own devices that hand over hardware of the host are left out unless `keep` names them. What a profile gives comes along.
   Future<models.ActionResponse> copyInstance({
     Map<String, Object?> extra = const {
       "openapi.security": [

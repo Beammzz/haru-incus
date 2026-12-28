@@ -2,8 +2,13 @@
 //! on the same host, as a job.
 //!
 //! Incus adds every device and key of the source that a copy's request lacks,
-//! so what the copy must not keep is taken off it once it is made. Until then
-//! its name is the job's alone.
+//! but the request's device of a name wins. So the create has a `none` in place
+//! of each own device that the copy goes without, and the own network cards
+//! without what clashes: nothing of that is the copy's, also should the job stop
+//! there. The hub's marks, and the `none`s that hide nothing, are taken off once
+//! it is made. Until then the copy's name is the job's alone.
+
+use std::collections::BTreeSet;
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
@@ -24,6 +29,7 @@ use crate::instances::edit::draft::Draft;
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
+use crate::networks::is_true;
 use crate::oci::parking::{is_parked, own_limits};
 use crate::oci::steps::{
     AUTOSTART, NEW_FOR, PREVIOUS_OF, Target, config_value, is_same, missing, uuid,
@@ -47,7 +53,8 @@ pub struct CopyInstance {
     /// Whether the snapshots go along.
     snapshots: bool,
     /// Those to keep of the source's own disks with a volume or a host path,
-    /// and of its own proxies. The others are left out.
+    /// its own proxies, and its own devices that hand over hardware of the
+    /// host. The others are left out.
     #[serde(default)]
     keep: Vec<String>,
 }
@@ -61,13 +68,26 @@ const GENERATED: [&str; 4] = [
 ];
 
 /// The keys of a network card that two instances can't both have.
-const ADDRESSES: [&str; 3] = ["hwaddr", "ipv4.address", "ipv6.address"];
+const CLASHING: [&str; 8] = [
+    "hwaddr",
+    "host_name",
+    "ipv4.address",
+    "ipv6.address",
+    "ipv4.routes",
+    "ipv6.routes",
+    "ipv4.routes.external",
+    "ipv6.routes.external",
+];
 
 /// Own devices that a copy would share or clash on: a disk with a `source`
-/// (volume or host path), and a proxy.
+/// (volume or host path), a proxy, and what hands over hardware of the host.
 pub fn shared(devices: &Value) -> Vec<String> {
     let is_shared = |device: &Value| match device["type"].as_str() {
-        Some("proxy") => true,
+        Some(
+            "proxy" | "unix-block" | "unix-char" | "unix-hotplug" | "usb" | "gpu" | "pci"
+            | "infiniband",
+        ) => true,
+        Some("nic") => device["nictype"] == "physical",
         Some("disk") => device["source"]
             .as_str()
             .is_some_and(|source| !source.is_empty() && !GENERATED.contains(&source)),
@@ -78,6 +98,39 @@ pub fn shared(devices: &Value) -> Vec<String> {
         .filter(|(_, device)| is_shared(device))
         .map(|(name, _)| name.clone())
         .collect()
+}
+
+/// The disks whose volumes are part of the instance, and are copied with it.
+/// Incus can't copy it with a `none` in place of one, or with one left where it
+/// is.
+fn dependent(record: &Value) -> Vec<&str> {
+    let devices = record["expanded_devices"].as_object().into_iter().flatten();
+    let is_set = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+    devices
+        .filter(|(_, device)| {
+            device["type"] == "disk"
+                && is_true(device["dependent"].as_str())
+                && is_set(&device["pool"])
+                && device["path"] != "/"
+        })
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+/// Take off a network card what two instances can't both have.
+fn unclash(device: &mut Value) {
+    if device["type"] != "nic" {
+        return;
+    }
+    if let Some(card) = device.as_object_mut() {
+        // `none` is no address: it keeps the card without one.
+        card.retain(|key, value| !CLASHING.contains(&key.as_str()) || value == "none");
+    }
+}
+
+/// What takes a device's place where the copy is to have none of that name.
+fn mask() -> Value {
+    json!({"type": "none"})
 }
 
 /// The `boot.autostart` that the instance has of its own. It is off on a version
@@ -102,10 +155,11 @@ fn set(config: &mut Map<String, Value>, key: &str, value: Value) {
 }
 
 /// The body of the `PUT` that makes `record`, the copy, an instance of its own:
-/// no marks of the hub, of the shared devices only those to `keep`, no address
-/// on an own network card, the given `boot.autostart`, and the limits it had
-/// before it was parked. Of the source it shows what the copy will be.
-fn cleaned(record: &Value, keep: &[String], autostart: &str) -> Value {
+/// no marks of the hub, none of the devices `left_out` (a `none` stays for those
+/// `masked`, which the profiles have too), nothing that clashes on a network
+/// card, the given `boot.autostart`, and the limits it had before it was parked.
+/// Of the source it shows what the copy will be.
+fn cleaned(record: &Value, left_out: &[String], masked: &[String], autostart: &str) -> Value {
     let mut config = record["config"].as_object().cloned().unwrap_or_default();
     config.retain(|key, _| !key.starts_with("user.incusui."));
     if is_parked(record) {
@@ -116,18 +170,14 @@ fn cleaned(record: &Value, keep: &[String], autostart: &str) -> Value {
     set(&mut config, "boot.autostart", autostart.into());
 
     let mut devices = record["devices"].as_object().cloned().unwrap_or_default();
-    for name in shared(&record["devices"]) {
-        if !keep.contains(&name) {
-            devices.remove(&name);
+    for name in left_out {
+        if masked.contains(name) {
+            devices.insert(name.clone(), mask());
+        } else {
+            devices.remove(name);
         }
     }
-    let cards = devices
-        .values_mut()
-        .filter(|device| device["type"] == "nic");
-    for card in cards.filter_map(Value::as_object_mut) {
-        // `none` is no address: it keeps the card without one.
-        card.retain(|key, value| !ADDRESSES.contains(&key.as_str()) || value == "none");
-    }
+    devices.values_mut().for_each(unclash);
 
     json!({
         "architecture": record["architecture"],
@@ -140,13 +190,70 @@ fn cleaned(record: &Value, keep: &[String], autostart: &str) -> Value {
     })
 }
 
+/// The devices for the create: a `none` for each one `left_out`, the other own
+/// network cards without what clashes, and the root disk if it goes to a pool.
+fn requested(source: &Value, left_out: &[String], root: Option<(String, Value)>) -> Value {
+    let own = source["devices"].as_object().into_iter().flatten();
+    let mut devices: Map<String, Value> = own
+        .filter_map(|(name, device)| {
+            if left_out.contains(name) {
+                return Some((name.clone(), mask()));
+            }
+            let mut card = (device["type"] == "nic").then(|| device.clone())?;
+            unclash(&mut card);
+            Some((name.clone(), card))
+        })
+        .collect();
+    devices.extend(root);
+    Value::Object(devices)
+}
+
+/// Refuse snapshots with a device that the copy goes without: Incus can't change
+/// a snapshot's devices, so restoring one on the copy would bring it back.
+async fn check_snapshots(
+    from: &Target,
+    name: &str,
+    keep: &[String],
+    left_out: &[String],
+) -> Result<(), ApiError> {
+    let path = format!("/1.0/instances/{name}/snapshots?recursion=1");
+    let snapshots = from.call("GET", &path, None).await?;
+    let snapshots = snapshots.as_array().into_iter().flatten();
+    let held: BTreeSet<String> = snapshots
+        .flat_map(|snapshot| shared(&snapshot["devices"]))
+        .filter(|device| !keep.contains(device))
+        .collect();
+    if held.is_empty() {
+        return Ok(());
+    }
+    // One that the instance doesn't have any more can't be kept.
+    let how = match held.iter().all(|device| left_out.contains(device)) {
+        true => "keep them, or copy without snapshots",
+        false => "copy without snapshots",
+    };
+    let held = Vec::from_iter(held).join(", ");
+    Err(ApiError::bad_request(format!(
+        "snapshots have {held}, which the copy goes without: {how}"
+    )))
+}
+
+/// The project whose custom volumes the project `name`, as `record`, sees.
+fn volumes_of<'a>(record: &Value, name: &'a str) -> &'a str {
+    match is_true(record["config"]["features.storage.volumes"].as_str()) {
+        true => name,
+        false => "default",
+    }
+}
+
 /// A copy that was checked.
 struct Copying {
-    name: String,
     to: String,
     /// The body of Incus's create.
     create: Value,
-    keep: Vec<String>,
+    /// The own devices of the source that the copy goes without.
+    left_out: Vec<String>,
+    /// Those of them that the profiles of the copy's project have too.
+    masked: Vec<String>,
     autostart: String,
 }
 
@@ -173,19 +280,24 @@ impl Copying {
     /// the name any more. Nothing shows that what has it is this copy, so it
     /// stays as it is.
     async fn unknown(&self, there: &Target, why: &str) -> String {
-        let Copying { name, to, .. } = self;
+        let to = &self.to;
         // The name is held meanwhile. Where this gives up, the message holds too.
         let _ = there.wait_idle(&[to]).await;
         match there.find(to).await {
             Ok(Some(_)) => format!(
                 "{why}; there is an instance {to} now that may be this copy: it was not \
-                 cleaned up and may share what {name} has; delete it and copy again"
+                 cleaned up; delete it and copy again"
             ),
             _ => format!(
-                "{why}; {to} may have been made: if it is there, it was not cleaned up and \
-                 may share what {name} has; delete it"
+                "{why}; {to} may have been made: if it is there, it was not cleaned up; \
+                 delete it"
             ),
         }
+    }
+
+    /// [`cleaned`], as this copy is to be.
+    fn cleaned(&self, record: &Value) -> Value {
+        cleaned(record, &self.left_out, &self.masked, &self.autostart)
     }
 
     /// Whether the host shows that the copy `made` is cleaned up.
@@ -196,7 +308,7 @@ impl Copying {
         let Ok(Some(record)) = there.read(&self.to).await else {
             return false;
         };
-        let wanted = cleaned(&record, &self.keep, &self.autostart);
+        let wanted = self.cleaned(&record);
         is_same(&record, made)
             && ["config", "devices"]
                 .iter()
@@ -206,12 +318,9 @@ impl Copying {
     /// Delete the copy `made`, which could not be cleaned up after `why`, and
     /// give the job's message.
     async fn discard(&self, there: &Target, made: &str, why: &str) -> String {
-        let Copying { name, to, .. } = self;
+        let to = &self.to;
         let left = |e: &str| {
-            format!(
-                "{why}; deleting the copy failed: {e}; {to} is not cleaned up and may share \
-                 what {name} has: delete it"
-            )
+            format!("{why}; deleting the copy failed: {e}; {to} is not cleaned up: delete it")
         };
         let record = match there.read(to).await {
             Ok(Some(record)) if is_same(&record, made) => record,
@@ -257,13 +366,14 @@ async fn run(there: &Target, copy: &Copying) -> Result<(), String> {
         Err(NotDone::Failed(e)) => return Err(copy.failed(there, &e.message).await),
         Err(NotDone::Unknown(e)) => return Err(copy.unknown(there, &e.message).await),
     }
-    let Copying { name, to, .. } = copy;
-    let record = there.read(to).await.map_err(|e| {
-        format!("{e}; {to} was made but not cleaned up: it may share what {name} has; delete it")
-    })?;
+    let to = &copy.to;
+    let record = there
+        .read(to)
+        .await
+        .map_err(|e| format!("{e}; {to} was made but not cleaned up: delete it"))?;
     let record = record.ok_or_else(|| missing(to))?;
     let made = uuid(&record);
-    let body = cleaned(&record, &copy.keep, &copy.autostart);
+    let body = copy.cleaned(&record);
     let why = match there.send_and_follow("PUT", &copy.path(), Some(body)).await {
         Ok(()) => return Ok(()),
         Err(NotDone::Failed(e)) => e.message,
@@ -284,7 +394,7 @@ async fn run(there: &Target, copy: &Copying) -> Result<(), String> {
     path = "/api/v1/hosts/{host}/instances/{name}/copy",
     operation_id = "copyInstance",
     summary = "Copy an instance",
-    description = "The copy isn't started, gets new MAC addresses and none of incus-ui's marks. Own disks with a volume or a host path and own proxies are left out unless `keep` names them. What a profile gives comes along.",
+    description = "The copy isn't started, gets new MAC addresses and none of incus-ui's marks. Own disks with a volume or a host path, own proxies and own devices that hand over hardware of the host are left out unless `keep` names them. What a profile gives comes along.",
     tag = "instances",
     security(("bearer" = []), ("cookie" = [])),
     params(
@@ -295,7 +405,7 @@ async fn run(there: &Target, copy: &Copying) -> Result<(), String> {
     request_body = CopyInstance,
     responses(
         (status = 202, description = "Started", body = ActionResponse),
-        (status = 400, description = "Bad instance name, project or new name, or `keep` names no shared device of its own", body = ErrorResponse),
+        (status = 400, description = "Bad instance name, project or new name; `keep` names no device that can be left out, or a volume that the copy's project doesn't see; snapshots hold a device that is left out; or the instance has dependent volumes", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a copy that reaches the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host, instance or project, or the copy's project lacks a profile or network that it gets", body = ErrorResponse),
@@ -323,9 +433,10 @@ pub async fn copy(
     };
     target::check(&state, &host, &project, &name).await?;
     target::check_project(&state, &host, &into)?;
-    if into != project {
-        api::read(&state.registry, &host, into.name()).await?;
-    }
+    let other = match into != project {
+        true => Some(api::read(&state.registry, &host, into.name()).await?),
+        false => None,
+    };
     // Before the reads, so that what was read is still there when the job runs.
     let source_write = state.locks.write(&host, &project.key(&name))?;
     let claim = state
@@ -342,16 +453,46 @@ pub async fn copy(
         )));
     }
 
+    let part_of_it = dependent(&source);
+    if !part_of_it.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "{name} has volumes that are part of it ({}), which incus-ui can't copy",
+            part_of_it.join(", ")
+        )));
+    }
     let keep = request.keep;
-    let left_out = shared(&source["devices"]);
+    let mut left_out = shared(&source["devices"]);
     if let Some(unknown) = keep.iter().find(|device| !left_out.contains(device)) {
         return Err(ApiError::bad_request(format!(
-            "keep: {name} has no volume, host path or proxy of its own named {unknown}"
+            "keep: {name} has no device of its own that can be left out named {unknown}"
         )));
+    }
+    left_out.retain(|device| !keep.contains(device));
+    // Each project may have its own volumes under the same names.
+    let is_volume = |device: &&String| {
+        let device = &source["devices"][device.as_str()];
+        device["type"] == "disk" && device["pool"].as_str().is_some_and(|p| !p.is_empty())
+    };
+    if let (Some(other), Some(volume)) = (&other, keep.iter().find(is_volume)) {
+        let own = api::read(&state.registry, &host, project.name()).await?;
+        let (from, to) = (project.name(), into.name());
+        if volumes_of(&own, from) != volumes_of(other, to) {
+            return Err(ApiError::bad_request(format!(
+                "keep: {volume} can't go along: {from} and {to} don't share their volumes, \
+                 so in {to} it would be another one"
+            )));
+        }
+    }
+    if request.snapshots {
+        check_snapshots(&from, &name, &keep, &left_out).await?;
     }
     let autostart = own_autostart(&source).to_owned();
     // What the copy gets, with the profiles that its project has.
-    let draft = Draft::from_record(&cleaned(&source, &keep, &autostart));
+    let profiles = Draft::from_record(&json!({"profiles": source["profiles"]}));
+    let (_, given) = expanded(&state.registry, &host, &into, &profiles).await?;
+    let mut masked = left_out.clone();
+    masked.retain(|device| given.get(device).is_some());
+    let draft = Draft::from_record(&cleaned(&source, &left_out, &masked, &autostart));
     let (config, devices) = expanded(&state.registry, &host, &into, &draft).await?;
     if let Some(config) = config.as_object() {
         there.hide_secrets(config);
@@ -364,6 +505,18 @@ pub async fn copy(
         caller.host_access(&host, unix(state.clock.now()))?;
     }
 
+    // Under the name of the root disk it has, so that it takes its place: its
+    // own, else the one that the profiles give.
+    let root = request.pool.map(|pool| {
+        let given = json!({"devices": devices});
+        let found = root_disk(&source).or_else(|| root_disk(&given));
+        let (disk, mut root) = found.map_or_else(
+            || ("root".to_owned(), json!({"type": "disk", "path": "/"})),
+            |(disk, root)| (disk.clone(), root.clone()),
+        );
+        root["pool"] = pool.into();
+        (disk, root)
+    });
     let mut create = json!({
         "name": to,
         "description": source["description"],
@@ -375,23 +528,15 @@ pub async fn copy(
         },
         "config": {"boot.autostart": "false"},
     });
-    if let Some(pool) = request.pool {
-        // Under the name of the root disk it has, so that it takes its place:
-        // its own, else the one that the profiles give.
-        let given = json!({"devices": devices});
-        let found = root_disk(&source).or_else(|| root_disk(&given));
-        let (disk, mut root) = found.map_or_else(
-            || ("root".to_owned(), json!({"type": "disk", "path": "/"})),
-            |(disk, root)| (disk.clone(), root.clone()),
-        );
-        root["pool"] = pool.into();
-        create["devices"] = Value::Object(Map::from_iter([(disk, root)]));
+    let own = requested(&source, &left_out, root);
+    if own.as_object().is_some_and(|own| !own.is_empty()) {
+        create["devices"] = own;
     }
     let copy = Copying {
-        name: name.clone(),
         to,
         create,
-        keep,
+        left_out,
+        masked,
         autostart,
     };
     let job = NewJob::new("instance.copy", &host)
@@ -408,7 +553,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_disks_with_a_source_and_proxies_are_shared() {
+    fn what_two_instances_or_the_host_would_share() {
         let disk = |source: &str| json!({"type": "disk", "source": source, "path": "/a"});
         let devices = json!({
             "volume": {"type": "disk", "pool": "default", "source": "data", "path": "/data"},
@@ -421,9 +566,25 @@ mod tests {
             "ram": disk("tmpfs:"),
             "overlay": disk("tmpfs-overlay:"),
             "eth0": {"type": "nic", "network": "incusbr0"},
+            "eth1": {"type": "nic", "nictype": "bridged", "parent": "br0"},
+            "lan": {"type": "nic", "nictype": "physical", "parent": "eth1"},
+            "tpm": {"type": "tpm"},
+            "masked": {"type": "none"},
+            "block": {"type": "unix-block"},
+            "char": {"type": "unix-char"},
+            "hotplug": {"type": "unix-hotplug"},
+            "usb": {"type": "usb"},
             "gpu": {"type": "gpu"},
+            "pci": {"type": "pci"},
+            "ib": {"type": "infiniband"},
         });
-        assert_eq!(shared(&devices), ["ceph", "host", "port", "volume"]);
+        assert_eq!(
+            shared(&devices),
+            [
+                "block", "ceph", "char", "gpu", "host", "hotplug", "ib", "lan", "pci", "port",
+                "usb", "volume"
+            ]
+        );
         assert_eq!(shared(&Value::Null), [""; 0]);
     }
 }

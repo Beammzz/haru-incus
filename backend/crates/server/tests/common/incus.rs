@@ -404,7 +404,8 @@ struct World {
     unlocked: Vec<(String, Instant)>,
     /// The calls Incus still answers with `503`.
     starting: usize,
-    /// The config each snapshot has, by the instance's uuid and its own name.
+    /// The config and devices each snapshot has, by the instance's uuid and its
+    /// own name.
     snapshots: BTreeMap<(String, String), Value>,
     /// Numbers MACs and operations.
     next: usize,
@@ -491,6 +492,10 @@ impl FakeIncus {
         });
         world.instances.insert(name.to_owned(), instance);
         world.snapshot(name, "snap0");
+    }
+
+    pub fn take_snapshot(&self, name: &str, snap: &str) {
+        self.0.lock().unwrap().snapshot(name, snap);
     }
 
     /// Put in the project `name`: with its own profiles, images and volumes, or
@@ -1064,8 +1069,17 @@ impl World {
                 self.start_operation("restore", &name.clone(), move |w| w.restore(&name, &snap))
             }
             ("GET", ["instances", name, "snapshots"]) => {
-                let snapshots = self.instances[*name]["snapshots"].as_array().unwrap();
-                let records = snapshots.iter().map(|snap| json!({"name": snap}));
+                let instance = &self.instances[*name];
+                let uuid = instance["config"]["volatile.uuid"]
+                    .as_str()
+                    .unwrap_or_default();
+                let snapshots = instance["snapshots"].as_array().unwrap();
+                let records = snapshots.iter().map(|snap| {
+                    let key = (uuid.to_owned(), snap.as_str().unwrap().to_owned());
+                    let kept = self.snapshots.get(&key);
+                    let devices = kept.map_or_else(|| json!({}), |kept| kept["devices"].clone());
+                    json!({"name": snap, "devices": devices})
+                });
                 sync(records.collect())
             }
             ("POST", ["instances", name, "snapshots"]) => {
@@ -1361,20 +1375,21 @@ impl World {
         let instance = self.instances.get_mut(name).unwrap();
         let snapshots = instance["snapshots"].as_array_mut().unwrap();
         snapshots.push(snap.into());
-        let config = instance["config"].clone();
-        let uuid = config["volatile.uuid"].as_str().unwrap().to_owned();
-        self.snapshots.insert((uuid, snap.to_owned()), config);
+        let kept = json!({"config": instance["config"], "devices": instance["devices"]});
+        let uuid = instance["config"]["volatile.uuid"].as_str().unwrap();
+        self.snapshots
+            .insert((uuid.to_owned(), snap.to_owned()), kept);
     }
 
     /// The whole config becomes the snapshot's, marks and MACs included.
     fn restore(&mut self, name: &str, snap: &str) -> Result<(), String> {
         let instance = self.instances.get_mut(name).unwrap();
         let uuid = instance["config"]["volatile.uuid"].as_str().unwrap();
-        let config = self
+        let kept = self
             .snapshots
             .get(&(uuid.to_owned(), snap.to_owned()))
             .ok_or("Instance snapshot not found")?;
-        instance["config"] = config.clone();
+        instance["config"] = kept["config"].clone();
         Ok(())
     }
 
