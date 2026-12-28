@@ -2606,7 +2606,8 @@ mod file {
         assert_eq!(res.status(), StatusCode::ACCEPTED);
         let job_id = json_of(res).await["job_id"].as_str().unwrap().to_owned();
         let mut parked = imported();
-        parked["config"]["user.incusui.limits"] = json!(r#"{"limits.memory":"512MiB","limits.cpu":"2"}"#);
+        parked["config"]["user.incusui.limits"] =
+            json!(r#"{"limits.memory":"512MiB","limits.cpu":"2"}"#);
         for _ in 0..500 {
             let (_, job) = s.hub.get(&format!("/api/v1/jobs/{job_id}")).await;
             if job["state"] != "running" {

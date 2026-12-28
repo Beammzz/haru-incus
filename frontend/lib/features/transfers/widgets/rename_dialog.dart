@@ -59,7 +59,8 @@ class _RenameDialogState extends ConsumerState<RenameDialog> {
         final open = router.routeInformationProvider.value.uri;
         final here = Uri.parse(instancePath(instance));
         if (open.path == here.path &&
-            open.queryParameters['project'] == here.queryParameters['project']) {
+            open.queryParameters['project'] ==
+                here.queryParameters['project']) {
           router.go(
             instancePath((
               hostId: instance.hostId,
