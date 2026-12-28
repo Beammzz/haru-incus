@@ -443,17 +443,31 @@ async fn send_rest(
 }
 
 /// The body of an upload.
-pub(crate) struct Pieces(axum::body::BodyDataStream);
+pub(crate) struct Pieces {
+    body: axum::body::BodyDataStream,
+    /// How much [`send_upload`] has had of it.
+    taken: u64,
+}
 
 impl Pieces {
     pub(crate) fn new(body: Body) -> Pieces {
-        Pieces(body.into_data_stream())
+        Pieces {
+            body: body.into_data_stream(),
+            taken: 0,
+        }
+    }
+
+    pub(crate) fn taken(&self) -> u64 {
+        self.taken
     }
 
     async fn next(&mut self) -> Result<Option<Bytes>, ApiError> {
-        match timeout(STALLED, self.0.next()).await {
+        match timeout(STALLED, self.body.next()).await {
             Ok(None) => Ok(None),
-            Ok(Some(Ok(bytes))) => Ok(Some(bytes)),
+            Ok(Some(Ok(bytes))) => {
+                self.taken += bytes.len() as u64;
+                Ok(Some(bytes))
+            }
             // Nobody may be there to read these.
             Ok(Some(Err(_))) => Err(ApiError::bad_request("the upload was cut off")),
             Err(_) => Err(ApiError {
@@ -469,7 +483,7 @@ impl Pieces {
     pub(crate) async fn drain(&mut self) {
         let _ = timeout(DRAIN_TIMEOUT, async {
             let mut size = 0;
-            while let Some(Ok(bytes)) = self.0.next().await {
+            while let Some(Ok(bytes)) = self.body.next().await {
                 size += bytes.len();
                 if size > MAX_DRAIN {
                     break;

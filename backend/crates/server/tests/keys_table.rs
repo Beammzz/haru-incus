@@ -100,6 +100,7 @@ const RULES: &[(&str, Rule)] = &[
     ("deleteLocalImage", Rule::Never),
     ("listLocalImageFiles", Rule::Never),
     ("downloadLocalImage", Rule::Never),
+    ("uploadLocalImage", Rule::Never),
     ("publishImage", Rule::Never),
     // Never: changing an instance
     ("getEditableInstance", Rule::Never),
@@ -269,7 +270,8 @@ fn materialize(op_id: &str, path: &str, host: &str) -> (String, Option<Value>) {
         .replace("{name}", "web")
         .replace("{snap}", "snap-1")
         .replace("{profile}", "default")
-        .replace("{fingerprint}", "0123456789ab");
+        .replace("{fingerprint}", "0123456789ab")
+        .replace("{alias}", "site");
     if uri.contains("{id}") {
         let id = match op_id {
             "getHost" | "deleteHost" => host,

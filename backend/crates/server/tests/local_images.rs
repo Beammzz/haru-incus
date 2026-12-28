@@ -555,6 +555,10 @@ async fn keys_are_refused() {
         (Method::DELETE, one.clone()),
         (Method::GET, format!("{one}/files")),
         (Method::GET, format!("{one}/files/image")),
+        (
+            Method::PUT,
+            format!("/api/v1/hosts/{}/local-image-uploads/site", env.host),
+        ),
     ] {
         let (status, body) = env.hub.api(method, &path, Some(&key)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
@@ -1330,6 +1334,519 @@ mod download {
             let res = s.get(&uri).await.unwrap();
             let got = error_of(res).await;
             assert_eq!(got, (403, "reauth_required".into()), "{uri}");
+        }
+        s.quiet().await;
+    }
+}
+
+/// Uploading an image, with a hand-rolled agent that keeps to
+/// `docs/specs/spec-agent.md`.
+mod upload {
+    use std::time::Duration;
+
+    use axum::body::{Body, Bytes};
+    use axum::http::{Method, Request, Response, StatusCode, header};
+    use futures_util::{StreamExt, stream};
+    use http_body_util::BodyExt;
+    use protocol::{AgentMsg, HubMsg, RpcError};
+    use serde_json::{Value, json};
+    use server::app::router;
+    use server::auth::session;
+    use tokio::task::JoinHandle;
+    use tokio::time::timeout;
+    use tower::ServiceExt;
+
+    use super::common::hub::{Hub, TestAgent, logout, res_ok};
+    use super::common::incus::{operation, sync};
+    use super::common::tls::AgentCert;
+
+    const OPERATION: &str = "/1.0/operations/0a-1b";
+    const ALIASES: &str = "/1.0/images/aliases?recursion=1";
+
+    struct Setup {
+        hub: Hub,
+        agent: TestAgent,
+        base: String,
+        /// `features.images` of the project `media`.
+        own_images: &'static str,
+        /// How Incus's operation goes.
+        ends: (u16, Value),
+        /// The paths that Incus was asked for.
+        asked: Vec<String>,
+    }
+
+    async fn setup() -> Setup {
+        let mut hub = Hub::new().await;
+        hub.state.session_check = Duration::from_millis(100);
+        let cert = AgentCert::new();
+        let host = hub.host("homelab", Some(&cert)).await;
+        let agent = hub.agent(&host, &cert).await;
+        Setup {
+            base: format!("/api/v1/hosts/{host}/local-image-uploads"),
+            hub,
+            agent,
+            own_images: "false",
+            ends: operation(200, ""),
+            asked: Vec::new(),
+        }
+    }
+
+    type Answer = JoinHandle<Response<Body>>;
+
+    impl Setup {
+        /// `PUT {rest}` in the background.
+        fn put(&self, rest: &str, size: Option<u64>, body: Body) -> Answer {
+            let mut request = Request::builder()
+                .method(Method::PUT)
+                .uri(format!("{}/{rest}", self.base))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", self.hub.session),
+                );
+            if let Some(size) = size {
+                request = request.header(header::CONTENT_LENGTH, size);
+            }
+            let app = router(self.hub.state.clone());
+            let request = request.body(body).unwrap();
+            tokio::spawn(async move { app.oneshot(request).await.unwrap() })
+        }
+
+        fn hello(&self) -> Answer {
+            self.put("site", Some(5), Body::from("hello"))
+        }
+
+        async fn answer(&mut self, id: u64, args: &Value) {
+            assert_eq!(args["method"], "GET", "{args}");
+            let path = args["path"].as_str().unwrap().to_owned();
+            let missing = (404, json!({"type": "error", "error": "not found"}));
+            let (status, body) = match path.as_str() {
+                ALIASES => sync(json!([{"name": "debian/12"}])),
+                "/1.0/images/aliases?recursion=1&project=media" => sync(json!([{"name": "films"}])),
+                "/1.0/projects/media" => sync(json!({
+                    "name": "media",
+                    "config": {"features.images": self.own_images},
+                })),
+                "/1.0/operations/0a-1b/wait?timeout=30" => self.ends.clone(),
+                _ => missing,
+            };
+            self.asked.push(path);
+            let data = json!({"status": status, "body": body});
+            self.agent.send(&res_ok(id, data)).await;
+        }
+
+        /// Answer what the hub asks Incus until it opens a stream.
+        async fn opening(&mut self) -> (u32, Value) {
+            loop {
+                match self.agent.msg().await {
+                    HubMsg::Req { id, args, .. } => self.answer(id, &args).await,
+                    HubMsg::StreamOpen {
+                        stream_id,
+                        kind,
+                        args,
+                    } => {
+                        assert_eq!(kind, "image.upload");
+                        return (stream_id, args);
+                    }
+                    // Of the stream before.
+                    HubMsg::StreamAck { .. } | HubMsg::StreamClose { .. } => {}
+                    other => panic!("expected stream_open, got {other:?}"),
+                }
+            }
+        }
+
+        async fn opened(&mut self) -> u32 {
+            let (stream_id, _) = self.opening().await;
+            self.agent.send(&AgentMsg::StreamOpened { stream_id }).await;
+            stream_id
+        }
+
+        async fn close(&mut self, stream_id: u32, error: Option<(&str, &str)>) {
+            let error = error.map(|(code, message)| RpcError {
+                code: code.into(),
+                message: message.into(),
+            });
+            let code = None;
+            let close = AgentMsg::StreamClose {
+                stream_id,
+                code,
+                error,
+            };
+            self.agent.send(&close).await;
+        }
+
+        /// Take `len` bytes of the stream and say so for each piece.
+        async fn take(&mut self, stream_id: u32, len: usize) -> Vec<u8> {
+            let mut got = Vec::new();
+            while got.len() < len {
+                let (id, bytes) = self.agent.next_binary().await;
+                assert_eq!(id, stream_id);
+                let taken = (bytes.len() as u32).to_be_bytes();
+                got.extend(bytes);
+                self.agent.binary(stream_id, &taken).await;
+            }
+            got
+        }
+
+        /// The line with the operation, and the end of the stream.
+        async fn done(&mut self, stream_id: u32) {
+            let line = format!("{}\n", json!({"operation": OPERATION}));
+            self.agent.binary(stream_id, line.as_bytes()).await;
+            self.close(stream_id, None).await;
+        }
+
+        /// The request's answer, which is a refusal: its status, code and
+        /// message. No stream may be opened.
+        async fn refused(&mut self, mut answer: Answer) -> (u16, String, String) {
+            let res = loop {
+                tokio::select! {
+                    res = &mut answer => break res.unwrap(),
+                    msg = self.agent.msg() => match msg {
+                        HubMsg::Req { id, args, .. } => self.answer(id, &args).await,
+                        HubMsg::StreamAck { .. } | HubMsg::StreamClose { .. } => {}
+                        other => panic!("unexpected {other:?}"),
+                    },
+                }
+            };
+            error_of(res).await
+        }
+
+        /// Start the job of an upload of `hello`.
+        async fn started(&mut self, answer: Answer) -> String {
+            let id = self.opened().await;
+            assert_eq!(self.take(id, 5).await, b"hello");
+            self.done(id).await;
+            accepted(answer).await
+        }
+
+        /// Answer what the hub asks Incus until the job has ended.
+        async fn finished(&mut self, id: &str) -> Value {
+            for _ in 0..500 {
+                let (status, job) = self.hub.get(&format!("/api/v1/jobs/{id}")).await;
+                assert_eq!(status, StatusCode::OK);
+                if job["state"] != "running" {
+                    return job;
+                }
+                let soon = timeout(Duration::from_millis(10), self.agent.msg()).await;
+                if let Ok(HubMsg::Req { id, args, .. }) = soon {
+                    self.answer(id, &args).await;
+                }
+            }
+            panic!("the job never finished");
+        }
+
+        /// The hub has asked for nothing and opened nothing.
+        async fn quiet(&mut self) {
+            let got = timeout(Duration::from_millis(200), self.agent.msg()).await;
+            assert!(got.is_err(), "the agent got {got:?}");
+        }
+    }
+
+    async fn json_of(res: Response<Body>) -> Value {
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn error_of(res: Response<Body>) -> (u16, String, String) {
+        let status = res.status().as_u16();
+        let error = json_of(res).await["error"].clone();
+        let text = |key: &str| error[key].as_str().unwrap().to_owned();
+        (status, text("code"), text("message"))
+    }
+
+    async fn accepted(answer: Answer) -> String {
+        let res = answer.await.unwrap();
+        let status = res.status();
+        let body = json_of(res).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        body["job_id"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn an_upload_answers_with_a_job() {
+        let mut s = setup().await;
+        s.own_images = "true";
+        let file = Bytes::from(vec![7; 100_000]);
+        let answer = s.put(
+            "os%2Fsite?project=media&description=My+%26+site&vm=true&metadata_size=40000",
+            Some(100_000),
+            Body::from(file.clone()),
+        );
+        let (id, args) = s.opening().await;
+        assert_eq!(
+            args,
+            json!({"project": "media", "alias": "os/site", "description": "My & site",
+                "vm": true, "size": 100_000, "metadata_size": 40_000})
+        );
+        // The names are looked at where it lands, before the agent is asked.
+        assert_eq!(
+            s.asked,
+            [
+                "/1.0/projects/media",
+                "/1.0/images/aliases?recursion=1&project=media"
+            ]
+        );
+        s.agent
+            .send(&AgentMsg::StreamOpened { stream_id: id })
+            .await;
+        assert!(s.take(id, file.len()).await == file);
+        // Incus has nothing to work on yet.
+        assert!(!answer.is_finished());
+        s.ends = operation(103, "");
+        s.done(id).await;
+        let job = accepted(answer).await;
+        let (_, running) = s.hub.get(&format!("/api/v1/jobs/{job}")).await;
+        assert_eq!(running["state"], "running", "{running}");
+        s.ends = operation(200, "");
+        let job = s.finished(&job).await;
+        assert_eq!(job["state"], "success", "{job}");
+        assert_eq!(job["kind"], "image.upload", "{job}");
+        assert_eq!(job["target"], "os/site", "{job}");
+        assert_eq!(job["project"], "media", "{job}");
+    }
+
+    #[tokio::test]
+    async fn the_least_it_takes() {
+        let mut s = setup().await;
+        let answer = s.hello();
+        let (id, args) = s.opening().await;
+        assert_eq!(
+            args,
+            json!({"alias": "site", "description": "", "vm": false, "size": 5})
+        );
+        assert_eq!(s.asked, [ALIASES]);
+        s.agent
+            .send(&AgentMsg::StreamOpened { stream_id: id })
+            .await;
+        s.take(id, 5).await;
+        s.done(id).await;
+        let job = accepted(answer).await;
+        let job = s.finished(&job).await;
+        assert_eq!(job["state"], "success", "{job}");
+        assert_eq!(job.get("project"), None, "{job}");
+    }
+
+    #[tokio::test]
+    async fn what_is_refused_before_anything() {
+        let mut s = setup().await;
+        let long = "a".repeat(64);
+        let text = "a".repeat(1025);
+        for (rest, starts) in [
+            ("a%20b", "alias:"),
+            ("-a", "alias:"),
+            ("a%2F..%2Fb", "alias:"),
+            ("a%0D%0AX-Incus-public%3A%201", "alias:"),
+            (&long, "alias:"),
+            ("site?description=a%0D%0Ab", "description:"),
+            ("site?description=a%00", "description:"),
+            (&format!("site?description={text}"), "description:"),
+            ("site?metadata_size=0", "metadata_size:"),
+            ("site?metadata_size=5", "metadata_size:"),
+            ("site?metadata_size=6", "metadata_size:"),
+            ("site?metadata_size=-1", "bad query"),
+            ("site?vm=maybe", "bad query"),
+            ("site?project=a%2Fb", "project:"),
+        ] {
+            let answer = s.put(rest, Some(5), Body::from("hello"));
+            let (status, code, message) = s.refused(answer).await;
+            assert_eq!((status, code.as_str()), (400, "bad_request"), "{rest}");
+            assert!(message.starts_with(starts), "{rest}: {message}");
+        }
+        let answer = s.put("site", Some(0), Body::empty());
+        let (status, _, message) = s.refused(answer).await;
+        assert_eq!((status, message.as_str()), (400, "the file is empty"));
+        let answer = s.put("site", None, Body::from("hello"));
+        let (status, code, _) = s.refused(answer).await;
+        assert_eq!((status, code.as_str()), (411, "length_required"));
+        assert!(s.asked.is_empty(), "{:?}", s.asked);
+
+        // A description may be long and hold anything that can be read.
+        let text = "%C3%A9".repeat(1024);
+        let answer = s.put(
+            &format!("site?description={text}"),
+            Some(5),
+            Body::from("hello"),
+        );
+        s.opening().await;
+        answer.abort();
+    }
+
+    #[tokio::test]
+    async fn a_taken_alias() {
+        // Where it lands, the name, and the project's own images.
+        for (rest, own, lands_in) in [
+            ("debian%2F12", "false", "default"),
+            ("debian%2F12?project=media", "false", "default"),
+            ("films?project=media", "true", "media"),
+        ] {
+            let mut s = setup().await;
+            s.own_images = own;
+            let answer = s.put(rest, Some(5), Body::from("hello"));
+            let (status, code, message) = s.refused(answer).await;
+            assert_eq!((status, code.as_str()), (409, "conflict"), "{message}");
+            assert!(
+                message.ends_with(&format!("in the project {lands_in}")),
+                "{message}"
+            );
+        }
+        let mut s = setup().await;
+        let answer = s.put("site?project=gone", Some(5), Body::from("hello"));
+        let (status, _, message) = s.refused(answer).await;
+        assert_eq!((status, message.as_str()), (404, "no such project"));
+    }
+
+    #[tokio::test]
+    async fn what_the_agent_refuses() {
+        let mut s = setup().await;
+        for (code, message, status, want, said) in [
+            (
+                "no_space",
+                "only 3 MiB free",
+                400,
+                "bad_request",
+                "only 3 MiB free",
+            ),
+            (
+                "unknown_kind",
+                "unknown stream kind",
+                409,
+                "agent_too_old",
+                "update incus-ui on this host first",
+            ),
+            ("busy", "", 503, "busy", ""),
+        ] {
+            let answer = s.hello();
+            let (id, _) = s.opening().await;
+            s.close(id, Some((code, message))).await;
+            let (got, code, text) = s.refused(answer).await;
+            assert_eq!((got, code.as_str()), (status, want));
+            if status != 503 {
+                assert_eq!(text, said);
+            }
+        }
+    }
+
+    /// The message of the job of an upload whose operation ends so.
+    async fn failed(s: &mut Setup, ends: (u16, Value)) -> String {
+        s.ends = ends;
+        let answer = s.hello();
+        let job = s.started(answer).await;
+        let job = s.finished(&job).await;
+        assert_eq!(job["state"], "failure", "{job}");
+        job["message"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn how_the_job_fails() {
+        let mut s = setup().await;
+        // Nothing is left of these.
+        for why in [
+            "Metadata tarball is missing metadata.yaml",
+            "Image with same fingerprint already exists",
+        ] {
+            assert_eq!(failed(&mut s, operation(400, why)).await, why);
+        }
+        // Incus makes the image first and names it after.
+        let why = "Alias already exists: site";
+        assert_eq!(
+            failed(&mut s, operation(400, why)).await,
+            format!("{why} (the image may exist without its name)")
+        );
+        let gone = (
+            404,
+            json!({"type": "error", "error": "Operation not found"}),
+        );
+        assert_eq!(
+            failed(&mut s, gone).await,
+            "Operation not found (the image may exist)"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lost_reply_may_have_left_an_image() {
+        let mut s = setup().await;
+        const MAY: &str = " (the image may exist)";
+        for (code, status, may) in [
+            ("incus_unavailable", 502, true),
+            ("timeout", 504, true),
+            // Incus said no: it kept nothing.
+            ("incus_error", 502, false),
+        ] {
+            let answer = s.hello();
+            let id = s.opened().await;
+            s.take(id, 5).await;
+            s.close(id, Some((code, "gone"))).await;
+            let (got, _, message) = s.refused(answer).await;
+            assert_eq!(got, status, "{code}: {message}");
+            assert_eq!(message.ends_with(MAY), may, "{code}: {message}");
+        }
+        // Without an operation, too.
+        let answer = s.hello();
+        let id = s.opened().await;
+        s.take(id, 5).await;
+        s.close(id, None).await;
+        let (status, _, message) = s.refused(answer).await;
+        assert!(status == 502 && message.ends_with(MAY), "{message}");
+        // Before Incus has all of it, it can't have kept it. The body is one
+        // piece, and the hub waits for the agent after 512 KiB of it.
+        let answer = s.put("site", Some(1 << 20), Body::from(vec![7; 600 << 10]));
+        let id = s.opened().await;
+        let mut sent = 0;
+        while sent < 512 << 10 {
+            sent += s.agent.next_binary().await.1.len();
+        }
+        s.close(id, Some(("incus_unavailable", "gone"))).await;
+        let (status, _, message) = s.refused(answer).await;
+        assert!(status == 502 && !message.ends_with(MAY), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_link_lost_after_the_last_byte() {
+        let mut s = setup().await;
+        let answer = s.hello();
+        let id = s.opened().await;
+        s.take(id, 5).await;
+        s.agent.ws.close(None).await.unwrap();
+        let res = timeout(Duration::from_secs(5), answer).await;
+        let (_, _, message) = error_of(res.unwrap().unwrap()).await;
+        assert!(message.ends_with(" (the image may exist)"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn sign_out_ends_the_upload() {
+        let mut s = setup().await;
+        // It never comes to its end by itself.
+        let first = stream::iter([Ok::<_, std::io::Error>(Bytes::from("part"))]);
+        let body = Body::from_stream(first.chain(stream::pending()));
+        let answer = s.put("site", Some(1000), body);
+        let id = s.opened().await;
+        assert_eq!(s.agent.next_binary().await, (id, b"part".to_vec()));
+        logout(&s.hub, &s.hub.session).await;
+        let closed = async {
+            loop {
+                if let HubMsg::StreamClose { stream_id } = s.agent.msg().await {
+                    return stream_id;
+                }
+            }
+        };
+        let closed = timeout(Duration::from_secs(2), closed).await;
+        assert_eq!(closed.expect("the stream stays open"), id);
+        let (status, code, _) = error_of(answer.await.unwrap()).await;
+        assert_eq!((status, code.as_str()), (401, "unauthorized"));
+        assert!(s.hub.state.jobs.all().is_empty());
+    }
+
+    /// A crafted image looks able to reach the host.
+    #[tokio::test]
+    async fn it_needs_a_fresh_code() {
+        let mut s = setup().await;
+        s.hub.clock.advance(session::FRESH);
+        for rest in ["site", "a%20b", "debian%2F12"] {
+            // Answered without a byte of the body, which never comes.
+            let body = Body::from_stream(stream::pending::<Result<Bytes, std::io::Error>>());
+            let answer = s.put(rest, Some(5), body);
+            let res = timeout(Duration::from_secs(2), answer).await;
+            let (status, code, _) = error_of(res.expect("it reads the body").unwrap()).await;
+            assert_eq!((status, code.as_str()), (403, "reauth_required"), "{rest}");
         }
         s.quiet().await;
     }

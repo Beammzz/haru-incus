@@ -1,7 +1,7 @@
 //! `/api/v1/hosts/{host}/local-images`: the images a host keeps, read live, and
 //! their names and deletion, each as a job. [`publish`] makes one from an
-//! instance, and [`transfer`] downloads one. `/images` is the public image
-//! server's list. They are for people.
+//! instance, and [`transfer`] uploads and downloads them. `/images` is the
+//! public image server's list. They are for people.
 
 pub mod publish;
 pub mod transfer;
@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -52,6 +52,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/hosts/{host}/local-images/{fingerprint}/files/{part}",
             get(transfer::download),
+        )
+        .route(
+            "/api/v1/hosts/{host}/local-image-uploads/{alias}",
+            put(transfer::upload),
         )
         .route(
             "/api/v1/hosts/{host}/instances/{name}/publish",

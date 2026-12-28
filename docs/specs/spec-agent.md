@@ -135,7 +135,8 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   - `files.read {instance?, path}` and `files.write {instance?, path, size, overwrite}`: contents of a file. Folders are the ops
     `files.list`, `files.mkdir`, `files.move` and `files.remove`. Without `instance` it is the host (see [spec-files](spec-files.md)).
   - `iso.upload {pool, name, size}` and `iso.download {pool, name, url, sha256?}`: an ISO for Incus (see [ISOs](#isos)).
-  - `image.download {project?, fingerprint, part?}`: the files of an image that Incus keeps (see [Images](#images)).
+  - `image.upload {project?, alias, description, vm, size, metadata_size?}` and `image.download {project?, fingerprint, part?}`:
+    an image for Incus, and the files of one that it keeps (see [Images](#images)).
   - `host.shell {cols, rows}`: `login -f <shell_user>` (default `root`) on a PTY (see [Host shell](#host-shell)).
 - Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation&all-projects=true` and forwards each message as `event`.
   Connecting (socket + WebSocket handshake) times out after 10 s. It resubscribes with the same backoff if Incus restarts or the connect fails. Events only flow while the hub link is up: they are dropped, never buffered.
@@ -169,7 +170,7 @@ Seen on Incus 7.0.2 in a VM (2026-12-22), except where it says otherwise.
 
 ## ISOs
 What Incus does was read in its 7.0.2 source. Code: `iso.rs`.
-- Both streams pass the file on as `POST /1.0/storage-pools/{pool}/volumes/custom` (`Content-Type: application/octet-stream`, `X-Incus-type: iso`, `X-Incus-name`, chunked), on a connection of its own. Nothing is kept on the way:
+- Both streams pass the file on (`import.rs`) as `POST /1.0/storage-pools/{pool}/volumes/custom` (`Content-Type: application/octet-stream`, `X-Incus-type: iso`, `X-Incus-name`, chunked), on a connection of its own. Nothing is kept on the way:
   a slow Incus slows down the server or the hub.
 - The body is ended only when all is there and right: the exact size where it is known, the SHA-256 if one was given, and `CD001` or `BEA01` at byte 32,769. Else the connection is cut.
   Incus takes that for an error, deletes its temporary file in `/var/lib/incus/isos`, and makes no volume.
@@ -196,6 +197,20 @@ What Incus does was read in its 7.0.2 source, not tried on a host. Code: `image.
   second only if the reply then ends, with its last chunk, in exactly the closing delimiter.
   The image record's `size` can't stand in for lengths: an OCI image's is that of its registry layers, not of its two files.
 - The stream ends without an error only if the part was whole. Codes: `bad_args`, `not_found`, `incus_error`, `incus_unavailable`.
+- `image.upload` takes and answers pieces as `files.write` does, and passes them on (`import.rs`, as for an ISO) as
+  `POST /1.0/images?project=`, chunked, on a connection of its own. `size` bytes are one file, or with `metadata_size` two: the
+  first that many are the metadata, the rest the root file system, or with `vm` the VM disk.
+  - One file is `application/octet-stream`; two are `multipart/form-data` with a random boundary, parts `metadata` then `rootfs`
+    or `rootfs.img`. `X-Incus-aliases: alias=…` and, if there is one, `X-Incus-properties: description=…` are URL-encoded.
+  - The body is ended (with the closing delimiter, for two) only when all `size` bytes came. Else the connection is cut, and
+    Incus, which writes the whole body to its disk first, deletes what it has.
+  - The last line is `{"operation": …}`, in which Incus makes the image of it. It only then finds that an image or a name is
+    there already, or that the file is no image.
+  - Incus reads a body that starts as a JSON object as a request of its own, whatever its type (such as to fetch an image from
+    a link). So one file that starts with `{` or white space is `bad_args`; no image does.
+  - Codes: `bad_args`, `no_space` (less room than twice the size on the file system of `/var/lib/incus`: of two files Incus
+    keeps the body and both), `incus_error`, `incus_unavailable`.
+  - By the source, Incus panics if it is given a description for an image whose `metadata.yaml` has no `properties`.
 
 ## Host shell
 - `login -f` and not a shell started by the agent itself. Compared in a NixOS VM (2026-12-22):

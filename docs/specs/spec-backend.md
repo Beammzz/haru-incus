@@ -266,6 +266,20 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     connection is cut, as it is when the session is signed out or the client takes nothing for a minute. HTTP/1.0 is `505`:
     there a cut would look like the end, so a proxy in front must speak HTTP/1.1 to the hub.
   - Each holds one of the host's 16 streams (`503 busy`). The hub asks for the list before the file, to have its name.
+- Upload (code: `local_images/transfer.rs`), through the agent's `image.upload` ([spec-agent](spec-agent.md#images)):
+  `PUT /hosts/{host}/local-image-uploads/{alias}?project=&description=&vm=&metadata_size=` → `202`, job `image.upload` (`target`
+  the alias).
+  - The body is the unified file, or the metadata file and the disk file joined, with `metadata_size` the length of the first;
+    `vm` says that the second is a VM's disk. It needs a `Content-Length` (`411`).
+  - Needs a fresh TOTP (`403 reauth_required`, [why](spec-images.md#rules)), asked before anything of the body is read.
+  - Checked before the agent gets any of it: `alias` is a new name as above (a `/` is sent as `%2F`), `description` at most
+    1024 characters without control characters, `metadata_size` less than the size, the size not 0 (`400`). A name that an image
+    has where this one lands is `409 conflict`, as for a publish. Too little room on the host is `400`, with the agent's message.
+  - The answer comes once Incus has all of it; the job is what Incus then does. A part leaves nothing behind. It ends with the
+    session. It holds one of the host's 16 streams.
+  - A job that fails with Incus's refusal ("Image with same fingerprint already exists", a file that is no image) left nothing.
+    One that fails on the name says "(the image may exist without its name)", one that can't be followed "(the image may exist)";
+    so does the answer to the `PUT` when Incus had all of it and no reply came.
 - Create from one: `POST /hosts/{host}/instances {kind: image, alias: <fingerprint>, local: true, ...}`
   ([spec-create-linux](spec-create-linux.md#from-an-image-of-the-host)).
 - Publish: `POST /hosts/{host}/instances/{name}/publish?project= {alias, description, snapshot?}` → `202`, job `image.publish`
@@ -472,6 +486,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | GET | `/hosts/{host}/local-images` | the images the host keeps ([Local images](#local-images)). Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/local-images/{fingerprint}` | change its names and description / delete it. Not for API keys |
 | GET | `/hosts/{host}/local-images/{fingerprint}/files`, `.../files/{part}` | the image's files / download one; needs a fresh TOTP ([Local images](#local-images)). Not for API keys |
+| PUT | `/hosts/{host}/local-image-uploads/{alias}` | upload an image; needs a fresh TOTP ([Local images](#local-images)). Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/publish` | publish it or a snapshot as an image ([Local images](#local-images)). Not for API keys |
 | GET, PUT | `/hosts/{host}/projects/{project}/limits` | the limits of a project and its instances. Not for API keys |
 | PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |

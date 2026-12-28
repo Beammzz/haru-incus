@@ -1,25 +1,33 @@
-//! Downloading an image of a host: the names of its files, and one of them,
-//! streamed through the host's agent. Nothing is kept on the way. Both ask for
-//! a fresh code, as an image is a whole disk, passwords too.
+//! The files of an image, streamed through the host's agent: downloading one
+//! (the names of its files, and one of them) and uploading one. Nothing is
+//! kept on the way. All ask for a fresh code: an image that is taken out is a
+//! whole disk, passwords too, and a crafted one that is put in looks able to
+//! reach the host.
 
 use axum::Json;
-use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::body::{Body, Bytes};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Version, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
-use super::checked_path;
+use super::publish::{check_free, failed};
+use super::{check_new_alias, checked_path};
 use crate::agents::streams::{AgentStream, StreamEvent};
 use crate::app::AppState;
 use crate::auth::extract::FreshAuthUser;
 use crate::auth::guard::SessionGuard;
 use crate::error::{ApiError, ErrorResponse};
-use crate::files::{self, STALLED};
+use crate::files::{self, Pieces, STALLED, content_length, send_upload};
+use crate::incus::{self, INCUS_ERROR};
+use crate::instances::target::{self, ActionResponse};
+use crate::jobs::NewJob;
+use crate::keys::extract::Caller;
 use crate::projects::{InProject, Project, ProjectQuery};
 
 const KIND: &str = "image.download";
@@ -29,6 +37,8 @@ const PARTS: [&str; 4] = ["image", "metadata", "rootfs", "rootfs.img"];
 /// Of the line that names them.
 const MAX_LIST: usize = 4096;
 const NO_PART: &str = "the image has no such part";
+/// Of an upload's description, in characters. It goes to Incus in a header.
+const MAX_DESCRIPTION: usize = 1024;
 
 /// One file of an image.
 #[derive(Deserialize, Serialize, ToSchema)]
@@ -220,4 +230,158 @@ pub async fn download(
             sent = send(stream, first, &tx) => sent,
         }
     }))
+}
+
+/// `?description=&vm=&metadata_size=` of an upload.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct Upload {
+    /// At most 1024 characters, none of them a control character. Left out or
+    /// empty, the image gets none.
+    #[param(nullable = false)]
+    description: Option<String>,
+    /// Of two files, the second is a VM's disk, not a container's root file
+    /// system. Says nothing of one file.
+    #[param(nullable = false)]
+    vm: Option<bool>,
+    /// The body is two files joined, the metadata and then the root file system
+    /// or VM disk: the length of the first. Left out, it is one file.
+    #[param(nullable = false)]
+    metadata_size: Option<u64>,
+}
+
+/// `PUT /api/v1/hosts/{host}/local-image-uploads/{alias}` → `202 {job_id}` once
+/// Incus has all of it. Ends with the session.
+#[utoipa::path(
+    put,
+    path = "/api/v1/hosts/{host}/local-image-uploads/{alias}",
+    operation_id = "uploadLocalImage",
+    summary = "Upload an image",
+    description = "The body is the unified file, or the metadata file and the disk file joined. The answer comes once Incus has all of it; the job is what Incus then does with it. A part leaves nothing behind. Needs a fresh TOTP code.",
+    tag = "images",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("alias" = String, Path, description = "Name of the new image, as for a publish; a `/` in it is sent as `%2F`"),
+        ProjectQuery,
+        Upload,
+    ),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    responses(
+        (status = 202, description = "Incus has it and works on it", body = ActionResponse),
+        (status = 400, description = "Bad name, project or query, an empty file, or no room for it; the message names the field", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "No TOTP code in the last 10 minutes (`reauth_required`), an API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host or project", body = ErrorResponse),
+        (status = 408, description = "The upload stopped for a minute", body = ErrorResponse),
+        (status = 409, description = "The image name is taken (`conflict`), the host is not online (`host_offline`) or its agent is too old (`agent_too_old`)", body = ErrorResponse),
+        (status = 411, description = "No Content-Length", body = ErrorResponse),
+        (status = 502, description = "Incus refused (`incus_error`, with its message)", body = ErrorResponse),
+        (status = 503, description = "`busy`: too much is open on this host", body = ErrorResponse),
+        (status = 504, description = "`timeout`: no answer in time", body = ErrorResponse),
+    ),
+)]
+#[allow(clippy::too_many_arguments)]
+pub async fn upload(
+    State(state): State<AppState>,
+    FreshAuthUser(user): FreshAuthUser,
+    Path((host, alias)): Path<(String, String)>,
+    InProject(project): InProject,
+    query: Result<Query<Upload>, QueryRejection>,
+    headers: HeaderMap,
+    file: Body,
+) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
+    let mut guard = SessionGuard::new(&state, &headers)?;
+    let mut file = Pieces::new(file);
+    let sent = tokio::select! {
+        biased;
+        () = guard.ended() => return Err(ApiError::UNAUTHORIZED),
+        sent = import(&state, &host, &project, &alias, query, &headers, &mut file) => sent,
+    };
+    let operation = match sent {
+        Ok(operation) => operation,
+        Err(e) => {
+            file.drain().await;
+            return Err(e);
+        }
+    };
+    let job = NewJob::new("image.upload", &host)
+        .target(&alias)
+        .project(&project);
+    let registry = state.registry.clone();
+    let write = async move {
+        let waited = incus::wait(&registry, &host, &operation).await;
+        waited.map_err(|e| failed(&e, true))
+    };
+    let caller = Caller::Person(user);
+    Ok(target::spawn_host_job(&state, &caller, job, write))
+}
+
+/// Pass the file on to Incus: the operation that makes the image of it.
+async fn import(
+    state: &AppState,
+    host: &str,
+    project: &Project,
+    alias: &str,
+    query: Result<Query<Upload>, QueryRejection>,
+    headers: &HeaderMap,
+    file: &mut Pieces,
+) -> Result<String, ApiError> {
+    // All of it before it goes into a header or a path of Incus's.
+    check_new_alias("alias", alias)?;
+    let Query(query) = query.map_err(|_| {
+        ApiError::BAD_QUERY
+            .with_message("bad query parameters: vm is true or false, metadata_size a number")
+    })?;
+    let description = query.description.unwrap_or_default();
+    if description.chars().count() > MAX_DESCRIPTION || description.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "description: at most 1024 characters, none of them a control character",
+        ));
+    }
+    let size = content_length(headers)?;
+    if size == 0 {
+        return Err(ApiError::bad_request("the file is empty"));
+    }
+    let first = query.metadata_size;
+    if first.is_some_and(|first| first == 0 || first >= size) {
+        return Err(ApiError::bad_request(
+            "metadata_size: the length of the first of two files, so less than the whole",
+        ));
+    }
+    target::check_host(state, host).await?;
+    target::check_project(state, host, project)?;
+    check_free(&state.registry, host, project, alias).await?;
+
+    let vm = query.vm.unwrap_or_default();
+    let mut args = json!({"alias": alias, "description": description, "vm": vm, "size": size});
+    if let Some(first) = first {
+        args["metadata_size"] = first.into();
+    }
+    if !project.is_default() {
+        args["project"] = json!(project.name());
+    }
+    // The agent looks for room before it starts.
+    let stream = files::open(&state.registry, host, "image.upload", args).await?;
+    let sent = operation(&stream, file, size).await;
+    sent.map_err(|mut e| {
+        // Incus may have had all of it then, and unless it said no, kept it.
+        let refused = matches!(e.code, INCUS_ERROR | "not_found" | "bad_request");
+        if file.taken() >= size && !refused {
+            e.message = format!("{} (the image may exist)", e.message).into();
+        }
+        e
+    })
+}
+
+/// Send the whole file: the operation that the agent gives for it.
+async fn operation(stream: &AgentStream, file: &mut Pieces, size: u64) -> Result<String, ApiError> {
+    #[derive(Deserialize)]
+    struct Line {
+        operation: String,
+    }
+    let said = send_upload(stream, file, size).await?;
+    let line: Line = serde_json::from_slice(&said)
+        .map_err(|e| ApiError::agent_error(format!("malformed image.upload reply: {e}")))?;
+    Ok(line.operation)
 }

@@ -284,6 +284,9 @@ impl Streams {
             "iso.download" => {
                 self.start(id, |io| async move { iso::download(&ctx, args, io).await })
             }
+            "image.upload" => {
+                self.start(id, |io| async move { image::upload(&ctx, args, io).await })
+            }
             "image.download" => {
                 self.start(
                     id,

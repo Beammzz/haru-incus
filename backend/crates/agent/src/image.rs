@@ -1,7 +1,6 @@
-//! The files of an image that Incus keeps, passed on as Incus sends them:
-//! nothing is kept here. An image is one file, or two (its metadata, and its
-//! root file system or VM disk), which Incus sends in one
-//! `multipart/form-data` reply.
+//! The files of an image, out of Incus and into it: nothing is kept here. An
+//! image is one file, or two (its metadata, and its root file system or VM
+//! disk), which Incus sends and takes in one `multipart/form-data` body.
 //!
 //! Incus 7.0.2 closes that reply's writer also when a file broke off, and
 //! appends the error. So a part counts as whole only if what had to come after
@@ -21,12 +20,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
 use tokio::task::JoinSet;
+use url::form_urlencoded;
 
 use crate::exec::refusal;
 use crate::files::ended;
+use crate::import::{Import, check_room, free, operation_line};
 use crate::incus::{Incus, MAX_BODY, err, parse, segment};
 use crate::link::Ctx;
-use crate::streams::{Output, StreamEnd, StreamIo};
+use crate::streams::{Input, Output, StreamEnd, StreamIo};
 
 /// What is read from Incus at a time.
 const BUFFER: usize = 64 << 10;
@@ -34,6 +35,172 @@ const BUFFER: usize = 64 << 10;
 const PARTS: [&str; 4] = ["image", "metadata", "rootfs", "rootfs.img"];
 
 type Result<T> = std::result::Result<T, RpcError>;
+
+#[derive(Deserialize)]
+struct UploadArgs {
+    /// Left out, `default`.
+    project: Option<String>,
+    /// The name the image gets.
+    alias: String,
+    /// Empty gives it none.
+    description: String,
+    /// Of two files, the second is a VM's disk, not a container's root file
+    /// system.
+    vm: bool,
+    /// Of all that comes.
+    size: u64,
+    /// Of two files, the length of the first. Left out, it is one file.
+    metadata_size: Option<u64>,
+}
+
+/// Stream kind `image.upload {project?, alias, description, vm, size,
+/// metadata_size?}`: takes `size` bytes, which are the image's file, or its
+/// metadata and then its second file. Answers each piece as `files.write` does,
+/// then with `{"operation": …}`.
+pub async fn upload(ctx: &Ctx, args: Value, mut io: StreamIo) -> StreamEnd {
+    tokio::select! {
+        biased;
+        // Drops the connection to Incus, as every error does.
+        () = io.output.closed() => StreamEnd::default(),
+        done = receive(&ctx.incus, args, &mut io) => ended(done),
+    }
+}
+
+async fn receive(incus: &Incus, args: Value, io: &mut StreamIo) -> Result<()> {
+    let args: UploadArgs = parse(args)?;
+    let size = args.size;
+    if size == 0 {
+        return Err(err("bad_args", "size: the file is empty"));
+    }
+    let first = args.metadata_size;
+    if first.is_some_and(|first| first == 0 || first >= size) {
+        return Err(err("bad_args", "metadata_size: of the first of two files"));
+    }
+    // It keeps what came, and beside it the files taken out of that.
+    check_room(free(incus), size.saturating_mul(2), |free, needed| {
+        format!(
+            "the host has only {free} MiB free where Incus takes in the image, which needs \
+             {needed} MiB, twice its size"
+        )
+    })?;
+    let two = match first {
+        Some(first) => Some((Form::new(args.vm)?, first)),
+        None => None,
+    };
+    let mut import = start(incus, &args, two.as_ref().map(|(form, _)| form)).await?;
+    // Nobody to tell if it is closed: `upload` ends then.
+    let _ = io.output.opened().await;
+    if let Some((form, _)) = &two {
+        import.send(form.head()).await?;
+    }
+    let mut arrived = 0;
+    while arrived < size {
+        let mut bytes = match io.input.recv().await {
+            Some(Input::Data(bytes)) => Bytes::from(bytes),
+            Some(Input::Resize { .. }) => continue,
+            None => return Err(err("bad_args", "the upload was cut off")),
+        };
+        let len = bytes.len() as u64;
+        if len > size - arrived {
+            return Err(err("bad_args", "more bytes than the size"));
+        }
+        // Else Incus 7.0.2 takes it for a request of its own: it reads a body
+        // that starts as a JSON object so, whatever its type.
+        let json = matches!(bytes.first(), Some(b'{' | b' ' | b'\t' | b'\r' | b'\n'));
+        if arrived == 0 && two.is_none() && json {
+            return Err(err("bad_args", "this isn't an image file"));
+        }
+        // The second file starts in this piece.
+        if let Some((form, first)) = &two
+            && (arrived..arrived + len).contains(first)
+        {
+            let before = bytes.split_to((first - arrived) as usize);
+            // None if the first file ended with the piece before.
+            if !before.is_empty() {
+                import.send(before).await?;
+            }
+            import.send(form.between()).await?;
+        }
+        import.send(bytes).await?;
+        arrived += len;
+        let _ = io.output.data(&(len as u32).to_be_bytes()).await;
+    }
+    if let Some((form, _)) = &two {
+        import.send(form.end()).await?;
+    }
+    operation_line(&io.output, import.finish().await?).await;
+    Ok(())
+}
+
+/// The `POST` that makes an image of what follows: of one file, or of the two in
+/// `form`.
+async fn start(incus: &Incus, args: &UploadArgs, form: Option<&Form>) -> Result<Import> {
+    let mut path = "/1.0/images".to_owned();
+    if let Some(project) = &args.project {
+        path = format!("{path}?project={}", segment(project));
+    }
+    let content_type = match form {
+        Some(form) => format!("multipart/form-data; boundary={}", form.boundary),
+        None => "application/octet-stream".to_owned(),
+    };
+    let mut request = Request::post(path)
+        .header(header::CONTENT_TYPE, content_type)
+        .header("X-Incus-aliases", encoded("alias", &args.alias));
+    if !args.description.is_empty() {
+        let properties = encoded("description", &args.description);
+        request = request.header("X-Incus-properties", properties);
+    }
+    Import::start(incus, request).await
+}
+
+/// `name=value` as in a query, which leaves nothing that could end a header.
+fn encoded(name: &str, value: &str) -> String {
+    form_urlencoded::Serializer::new(String::new())
+        .append_pair(name, value)
+        .finish()
+}
+
+/// What goes around the two files of an image in a `multipart/form-data` body.
+struct Form {
+    /// Random, so that no file holds it.
+    boundary: String,
+    /// The name of the second part.
+    second: &'static str,
+}
+
+impl Form {
+    fn new(vm: bool) -> Result<Form> {
+        let mut random = [0; 24];
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let filled = provider.secure_random.fill(&mut random);
+        filled.map_err(|_| err("internal", "no random bytes"))?;
+        Ok(Form {
+            boundary: random.iter().map(|byte| format!("{byte:02x}")).collect(),
+            second: if vm { "rootfs.img" } else { "rootfs" },
+        })
+    }
+
+    /// The head of the part `name`. Incus tells the files apart by that.
+    fn part(&self, name: &str) -> String {
+        format!(
+            "--{}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{name}\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n",
+            self.boundary
+        )
+    }
+
+    fn head(&self) -> Bytes {
+        self.part("metadata").into()
+    }
+
+    fn between(&self) -> Bytes {
+        format!("\r\n{}", self.part(self.second)).into()
+    }
+
+    fn end(&self) -> Bytes {
+        format!("\r\n--{}--\r\n", self.boundary).into()
+    }
+}
 
 #[derive(Deserialize)]
 struct Args {

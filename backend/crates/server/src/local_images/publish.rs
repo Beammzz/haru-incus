@@ -69,9 +69,9 @@ async fn images_of(
     })
 }
 
-/// `409 conflict` if an image has the name `alias` where one published from
-/// `project` lands. Incus would only say so once it has made the image.
-async fn check_free(
+/// `409 conflict` if an image has the name `alias` where one published or
+/// uploaded in `project` lands. Incus would only say so once it has made the image.
+pub(super) async fn check_free(
     registry: &Registry,
     host: &str,
     project: &Project,
@@ -90,9 +90,9 @@ async fn check_free(
     Ok(())
 }
 
-/// What the job says when publishing stops. `started`: Incus had taken it on,
+/// What the job says when publishing, or an upload, stops. `started`: Incus had taken it on,
 /// and this is about its operation.
-fn failed(e: &IncusError, started: bool) -> String {
+pub(super) fn failed(e: &IncusError, started: bool) -> String {
     let why = &e.message;
     if started && AFTER_THE_IMAGE.iter().any(|text| why.starts_with(text)) {
         return format!("{why} (the image may exist without its name)");

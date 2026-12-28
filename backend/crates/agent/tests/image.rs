@@ -1,5 +1,6 @@
-//! `image.download` over the link, with a socket that acts as Incus: it
-//! answers an export as Incus 7.0.2 does, whole or broken off.
+//! `image.download` and `image.upload` over the link, with a socket that acts
+//! as Incus: it answers an export as Incus 7.0.2 does, whole or broken off, and
+//! tells a body that was ended from one that was only cut off.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -390,4 +391,312 @@ async fn a_slow_hub_slows_incus() {
     let stuck = sent.load(Ordering::Relaxed);
     // Most of that is in the buffers of the socket.
     assert!(stuck < 40 * PIECE, "{stuck} bytes are on the way");
+}
+
+mod upload {
+    use std::time::Duration;
+
+    use futures_util::stream;
+    use multer::Multipart;
+    use protocol::{AgentMsg, RpcError};
+    use serde_json::{Value, json};
+    use tokio::net::UnixListener;
+    use tokio::sync::mpsc;
+    use tokio::time::timeout;
+
+    use super::common::{
+        Frame, HubEnd, OnPost, Posted, ctx, fixture_root, start_session, take_post, temp_dir,
+    };
+    use super::file;
+
+    const OPERATION: &str = "/1.0/operations/0a-1b";
+
+    struct Setup {
+        hub: HubEnd,
+        posts: mpsc::UnboundedReceiver<Posted>,
+    }
+
+    async fn setup(incus: OnPost) -> Setup {
+        let socket = temp_dir("upload").join("unix.socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (tx, posts) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(take_post(stream, incus, OPERATION, tx.clone()));
+            }
+        });
+        Setup {
+            hub: start_session(ctx(&socket, &fixture_root())).await,
+            posts,
+        }
+    }
+
+    fn args(size: usize) -> Value {
+        json!({"alias": "site", "description": "", "vm": false, "size": size})
+    }
+
+    impl Setup {
+        async fn open(&mut self, args: Value) {
+            let open = json!({"type": "stream_open", "stream_id": 1, "kind": "image.upload", "args": args});
+            self.hub.send(open).await;
+        }
+
+        async fn opened(&mut self, args: Value) {
+            self.open(args).await;
+            let opened = AgentMsg::StreamOpened { stream_id: 1 };
+            assert_eq!(self.hub.next_stream().await, Frame::Msg(opened));
+        }
+
+        /// What comes, and how the stream ended.
+        async fn rest(&mut self) -> (Vec<u8>, Option<RpcError>) {
+            let mut all = Vec::new();
+            loop {
+                match self.hub.next_stream().await {
+                    Frame::Data(_, bytes) => all.extend(bytes),
+                    Frame::Msg(AgentMsg::StreamClose { error, .. }) => return (all, error),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        }
+
+        /// Send `file` in pieces of `piece` bytes, and have it taken.
+        async fn sent(&mut self, file: &[u8], piece: usize) -> Posted {
+            let mut answers = Vec::new();
+            for piece in file.chunks(piece) {
+                self.hub.input(1, piece).await;
+                answers.extend((piece.len() as u32).to_be_bytes());
+            }
+            let (said, error) = self.rest().await;
+            assert_eq!(error, None);
+            // The answers of `files.write`, then the operation.
+            assert_eq!(said[..answers.len()], answers);
+            let last = format!("{}\n", json!({"operation": OPERATION}));
+            assert_eq!(String::from_utf8_lossy(&said[answers.len()..]), last);
+            self.posted().await
+        }
+
+        async fn posted(&mut self) -> Posted {
+            timeout(Duration::from_secs(5), self.posts.recv())
+                .await
+                .expect("Incus got nothing")
+                .unwrap()
+        }
+
+        /// The stream ends without having started, and Incus is told nothing.
+        async fn refused(&mut self, args: Value) -> RpcError {
+            self.open(args).await;
+            let error = match self.hub.next_stream().await {
+                Frame::Msg(AgentMsg::StreamClose { error, .. }) => error,
+                other => panic!("unexpected {other:?}"),
+            };
+            assert!(self.posts.try_recv().is_err());
+            error.expect("it ended well")
+        }
+    }
+
+    /// The value of the header `name`, as it came.
+    fn header<'a>(posted: &'a Posted, name: &str) -> Option<&'a str> {
+        let mut lines = posted.raw_head.lines().skip(1);
+        lines.find_map(|line| {
+            let (is, value) = line.split_once(": ")?;
+            is.eq_ignore_ascii_case(name).then_some(value)
+        })
+    }
+
+    #[tokio::test]
+    async fn unified() {
+        let mut s = setup(OnPost::Takes).await;
+        let whole = file(300_000, 1);
+        let mut with = args(whole.len());
+        with["alias"] = "os/my.site:1".into();
+        with["description"] = "Debian & co = 100%\r\nX-Incus-public: true é".into();
+        // Says nothing of a file that is one.
+        with["vm"] = true.into();
+        s.opened(with).await;
+        let posted = s.sent(&whole, 16_000).await;
+        assert!(posted.ended && posted.body == whole);
+        assert_eq!(
+            posted.raw_head.lines().next().unwrap(),
+            "POST /1.0/images HTTP/1.1"
+        );
+        assert_eq!(
+            header(&posted, "content-type"),
+            Some("application/octet-stream")
+        );
+        assert_eq!(
+            header(&posted, "x-incus-aliases"),
+            Some("alias=os%2Fmy.site%3A1")
+        );
+        assert_eq!(
+            header(&posted, "x-incus-properties"),
+            Some("description=Debian+%26+co+%3D+100%25%0D%0AX-Incus-public%3A+true+%C3%A9")
+        );
+        assert_eq!(header(&posted, "x-incus-public"), None);
+        assert_eq!(header(&posted, "transfer-encoding"), Some("chunked"));
+    }
+
+    #[tokio::test]
+    async fn the_project_and_no_description() {
+        let mut s = setup(OnPost::Takes).await;
+        let mut with = args(10);
+        with["project"] = "my x&y".into();
+        s.opened(with).await;
+        let posted = s.sent(b"0123456789", 4).await;
+        assert_eq!(
+            posted.raw_head.lines().next().unwrap(),
+            "POST /1.0/images?project=my%20x%26y HTTP/1.1"
+        );
+        assert_eq!(header(&posted, "x-incus-properties"), None);
+    }
+
+    /// The parts of a `multipart/form-data` body: name and bytes.
+    async fn parts(posted: &Posted) -> Vec<(String, Vec<u8>)> {
+        let content_type = header(posted, "content-type").unwrap();
+        assert!(content_type.starts_with("multipart/form-data; boundary="));
+        let boundary = multer::parse_boundary(content_type).unwrap();
+        let closing = format!("\r\n--{boundary}--\r\n");
+        assert!(posted.body.ends_with(closing.as_bytes()));
+        let body = Ok::<_, std::io::Error>(posted.body.clone());
+        let body = stream::once(async { body.map(axum::body::Bytes::from) });
+        let mut reply = Multipart::new(body, boundary);
+        let mut parts = Vec::new();
+        while let Some(field) = reply.next_field().await.unwrap() {
+            let name = field.name().unwrap().to_owned();
+            assert_eq!(field.file_name(), Some(&name[..]));
+            parts.push((name, field.bytes().await.unwrap().to_vec()));
+        }
+        parts
+    }
+
+    /// Wherever the first file ends within a piece.
+    #[tokio::test]
+    async fn split() {
+        for (vm, name) in [(false, "rootfs"), (true, "rootfs.img")] {
+            // In the middle of a piece, at its end, one byte into and before it.
+            for first in [5_000, 8_000, 8_001, 15_999, 1, 39_999] {
+                let mut s = setup(OnPost::Takes).await;
+                let whole = file(40_000, 3);
+                let mut with = args(whole.len());
+                with["vm"] = vm.into();
+                with["metadata_size"] = first.into();
+                s.opened(with).await;
+                let posted = s.sent(&whole, 8_000).await;
+                assert!(posted.ended);
+                let (metadata, rootfs) = whole.split_at(first);
+                assert!(
+                    parts(&posted).await
+                        == [
+                            ("metadata".to_owned(), metadata.to_vec()),
+                            (name.to_owned(), rootfs.to_vec()),
+                        ],
+                    "{vm} {first}"
+                );
+                assert_eq!(header(&posted, "x-incus-aliases"), Some("alias=site"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_short_body_leaves_nothing() {
+        for metadata_size in [None, Some(1_000)] {
+            let mut s = setup(OnPost::Takes).await;
+            let whole = file(40_000, 1);
+            let mut with = args(whole.len());
+            if let Some(size) = metadata_size {
+                with["metadata_size"] = size.into();
+            }
+            s.opened(with).await;
+            s.hub.input(1, &whole[..39_999]).await;
+            assert!(matches!(s.hub.next_stream().await, Frame::Data(1, _)));
+            s.hub
+                .send(json!({"type": "stream_close", "stream_id": 1}))
+                .await;
+            let posted = s.posted().await;
+            assert!(!posted.ended, "Incus took it for whole");
+            if metadata_size.is_some() {
+                assert!(!posted.body.ends_with(b"--\r\n"));
+            }
+        }
+    }
+
+    /// The hub is gone without a word, one byte before the end.
+    #[tokio::test]
+    async fn a_lost_link_never_ends_the_body() {
+        let mut s = setup(OnPost::Takes).await;
+        s.opened(args(1_000)).await;
+        s.hub.input(1, &file(999, 1)).await;
+        assert!(matches!(s.hub.next_stream().await, Frame::Data(1, _)));
+        let Setup { hub, mut posts } = s;
+        drop(hub.ws);
+        let posted = timeout(Duration::from_secs(5), posts.recv()).await;
+        assert!(!posted.expect("the transfer goes on").unwrap().ended);
+    }
+
+    #[tokio::test]
+    async fn more_than_the_size_never_ends_the_body() {
+        let mut s = setup(OnPost::Takes).await;
+        s.opened(args(10)).await;
+        s.hub.input(1, &file(11, 1)).await;
+        assert_eq!(s.rest().await.1.unwrap().code, "bad_args");
+        assert!(!s.posted().await.ended);
+    }
+
+    #[tokio::test]
+    async fn no_room() {
+        let mut s = setup(OnPost::Takes).await;
+        // More than there is on any disk.
+        let error = s.refused(args(1 << 60)).await;
+        assert_eq!(error.code, "no_space", "{}", error.message);
+        assert!(error.message.contains("the image"), "{}", error.message);
+        // Twice the size must not overflow.
+        let error = s.refused(args(usize::MAX)).await;
+        assert_eq!(error.code, "no_space", "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn bad_arguments_never_reach_incus() {
+        let mut s = setup(OnPost::Takes).await;
+        for (field, value) in [
+            ("size", json!(0)),
+            ("metadata_size", json!(0)),
+            ("metadata_size", json!(100)),
+            ("metadata_size", json!(101)),
+            ("alias", json!(null)),
+        ] {
+            let mut with = args(100);
+            with[field] = value;
+            let error = s.refused(with.clone()).await;
+            assert_eq!(error.code, "bad_args", "{with}");
+        }
+    }
+
+    /// Incus 7.0.2 reads a body that starts as a JSON object as a request of
+    /// its own, such as to fetch an image from a link.
+    #[tokio::test]
+    async fn a_file_that_incus_would_read_as_a_request() {
+        for start in ["{", " {", "\n{", "\t{", "\r{"] {
+            let mut s = setup(OnPost::Takes).await;
+            let body = format!("{start}\"source\": {{\"type\": \"url\"}}}}");
+            s.opened(args(body.len())).await;
+            s.hub.input(1, body.as_bytes()).await;
+            let error = s.rest().await.1.unwrap();
+            assert_eq!(error.code, "bad_args", "{start:?}: {}", error.message);
+            assert!(!s.posted().await.ended, "{start:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_incus_refuses_early_is_said() {
+        let mut s = setup(OnPost::Refuses).await;
+        s.opened(args(1 << 20)).await;
+        for piece in file(1 << 20, 1).chunks(16_000).take(16) {
+            s.hub.input(1, piece).await;
+        }
+        let error = s.rest().await.1.unwrap();
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("incus_error", "no space left on device")
+        );
+    }
 }
