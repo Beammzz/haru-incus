@@ -126,10 +126,13 @@ class CreateInstanceOci implements CreateInstance {
   };
 }
 
-/// A container or virtual machine from an image of the image server.
+/// A container or virtual machine from an image of the image server, or of the
+/// host.
 class CreateInstanceImage implements CreateInstance {
   const CreateInstanceImage({
-    /// An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`.
+    /// An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`. With
+    /// `local`, the fingerprint (12 to 64 hex digits) of an image of the
+    /// project, from `GET /api/v1/hosts/{host}/local-images`.
     required this.alias,
 
     /// 1 to 256. Without it the profile decides, as for the other two limits.
@@ -137,6 +140,9 @@ class CreateInstanceImage implements CreateInstance {
 
     /// 1 to 65536.
     this.diskGib,
+
+    /// The image is one that the host keeps, not an app image. API keys may not.
+    this.local,
 
     /// 64 to 1048576.
     this.memoryMib,
@@ -152,7 +158,8 @@ class CreateInstanceImage implements CreateInstance {
     required this.profile,
     required this.type,
 
-    /// Cloud-init's user data, at most 64 KiB. Needs a cloud variant.
+    /// Cloud-init's user data, at most 64 KiB. Needs a cloud variant, but not
+    /// with `local`.
     this.userData,
     required this.kind,
     this.additionalProperties = const {},
@@ -165,6 +172,7 @@ class CreateInstanceImage implements CreateInstance {
         diskGib: json.containsKey("disk_gib")
             ? _readJsonInteger(json["disk_gib"])
             : null,
+        local: json.containsKey("local") ? json["local"] as bool : null,
         memoryMib: json.containsKey("memory_mib")
             ? _readJsonInteger(json["memory_mib"])
             : null,
@@ -182,7 +190,9 @@ class CreateInstanceImage implements CreateInstance {
         },
       );
 
-  /// An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`.
+  /// An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`. With
+  /// `local`, the fingerprint (12 to 64 hex digits) of an image of the
+  /// project, from `GET /api/v1/hosts/{host}/local-images`.
   final String alias;
 
   /// 1 to 256. Without it the profile decides, as for the other two limits.
@@ -190,6 +200,9 @@ class CreateInstanceImage implements CreateInstance {
 
   /// 1 to 65536.
   final int? diskGib;
+
+  /// The image is one that the host keeps, not an app image. API keys may not.
+  final bool? local;
 
   /// 64 to 1048576.
   final int? memoryMib;
@@ -206,7 +219,8 @@ class CreateInstanceImage implements CreateInstance {
 
   final ImageType type;
 
-  /// Cloud-init's user data, at most 64 KiB. Needs a cloud variant.
+  /// Cloud-init's user data, at most 64 KiB. Needs a cloud variant, but not
+  /// with `local`.
   final String? userData;
 
   final CreateInstanceImageKind kind;
@@ -215,6 +229,7 @@ class CreateInstanceImage implements CreateInstance {
     "alias",
     "cpus",
     "disk_gib",
+    "local",
     "memory_mib",
     "name",
     "network",
@@ -232,6 +247,7 @@ class CreateInstanceImage implements CreateInstance {
     "alias": this.alias,
     if (this.cpus != null) "cpus": this.cpus,
     if (this.diskGib != null) "disk_gib": this.diskGib,
+    if (this.local != null) "local": this.local,
     if (this.memoryMib != null) "memory_mib": this.memoryMib,
     "name": this.name,
     if (this.network != null) "network": this.network,
@@ -369,7 +385,7 @@ sealed class CreateInstance {
     final matches = <String>[
       if (_matches138(json)) "Oci",
       if (_matches170(json)) "Image",
-      if (_matches185(json)) "Iso",
+      if (_matches186(json)) "Iso",
     ];
     if (matches.length != 1) {
       throw FormatException(
@@ -545,23 +561,26 @@ bool _matches173(Object? value) =>
         !value.containsKey("disk_gib") ||
         _matches177(value["disk_gib"])) &&
     (value is! Map<String, Object?> ||
+        !value.containsKey("local") ||
+        _matches178(value["local"])) &&
+    (value is! Map<String, Object?> ||
         !value.containsKey("memory_mib") ||
-        _matches178(value["memory_mib"])) &&
+        _matches179(value["memory_mib"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("name") ||
-        _matches179(value["name"])) &&
+        _matches180(value["name"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("network") ||
-        _matches180(value["network"])) &&
+        _matches181(value["network"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("profile") ||
-        _matches181(value["profile"])) &&
+        _matches182(value["profile"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("type") ||
-        _matches182(value["type"])) &&
+        _matches183(value["type"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("user_data") ||
-        _matches183(value["user_data"])) &&
+        _matches184(value["user_data"])) &&
     ((value is Map<String, Object?>));
 bool _matches175(Object? value) => ((value is String));
 bool _matches176(Object? value) =>
@@ -574,18 +593,19 @@ bool _matches177(Object? value) =>
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))));
-bool _matches178(Object? value) =>
+bool _matches178(Object? value) => ((value is bool));
+bool _matches179(Object? value) =>
     (value is! num || (value >= 0)) &&
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))));
-bool _matches179(Object? value) => ((value is String));
 bool _matches180(Object? value) => ((value is String));
 bool _matches181(Object? value) => ((value is String));
-bool _matches182(Object? value) => (_matches184(value));
-bool _matches184(Object? value) =>
+bool _matches182(Object? value) => ((value is String));
+bool _matches183(Object? value) => (_matches185(value));
+bool _matches185(Object? value) =>
     (const <Object?>["container", "vm"].contains(value)) && ((value is String));
-bool _matches183(Object? value) => ((value is String));
+bool _matches184(Object? value) => ((value is String));
 bool _matches172(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("kind")) &&
     (value is! Map<String, Object?> ||
@@ -594,9 +614,9 @@ bool _matches172(Object? value) =>
     ((value is Map<String, Object?>));
 bool _matches174(Object? value) =>
     (const <Object?>["image"].contains(value)) && ((value is String));
-bool _matches185(Object? value) => (_matches186(value)) && (_matches187(value));
-bool _matches186(Object? value) => (_matches188(value));
-bool _matches188(Object? value) =>
+bool _matches186(Object? value) => (_matches187(value)) && (_matches188(value));
+bool _matches187(Object? value) => (_matches189(value));
+bool _matches189(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("name")) &&
     (value is! Map<String, Object?> || value.containsKey("pool")) &&
     (value is! Map<String, Object?> || value.containsKey("iso")) &&
@@ -606,64 +626,64 @@ bool _matches188(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("windows")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("cpus") ||
-        _matches190(value["cpus"])) &&
+        _matches191(value["cpus"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("disk_gib") ||
-        _matches191(value["disk_gib"])) &&
+        _matches192(value["disk_gib"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("iso") ||
-        _matches192(value["iso"])) &&
+        _matches193(value["iso"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("memory_mib") ||
-        _matches193(value["memory_mib"])) &&
+        _matches194(value["memory_mib"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("name") ||
-        _matches194(value["name"])) &&
+        _matches195(value["name"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("network") ||
-        _matches195(value["network"])) &&
+        _matches196(value["network"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("pool") ||
-        _matches196(value["pool"])) &&
+        _matches197(value["pool"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("profile") ||
-        _matches197(value["profile"])) &&
+        _matches198(value["profile"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("secure_boot") ||
-        _matches198(value["secure_boot"])) &&
+        _matches199(value["secure_boot"])) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("windows") ||
-        _matches199(value["windows"])) &&
+        _matches200(value["windows"])) &&
     ((value is Map<String, Object?>));
-bool _matches190(Object? value) =>
-    (value is! num || (value >= 0)) &&
-    ((value is num &&
-        (value is int ||
-            (value.isFinite && value == value.truncateToDouble()))));
 bool _matches191(Object? value) =>
     (value is! num || (value >= 0)) &&
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))));
-bool _matches192(Object? value) => ((value is String));
-bool _matches193(Object? value) =>
+bool _matches192(Object? value) =>
     (value is! num || (value >= 0)) &&
     ((value is num &&
         (value is int ||
             (value.isFinite && value == value.truncateToDouble()))));
-bool _matches194(Object? value) => ((value is String));
+bool _matches193(Object? value) => ((value is String));
+bool _matches194(Object? value) =>
+    (value is! num || (value >= 0)) &&
+    ((value is num &&
+        (value is int ||
+            (value.isFinite && value == value.truncateToDouble()))));
 bool _matches195(Object? value) => ((value is String));
 bool _matches196(Object? value) => ((value is String));
 bool _matches197(Object? value) => ((value is String));
-bool _matches198(Object? value) => ((value is bool));
+bool _matches198(Object? value) => ((value is String));
 bool _matches199(Object? value) => ((value is bool));
-bool _matches187(Object? value) =>
+bool _matches200(Object? value) => ((value is bool));
+bool _matches188(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("kind")) &&
     (value is! Map<String, Object?> ||
         !value.containsKey("kind") ||
-        _matches189(value["kind"])) &&
+        _matches190(value["kind"])) &&
     ((value is Map<String, Object?>));
-bool _matches189(Object? value) =>
+bool _matches190(Object? value) =>
     (const <Object?>["iso"].contains(value)) && ((value is String));
 int _readJsonInteger(Object? value) {
   if (value is int) {

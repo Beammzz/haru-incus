@@ -128,6 +128,15 @@ pub(crate) fn check_new_alias(field: &str, name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Before a fingerprint from a request goes into a path.
+pub(crate) fn check_fingerprint(field: &str, fingerprint: &str) -> Result<(), String> {
+    let hex = fingerprint.chars().all(|c| c.is_ascii_hexdigit());
+    if !(12..=64).contains(&fingerprint.len()) || !hex {
+        return Err(format!("{field}: 12 to 64 hex digits"));
+    }
+    Ok(())
+}
+
 /// [`Project::path`] of an image, on a host that is online and can tell the
 /// project.
 async fn checked_path(
@@ -136,10 +145,7 @@ async fn checked_path(
     project: &Project,
     fingerprint: &str,
 ) -> Result<String, ApiError> {
-    let hex = fingerprint.chars().all(|c| c.is_ascii_hexdigit());
-    if !(12..=64).contains(&fingerprint.len()) || !hex {
-        return Err(ApiError::bad_request("fingerprint: 12 to 64 hex digits"));
-    }
+    check_fingerprint("fingerprint", fingerprint).map_err(ApiError::bad_request)?;
     target::check_host(state, host).await?;
     target::check_project(state, host, project)?;
     Ok(project.path(&format!("/1.0/images/{fingerprint}")))

@@ -1973,7 +1973,7 @@
             }
           },
           "403": {
-            "description": "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), an API key with `kind: iso` (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "description": "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), an API key with `kind: iso` or with `local: true` (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -13030,7 +13030,7 @@
       },
       "CreateImage": {
         "type": "object",
-        "description": "A container or virtual machine from an image of the image server.",
+        "description": "A container or virtual machine from an image of the image server, or of the\nhost.",
         "required": [
           "name",
           "type",
@@ -13040,7 +13040,7 @@
         "properties": {
           "alias": {
             "type": "string",
-            "description": "An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`."
+            "description": "An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`. With\n`local`, the fingerprint (12 to 64 hex digits) of an image of the\nproject, from `GET /api/v1/hosts/{host}/local-images`."
           },
           "cpus": {
             "type": "integer",
@@ -13053,6 +13053,10 @@
             "format": "int32",
             "description": "1 to 65536.",
             "minimum": 0
+          },
+          "local": {
+            "type": "boolean",
+            "description": "The image is one that the host keeps, not an app image. API keys may not."
           },
           "memory_mib": {
             "type": "integer",
@@ -13077,7 +13081,7 @@
           },
           "user_data": {
             "type": "string",
-            "description": "Cloud-init's user data, at most 64 KiB. Needs a cloud variant."
+            "description": "Cloud-init's user data, at most 64 KiB. Needs a cloud variant, but not\nwith `local`."
           }
         }
       },

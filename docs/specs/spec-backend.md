@@ -257,6 +257,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     `images/aliases/` as the name. One with an empty, `.` or `..` part (Incus takes `a//b`) can't go into a path: removing it is
     `400`, naming it, with nothing written. It goes when the image is deleted.
   - `DELETE` of the same path → `image.delete`. Instances made from the image are not touched.
+- Create from one: `POST /hosts/{host}/instances {kind: image, alias: <fingerprint>, local: true, ...}`
+  ([spec-create-linux](spec-create-linux.md#from-an-image-of-the-host)).
 
 ## Console log
 - `GET .../{name}/log` → `{text, truncated}` (`Cache-Control: no-store`), read live with `GET /1.0/instances/{name}/console` (for a container the agent reads the log file, so reading empties nothing): what the console printed, for an OCI

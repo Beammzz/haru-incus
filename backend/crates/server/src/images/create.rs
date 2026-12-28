@@ -1,4 +1,5 @@
-//! Creating a container or VM from an image of the image server, as a job.
+//! Creating a container or VM from an image of the image server, or one that the
+//! host keeps, as a job.
 
 use std::collections::BTreeSet;
 
@@ -13,11 +14,12 @@ use crate::auth::session::unix;
 use crate::cloud_init;
 use crate::error::ApiError;
 use crate::images::SERVER;
-use crate::images::catalog::Product;
+use crate::images::catalog::server_arch;
 use crate::incus;
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
+use crate::local_images::check_fingerprint;
 use crate::oci::options::vm_support;
 use crate::oci::steps::{Target, is_lost};
 use crate::projects::Project;
@@ -29,15 +31,21 @@ pub enum ImageType {
     Vm,
 }
 
-/// A container or virtual machine from an image of the image server.
+/// A container or virtual machine from an image of the image server, or of the
+/// host.
 #[derive(Deserialize, ToSchema)]
 pub struct CreateImage {
     /// 1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end.
     name: String,
     #[serde(rename = "type")]
     kind: ImageType,
-    /// An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`.
+    /// An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`. With
+    /// `local`, the fingerprint (12 to 64 hex digits) of an image of the
+    /// project, from `GET /api/v1/hosts/{host}/local-images`.
     alias: String,
+    /// The image is one that the host keeps, not an app image. API keys may not.
+    #[serde(default)]
+    local: bool,
     /// 1 to 256. Without it the profile decides, as for the other two limits.
     #[schema(nullable = false)]
     cpus: Option<u16>,
@@ -53,7 +61,8 @@ pub struct CreateImage {
     /// The network of `eth0`, instead of the profile's.
     #[schema(nullable = false)]
     network: Option<String>,
-    /// Cloud-init's user data, at most 64 KiB. Needs a cloud variant.
+    /// Cloud-init's user data, at most 64 KiB. Needs a cloud variant, but not
+    /// with `local`.
     #[schema(nullable = false)]
     user_data: Option<String>,
 }
@@ -66,6 +75,9 @@ impl CreateImage {
             return Err(target::BAD_NEW_NAME.into());
         }
         check_limits(self.cpus, self.memory_mib, self.disk_gib)?;
+        if self.local {
+            check_fingerprint("alias", &self.alias)?;
+        }
         if let Some(text) = &self.user_data {
             cloud_init::check(text).map_err(|e| format!("user_data: {e}"))?;
         }
@@ -74,7 +86,7 @@ impl CreateImage {
 
     /// The body of Incus's create. `root` is the name and device of the
     /// profile's root disk; `nic` is the device key of its `eth0` NIC.
-    fn body(&self, root: Option<(&String, &Value)>, nic: &str, image: &Product) -> Value {
+    fn body(&self, root: Option<(&String, &Value)>, nic: &str, image: Image) -> Value {
         let mut config = limit_config(self.cpus, self.memory_mib);
         if let Some(text) = &self.user_data {
             config.insert("cloud-init.user-data".into(), text.as_str().into());
@@ -88,10 +100,10 @@ impl CreateImage {
             devices.insert(nic.into(), eth0(network));
         }
         if self.kind == ImageType::Vm {
-            if image.requirements.get("secureboot").map(String::as_str) == Some("false") {
+            if image.no_secure_boot {
                 config.insert("security.secureboot".into(), "false".into());
             }
-            if image.requirements.get("cdrom_agent").map(String::as_str) == Some("true") {
+            if image.agent_disk {
                 let agent = json!({"type": "disk", "source": "agent:config"});
                 devices.insert("agent".into(), agent);
             }
@@ -105,12 +117,106 @@ impl CreateImage {
             "profiles": [self.profile],
             "config": config,
             "devices": devices,
-            "source": {
-                "type": "image", "mode": "pull", "protocol": "simplestreams",
-                "server": SERVER, "alias": self.alias,
-            },
+            "source": image.source,
         })
     }
+}
+
+/// What the create takes of the image.
+struct Image {
+    /// Incus's `source` of it.
+    source: Value,
+    /// A VM of it can't boot with secure boot.
+    no_secure_boot: bool,
+    /// A VM of it needs the disk of Incus's agent.
+    agent_disk: bool,
+}
+
+/// The image server's image for a host of `arch`.
+async fn from_server(state: &AppState, arch: &str, req: &CreateImage) -> Result<Image, ApiError> {
+    let catalog = state.images.catalog().await?;
+    let is_vm = req.kind == ImageType::Vm;
+    let image = catalog
+        .find(arch, &req.alias)
+        .filter(|image| if is_vm { image.vm } else { image.container })
+        .ok_or_else(|| ApiError::bad_request("alias: no such image for this host and type"))?;
+    if req.user_data.is_some() && !image.cloud {
+        return Err(ApiError::bad_request(
+            "user_data: this image has no cloud-init",
+        ));
+    }
+    let says = |key: &str, value: &str| image.requirements.get(key).is_some_and(|v| v == value);
+    Ok(Image {
+        source: json!({
+            "type": "image", "mode": "pull", "protocol": "simplestreams",
+            "server": SERVER, "alias": req.alias,
+        }),
+        no_secure_boot: says("secureboot", "false"),
+        agent_disk: says("cdrom_agent", "true"),
+    })
+}
+
+/// The image that the project has, if it fits the request and a host of `arch`.
+/// Whether it has cloud-init is not asked: the app warns.
+async fn from_host(
+    state: &AppState,
+    host: &str,
+    project: &Project,
+    arch: &str,
+    req: &CreateImage,
+) -> Result<Image, ApiError> {
+    // `check` saw that it is hex digits.
+    let path = project.path(&format!("/1.0/images/{}", req.alias));
+    let record = match incus::get(&state.registry, host, &path).await {
+        Ok(record) => record,
+        Err(e) if e.http == Some(404) => {
+            return Err(ApiError::bad_request(
+                "alias: no such image in this project",
+            ));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let property = |key: &str| record["properties"][key].as_str().unwrap_or_default();
+    if property("type") == "oci" {
+        return Err(ApiError::bad_request(
+            "alias: an app image; the OCI form makes those",
+        ));
+    }
+    let (kind, is) = match record["type"].as_str() {
+        Some("virtual-machine") => (ImageType::Vm, "a virtual machine"),
+        _ => (ImageType::Container, "a container"),
+    };
+    if req.kind != kind {
+        return Err(ApiError::bad_request(format!("type: the image is {is}")));
+    }
+    let made_for = record["architecture"].as_str().unwrap_or_default();
+    // An agent on 32-bit ARM says `arm` where Incus says `armv7l`.
+    let same = server_arch(arch).is_some_and(|a| server_arch(made_for) == Some(a));
+    if made_for != arch && !same {
+        return Err(ApiError::bad_request(format!(
+            "alias: the image is for {made_for}, the host is {arch}"
+        )));
+    }
+    // Incus takes the start of a fingerprint.
+    let fingerprint = record["fingerprint"].as_str().unwrap_or(&req.alias);
+    Ok(Image {
+        source: json!({"type": "image", "fingerprint": fingerprint}),
+        // Read as Incus reads them: without, it would refuse to start the VM.
+        no_secure_boot: is_false(property("requirements.secureboot")),
+        agent_disk: is_true(property("requirements.cdrom_agent")),
+    })
+}
+
+/// What Incus takes for true.
+fn is_true(value: &str) -> bool {
+    let value = value.to_lowercase();
+    matches!(value.as_str(), "true" | "1" | "yes" | "on")
+}
+
+/// What Incus takes for false.
+fn is_false(value: &str) -> bool {
+    let value = value.to_lowercase();
+    matches!(value.as_str(), "false" | "0" | "no" | "off")
 }
 
 /// The limits of a new instance, those that are given.
@@ -224,9 +330,7 @@ pub fn host_openings(config: &Value, devices: &Value) -> BTreeSet<(String, Strin
 /// Whether the config key, with this value, can open the host.
 fn opens_host(key: &str, value: &Value) -> bool {
     if key == "security.privileged" {
-        // What Incus takes for true.
-        let value = value.as_str().unwrap_or_default().to_lowercase();
-        return matches!(value.as_str(), "true" | "1" | "yes" | "on");
+        return is_true(value.as_str().unwrap_or_default());
     }
     // These whatever their value. An `idmap.base` of 0 makes the container's
     // root the host's.
@@ -309,6 +413,10 @@ pub async fn create(
     project: &Project,
     req: CreateImage,
 ) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
+    // First, so that a key learns nothing about the host's images.
+    if req.local && caller.key().is_some() {
+        return Err(ApiError::KEY_FORBIDDEN.with_message("this key may not: images of the host"));
+    }
     req.check().map_err(ApiError::bad_request)?;
     target::check_host(state, host).await?;
     target::check_project(state, host, project)?;
@@ -317,16 +425,11 @@ pub async fn create(
     // An online host has said hello.
     let hello = state.registry.host(host).and_then(|h| h.hello);
     let arch = hello.ok_or(ApiError::HOST_OFFLINE)?.arch;
-    let catalog = state.images.catalog().await?;
-    let image = catalog
-        .find(&arch, &req.alias)
-        .filter(|image| if is_vm { image.vm } else { image.container })
-        .ok_or_else(|| ApiError::bad_request("alias: no such image for this host and type"))?;
-    if req.user_data.is_some() && !image.cloud {
-        return Err(ApiError::bad_request(
-            "user_data: this image has no cloud-init",
-        ));
-    }
+    let image = if req.local {
+        from_host(state, host, project, &arch, &req).await?
+    } else {
+        from_server(state, &arch, &req).await?
+    };
     if is_vm && let Err(why) = vm_support(&state.registry, host).await? {
         return Err(ApiError::bad_request(format!("type: {why}")));
     }
