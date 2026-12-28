@@ -263,8 +263,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - `GET .../local-images/{fingerprint}/files/{part}?project=` → the file, a plain `GET` that a browser can save with its cookie:
     `attachment` with Incus's file name, `nosniff`, CSP `sandbox`, `no-store`. An unknown part, or one the image hasn't, is `404`.
   - No `Content-Length`: the size of one file of two isn't known. A failure before the first byte has a status; after it the
-    connection is cut, as it is when the session is signed out. HTTP/1.0 is `505`: there a cut would look like the end, so a proxy
-    in front must speak HTTP/1.1 to the hub.
+    connection is cut, as it is when the session is signed out or the client takes nothing for a minute. HTTP/1.0 is `505`:
+    there a cut would look like the end, so a proxy in front must speak HTTP/1.1 to the hub.
   - Each holds one of the host's 16 streams (`503 busy`). The hub asks for the list before the file, to have its name.
 - Create from one: `POST /hosts/{host}/instances {kind: image, alias: <fingerprint>, local: true, ...}`
   ([spec-create-linux](spec-create-linux.md#from-an-image-of-the-host)).

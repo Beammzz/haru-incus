@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, future, stream};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use protocol::{RpcError, STREAM_CHUNK};
 use serde::{Deserialize, Serialize};
@@ -323,22 +323,16 @@ impl Files {
         let Head { size } = serde_json::from_slice(&head)
             .map_err(|e| ApiError::agent_error(format!("malformed files.read reply: {e}")))?;
 
-        let (tx, rx) = mpsc::channel(1);
-        tokio::spawn(async move {
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let mut res = attachment(name, |tx| async move {
             let _slot = slot;
             let mut guard = guard;
-            let ended = tokio::select! {
+            tokio::select! {
                 biased;
                 () = guard.ended() => Err("access ended".to_owned()),
                 sent = send_rest(stream, rest, size, &tx) => sent,
-            };
-            if let Err(why) = ended {
-                // Cuts the connection, so half a file doesn't look like all.
-                let _ = tx.send_timeout(Err(why), STALLED).await;
             }
         });
-        let name = path.rsplit('/').next().unwrap_or_default();
-        let mut res = attachment(name, rx);
         res.headers_mut()
             .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
         Ok(res)
@@ -422,7 +416,7 @@ async fn send_rest(
     stream: AgentStream,
     first: Vec<u8>,
     size: u64,
-    tx: &mpsc::Sender<Result<Bytes, String>>,
+    tx: &mpsc::Sender<Bytes>,
 ) -> Result<(), String> {
     let mut left = size;
     let mut bytes = Bytes::from(first);
@@ -431,7 +425,7 @@ async fn send_rest(
             .checked_sub(bytes.len() as u64)
             .ok_or("the agent sent more than the file's size")?;
         if !bytes.is_empty() {
-            tx.send_timeout(Ok(bytes), STALLED)
+            tx.send_timeout(bytes, STALLED)
                 .await
                 .map_err(|_| "the client stopped reading")?;
         }
@@ -569,14 +563,27 @@ impl Answers {
     }
 }
 
-/// A download of the file `name` that sends what comes through `rx`; an error
-/// there cuts it. Nothing in the file may run in the app's origin.
-pub(crate) fn attachment(name: &str, mut rx: mpsc::Receiver<Result<Bytes, String>>) -> Response {
+/// A download of the file `name`, whose body `send` puts into the channel, in a
+/// task of its own. It ends well only if `send` says that all of it is there.
+/// Else it is cut, also when it gave up on a client that doesn't read, or
+/// panicked: a part must not look like the whole, and the end of the channel
+/// alone doesn't tell. Nothing in the file may run in the app's origin.
+pub(crate) fn attachment<F>(name: &str, send: impl FnOnce(mpsc::Sender<Bytes>) -> F) -> Response
+where
+    F: Future<Output = Result<(), String>> + Send + 'static,
+{
+    let (tx, mut rx) = mpsc::channel(1);
+    let sent = tokio::spawn(send(tx));
+    let pieces = stream::poll_fn(move |cx| rx.poll_recv(cx)).map(Ok);
+    let end = stream::once(sent).filter_map(|sent| {
+        future::ready(match sent {
+            Ok(sent) => sent.err().map(Err),
+            Err(e) => Some(Err(e.to_string())),
+        })
+    });
     let name = utf8_percent_encode(name, NON_ALPHANUMERIC);
     let disposition = format!("attachment; filename*=UTF-8''{name}");
-    let mut res = Response::new(Body::from_stream(stream::poll_fn(move |cx| {
-        rx.poll_recv(cx)
-    })));
+    let mut res = Response::new(Body::from_stream(pieces.chain(end)));
     for (name, value) in [
         (header::CONTENT_TYPE, "application/octet-stream"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -1055,4 +1062,27 @@ async fn upload_host(
 ) -> Result<StatusCode, ApiError> {
     let files = Files::of_host(state, caller, host).await?;
     files.upload(&headers, query, body).await
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::BodyExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_sender_that_says_so_ends_a_download_well() {
+        for ends in ["well", "with an error", "in a panic"] {
+            let res = attachment("x", |tx| async move {
+                let _ = tx.send(Bytes::from_static(b"half")).await;
+                match ends {
+                    "well" => Ok(()),
+                    "with an error" => Err("cut off".to_owned()),
+                    _ => panic!("it gave up"),
+                }
+            });
+            let read = res.into_body().collect().await;
+            assert_eq!(read.is_ok(), ends == "well", "{ends}");
+        }
+    }
 }

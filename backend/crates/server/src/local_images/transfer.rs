@@ -98,11 +98,11 @@ async fn parts(state: &AppState, host: &str, args: Value) -> Result<Vec<ImageFil
 async fn send(
     stream: AgentStream,
     mut bytes: Bytes,
-    tx: &mpsc::Sender<Result<Bytes, String>>,
+    tx: &mpsc::Sender<Bytes>,
 ) -> Result<(), String> {
     loop {
         let len = bytes.len();
-        tx.send_timeout(Ok(bytes), STALLED)
+        tx.send_timeout(bytes, STALLED)
             .await
             .map_err(|_| "the client stopped reading")?;
         // There is room for one more piece here, no matter how slow the client.
@@ -213,17 +213,11 @@ pub async fn download(
     // What fails before the first byte still gets a proper answer.
     let first = next(&stream).await?;
     let first = first.ok_or_else(|| ApiError::agent_error("it sent nothing"))?;
-    let (tx, rx) = mpsc::channel(1);
-    tokio::spawn(async move {
-        let ended = tokio::select! {
+    Ok(files::attachment(&name, |tx| async move {
+        tokio::select! {
             biased;
             () = guard.ended() => Err("access ended".to_owned()),
             sent = send(stream, first, &tx) => sent,
-        };
-        if let Err(why) = ended {
-            // Cuts the connection, so half a file doesn't look like all.
-            let _ = tx.send_timeout(Err(why), STALLED).await;
         }
-    });
-    Ok(files::attachment(&name, rx))
+    }))
 }

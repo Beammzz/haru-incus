@@ -1246,6 +1246,32 @@ mod download {
         assert!(res.into_body().collect().await.is_err());
     }
 
+    /// The hub gives up on it, and what it then reads must not end as if it
+    /// were all: there is no size to tell.
+    #[tokio::test]
+    async fn a_client_that_stops_reading_gets_no_short_file() {
+        let mut s = setup().await;
+        // No look at the database while time jumps.
+        s.hub.state.session_check = Duration::from_secs(3600);
+        let (res, id) = s.rootfs().await;
+        s.agent.binary(id, b"one").await;
+        let res = res.await.unwrap();
+        // It waits for the client; the next one for room behind it.
+        while !matches!(s.agent.msg().await, HubMsg::StreamAck { stream_id, .. } if stream_id == id)
+        {
+        }
+        s.agent.binary(id, b"two").await;
+        // For it to arrive.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Past every wait for the client, without sitting through them.
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        tokio::time::resume();
+        let read = res.into_body().collect().await;
+        let read = read.map(|body| body.to_bytes());
+        assert!(read.is_err(), "it ended well with {read:?}");
+    }
+
     /// Its end would be that of the connection, so a cut would look whole.
     #[tokio::test]
     async fn an_http_1_0_proxy_gets_no_download() {
