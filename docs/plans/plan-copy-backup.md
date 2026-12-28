@@ -170,6 +170,9 @@ Tasks 1 to 6 are built and pushed. Still to do:
 
 - Task 7: the VM test does not cover rename, copy, move, export or import, so none has run against a real Incus.
 - The app pages (task 6) are not reviewed, and download and save are untried in a browser or on a phone.
+- Open, from the branch review: import clears a taken MAC address only in `volatile.*.hwaddr`, not one set on the network
+  card itself, so Incus refuses to start the copy while the original runs. An instance imported before the new-uuid fix
+  keeps the original's uuid.
 - Small and open: an import cut by a hub restart, a dropped upload or an ended session keeps the file's host marks and
   MAC addresses (it does not start at boot); a `keep-old` copy can pass for a kept version; the physical-network check
   ignores `managed`; Move to pool also offers the current pool.

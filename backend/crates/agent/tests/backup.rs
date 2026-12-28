@@ -200,7 +200,7 @@ async fn an_import_is_passed_on() {
         "content-type: application/octet-stream",
         "x-incus-name: web",
         "x-incus-pool: tank",
-        "x-incus-config: boot.autostart=false",
+        "x-incus-config: boot.autostart=false volatile.uuid=\r\n",
     ] {
         assert!(got.head.contains(header), "{header}");
     }
