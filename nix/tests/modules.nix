@@ -7,8 +7,9 @@
 # and when Incus restarts. Move the container between projects, with limits that are
 # given out in full, and roll it back there. Change an OCI container from a registry of the VM's own
 # as the editor does, and update it: what was changed stays. Change a profile that containers of two
-# projects have, and delete it once none does. Last, turn on updates and start one of a flake that
-# can't be built, in the git repository of a normal user.
+# projects have, and delete it once none does. Publish images, download and delete them, upload them
+# again as one file and as two, and make containers from them. Last, turn on updates and start one of
+# a flake that can't be built, in the git repository of a normal user.
 self:
 { ... }:
 let
@@ -104,6 +105,19 @@ in
           tar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@1 \
             -czf $out metadata.yaml rootfs
         '';
+      # The same as two files, as image servers have them: the metadata, here
+      # without properties, and the root file system.
+      splitImage = pkgs.runCommand "split-image" { nativeBuildInputs = [ pkgs.squashfsTools ]; } ''
+        mkdir $out
+        tar -xzf ${tinyImage}
+        cat > metadata.yaml <<EOF
+        architecture: ${pkgs.stdenv.hostPlatform.parsed.cpu.name}
+        creation_date: 2
+        EOF
+        tar --owner=0 --group=0 --numeric-owner --mtime=@1 \
+          -czf $out/metadata.tar.gz metadata.yaml
+        mksquashfs rootfs $out/rootfs.squashfs -all-root -noappend -quiet
+      '';
       # An OCI image made of busybox alone: a web server whose page says which
       # build of the one tag it is.
       webImage =
@@ -228,6 +242,7 @@ in
       # `login` prints it before it starts the shell.
       users.motd = "motd of the test";
       environment.etc."tiny-image.tar.gz".source = tinyImage;
+      environment.etc."split-image".source = splitImage;
       environment.etc."web-one.tar.gz".source = webImage "one";
       environment.etc."web-two.tar.gz".source = webImage "two";
 
@@ -416,20 +431,24 @@ in
         text, status = out.rsplit("\n", 1)
         return int(status), json.loads(text) if text else None
 
-    # The end of the job that a request starts.
-    def job(method, path, body=None, timeout=120):
-        status, reply = request(method, path, body)
-        assert status == 202, (status, reply)
+    # How a job ends.
+    def job_end(job_id, timeout):
         jobs = []
 
         def is_done(_):
             jobs.append(json.loads(
-                machine.succeed(f"curl -sf {api}/jobs/{reply['job_id']} {auth}")
+                machine.succeed(f"curl -sf {api}/jobs/{job_id} {auth}")
             ))
             return jobs[-1]["state"] != "running"
 
         retry(is_done, timeout_seconds=timeout)
         return jobs[-1]
+
+    # The end of the job that a request starts.
+    def job(method, path, body=None, timeout=120):
+        status, reply = request(method, path, body)
+        assert status == 202, (status, reply)
+        return job_end(reply["job_id"], timeout)
 
     def succeeds(method, path, body=None, timeout=120):
         ended = job(method, path, body, timeout)
@@ -877,6 +896,252 @@ in
         fresh_code()
         succeeds("DELETE", "/profiles/extra")
         machine.fail("incus profile show extra")
+
+    def images():
+        status, reply = request("GET", "/local-images")
+        assert status == 200, (status, reply)
+        return reply
+
+    def named(alias):
+        [image] = [i for i in images() if alias in i["aliases"]]
+        return image
+
+    # What Incus keeps of images, and of uploads it has not finished.
+    def image_files():
+        return machine.succeed("find /var/lib/incus/images | sort")
+
+    def sha256(*paths):
+        return machine.succeed(f"cat {' '.join(paths)} | sha256sum").split()[0]
+
+    def publish(name, alias, snapshot=None):
+        body = {"alias": alias, "description": f"from {name}"}
+        if snapshot:
+            body["snapshot"] = snapshot
+        return "POST", f"/instances/{name}/publish", body
+
+    def image_url(path):
+        return shlex.quote(f"{api}/hosts/{host['host_id']}{path}")
+
+    # The names of an image's files, by part.
+    def files_of(fingerprint, query=""):
+        status, reply = request("GET", f"/local-images/{fingerprint}/files{query}")
+        assert status == 200, (status, reply)
+        return {file["part"]: file["name"] for file in reply["files"]}
+
+    def download(fingerprint, part, out, query=""):
+        url = image_url(f"/local-images/{fingerprint}/files/{part}{query}")
+        machine.succeed(f"curl -sf {auth} -o {out} {url}")
+
+    # The status and the reply of an upload of `file`.
+    def put_image(file, alias, query=""):
+        url = image_url(f"/local-image-uploads/{alias}{query}")
+        out = machine.succeed(
+            f"curl -s -w '\\n%{{http_code}}' {auth} -H 'content-type: application/octet-stream' "
+            f"-T {file} {url}"
+        )
+        text, status = out.rsplit("\n", 1)
+        return int(status), json.loads(text)
+
+    # The end of the job that an upload starts.
+    def upload(file, alias, query=""):
+        status, reply = put_image(file, alias, query)
+        assert status == 202, (status, reply)
+        return job_end(reply["job_id"], 300)
+
+    def uploads(file, alias, query=""):
+        ended = upload(file, alias, query)
+        assert ended["state"] == "success", ended
+
+    # A container of an image of the host, and what `command` says in it.
+    def made_from(fingerprint, name, command):
+        succeeds("POST", "/instances", {
+            "kind": "image", "name": name, "type": "container", "alias": fingerprint,
+            "local": True, "profile": "default",
+        }, timeout=600)
+        return machine.wait_until_succeeds(f"incus exec {name} -- {command}", timeout=120).strip()
+
+    with subtest("publish a snapshot and a stopped container"):
+        machine.succeed("incus launch tiny pub")
+        machine.wait_until_succeeds("incus exec pub -- sh -c 'echo early > /root/marker'")
+        machine.succeed("incus snapshot create pub s0")
+        machine.succeed("incus exec pub -- sh -c 'echo golden > /root/marker'")
+        status, reply = request(*publish("pub", "golden"))
+        assert status == 409, (status, reply)
+        assert "stop it first" in reply["error"]["message"], reply
+        succeeds(*publish("pub", "early", "s0"), timeout=600)
+        machine.succeed("incus stop -f pub")
+        succeeds(*publish("pub", "golden"), timeout=600)
+        golden = named("golden")
+        assert (golden["project"], golden["kind"], golden["description"]) == (
+            "default", "container", "from pub"
+        ), golden
+        assert (golden["oci"], golden["cached"]) == (False, False), golden
+        assert golden["size"] > 0 and golden["created_at"] > 0, golden
+        fingerprint = golden["fingerprint"]
+        assert named("early")["fingerprint"] != fingerprint
+        status, reply = request(*publish("pub", "golden"))
+        assert status == 409, (status, reply)
+        assert "already an image named 'golden'" in reply["error"]["message"], reply
+
+    with subtest("names and a description"):
+        path = f"/local-images/{fingerprint}"
+        change = {"aliases": ["golden", "team/golden:1"], "description": "The golden one"}
+        succeeds("PATCH", path, change)
+        golden = named("golden")
+        assert golden["aliases"] == ["golden", "team/golden:1"], golden
+        assert golden["description"] == "The golden one", golden
+        succeeds("PATCH", path, {"aliases": ["golden"], "description": ""})
+        golden = named("golden")
+        assert (golden["aliases"], golden["description"]) == (["golden"], ""), golden
+
+    with subtest("download it, delete it and upload it again"):
+        fresh_code()
+        assert files_of(fingerprint) == {"image": f"{fingerprint}.tar.gz"}
+        download(fingerprint, "image", "/root/golden.tar.gz")
+        assert sha256("/root/golden.tar.gz") == fingerprint
+        succeeds("DELETE", f"/local-images/{fingerprint}")
+        assert fingerprint not in [i["fingerprint"] for i in images()]
+        machine.fail(f"test -e /var/lib/incus/images/{fingerprint}")
+        uploads("/root/golden.tar.gz", "golden", "?description=Uploaded%20again")
+        again = named("golden")
+        assert (again["fingerprint"], again["kind"], again["description"]) == (
+            fingerprint, "container", "Uploaded again"
+        ), again
+        assert made_from(fingerprint, "from-golden", "cat /root/marker") == "golden"
+
+    with subtest("an image that is there, and a name that is taken"):
+        fresh_code()
+        before = image_files()
+        ended = upload("/root/golden.tar.gz", "twice", "?description=Second")
+        assert ended["state"] == "failure", ended
+        assert "already exists" in ended["message"], ended
+        assert named("golden") == again
+        assert "twice" not in [a for i in images() for a in i["aliases"]]
+        status, reply = put_image("/root/golden.tar.gz", "golden")
+        assert status == 409, (status, reply)
+        assert "already an image named 'golden'" in reply["error"]["message"], reply
+        assert image_files() == before, (before, image_files())
+
+    with subtest("an upload that is cut off leaves nothing"):
+        fresh_code()
+        before, listed = image_files(), images()
+        machine.succeed("head -c 20000000 /dev/urandom > /root/big")
+        url = image_url("/local-image-uploads/cut")
+        machine.succeed(
+            f"curl -s {auth} -H 'content-type: application/octet-stream' --limit-rate 500k "
+            f"--max-time 20 -T /root/big {url} >/dev/null 2>&1 &"
+        )
+        # Incus is writing it.
+        machine.wait_until_succeeds(
+            "test -n \"$(find /var/lib/incus/images -name 'incus_post_*' -size +100k)\"",
+            timeout=20,
+        )
+        machine.wait_until_fails("pgrep -f 'limit-rate [5]00k'", timeout=60)
+        machine.wait_until_succeeds(
+            f"test \"$(find /var/lib/incus/images | sort)\" = {shlex.quote(before.strip())}",
+            timeout=120,
+        )
+        assert images() == listed, (listed, images())
+
+    split = "/etc/split-image"
+    parts = (f"{split}/metadata.tar.gz", f"{split}/rootfs.squashfs")
+
+    def size(path):
+        return int(machine.succeed(f"stat -L -c %s {path}"))
+
+    with subtest("an image of two files"):
+        machine.succeed(f"cat {parts[0]} {parts[1]} > /root/joined")
+        machine.succeed(f"cat {parts[1]} {parts[0]} > /root/swapped")
+        fresh_code()
+        before, listed = image_files(), images()
+        ended = upload("/root/swapped", "split", f"?metadata_size={size(parts[1])}")
+        assert ended["state"] == "failure", ended
+        assert "metadata.yaml" in ended["message"], ended
+        assert image_files() == before, (before, image_files())
+        assert images() == listed, (listed, images())
+
+        # Its metadata has no properties.
+        query = f"?metadata_size={size(parts[0])}&description=Two%20files"
+        uploads("/root/joined", "split", query)
+        image = named("split")
+        assert (image["fingerprint"], image["kind"], image["description"]) == (
+            sha256(*parts), "container", "Two files"
+        ), image
+        split_print = image["fingerprint"]
+
+        names_of_parts = files_of(split_print)
+        assert names_of_parts == {
+            "metadata": f"meta-{split_print}.tar.gz",
+            "rootfs": f"{split_print}.squashfs",
+        }, names_of_parts
+        download(split_print, "metadata", "/root/metadata")
+        download(split_print, "rootfs", "/root/rootfs")
+        machine.succeed(f"cmp /root/metadata {parts[0]}")
+        machine.succeed(f"cmp /root/rootfs {parts[1]}")
+        status, reply = request("GET", f"/local-images/{split_print}/files/image")
+        assert status == 404, (status, reply)
+
+        succeeds("DELETE", f"/local-images/{split_print}")
+        assert split_print not in [i["fingerprint"] for i in images()]
+        # What was downloaded is uploaded.
+        machine.succeed("cat /root/metadata /root/rootfs > /root/joined")
+        uploads("/root/joined", "split", f"?metadata_size={size('/root/metadata')}")
+        image = named("split")
+        assert (image["fingerprint"], image["description"]) == (split_print, ""), image
+        assert made_from(split_print, "from-split", "readlink /sbin/init") == "../bin/busybox"
+
+    with subtest("a virtual machine's image in a project with images of its own"):
+        # No VM can run here: the disk is only kept and given back.
+        machine.succeed("head -c 300000 /dev/urandom > /root/disk")
+        machine.succeed(f"cat {parts[0]} /root/disk > /root/joined")
+        fresh_code()
+        query = f"?project=lab&vm=true&metadata_size={size(parts[0])}&description=A%20VM"
+        uploads("/root/joined", "machine", query)
+        image = named("machine")
+        assert (image["project"], image["kind"], image["description"]) == (
+            "lab", "vm", "A VM"
+        ), image
+        vm_print = image["fingerprint"]
+        assert vm_print == sha256(parts[0], "/root/disk")
+        assert set(files_of(vm_print, "?project=lab")) == {"metadata", "rootfs.img"}
+        download(vm_print, "rootfs.img", "/root/disk-back", "?project=lab")
+        machine.succeed("cmp /root/disk /root/disk-back")
+        status, reply = request("GET", f"/local-images/{vm_print}/files")
+        assert status == 404, (status, reply)
+        succeeds("PATCH", f"/local-images/{vm_print}?project=lab", {
+            "aliases": ["machine", "lab/machine"], "description": "A machine",
+        })
+        image = named("lab/machine")
+        assert (image["project"], image["description"]) == ("lab", "A machine"), image
+        succeeds("DELETE", f"/local-images/{vm_print}?project=lab")
+        assert vm_print not in [i["fingerprint"] for i in images()]
+
+    with subtest("the cached app image"):
+        app = next(i for i in images() if i["cached"] and i["oci"])
+        assert app["aliases"] == [], app
+        status, reply = request("POST", "/instances", {
+            "kind": "image", "name": "from-app", "type": "container",
+            "alias": app["fingerprint"], "local": True, "profile": "default",
+        })
+        assert status == 400, (status, reply)
+        assert "an app image" in reply["error"]["message"], reply
+        fresh_code()
+        assert set(files_of(app["fingerprint"])) == {"metadata", "rootfs"}
+        for part in ["metadata", "rootfs"]:
+            download(app["fingerprint"], part, f"/root/cached-{part}")
+            machine.succeed(f"test -s /root/cached-{part}")
+        succeeds("PATCH", f"/local-images/{app['fingerprint']}", {
+            "aliases": ["web-image"], "description": "",
+        })
+        named_app = named("web-image")
+        assert (named_app["description"], named_app["cached"], named_app["oci"]) == (
+            "", True, True
+        ), named_app
+        succeeds("DELETE", f"/local-images/{app['fingerprint']}")
+        assert app["fingerprint"] not in [i["fingerprint"] for i in images()]
+        # Incus was never brought down by any of this.
+        machine.fail("journalctl -u incus | grep -E '^.*(panic:|SIGSEGV)'")
+        assert machine.succeed("systemctl show -p NRestarts --value incus").strip() == "0"
 
     with subtest("the flake is in the repository of a normal user"):
         def alice(command):

@@ -1,7 +1,7 @@
 ---
 id: plan-images
 type: plan
-status: draft
+status: done
 tags: [plan, backend, agent, frontend, incus-api, storage]
 updated: 2026-12-28
 summary: Build plan for host images: list, delete, create from, publish, and two agent streams for upload and download.

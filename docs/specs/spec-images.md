@@ -11,7 +11,9 @@ summary: The images kept on every host: list, delete, create from, publish from 
 
 ## Context
 - incus-ui only reads the list of the public image server for Create. What a host keeps is invisible.
-- Facts about Incus here were read in its 7.0.2 source, not tried on a host.
+- Facts about Incus here were read in its 7.0.2 source. The VM test (`nix/tests/modules.nix`) tries on a real Incus
+  publishing, names and descriptions, delete, download and upload of one and two files, and create from them; a
+  virtual machine's image is only stored and given back, and no VM is made of it.
 
 ## Goals
 - See the images of every host, delete them, name them, make an instance from one.
