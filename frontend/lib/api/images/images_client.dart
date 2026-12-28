@@ -2,9 +2,11 @@
 
 import 'dart:convert' as convert;
 
-import 'package:dio/dio.dart' show Dio, Options, ResponseType, CancelToken;
+import 'package:dio/dio.dart'
+    show Dio, Options, ResponseType, ResponseBody, CancelToken;
 
 import '../storage/models/action_response.dart' as models show ActionResponse;
+import 'models/image_files.dart' as models show ImageFiles;
 import 'models/local_image.dart' as models show LocalImage;
 import 'models/publish_image.dart' as models show PublishImage;
 import 'models/update_local_image.dart' as models show UpdateLocalImage;
@@ -226,5 +228,122 @@ class ImagesClient {
     return models.ActionResponse.fromJson(
       response.data as Map<String, Object?>,
     );
+  }
+
+  /// The files of an image
+  ///
+  /// One, or two for an image that is kept as two. Needs a fresh TOTP code, as the download does.
+  Future<models.ImageFiles> listLocalImageFiles({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Of the image: 12 to 64 hex digits
+    required String fingerprint,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(fingerprint))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "GET",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/json"},
+      validateStatus: (status) => status != null && (status == 200),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/local-images/" +
+          Uri.encodeComponent(fingerprint) +
+          "/files",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      cancelToken: cancelToken,
+    );
+    return models.ImageFiles.fromJson(response.data as Map<String, Object?>);
+  }
+
+  /// Download a file of an image
+  ///
+  /// Its size isn't said beforehand. The connection is cut if it can't be sent whole. Needs a fresh TOTP code.
+  Future<List<int>> downloadLocalImage({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Of the image: 12 to 64 hex digits
+    required String fingerprint,
+
+    /// `image`, `metadata`, `rootfs` or `rootfs.img`, as the list of files has it
+    required String part,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(fingerprint))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(part))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "GET",
+      responseType: ResponseType.stream,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/octet-stream"},
+      validateStatus: (status) => status != null && (status == 200),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/local-images/" +
+          Uri.encodeComponent(fingerprint) +
+          "/files/" +
+          Uri.encodeComponent(part),
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      cancelToken: cancelToken,
+    );
+    return await (response.data as ResponseBody).stream
+        .expand((chunk) => chunk)
+        .toList();
   }
 }

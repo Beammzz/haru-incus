@@ -48,6 +48,9 @@ summary: The images kept on every host: list, delete, create from, publish from 
   Progress; the app stays open; leaving asks. Through the proxy about 2.9 MB/s, and the form says how long that is.
   Refused before the start when the host has too little space; Incus needs it twice for a moment.
 - Download: one file, or two for an image kept as two. Incus sends both in one reply; the agent passes on the one asked for.
+  Both the list of an image's files and each download ask for a TOTP code from the last 10 minutes
+  (`403 reauth_required`), as a published image is a whole disk, passwords too. No size is known beforehand; a download
+  that can't be sent whole fails, so it doesn't look complete.
 - A transfer takes one of the host's 16 streams, as files do. Publish, upload and delete are jobs.
 - Projects with images of their own are listed with them. Lifecycle events `image-*` make the app read again.
 

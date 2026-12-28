@@ -552,7 +552,9 @@ async fn keys_are_refused() {
         (Method::POST, publish),
         (Method::GET, url(&env, "")),
         (Method::PATCH, one.clone()),
-        (Method::DELETE, one),
+        (Method::DELETE, one.clone()),
+        (Method::GET, format!("{one}/files")),
+        (Method::GET, format!("{one}/files/image")),
     ] {
         let (status, body) = env.hub.api(method, &path, Some(&key)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
@@ -1017,5 +1019,292 @@ async fn a_publish_without_an_answer_may_have_happened() {
     for lost in cases {
         let message = unpublished(lost).await;
         assert!(message.ends_with(" (the image may exist)"), "{message}");
+    }
+}
+
+/// Downloading an image, with a hand-rolled agent that keeps to
+/// `docs/specs/spec-agent.md`.
+mod download {
+    use std::time::Duration;
+
+    use axum::body::Body;
+    use axum::http::{Request, Response, StatusCode, Version, header};
+    use http_body_util::BodyExt;
+    use protocol::{AgentMsg, HubMsg, RpcError};
+    use serde_json::{Value, json};
+    use server::app::router;
+    use server::auth::session;
+    use tokio::time::timeout;
+    use tower::ServiceExt;
+
+    use super::FP;
+    use super::common::hub::{Hub, TestAgent, logout};
+    use super::common::tls::AgentCert;
+
+    struct Setup {
+        hub: Hub,
+        agent: TestAgent,
+        /// The files of the image [`FP`].
+        files: String,
+    }
+
+    async fn setup() -> Setup {
+        let mut hub = Hub::new().await;
+        hub.state.session_check = Duration::from_millis(100);
+        let cert = AgentCert::new();
+        let host = hub.host("homelab", Some(&cert)).await;
+        let agent = hub.agent(&host, &cert).await;
+        let files = format!("/api/v1/hosts/{host}/local-images/{FP}/files");
+        Setup { hub, agent, files }
+    }
+
+    impl Setup {
+        /// Ask in the background.
+        fn send(&self, request: Request<Body>) -> tokio::task::JoinHandle<Response<Body>> {
+            let app = router(self.hub.state.clone());
+            tokio::spawn(async move { app.oneshot(request).await.unwrap() })
+        }
+
+        fn get(&self, uri: &str) -> tokio::task::JoinHandle<Response<Body>> {
+            let token = format!("Bearer {}", self.hub.session);
+            let request = Request::get(uri).header(header::AUTHORIZATION, token);
+            self.send(request.body(Body::empty()).unwrap())
+        }
+
+        async fn opening(&mut self) -> (u32, Value) {
+            loop {
+                match self.agent.msg().await {
+                    HubMsg::StreamOpen {
+                        stream_id,
+                        kind,
+                        args,
+                    } => {
+                        assert_eq!(kind, "image.download");
+                        return (stream_id, args);
+                    }
+                    // Of the stream before.
+                    HubMsg::StreamAck { .. } | HubMsg::StreamClose { .. } => {}
+                    other => panic!("expected stream_open, got {other:?}"),
+                }
+            }
+        }
+
+        async fn opened(&mut self, stream_id: u32) {
+            self.agent.send(&AgentMsg::StreamOpened { stream_id }).await;
+        }
+
+        async fn close(&mut self, stream_id: u32, error: Option<&str>) {
+            let error = error.map(|code| RpcError {
+                code: code.into(),
+                message: format!("it was {code}"),
+            });
+            let code = None;
+            let close = AgentMsg::StreamClose {
+                stream_id,
+                code,
+                error,
+            };
+            self.agent.send(&close).await;
+        }
+
+        /// Answer the stream that asks which parts there are.
+        async fn list(&mut self, parts: &[&str]) -> Value {
+            let (id, args) = self.opening().await;
+            self.opened(id).await;
+            let parts: Vec<Value> = parts
+                .iter()
+                .map(|part| json!({"part": part, "file": format!("{part} \"ä.tar")}))
+                .collect();
+            let line = format!("{}\n", json!({"parts": parts}));
+            self.agent.binary(id, line.as_bytes()).await;
+            self.close(id, None).await;
+            args
+        }
+
+        /// Ask for the part `rootfs`, up to the stream that sends it.
+        async fn rootfs(&mut self) -> (tokio::task::JoinHandle<Response<Body>>, u32) {
+            let res = self.get(&format!("{}/rootfs", self.files));
+            self.list(&["metadata", "rootfs"]).await;
+            let (id, args) = self.opening().await;
+            assert_eq!(args, json!({"fingerprint": FP, "part": "rootfs"}));
+            self.opened(id).await;
+            (res, id)
+        }
+
+        async fn quiet(&mut self) {
+            let got = timeout(Duration::from_millis(200), self.agent.msg()).await;
+            if let Ok(message) = got {
+                assert!(
+                    matches!(message, HubMsg::StreamClose { .. }),
+                    "the agent got {message:?}"
+                );
+            }
+        }
+    }
+
+    async fn error_of(res: Response<Body>) -> (u16, String) {
+        let status = res.status().as_u16();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        (status, body["error"]["code"].as_str().unwrap().to_owned())
+    }
+
+    #[tokio::test]
+    async fn the_files_of_an_image_are_named() {
+        let mut s = setup().await;
+        let res = s.get(&format!("{}?project=media", s.files));
+        let args = s.list(&["metadata", "rootfs.img"]).await;
+        assert_eq!(args, json!({"fingerprint": FP, "project": "media"}));
+        let res = res.await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            json!({"files": [
+                {"part": "metadata", "name": "metadata \"ä.tar"},
+                {"part": "rootfs.img", "name": "rootfs.img \"ä.tar"},
+            ]})
+        );
+    }
+
+    /// As a browser starts it: with the cookie, and nothing a page would add.
+    #[tokio::test]
+    async fn a_part_is_a_harmless_attachment() {
+        let mut s = setup().await;
+        let cookie = format!("__Host-session={}", s.hub.session);
+        let request = Request::get(format!("{}/rootfs.img?project=media", s.files))
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap();
+        let res = s.send(request);
+        let args = s.list(&["metadata", "rootfs.img"]).await;
+        assert_eq!(args, json!({"fingerprint": FP, "project": "media"}));
+        let (id, args) = s.opening().await;
+        assert_eq!(
+            args,
+            json!({"fingerprint": FP, "project": "media", "part": "rootfs.img"})
+        );
+        s.opened(id).await;
+        s.agent.binary(id, b"<html>").await;
+        let res = res.await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let header = |name: &str| res.headers()[name].to_str().unwrap().to_owned();
+        assert_eq!(header("content-type"), "application/octet-stream");
+        assert_eq!(header("x-content-type-options"), "nosniff");
+        assert_eq!(header("cache-control"), "no-store");
+        assert!(header("content-security-policy").contains("sandbox"));
+        assert_eq!(
+            header("content-disposition"),
+            "attachment; filename*=UTF-8''rootfs%2Eimg%20%22%C3%A4%2Etar"
+        );
+        s.agent.binary(id, b"hello").await;
+        s.close(id, None).await;
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"<html>hello");
+    }
+
+    #[tokio::test]
+    async fn a_download_that_breaks_off_is_cut() {
+        let mut s = setup().await;
+        let (res, id) = s.rootfs().await;
+        s.agent.binary(id, b"half").await;
+        let res = res.await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        s.close(id, Some("incus_error")).await;
+        assert!(res.into_body().collect().await.is_err());
+
+        // Before the first byte there is a proper answer.
+        for (agent, status, code) in [
+            ("incus_error", 502, "incus_error"),
+            ("not_found", 404, "not_found"),
+            ("busy", 503, "busy"),
+        ] {
+            let (res, id) = s.rootfs().await;
+            s.close(id, Some(agent)).await;
+            let got = error_of(res.await.unwrap()).await;
+            assert_eq!(got, (status, code.to_owned()), "{agent}");
+        }
+        // An agent from before this.
+        let res = s.get(&s.files);
+        let (id, _) = s.opening().await;
+        s.close(id, Some("unknown_kind")).await;
+        let got = error_of(res.await.unwrap()).await;
+        assert_eq!(got, (409, "agent_too_old".into()));
+    }
+
+    #[tokio::test]
+    async fn a_download_ends_with_the_session() {
+        let mut s = setup().await;
+        let (res, id) = s.rootfs().await;
+        s.agent.binary(id, b"half").await;
+        let res = res.await.unwrap();
+        logout(&s.hub, &s.hub.session).await;
+        let closed = async { while !matches!(s.agent.msg().await, HubMsg::StreamClose { .. }) {} };
+        timeout(Duration::from_secs(2), closed).await.unwrap();
+        assert!(res.into_body().collect().await.is_err());
+    }
+
+    /// Its end would be that of the connection, so a cut would look whole.
+    #[tokio::test]
+    async fn an_http_1_0_proxy_gets_no_download() {
+        let mut s = setup().await;
+        let request = Request::get(format!("{}/image", s.files))
+            .version(Version::HTTP_10)
+            .header(header::AUTHORIZATION, format!("Bearer {}", s.hub.session))
+            .body(Body::empty())
+            .unwrap();
+        let got = error_of(s.send(request).await.unwrap()).await;
+        assert_eq!(got, (505, "bad_request".into()));
+        s.quiet().await;
+    }
+
+    #[tokio::test]
+    async fn only_parts_that_are_there() {
+        let mut s = setup().await;
+        for part in ["rootfs.tar", "..", "IMAGE"] {
+            let res = s.get(&format!("{}/{part}", s.files)).await.unwrap();
+            assert_eq!(error_of(res).await, (404, "not_found".into()), "{part}");
+        }
+        s.quiet().await;
+        // One of the four, but not of this image.
+        let res = s.get(&format!("{}/rootfs", s.files));
+        s.list(&["image"]).await;
+        let got = error_of(res.await.unwrap()).await;
+        assert_eq!(got, (404, "not_found".into()));
+        s.quiet().await;
+    }
+
+    #[tokio::test]
+    async fn a_bad_fingerprint_never_reaches_the_agent() {
+        let mut s = setup().await;
+        for bad in ["0123456789a", "0123456789ag", "..%2F..%2F..%2Fsecrets"] {
+            let files = s.files.replace(FP, bad);
+            for uri in [files.clone(), format!("{files}/image")] {
+                let res = s.get(&uri).await.unwrap();
+                assert_eq!(error_of(res).await, (400, "bad_request".into()), "{uri}");
+            }
+        }
+        s.quiet().await;
+    }
+
+    /// A published image is a whole disk, passwords too.
+    #[tokio::test]
+    async fn a_download_needs_a_fresh_code() {
+        let mut s = setup().await;
+        s.hub.clock.advance(session::FRESH);
+        for uri in [
+            s.files.clone(),
+            format!("{}/image", s.files),
+            // No word about which hosts or parts there are.
+            format!("/api/v1/hosts/none/local-images/{FP}/files"),
+            format!("{}/nope", s.files),
+        ] {
+            let res = s.get(&uri).await.unwrap();
+            let got = error_of(res).await;
+            assert_eq!(got, (403, "reauth_required".into()), "{uri}");
+        }
+        s.quiet().await;
     }
 }

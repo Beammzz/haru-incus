@@ -257,6 +257,15 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
     `images/aliases/` as the name. One with an empty, `.` or `..` part (Incus takes `a//b`) can't go into a path: removing it is
     `400`, naming it, with nothing written. It goes when the image is deleted.
   - `DELETE` of the same path → `image.delete`. Instances made from the image are not touched.
+- Download (code: `local_images/transfer.rs`), through the agent's `image.download` ([spec-agent](spec-agent.md#images)). Both need a
+  fresh TOTP (`403 reauth_required`): an image is a whole disk, passwords too.
+  - `GET .../local-images/{fingerprint}/files?project=` → `{files: [{part, name}]}`, one or two. `no-store`.
+  - `GET .../local-images/{fingerprint}/files/{part}?project=` → the file, a plain `GET` that a browser can save with its cookie:
+    `attachment` with Incus's file name, `nosniff`, CSP `sandbox`, `no-store`. An unknown part, or one the image hasn't, is `404`.
+  - No `Content-Length`: the size of one file of two isn't known. A failure before the first byte has a status; after it the
+    connection is cut, as it is when the session is signed out. HTTP/1.0 is `505`: there a cut would look like the end, so a proxy
+    in front must speak HTTP/1.1 to the hub.
+  - Each holds one of the host's 16 streams (`503 busy`). The hub asks for the list before the file, to have its name.
 - Create from one: `POST /hosts/{host}/instances {kind: image, alias: <fingerprint>, local: true, ...}`
   ([spec-create-linux](spec-create-linux.md#from-an-image-of-the-host)).
 - Publish: `POST /hosts/{host}/instances/{name}/publish?project= {alias, description, snapshot?}` → `202`, job `image.publish`
@@ -462,6 +471,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 | PATCH, PUT, DELETE, GET | `.../profiles/{profile}/settings`, `.../devices/{device}`, `.../yaml` | change a profile ([Profiles](#profiles)). Not for API keys |
 | GET | `/hosts/{host}/local-images` | the images the host keeps ([Local images](#local-images)). Not for API keys |
 | PATCH, DELETE | `/hosts/{host}/local-images/{fingerprint}` | change its names and description / delete it. Not for API keys |
+| GET | `/hosts/{host}/local-images/{fingerprint}/files`, `.../files/{part}` | the image's files / download one; needs a fresh TOTP ([Local images](#local-images)). Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/publish` | publish it or a snapshot as an image ([Local images](#local-images)). Not for API keys |
 | GET, PUT | `/hosts/{host}/projects/{project}/limits` | the limits of a project and its instances. Not for API keys |
 | PATCH | `/hosts/{host}/instances/{name}/limits` | memory and CPUs of one. Not for API keys |

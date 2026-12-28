@@ -19,7 +19,7 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::link::{Ctx, text};
-use crate::{exec, files, host_shell, iso, screen};
+use crate::{exec, files, host_shell, image, iso, screen};
 
 /// Frames of all streams waiting to go to the hub.
 pub const STREAM_OUTBOX: usize = 64;
@@ -283,6 +283,12 @@ impl Streams {
             "iso.upload" => self.start(id, |io| async move { iso::upload(&ctx, args, io).await }),
             "iso.download" => {
                 self.start(id, |io| async move { iso::download(&ctx, args, io).await })
+            }
+            "image.download" => {
+                self.start(
+                    id,
+                    |io| async move { image::download(&ctx, args, io).await },
+                )
             }
             _ => self.refuse(id, "unknown_kind", format!("unknown stream kind {kind:?}")),
         }

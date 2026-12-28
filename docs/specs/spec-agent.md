@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-26
+updated: 2026-12-28
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -135,6 +135,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   - `files.read {instance?, path}` and `files.write {instance?, path, size, overwrite}`: contents of a file. Folders are the ops
     `files.list`, `files.mkdir`, `files.move` and `files.remove`. Without `instance` it is the host (see [spec-files](spec-files.md)).
   - `iso.upload {pool, name, size}` and `iso.download {pool, name, url, sha256?}`: an ISO for Incus (see [ISOs](#isos)).
+  - `image.download {project?, fingerprint, part?}`: the files of an image that Incus keeps (see [Images](#images)).
   - `host.shell {cols, rows}`: `login -f <shell_user>` (default `root`) on a PTY (see [Host shell](#host-shell)).
 - Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation&all-projects=true` and forwards each message as `event`.
   Connecting (socket + WebSocket handshake) times out after 10 s. It resubscribes with the same backoff if Incus restarts or the connect fails. Events only flow while the hub link is up: they are dropped, never buffered.
@@ -181,6 +182,20 @@ What Incus does was read in its 7.0.2 source. Code: `iso.rs`.
 - The URL can hold a token. It is in no log and no error, and goes to no other server as `Referer`.
 - TLS roots are the host's (`/etc/ssl/certs`), read at run time, also by the static binary.
 - Codes: `bad_args`, `no_space` (the file system of `/var/lib/incus` has less room than the size, or than 1 GiB if that isn't known), `not_iso`, `wrong_sum`, `download_failed`, `incus_unavailable`, and those of [Incus exec](#incus-exec-and-console).
+
+## Images
+What Incus does was read in its 7.0.2 source, not tried on a host. Code: `image.rs`.
+- `image.download` asks `GET /1.0/images/{fingerprint}/export?project=` on a connection of its own. Nothing is kept: a slow hub slows down Incus.
+  `fingerprint` is 12 to 64 hex digits and `part` one of `image`, `metadata`, `rootfs`, `rootfs.img`, else `bad_args`.
+- Without `part` it sends one line `{"parts": [{"part": …, "file": …}, …]}`, `file` as Incus names it; with `part`, that file's bytes.
+  A part the image doesn't have is `not_found`.
+- An image of one file is the part `image`. Its reply needs a `Content-Length`, and all of it has to come.
+- An image of two is one chunked `multipart/form-data` reply (split with `multer`): `metadata`, then `rootfs` (a container's) or
+  `rootfs.img` (a VM's). The parts have no lengths, and the closing delimiter alone proves nothing: Incus closes the writer also
+  when a file broke off, and appends its error after it. So `metadata` is whole only once the second part's head follows it, and the
+  second only if the reply then ends, with its last chunk, in exactly the closing delimiter.
+  The image record's `size` can't stand in for lengths: an OCI image's is that of its registry layers, not of its two files.
+- The stream ends without an error only if the part was whole. Codes: `bad_args`, `not_found`, `incus_error`, `incus_unavailable`.
 
 ## Host shell
 - `login -f` and not a shell started by the agent itself. Compared in a NixOS VM (2026-12-22):

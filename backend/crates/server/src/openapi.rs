@@ -57,6 +57,8 @@ impl Modify for Security {
         crate::local_images::update,
         crate::local_images::remove,
         crate::local_images::publish::publish,
+        crate::local_images::transfer::files,
+        crate::local_images::transfer::download,
         crate::instances::snapshots::remove_instance,
         crate::instances::snapshots::list,
         crate::instances::snapshots::create,

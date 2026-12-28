@@ -6,6 +6,7 @@ pub mod enroll;
 pub mod exec;
 pub mod files;
 pub mod host_shell;
+pub mod image;
 pub mod incus;
 pub mod info;
 pub mod iso;

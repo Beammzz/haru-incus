@@ -1,8 +1,10 @@
 //! `/api/v1/hosts/{host}/local-images`: the images a host keeps, read live, and
 //! their names and deletion, each as a job. [`publish`] makes one from an
-//! instance. `/images` is the public image server's list. They are for people.
+//! instance, and [`transfer`] downloads one. `/images` is the public image
+//! server's list. They are for people.
 
 pub mod publish;
+pub mod transfer;
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -42,6 +44,14 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/hosts/{host}/local-images/{fingerprint}",
             patch(update).delete(remove),
+        )
+        .route(
+            "/api/v1/hosts/{host}/local-images/{fingerprint}/files",
+            get(transfer::files),
+        )
+        .route(
+            "/api/v1/hosts/{host}/local-images/{fingerprint}/files/{part}",
+            get(transfer::download),
         )
         .route(
             "/api/v1/hosts/{host}/instances/{name}/publish",

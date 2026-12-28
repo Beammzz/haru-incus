@@ -42,7 +42,7 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(45);
 /// Deleting a folder with all in it.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// A transfer ends if neither side gets on for this long.
-const STALLED: Duration = Duration::from_secs(60);
+pub(crate) const STALLED: Duration = Duration::from_secs(60);
 /// For the last step of an upload: the agent has all of the file put on the
 /// disk, for which it waits up to 100 seconds.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(115);
@@ -323,7 +323,7 @@ impl Files {
         let Head { size } = serde_json::from_slice(&head)
             .map_err(|e| ApiError::agent_error(format!("malformed files.read reply: {e}")))?;
 
-        let (tx, mut rx) = mpsc::channel(1);
+        let (tx, rx) = mpsc::channel(1);
         tokio::spawn(async move {
             let _slot = slot;
             let mut guard = guard;
@@ -338,28 +338,7 @@ impl Files {
             }
         });
         let name = path.rsplit('/').next().unwrap_or_default();
-        let name = utf8_percent_encode(name, NON_ALPHANUMERIC);
-        let disposition = format!("attachment; filename*=UTF-8''{name}");
-        let mut res = Response::new(Body::from_stream(stream::poll_fn(move |cx| {
-            rx.poll_recv(cx)
-        })));
-        // Nothing in the file may run in the app's origin.
-        for (name, value) in [
-            (header::CONTENT_TYPE, "application/octet-stream"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; sandbox",
-            ),
-            (header::CACHE_CONTROL, "no-store"),
-        ] {
-            res.headers_mut()
-                .insert(name, HeaderValue::from_static(value));
-        }
-        res.headers_mut().insert(
-            header::CONTENT_DISPOSITION,
-            HeaderValue::try_from(disposition).expect("percent-encoded"),
-        );
+        let mut res = attachment(name, rx);
         res.headers_mut()
             .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
         Ok(res)
@@ -590,8 +569,35 @@ impl Answers {
     }
 }
 
+/// A download of the file `name` that sends what comes through `rx`; an error
+/// there cuts it. Nothing in the file may run in the app's origin.
+pub(crate) fn attachment(name: &str, mut rx: mpsc::Receiver<Result<Bytes, String>>) -> Response {
+    let name = utf8_percent_encode(name, NON_ALPHANUMERIC);
+    let disposition = format!("attachment; filename*=UTF-8''{name}");
+    let mut res = Response::new(Body::from_stream(stream::poll_fn(move |cx| {
+        rx.poll_recv(cx)
+    })));
+    for (name, value) in [
+        (header::CONTENT_TYPE, "application/octet-stream"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox",
+        ),
+        (header::CACHE_CONTROL, "no-store"),
+    ] {
+        res.headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    res.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::try_from(disposition).expect("percent-encoded"),
+    );
+    res
+}
+
 /// What the agent's error means to the app.
-fn refused(err: RpcError) -> ApiError {
+pub(crate) fn refused(err: RpcError) -> ApiError {
     let with = |status, code| ApiError {
         status,
         code,
