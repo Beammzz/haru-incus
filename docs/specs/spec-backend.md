@@ -426,7 +426,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   (`previous_of`, `new_for`), its update or rollback was cut short, or `to` or `<to>-old` is taken. Its own name doesn't count (`db-old` → `db`).
 - Its kept version has to be stopped, and is renamed with it: `<name>-old` → `<to>-old`, then `previous_of = <to>` on it, then the instance.
   So its rollback works under the new name. It is `<name>-old` with `previous_of = <name>` and `successor` the instance's uuid (without that mark: the same image).
-  Else it is whichever instance of the project has that `successor` and a `previous_of`, where a rename that was cut short left it; two of those are `409`.
+  Else it is whichever instance of the project has a name ending in `-old`, that `successor` and a `previous_of`, where a rename that was cut short left it;
+  two of those are `409`. A copy of it, or one renamed to keep it, under a name without `-old` stays where it is.
 - Where `<to>-old` is `name` itself (`db-old` → `db`), the instance goes first, then its kept version and the mark.
 - Locks: `name`, `to`, the `-old` and `-new` of both, and a kept version found under another name, from before it is read until the job ends. Refused while another
   write, an update, a rollback or a publish has one of them. Whoever asks for one meanwhile is told "it is being renamed; try again when that is done".

@@ -148,7 +148,8 @@ fn taken(name: &str) -> ApiError {
 
 /// The kept version of the instance of `record` under another name than
 /// `<name>-old`, where a rename that was cut short left it: its `successor`
-/// tells.
+/// tells. A rename only ever leaves a name ending in `-old`; a copy of the
+/// version, or one renamed to keep it, has the same marks under any name.
 async fn elsewhere(
     target: &Target,
     name: &str,
@@ -165,7 +166,9 @@ async fn elsewhere(
             config_value(other, SUCCESSOR) == uuid(record)
                 && !config_value(other, PREVIOUS_OF).is_empty()
         })
-        .filter_map(|other| Some((other["name"].as_str()?.to_owned(), other.clone())));
+        .filter_map(|other| Some((other["name"].as_str()?, other)))
+        .filter(|(at, _)| at.ends_with("-old"))
+        .map(|(at, other)| (at.to_owned(), other.clone()));
     let first = found.next();
     if let (Some((one, _)), Some((two, _))) = (&first, found.next()) {
         return Err(ApiError::conflict(format!(

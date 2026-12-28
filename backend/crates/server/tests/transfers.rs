@@ -558,20 +558,36 @@ async fn a_mark_that_cannot_be_written_does_not_keep_it_from_going_back() {
     assert_eq!(t.incus.instances(), before);
 }
 
+/// As `incus copy` does: every `user.*` key comes with it.
+fn copy(t: &Test, from: &str, to: &str) {
+    let mut instances = t.incus.instances();
+    let mut instance = instances[from].clone();
+    instance["name"] = to.into();
+    instance["config"]["volatile.uuid"] = format!("copy-{to}").into();
+    instances.insert(to.to_owned(), instance);
+    t.incus.set_instances(instances);
+}
+
 /// A rename that was cut short left the kept version under another name: it is
 /// known by its `successor`, and comes along.
 #[tokio::test]
 async fn the_kept_version_comes_from_wherever_it_is() {
-    for (at, of) in [("app-old", "web"), ("app-old", "app"), ("backup", "web")] {
+    for (at, of) in [
+        // Cut short after the move, and after the mark.
+        ("app-old", "web"),
+        ("app-old", "app"),
+        // Cut short twice: after the mark, then after the next move.
+        ("db-old", "app"),
+    ] {
         let mut t = with_kept().await;
         put_at(&t, "web-old", at);
         set_config(&t, at, "user.incusui.previous_of", of.into());
-        succeeds(&mut t, "web", "db").await;
-        assert_eq!(all_names(&t), ["db", "db-old"], "{at} {of}");
-        assert_eq!(config(&t, "db-old", "user.incusui.previous_of"), "db");
+        succeeds(&mut t, "web", "data").await;
+        assert_eq!(all_names(&t), ["data", "data-old"], "{at} {of}");
+        assert_eq!(config(&t, "data-old", "user.incusui.previous_of"), "data");
         assert_eq!(
-            config(&t, "db-old", "user.incusui.successor"),
-            config(&t, "db", "volatile.uuid")
+            config(&t, "data-old", "user.incusui.successor"),
+            config(&t, "data", "volatile.uuid")
         );
     }
 
@@ -585,17 +601,33 @@ async fn the_kept_version_comes_from_wherever_it_is() {
 
     // Which of two it is, nobody can tell.
     put_at(&t, "web-old", "app-old");
-    let copy = t.incus.instance("app-old");
-    let mut instances = t.incus.instances();
-    instances.insert("backup".to_owned(), copy);
-    t.incus.set_instances(instances);
-    t.incus
-        .edit("backup", |copy| copy["name"] = "backup".into());
+    copy(&t, "app-old", "keep-old");
     let message = refused(&t, "web", "db", StatusCode::CONFLICT).await;
     assert_eq!(
         message,
-        "app-old and backup are both marked as the kept version of web; delete one first"
+        "app-old and keep-old are both marked as the kept version of web; delete one first"
     );
+}
+
+/// A copy of the kept version, or one that someone renamed to keep it, has its
+/// marks too. A rename leaves no name without `-old`, so it isn't the rename's.
+#[tokio::test]
+async fn a_copy_or_a_renamed_kept_version_is_left_alone() {
+    let mut t = with_kept().await;
+    put_at(&t, "web-old", "backup");
+    let backup = t.incus.instance("backup");
+    succeeds(&mut t, "web", "db").await;
+    assert_eq!(all_names(&t), ["backup", "db"]);
+    assert_eq!(t.incus.instance("backup"), backup);
+
+    // Nor does it get in the way of the one that a cut-short rename left.
+    let mut t = with_kept().await;
+    put_at(&t, "web-old", "app-old");
+    copy(&t, "app-old", "backup");
+    let backup = t.incus.instance("backup");
+    succeeds(&mut t, "web", "db").await;
+    assert_eq!(all_names(&t), ["backup", "db", "db-old"]);
+    assert_eq!(t.incus.instance("backup"), backup);
 }
 
 /// One found under another name is held like the rest.
