@@ -3,7 +3,7 @@ id: plan-copy-backup
 type: plan
 status: draft
 tags: [plan, backend, agent, frontend, incus-api, storage, oci]
-updated: 2026-12-27
+updated: 2026-12-28
 summary: Build plan for rename, copy, pool move, and export and import through two agent streams.
 ---
 
@@ -163,3 +163,14 @@ impl TarEnd { pub fn feed(&mut self, bytes: &[u8]); pub fn complete(&self) -> bo
 - [ ] **Step 2: Run** `nix build .#checks.x86_64-linux.modules -L` → passes. If an imported instance can't start because of its MAC, or a running export is broken, stop and tell Harumi.
 - [ ] **Step 3:** Remove the closed gaps (freeze, pause, rebuild stay); set the spec `status: active`; run `docs/index.sh`.
 - [ ] **Step 4: Commit** `test(nix): copy and backup on a real Incus`.
+
+## Status (2026-12-28)
+
+Tasks 1 (rename) and 2 (copy) are built, reviewed and pushed. Task 3 is being built. Notes for what's left:
+
+- Tasks 4 and 5: follow operations through a lost host link as rename does, and undo or delete only when Incus says it failed.
+  An imported instance must not start by itself.
+- Task 6: the rename job carries no new name (pins follow). The copy form lists a card on a physical network too, says that
+  restoring a copied snapshot brings back left-out devices, and shows the hub's refusal for snapshots. The import form says
+  that volumes and ports named in the file are shared with whatever else uses them.
+- Small and open: a `keep-old` copy can pass for a kept version; the physical-network check ignores `managed`.
