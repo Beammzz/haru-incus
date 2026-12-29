@@ -94,7 +94,7 @@ class RdpApi {
       '${_base(hostId, instance)}/connect',
       queryParameters: _projectQuery(project),
       data: {
-        if (port != null) 'port': port,
+        'port': ?port,
         if (username != null && username.isNotEmpty) 'username': username,
       },
     );
@@ -130,9 +130,9 @@ class RdpApi {
       queryParameters: _projectQuery(project),
       data: {
         'label': label,
-        if (port != null) 'port': port,
+        'port': ?port,
         if (username != null && username.isNotEmpty) 'username': username,
-        if (expiresInDays != null) 'expires_in_days': expiresInDays,
+        'expires_in_days': ?expiresInDays,
       },
     );
     return CreateRdpTokenResult.fromJson(res.data!);

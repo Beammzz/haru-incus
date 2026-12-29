@@ -114,6 +114,11 @@ const RULES: &[(&str, Rule)] = &[
     ("removeInstanceDevice", Rule::Never),
     ("getInstanceYaml", Rule::Never),
     ("setInstanceYaml", Rule::Never),
+    // Never: RD Gateway tokens
+    ("quick_connect", Rule::Never),
+    ("list_tokens", Rule::Never),
+    ("create_token", Rule::Never),
+    ("delete_token", Rule::Never),
     // AnyKey
     ("currentKey", Rule::AnyKey),
     ("getJob", Rule::AnyKey),
