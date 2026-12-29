@@ -1126,7 +1126,11 @@ fn schedule_power_action(systemctl: PathBuf, action: &'static str) {
             }
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr);
-                tracing::error!("{action} command exited with {}: {}", out.status, err.trim());
+                tracing::error!(
+                    "{action} command exited with {}: {}",
+                    out.status,
+                    err.trim()
+                );
             }
             Err(e) => {
                 tracing::error!("failed to run {}: {e}", systemctl.display());

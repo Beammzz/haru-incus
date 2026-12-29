@@ -1169,7 +1169,12 @@ async fn host_shutdown_gates_and_delays_systemctl() {
         allow_reboot: true,
         reboot_note: None,
     };
-    let ctx_shutdown = apply_ctx(root.clone(), state_dir.clone(), Some(cfg_shutdown), &bin_dir);
+    let ctx_shutdown = apply_ctx(
+        root.clone(),
+        state_dir.clone(),
+        Some(cfg_shutdown),
+        &bin_dir,
+    );
     let started = Instant::now();
     let reply = unwrap_ok(link::handle(&ctx_shutdown, 3, "host.shutdown", json!({})).await);
     assert_eq!(reply, json!({}));

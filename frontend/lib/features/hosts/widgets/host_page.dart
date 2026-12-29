@@ -32,6 +32,8 @@ import '../../storage/data/storage_view.dart';
 import '../../terminal/data/shell_target.dart';
 import '../../terminal/widgets/terminal_bar.dart';
 import '../../terminal/widgets/terminal_pane.dart';
+import '../../updates/providers/updates_provider.dart';
+import '../../updates/widgets/host_power_actions.dart';
 import '../../updates/widgets/host_updates_tab.dart';
 import '../data/host_usage.dart';
 import '../data/host_view.dart';
