@@ -517,6 +517,9 @@ pub async fn set_instance_device(
     let req = unquoted(request)?;
     let caller = Caller::Person(user);
     let change = |draft: &mut Draft, given: &Map<String, Value>, record: &Value| {
+        if matches!(req.device, DeviceSpec::AgentDisk) && record["type"] != "virtual-machine" {
+            return Err(ApiError::bad_request("agent drive is only for VMs"));
+        }
         let new_folder = adds_folder(draft, &device, &req.device, given);
         set_device(draft, &device, &req.device, given).map_err(ApiError::bad_request)?;
         // As for an OCI create: in a container the files keep their owners.

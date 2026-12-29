@@ -67,7 +67,7 @@ Each Edit opens a dialog, on a phone too.
 ## Devices
 | Device | The form has |
 |---|---|
-| Disk | root disk size; a volume (today's attach); a folder of the host at a path |
+| Disk | root disk size; a volume (today's attach); a folder of the host at a path; a VM's agent config drive (`source: agent:config`, toggled from the Screen tab) |
 | Network card | network of the instance's project or host bridge, fixed IPv4 on a managed bridge, MAC |
 | Port forward | TCP or UDP, host address and port, port inside (the shape the OCI form makes) |
 | GPU | all, or one by its PCI address |

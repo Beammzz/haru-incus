@@ -466,6 +466,27 @@ impl Updates {
         state_dir: &Path,
         update: Option<&UpdateConfig>,
     ) -> Result<Value, RpcError> {
+        self.check_power_action(state_dir, update).await?;
+        runner::schedule_reboot(self.tools.systemctl.clone());
+        Ok(serde_json::json!({}))
+    }
+
+    /// Handle `host.shutdown`.
+    pub async fn handle_shutdown(
+        &self,
+        state_dir: &Path,
+        update: Option<&UpdateConfig>,
+    ) -> Result<Value, RpcError> {
+        self.check_power_action(state_dir, update).await?;
+        runner::schedule_poweroff(self.tools.systemctl.clone());
+        Ok(serde_json::json!({}))
+    }
+
+    async fn check_power_action(
+        &self,
+        state_dir: &Path,
+        update: Option<&UpdateConfig>,
+    ) -> Result<(), RpcError> {
         let Some(cfg) = update else {
             return Err(rpc_err(
                 "not_configured",
@@ -485,8 +506,7 @@ impl Updates {
                 format!("update run {active_id} is already running"),
             ));
         }
-        runner::schedule_reboot(self.tools.systemctl.clone());
-        Ok(serde_json::json!({}))
+        Ok(())
     }
 
     /// Handle `host.generations` (read-only; works even when updates are disabled).

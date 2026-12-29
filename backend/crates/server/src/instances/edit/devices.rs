@@ -61,6 +61,9 @@ pub enum DeviceSpec {
         #[schema(nullable = false)]
         pci: Option<String>,
     },
+    /// Incus's agent config drive (`source: agent:config`), for VMs.
+    #[schema(title = "AgentDisk")]
+    AgentDisk,
     /// Takes away a device that a profile gives.
     #[schema(title = "Removed")]
     Removed,
@@ -137,7 +140,7 @@ impl DeviceSpec {
                 let bad = pci.as_deref().is_some_and(|pci| !address(pci));
                 bad.then_some("pci: not a PCI address")
             }
-            Self::Removed => None,
+            Self::AgentDisk | Self::Removed => None,
         };
         why.map_or(Ok(()), |why| Err(why.into()))
     }
@@ -145,7 +148,7 @@ impl DeviceSpec {
     /// Incus's type of the device.
     fn device_type(&self) -> &'static str {
         match self {
-            Self::RootDisk { .. } | Self::HostPath { .. } => "disk",
+            Self::RootDisk { .. } | Self::HostPath { .. } | Self::AgentDisk => "disk",
             Self::Nic { .. } => "nic",
             Self::PortForward { .. } => "proxy",
             Self::Gpu { .. } => "gpu",
@@ -168,6 +171,7 @@ impl DeviceSpec {
                 }
                 Self::PortForward { .. } => matches!(text("bind"), "" | "host"),
                 Self::Gpu { .. } => matches!(text("gputype"), "" | "physical"),
+                Self::AgentDisk => text("source") == "agent:config",
                 _ => true,
             }
     }
@@ -231,6 +235,9 @@ impl DeviceSpec {
                     device.remove(selector);
                 }
                 put(&mut device, "pci", pci.clone());
+            }
+            Self::AgentDisk => {
+                device.insert("source".into(), "agent:config".into());
             }
             Self::Removed => {}
         }
@@ -741,6 +748,11 @@ mod tests {
         assert!(!opens("eth0", &nic("br1", false)));
         assert!(!opens("web", &forward("0.0.0.0", 8080, 80)));
         assert!(!opens("root", &DeviceSpec::RootDisk { size_gib: 30 }));
+        assert!(!opens("agent", &DeviceSpec::AgentDisk));
+        assert_eq!(
+            made("agent", &DeviceSpec::AgentDisk),
+            json!({"type": "disk", "source": "agent:config"})
+        );
         assert!(!opens("eth0", &DeviceSpec::Removed));
     }
 
@@ -753,6 +765,7 @@ mod tests {
             json!({"kind": "port_forward", "protocol": "udp", "listen_address": "192.0.2.1",
                    "listen_port": 1, "connect_port": 2}),
             json!({"kind": "gpu"}),
+            json!({"kind": "agent_disk"}),
             json!({"kind": "removed"}),
         ] {
             let spec: Result<DeviceSpec, _> = serde_json::from_value(body.clone());

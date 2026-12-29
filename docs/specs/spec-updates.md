@@ -107,6 +107,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
   - `host.update.status {run_id?, log_offset?, max_bytes?}` → `{run?: RunStatus, log_chunk, next_offset, truncated, current_system?, booted_kernel?, current_kernel?}`. Always returns live system/kernel symlinks so the hub detects completed switches even when the agent did not restart.
   - `host.generations {}` → `[{number, system, created_at, current, booted, kernel?, nixos_version?}]`, newest first, read-only from `/nix/var/nix/profiles/system-*-link` (works on any NixOS host even if `update.enable` is `false`; returns `[]` on non-NixOS).
   - `host.reboot {}` → `{}`. Refuses `not_configured` if `!update_enabled`, `reboot_disabled` if `!allow_reboot`, `busy` if an update/rollback is running. Schedules `systemctl reboot` after a 1 s delay so the RPC reply returns cleanly.
+  - `host.shutdown {}` → `{}`. Same guards as `host.reboot` (`update_enabled`, `allow_reboot`, no active update/rollback). Schedules `systemctl poweroff` after a 1 s delay so the RPC reply returns cleanly.
 
 ## Hub (backend)
 
@@ -142,6 +143,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 | `POST` | `/hosts/{host}/rollback` | `FreshAuthUser` | `{generation?: u32}`, no other field → `202 {run_id}` |
 | `GET` | `/hosts/{host}/generations` | `AuthUser` | `[HostGeneration]` (live from agent) |
 | `POST` | `/hosts/{host}/reboot` | `FreshAuthUser` | `202 {job_id}` (calls `host.reboot`, marks success once sent) |
+| `POST` | `/hosts/{host}/shutdown` | `FreshAuthUser` | `202 {job_id}` (calls `host.shutdown`, marks success once sent) |
 - Errors: an unknown host, run or generation is `404 not_found`. `409` is `host_offline`, `agent_too_old` (protocol < 3), `not_configured`, `reboot_disabled` or `conflict` (something is in the way, or the agent is `busy`). Any other agent failure is `502 agent_error`, and no answer in time is `504 timeout` (but see "Starting a run").
 - New `AppEvent` variants on `/api/v1/events`: `update.status` (`host_id`), `update.run` (`run`), `update.log` (`run_id`, `host_id`, `chunk`), `update.rollout` (`rollout`).
 

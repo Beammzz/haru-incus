@@ -36,7 +36,7 @@ impl Area {
             Self::Logs => "Container logs",
             Self::SystemLogs => "System logs",
             Self::Snippets => "Cloud-init snippets",
-            Self::Updates => "Host updates and reboot",
+            Self::Updates => "Host updates and power",
             Self::Delete => "Delete and restore",
             Self::Shell => "Container shell and files",
             Self::HostShell => "Host shell and files",

@@ -3,7 +3,7 @@ id: spec-api-keys
 type: spec
 status: active
 tags: [backend, frontend, agent, auth, shell, events]
-updated: 2026-12-28
+updated: 2026-12-29
 summary: API keys for scripts and AI agents, with none/read/write per area and per host, changeable while in use.
 ---
 
@@ -30,7 +30,7 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 | Container logs (`logs`) | none, read | the console log |
 | System logs (`system_logs`) | none, read | the journal of the hub and the agents |
 | Cloud-init snippets (`snippets`) | none, read, write | the saved texts |
-| Host updates and reboot (`updates`) | none, read, write (!) | read: status, runs with their logs, generations, check, preview. Write: update, roll back, reboot |
+| Host updates and power (`updates`) | none, read, write (!) | read: status, runs with their logs, generations, check, preview. Write: update, roll back, reboot, shut down |
 | Delete and restore (`delete`) | off, on (!) | delete an instance or a snapshot, restore a snapshot |
 | Container shell and files (`shell`) | off, on (!) | shell, console, screen and files of an instance |
 | Host shell and files (`host_shell`) | off, on (!) for 1 h | root shell on a host, its files, and what is as strong as one (below) |

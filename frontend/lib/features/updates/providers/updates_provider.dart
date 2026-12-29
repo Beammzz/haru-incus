@@ -75,6 +75,12 @@ class UpdatesController extends AsyncNotifier<UpdatesOverview> {
     ref.read(jobsProvider.notifier); // alive, so that its end isn't missed
     return (await _api.rebootHost(host: hostId)).jobId;
   }
+
+  /// Returns the job, for [JobsController.follow].
+  Future<String> shutdown(String hostId) async {
+    ref.read(jobsProvider.notifier); // alive, so that its end isn't missed
+    return (await _api.shutdownHost(host: hostId)).jobId;
+  }
 }
 
 final updatesProvider =

@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.4.3"
+    "version": "1.4.4"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -11658,6 +11658,86 @@
         ]
       }
     },
+    "/api/v1/hosts/{host}/shutdown": {
+      "post": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Shut down a host",
+        "operationId": "shutdownHost",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No fresh TOTP code (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), updates are not set up on it (`not_configured`), reboot/shutdown is off (`reboot_disabled`), or a rollout or a run is in the way (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/hosts/{host}/storage": {
       "get": {
         "tags": [
@@ -15032,6 +15112,22 @@
               "pci": {
                 "type": "string",
                 "description": "The PCI address of one card; without it all of them."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "AgentDisk",
+            "description": "Incus's agent config drive (`source: agent:config`), for VMs.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "agent_disk"
+                ]
               }
             }
           },

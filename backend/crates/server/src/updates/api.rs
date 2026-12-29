@@ -28,6 +28,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/hosts/{host}/rollback", post(rollback))
         .route("/api/v1/hosts/{host}/generations", get(generations))
         .route("/api/v1/hosts/{host}/reboot", post(reboot))
+        .route("/api/v1/hosts/{host}/shutdown", post(shutdown))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -362,6 +363,37 @@ pub async fn reboot(
     let job_id = state
         .updates
         .reboot(&host, caller.key().map(|k| k.id))
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
+}
+
+/// `POST /api/v1/hosts/{host}/shutdown` → `202 {job_id}`. The job succeeds once
+/// the agent has taken the request.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hosts/{host}/shutdown",
+    operation_id = "shutdownHost",
+    summary = "Shut down a host",
+    tag = "updates",
+    security(("bearer" = []), ("cookie" = [])),
+    params(("host" = String, Path, description = "Host id")),
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 401, description = "Not signed in or the session has expired", body = ErrorResponse),
+        (status = 403, description = "No fresh TOTP code (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), updates are not set up on it (`not_configured`), reboot/shutdown is off (`reboot_disabled`), or a rollout or a run is in the way (`conflict`)", body = ErrorResponse),
+    ),
+)]
+pub async fn shutdown(
+    State(state): State<AppState>,
+    caller: Allow<WriteUpdates>,
+    Path(host): Path<String>,
+) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
+    require_fresh_for_person(&caller)?;
+    let job_id = state
+        .updates
+        .shutdown(&host, caller.key().map(|k| k.id))
         .await?;
     Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
 }
