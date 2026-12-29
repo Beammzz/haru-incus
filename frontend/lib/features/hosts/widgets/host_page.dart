@@ -345,13 +345,13 @@ class _PowerControlsState extends ConsumerState<_PowerControls> {
     final String? note = switch ((host.isOnline, info)) {
       (false, _) => 'The host is offline.',
       (_, null) => null,
-      (_, final u) when u.agentTooOld =>
+      (_, final u?) when u.agentTooOld =>
         'Agent too old for remote power controls.',
-      (_, final u) when !u.configured =>
+      (_, final u?) when !u.configured =>
         'Updates are off on this host, so reboot and shut down are disabled.',
-      (_, final u) when !u.allowReboot =>
+      (_, final u?) when !u.allowReboot =>
         u.rebootNote ?? 'Reboot and shut down are disabled on this host.',
-      (_, final u) when u.activeRun != null =>
+      (_, final u?) when u.activeRun != null =>
         'Wait until the update on this host is done.',
       _ when rollout => 'Wait until “Update all” is done.',
       _ => null,
