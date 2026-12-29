@@ -316,8 +316,8 @@ sealed class DeviceSpec {
       if (_matches209(json)) "Nic",
       if (_matches215(json)) "PortForward",
       if (_matches221(json)) "Gpu",
-      if (_matchesAgentDisk(json)) "AgentDisk",
-      if (_matches224(json)) "Removed",
+      if (_matches224(json)) "AgentDisk",
+      if (_matches226(json)) "Removed",
     ];
     if (matches.length != 1) {
       throw FormatException(
@@ -465,14 +465,6 @@ bool _matches221(Object? value) =>
 bool _matches222(Object? value) =>
     (const <Object?>["gpu"].contains(value)) && ((value is String));
 bool _matches223(Object? value) => ((value is String));
-bool _matchesAgentDisk(Object? value) =>
-    (value is! Map<String, Object?> || value.containsKey("kind")) &&
-    (value is! Map<String, Object?> ||
-        !value.containsKey("kind") ||
-        _matchesAgentDiskKind(value["kind"])) &&
-    ((value is Map<String, Object?>));
-bool _matchesAgentDiskKind(Object? value) =>
-    (const <Object?>["agent_disk"].contains(value)) && ((value is String));
 bool _matches224(Object? value) =>
     (value is! Map<String, Object?> || value.containsKey("kind")) &&
     (value is! Map<String, Object?> ||
@@ -480,6 +472,14 @@ bool _matches224(Object? value) =>
         _matches225(value["kind"])) &&
     ((value is Map<String, Object?>));
 bool _matches225(Object? value) =>
+    (const <Object?>["agent_disk"].contains(value)) && ((value is String));
+bool _matches226(Object? value) =>
+    (value is! Map<String, Object?> || value.containsKey("kind")) &&
+    (value is! Map<String, Object?> ||
+        !value.containsKey("kind") ||
+        _matches227(value["kind"])) &&
+    ((value is Map<String, Object?>));
+bool _matches227(Object? value) =>
     (const <Object?>["removed"].contains(value)) && ((value is String));
 int _readJsonInteger(Object? value) {
   if (value is int) {
