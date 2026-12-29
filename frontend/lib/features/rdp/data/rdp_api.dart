@@ -62,9 +62,7 @@ class CreateRdpTokenResult {
 
   factory CreateRdpTokenResult.fromJson(Map<String, Object?> json) =>
       CreateRdpTokenResult(
-        token: RdpTokenSummary.fromJson(
-          json['token'] as Map<String, Object?>,
-        ),
+        token: RdpTokenSummary.fromJson(json['token'] as Map<String, Object?>),
         rdpFile: json['rdp_file'] as String,
         filename: json['filename'] as String,
       );

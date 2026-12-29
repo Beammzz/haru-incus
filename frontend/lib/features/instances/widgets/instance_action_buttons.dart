@@ -206,11 +206,8 @@ class InstancePageActions extends ConsumerWidget {
             key: ValueKey('rdp:$key'),
             icon: const Icon(Icons.desktop_windows_outlined),
             label: const Text('RDP'),
-            onPressed: () => showRdpDialog(
-              context,
-              instance: instance,
-              hostOnline: enabled,
-            ),
+            onPressed: () =>
+                showRdpDialog(context, instance: instance, hostOnline: enabled),
           ),
         PopupMenuButton<VoidCallback>(
           key: ValueKey('more:$key'),

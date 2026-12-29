@@ -297,6 +297,7 @@ pub async fn list_tokens(
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create_saved_token(
     db: &SqlitePool,
     host_id: &str,

@@ -223,9 +223,7 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
   }
 
   String _formatDate(int unixSec) {
-    final dt = DateTime.fromMillisecondsSinceEpoch(
-      unixSec * 1000,
-    ).toLocal();
+    final dt = DateTime.fromMillisecondsSinceEpoch(unixSec * 1000).toLocal();
     final m = dt.month.toString().padLeft(2, '0');
     final d = dt.day.toString().padLeft(2, '0');
     final h = dt.hour.toString().padLeft(2, '0');
