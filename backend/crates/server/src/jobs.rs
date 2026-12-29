@@ -397,7 +397,7 @@ impl Jobs {
 pub fn area(kind: &str) -> Option<Area> {
     match kind.split_once('.')? {
         ("instance" | "snapshot", _) => Some(Area::Instances),
-        ("host", "reboot") => Some(Area::Updates),
+        ("host", "reboot" | "shutdown") => Some(Area::Updates),
         _ => None,
     }
 }
@@ -467,6 +467,7 @@ mod tests {
             assert_eq!(area(kind), Some(Area::Instances), "{kind}");
         }
         assert_eq!(area("host.reboot"), Some(Area::Updates));
+        assert_eq!(area("host.shutdown"), Some(Area::Updates));
         for kind in [
             "volume.create",
             "iso.upload",

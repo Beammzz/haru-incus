@@ -1103,10 +1103,18 @@ pub(crate) fn select_rollback_generation(
 }
 
 pub(crate) fn schedule_reboot(systemctl: PathBuf) {
+    schedule_power_action(systemctl, "reboot");
+}
+
+pub(crate) fn schedule_poweroff(systemctl: PathBuf) {
+    schedule_power_action(systemctl, "poweroff");
+}
+
+fn schedule_power_action(systemctl: PathBuf, action: &'static str) {
     tokio::spawn(async move {
         tokio::time::sleep(REBOOT_DELAY).await;
         match Command::new(&systemctl)
-            .arg("reboot")
+            .arg(action)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -1114,11 +1122,15 @@ pub(crate) fn schedule_reboot(systemctl: PathBuf) {
             .await
         {
             Ok(out) if out.status.success() => {
-                tracing::info!("reboot requested via {}", systemctl.display());
+                tracing::info!("{action} requested via {}", systemctl.display());
             }
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr);
-                tracing::error!("reboot command exited with {}: {}", out.status, err.trim());
+                tracing::error!(
+                    "{action} command exited with {}: {}",
+                    out.status,
+                    err.trim()
+                );
             }
             Err(e) => {
                 tracing::error!("failed to run {}: {e}", systemctl.display());

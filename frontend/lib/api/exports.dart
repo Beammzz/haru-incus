@@ -54,6 +54,7 @@ export 'instances/models/create_instance_oci_kind.dart';
 export 'instances/models/create_snapshot_request.dart';
 export 'instances/models/device.dart';
 export 'instances/models/device_spec.dart';
+export 'instances/models/device_spec_agent_disk_kind.dart';
 export 'instances/models/device_spec_gpu_kind.dart';
 export 'instances/models/device_spec_host_path_kind.dart';
 export 'instances/models/device_spec_nic_kind.dart';

@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-28
+updated: 2026-12-29
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -619,7 +619,7 @@ Code: `transfers/backup.rs`. Both need a fresh TOTP code, checked before anythin
 | GET | `/updates`, `/updates/runs/{id}` | update status per host and the rollout / one run with its log ([spec-updates](spec-updates.md)) |
 | POST | `/updates/check`, `/updates/rollout` | check now / update all (fresh TOTP) |
 | POST | `/hosts/{host}/update/preview` | what an update would build and download |
-| POST | `/hosts/{host}/update`, `/rollback`, `/reboot` | per-host update actions (fresh TOTP) |
+| POST | `/hosts/{host}/update`, `/rollback`, `/reboot`, `/shutdown` | per-host update and power actions (fresh TOTP) |
 | GET | `/hosts/{host}/generations` | the host's NixOS generations |
 | GET | `/hosts/{host}/logs?unit=&lines=` | journal of the hub or agent (`hub` or `agent`, [spec-api-keys](spec-api-keys.md)) |
 | GET, POST | `/keys` | list / create API keys (people only; [spec-api-keys](spec-api-keys.md)) |

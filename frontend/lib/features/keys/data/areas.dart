@@ -169,10 +169,10 @@ const areas = <KeyArea>[
   ),
   KeyArea(
     id: AreaId.updates,
-    title: 'Host updates and reboot',
+    title: 'Host updates and power',
     levels: _readWrite,
     risky: true,
-    warning: 'Can update, roll back and reboot the selected hosts.',
+    warning: 'Can update, roll back, reboot and shut down the selected hosts.',
   ),
   KeyArea(
     id: AreaId.delete,

@@ -182,8 +182,8 @@ if [ "$1" = "is-active" ]; then
         *) exit 3 ;;
     esac
 fi
-if [ "$1" = "reboot" ]; then
-    date +%s%3N >> "{reboot_log}"
+if [ "$1" = "reboot" ] || [ "$1" = "poweroff" ]; then
+    printf '%s %s\n' "$1" "$(date +%s%3N)" >> "{reboot_log}"
     exit 0
 fi
 echo "unexpected systemctl args: $*" >&2
@@ -1117,6 +1117,89 @@ async fn reboot_refuses_not_configured_reboot_disabled_and_busy_and_schedules_wh
     assert!(
         started.elapsed() >= Duration::from_millis(900),
         "systemctl reboot fired too early: {:?}",
+        started.elapsed()
+    );
+
+    for d in [root, state_dir, flake, bin_dir] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[tokio::test]
+async fn host_shutdown_gates_and_delays_systemctl() {
+    let root = fixture_root();
+    let state_dir = temp_dir("state-shutdown");
+    let flake = setup_flake_dir("flake-shutdown");
+    let bin_dir = temp_dir("bin-shutdown");
+    let unit_state = bin_dir.join("unit-state");
+    let log = bin_dir.join("power.log");
+    write_fake_systemctl(&bin_dir, &unit_state, &log);
+
+    // 1. Not configured.
+    let ctx_none = apply_ctx(root.clone(), state_dir.clone(), None, &bin_dir);
+    assert_eq!(
+        unwrap_err_code(link::handle(&ctx_none, 1, "host.shutdown", json!({})).await),
+        "not_configured"
+    );
+
+    // 2. Configured, allow_reboot = false.
+    let cfg_no_reboot = UpdateConfig {
+        flake: flake.clone(),
+        target: "phone-2".into(),
+        incus_ui_input: "incus-ui".into(),
+        allow_reboot: false,
+        reboot_note: Some("reflash boot image".into()),
+    };
+    let ctx_no_reboot = apply_ctx(
+        root.clone(),
+        state_dir.clone(),
+        Some(cfg_no_reboot),
+        &bin_dir,
+    );
+    assert_eq!(
+        unwrap_err_code(link::handle(&ctx_no_reboot, 2, "host.shutdown", json!({})).await),
+        "reboot_disabled"
+    );
+
+    // 3. Configured, allow_reboot = true, replies ok immediately, runs `systemctl poweroff` after ~1 s.
+    let cfg_shutdown = UpdateConfig {
+        flake: flake.clone(),
+        target: "homelab".into(),
+        incus_ui_input: "incus-ui".into(),
+        allow_reboot: true,
+        reboot_note: None,
+    };
+    let ctx_shutdown = apply_ctx(
+        root.clone(),
+        state_dir.clone(),
+        Some(cfg_shutdown),
+        &bin_dir,
+    );
+    let started = Instant::now();
+    let reply = unwrap_ok(link::handle(&ctx_shutdown, 3, "host.shutdown", json!({})).await);
+    assert_eq!(reply, json!({}));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "host.shutdown should return immediately"
+    );
+    assert!(
+        !log.exists(),
+        "systemctl poweroff must wait ~1 s before firing"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !log.exists() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(log.exists(), "systemctl poweroff was not invoked");
+    let contents = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        contents.contains("poweroff"),
+        "expected poweroff arg, got: {contents}"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "systemctl poweroff fired too early: {:?}",
         started.elapsed()
     );
 
