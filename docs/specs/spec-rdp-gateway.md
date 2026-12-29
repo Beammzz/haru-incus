@@ -30,8 +30,8 @@ summary: Native RDP over HTTPS via Microsoft RD Gateway (MS-TSGU WebSocket), UUI
   - `PKT_TYPE_TUNNEL_AUTH` → responds `ERROR_SUCCESS` with `HTTP_TUNNEL_REDIR_ENABLE_ALL` and `idleTimeout = 0`.
   - `PKT_TYPE_CHANNEL_CREATE` → verifies the requested target equals `<target_uuid>.incus` (case-insensitive) for that token, opens `tcp.forward` on the instance's host agent, and replies `ERROR_SUCCESS` (`channelId = 1`).
   - `PKT_TYPE_DATA` ↔ agent stream bytes; `PKT_TYPE_KEEPALIVE` ignored; `PKT_TYPE_CLOSE_CHANNEL` closes cleanly.
-- Active sessions are tracked by token id so revoking a saved token or running `admin sign-out-all` ends open tunnels at once.
-- Failed token checks are rate-limited per client IP (20 failures per 15 min).
+- Active sessions watch the in-memory revoke channel and, for saved tokens, re-check SQLite on `session_check` so revoking a token or running `admin sign-out-all` / `admin reset-login` ends open tunnels.
+- Failed token checks are rate-limited per client IP (IPv6 `/64`, 20 failures per 15 min).
 
 ## Hub: Tokens and API
 - People only (`403 key_forbidden` for API keys); normal session and CSRF rules apply.
@@ -42,7 +42,7 @@ summary: Native RDP over HTTPS via Microsoft RD Gateway (MS-TSGU WebSocket), UUI
   - `GET /api/v1/hosts/{host}/instances/{name}/rdp/tokens?project=` → `[RdpTokenSummary]` (metadata only, never the raw token).
   - `POST /api/v1/hosts/{host}/instances/{name}/rdp/tokens?project=` `{label, port?, username?, expires_in_days?}` → `201` `{token: RdpTokenSummary, rdp_file, filename}` (`Cache-Control: no-store`).
   - `DELETE /api/v1/hosts/{host}/instances/{name}/rdp/tokens/{id}?project=` → `204` (deletes row and closes active tunnels using that token).
-- `admin sign-out-all` deletes all `rdp_tokens`. Deleting an instance deletes its `rdp_tokens`.
+- `admin sign-out-all` and `admin reset-login` delete all `rdp_tokens`. Deleting an instance deletes its `rdp_tokens` once Incus confirms deletion.
 - Generated `.rdp` file sets `gatewayhostname:s:<host of public_origin>`, `full address:s:<target_uuid>.incus:<port>`, `gatewayusagemethod:i:1`, `gatewayprofileusagemethod:i:1`, `gatewaycredentialmethod:i:1`, `gatewaycredentialssource:i:5`, `gatewayaccesstoken:s:<token>`, and optional `username:s:<username>`.
 
 ## App

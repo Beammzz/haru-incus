@@ -109,15 +109,19 @@ impl Default for RdpState {
     }
 }
 
+/// Maximum distinct client IP keys tracked in the failed-auth rate limiter.
+const MAX_LIMITER_KEYS: usize = 1024;
+
 impl RdpState {
     pub fn subscribe_revokes(&self) -> broadcast::Receiver<RevokeEvent> {
         self.revoked.subscribe()
     }
 
     pub fn notify_revoke(&self, event: RevokeEvent) {
-        if matches!(event, RevokeEvent::All) {
-            self.quick.lock().unwrap().clear();
-        }
+        self.quick
+            .lock()
+            .unwrap()
+            .retain(|_, entry| !event.matches(&entry.target));
         let _ = self.revoked.send(event);
     }
 
@@ -162,10 +166,11 @@ impl RdpState {
         (raw, target_uuid, expires_at)
     }
 
-    /// Check whether `ip` is currently rate-limited for failed gateway auth.
+    /// Check whether `ip` (IPv6 normalized to `/64`) is currently rate-limited for failed gateway auth.
     pub fn is_rate_limited(&self, ip: IpAddr, now: Instant) -> bool {
+        let key = crate::auth::limiter::ip_key(ip);
         let mut map = self.limiter.lock().unwrap();
-        let Some(entries) = map.get_mut(&ip) else {
+        let Some(entries) = map.get_mut(&key) else {
             return false;
         };
         while entries
@@ -174,20 +179,36 @@ impl RdpState {
         {
             entries.pop_front();
         }
-        entries.len() >= LIMIT_ATTEMPTS
+        let limited = entries.len() >= LIMIT_ATTEMPTS;
+        if entries.is_empty() {
+            map.remove(&key);
+        }
+        limited
     }
 
-    /// Record a failed gateway token attempt for `ip`.
+    /// Record a failed gateway token attempt for `ip` (IPv6 normalized to `/64`).
     pub fn record_failure(&self, ip: IpAddr, now: Instant) {
+        let key = crate::auth::limiter::ip_key(ip);
         let mut map = self.limiter.lock().unwrap();
-        let entries = map.entry(ip).or_default();
-        while entries
-            .front()
-            .is_some_and(|t| now.duration_since(*t) >= LIMIT_WINDOW)
+        map.retain(|_, entries| {
+            while entries
+                .front()
+                .is_some_and(|t| now.duration_since(*t) >= LIMIT_WINDOW)
+            {
+                entries.pop_front();
+            }
+            !entries.is_empty()
+        });
+        if !map.contains_key(&key)
+            && map.len() >= MAX_LIMITER_KEYS
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, entries)| entries.back().copied())
+                .map(|(k, _)| *k)
         {
-            entries.pop_front();
+            map.remove(&oldest);
         }
-        entries.push_back(now);
+        map.entry(key).or_default().push_back(now);
     }
 
     /// Resolve a raw PAA token from either quick-connect memory or `rdp_tokens`.
@@ -358,6 +379,17 @@ pub async fn delete_for_instance(
 pub async fn delete_all<'e, E: SqliteExecutor<'e>>(exec: E) -> anyhow::Result<u64> {
     let res = sqlx::query("DELETE FROM rdp_tokens").execute(exec).await?;
     Ok(res.rows_affected())
+}
+
+/// Returns `true` if saved token `id` still exists in `rdp_tokens`.
+pub async fn token_still_valid(db: &SqlitePool, id: i64) -> bool {
+    sqlx::query_scalar::<_, i64>("SELECT 1 FROM rdp_tokens WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 pub fn generate_uuid_v4() -> String {

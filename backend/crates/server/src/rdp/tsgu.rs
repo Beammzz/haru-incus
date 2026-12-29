@@ -147,7 +147,7 @@ pub struct ChannelCreate {
 }
 
 pub fn parse_channel_create(body: &[u8]) -> Option<ChannelCreate> {
-    if body.len() < 8 {
+    if body.len() < 8 || body[0] == 0 {
         return None;
     }
     let port = u16::from_le_bytes([body[2], body[3]]);

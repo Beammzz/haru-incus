@@ -82,6 +82,9 @@ class RdpApi {
   Map<String, Object?>? _projectQuery(String project) =>
       project == 'default' ? null : {'project': project};
 
+  String _base(String hostId, String instance) =>
+      '/api/v1/hosts/${Uri.encodeComponent(hostId)}/instances/${Uri.encodeComponent(instance)}/rdp';
+
   Future<QuickConnectResult> quickConnect({
     required String hostId,
     required String project,
@@ -90,7 +93,7 @@ class RdpApi {
     String? username,
   }) async {
     final res = await _dio.post<Map<String, Object?>>(
-      '/api/v1/hosts/$hostId/instances/$instance/rdp/connect',
+      '${_base(hostId, instance)}/connect',
       queryParameters: _projectQuery(project),
       data: {
         if (port != null) 'port': port,
@@ -106,7 +109,7 @@ class RdpApi {
     required String instance,
   }) async {
     final res = await _dio.get<List<Object?>>(
-      '/api/v1/hosts/$hostId/instances/$instance/rdp/tokens',
+      '${_base(hostId, instance)}/tokens',
       queryParameters: _projectQuery(project),
     );
     return [
@@ -125,7 +128,7 @@ class RdpApi {
     int? expiresInDays,
   }) async {
     final res = await _dio.post<Map<String, Object?>>(
-      '/api/v1/hosts/$hostId/instances/$instance/rdp/tokens',
+      '${_base(hostId, instance)}/tokens',
       queryParameters: _projectQuery(project),
       data: {
         'label': label,
@@ -144,7 +147,7 @@ class RdpApi {
     required int id,
   }) async {
     await _dio.delete<void>(
-      '/api/v1/hosts/$hostId/instances/$instance/rdp/tokens/$id',
+      '${_base(hostId, instance)}/tokens/$id',
       queryParameters: _projectQuery(project),
     );
   }

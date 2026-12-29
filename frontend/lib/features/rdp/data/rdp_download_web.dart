@@ -15,6 +15,9 @@ Future<bool> saveRdpFile(String filename, String content) async {
   web.document.body?.append(anchor);
   anchor.click();
   anchor.remove();
-  web.URL.revokeObjectURL(url);
+  Future<void>.delayed(
+    const Duration(seconds: 1),
+    () => web.URL.revokeObjectURL(url),
+  );
   return true;
 }

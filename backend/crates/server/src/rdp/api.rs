@@ -175,6 +175,7 @@ async fn probe_guest_rdp(
 
 #[utoipa::path(
     post,
+    tag = "rdp",
     path = "/api/v1/hosts/{host}/instances/{name}/rdp/connect",
     params(
         ("host" = String, Path, description = "Host id"),
@@ -225,6 +226,7 @@ pub async fn quick_connect(
 
 #[utoipa::path(
     get,
+    tag = "rdp",
     path = "/api/v1/hosts/{host}/instances/{name}/rdp/tokens",
     params(
         ("host" = String, Path, description = "Host id"),
@@ -254,6 +256,7 @@ pub async fn list_tokens(
 
 #[utoipa::path(
     post,
+    tag = "rdp",
     path = "/api/v1/hosts/{host}/instances/{name}/rdp/tokens",
     params(
         ("host" = String, Path, description = "Host id"),
@@ -333,6 +336,7 @@ pub async fn create_token(
 
 #[utoipa::path(
     delete,
+    tag = "rdp",
     path = "/api/v1/hosts/{host}/instances/{name}/rdp/tokens/{id}",
     params(
         ("host" = String, Path, description = "Host id"),

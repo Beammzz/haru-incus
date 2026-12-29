@@ -5,6 +5,7 @@ import '../../../api/incus_ui_api.dart' show InstanceSummary;
 import '../../../core/api.dart';
 import '../../../core/confirm.dart';
 import '../../../core/tokens.dart';
+import '../../instances/data/instance_view.dart';
 import '../data/rdp_api.dart';
 import '../data/rdp_download.dart';
 
@@ -74,7 +75,7 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
           .read(rdpApiProvider)
           .listTokens(
             hostId: widget.instance.hostId,
-            project: widget.instance.project,
+            project: widget.instance.inProject,
             instance: widget.instance.name,
           );
       if (!mounted) return;
@@ -100,7 +101,7 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
           .read(rdpApiProvider)
           .quickConnect(
             hostId: widget.instance.hostId,
-            project: widget.instance.project,
+            project: widget.instance.inProject,
             instance: widget.instance.name,
             port: port,
             username: _userCtrl.text.trim(),
@@ -155,7 +156,7 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
           .read(rdpApiProvider)
           .createToken(
             hostId: widget.instance.hostId,
-            project: widget.instance.project,
+            project: widget.instance.inProject,
             instance: widget.instance.name,
             label: label,
             port: port,
@@ -205,7 +206,7 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
           .read(rdpApiProvider)
           .deleteToken(
             hostId: widget.instance.hostId,
-            project: widget.instance.project,
+            project: widget.instance.inProject,
             instance: widget.instance.name,
             id: token.id,
           );
@@ -235,11 +236,12 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final canQuick = widget.hostOnline && !_busyQuick;
+    final canCreate = widget.hostOnline && widget.instance.isRunning;
+    final canQuick = canCreate && !_busyQuick;
     return AlertDialog(
       title: Text('RDP · ${widget.instance.name}'),
       content: SizedBox(
-        width: 480,
+        width: Widths.dialogWide,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -287,11 +289,14 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
                 label: const Text('Quick connect (.rdp, valid 5 min)'),
                 onPressed: canQuick ? _quickConnect : null,
               ),
-              if (!widget.hostOnline)
+              if (!canCreate)
                 Text(
-                  'Host is offline — creating new .rdp files requires the host '
-                  'online to verify RDP on the guest, but you can still revoke '
-                  'saved tokens below.',
+                  !widget.hostOnline
+                      ? 'Host is offline — creating new .rdp files requires the host '
+                            'online to verify RDP on the guest, but you can still revoke '
+                            'saved tokens below.'
+                      : 'Instance is not running — start it to verify RDP and '
+                            'create new .rdp files. You can still revoke saved tokens below.',
                   style: theme.textTheme.bodySmall,
                 ),
               const Divider(),
@@ -331,9 +336,7 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
                       )
                     : const Icon(Icons.add),
                 label: const Text('Create & download saved .rdp'),
-                onPressed: widget.hostOnline && !_busyCreate
-                    ? _createSaved
-                    : null,
+                onPressed: canCreate && !_busyCreate ? _createSaved : null,
               ),
               if (_actionError != null)
                 Text(

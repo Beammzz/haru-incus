@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.4.4"
+    "version": "1.4.5"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -5122,7 +5122,7 @@
     "/api/v1/hosts/{host}/instances/{name}/rdp/connect": {
       "post": {
         "tags": [
-          "crate::rdp::api"
+          "rdp"
         ],
         "operationId": "quick_connect",
         "parameters": [
@@ -5239,7 +5239,7 @@
     "/api/v1/hosts/{host}/instances/{name}/rdp/tokens": {
       "get": {
         "tags": [
-          "crate::rdp::api"
+          "rdp"
         ],
         "operationId": "list_tokens",
         "parameters": [
@@ -5327,7 +5327,7 @@
       },
       "post": {
         "tags": [
-          "crate::rdp::api"
+          "rdp"
         ],
         "operationId": "create_token",
         "parameters": [
@@ -5444,7 +5444,7 @@
     "/api/v1/hosts/{host}/instances/{name}/rdp/tokens/{id}": {
       "delete": {
         "tags": [
-          "crate::rdp::api"
+          "rdp"
         ],
         "operationId": "delete_token",
         "parameters": [

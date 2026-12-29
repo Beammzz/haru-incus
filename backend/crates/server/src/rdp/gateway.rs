@@ -18,16 +18,18 @@ use tokio::sync::broadcast;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::agents::streams::{AgentStream, StreamEvent};
 use crate::app::AppState;
 use crate::client_ip;
-use crate::rdp::store::{ResolvedToken, RevokeEvent};
+use crate::rdp::store::{self, ResolvedToken, RevokeEvent};
 use crate::rdp::tsgu;
 
 /// Maximum bytes wrapped in one `PKT_TYPE_DATA` packet (matches `rdpgw`).
 const MAX_DATA_CHUNK: usize = 4086;
+/// Maximum buffered unread MS-TSGU bytes per connection.
+const MAX_BUFFER_SIZE: usize = 2 * tsgu::MAX_PACKET_SIZE;
 /// Time allowed for the MS-TSGU handshake before data relay begins.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time allowed for the agent to open the TCP connection to the instance.
@@ -94,9 +96,15 @@ async fn handle(State(state): State<AppState>, req: Request) -> Response<Body> {
     tokio::spawn(async move {
         match on_upgrade.await {
             Ok(upgraded) => {
-                let ws =
-                    WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None)
-                        .await;
+                let mut cfg = WebSocketConfig::default();
+                cfg.max_message_size = Some(tsgu::MAX_PACKET_SIZE);
+                cfg.max_frame_size = Some(tsgu::MAX_PACKET_SIZE);
+                let ws = WebSocketStream::from_raw_socket(
+                    TokioIo::new(upgraded),
+                    Role::Server,
+                    Some(cfg),
+                )
+                .await;
                 run_session(state, client, ws).await;
             }
             Err(e) => {
@@ -150,7 +158,7 @@ where
         "rdp gateway channel opened"
     );
 
-    relay_channel(&mut ws, &mut buf, stream, &resolved, &mut revokes).await;
+    relay_channel(&state, &mut ws, &mut buf, stream, &resolved, &mut revokes).await;
     let _ = ws.close(None).await;
 
     tracing::info!(
@@ -174,7 +182,12 @@ where
     let mut resolved: Option<ResolvedToken> = None;
 
     loop {
-        while let Ok(Some(pkt)) = tsgu::take_packet(buf) {
+        loop {
+            let pkt = match tsgu::take_packet(buf) {
+                Ok(Some(pkt)) => pkt,
+                Ok(None) => break,
+                Err(_) => return None,
+            };
             match (stage, pkt.pkt_type) {
                 (Stage::Init, tsgu::PKT_TYPE_HANDSHAKE_REQUEST) => {
                     let req = tsgu::parse_handshake_request(&pkt.body)?;
@@ -206,6 +219,18 @@ where
                     stage = Stage::Handshake;
                 }
                 (Stage::Handshake, tsgu::PKT_TYPE_TUNNEL_CREATE) => {
+                    if state.rdp.is_rate_limited(client, Instant::now()) {
+                        let _ = ws
+                            .send(Message::Binary(
+                                tsgu::encode_tunnel_response(
+                                    tsgu::E_PROXY_COOKIE_AUTHENTICATION_ACCESS_DENIED,
+                                    1,
+                                )
+                                .into(),
+                            ))
+                            .await;
+                        return None;
+                    }
                     let cookie = tsgu::parse_tunnel_create_cookie(&pkt.body);
                     let now = state
                         .clock
@@ -327,7 +352,12 @@ where
         }
 
         match ws.next().await? {
-            Ok(Message::Binary(data)) => buf.extend_from_slice(&data),
+            Ok(Message::Binary(data)) => {
+                if buf.len().saturating_add(data.len()) > MAX_BUFFER_SIZE {
+                    return None;
+                }
+                buf.extend_from_slice(&data);
+            }
             Ok(Message::Ping(p)) => {
                 ws.send(Message::Pong(p)).await.ok()?;
             }
@@ -338,6 +368,7 @@ where
 }
 
 async fn relay_channel<S>(
+    state: &AppState,
     ws: &mut WebSocketStream<S>,
     buf: &mut Vec<u8>,
     stream: AgentStream,
@@ -346,6 +377,9 @@ async fn relay_channel<S>(
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    let mut db_check = tokio::time::interval(state.session_check);
+    db_check.tick().await;
+
     loop {
         // Drain any complete packets already buffered from the handshake read.
         loop {
@@ -383,6 +417,13 @@ async fn relay_channel<S>(
                     _ => {}
                 }
             }
+            _ = db_check.tick(), if resolved.saved_id.is_some() => {
+                if let Some(id) = resolved.saved_id
+                    && !store::token_still_valid(&state.db, id).await
+                {
+                    return;
+                }
+            }
             ev = stream.next() => {
                 match ev {
                     StreamEvent::Data(bytes) => {
@@ -400,7 +441,12 @@ async fn relay_channel<S>(
             }
             msg = ws.next() => {
                 match msg {
-                    Some(Ok(Message::Binary(data))) => buf.extend_from_slice(&data),
+                    Some(Ok(Message::Binary(data))) => {
+                        if buf.len().saturating_add(data.len()) > MAX_BUFFER_SIZE {
+                            return;
+                        }
+                        buf.extend_from_slice(&data);
+                    }
                     Some(Ok(Message::Ping(p))) => {
                         if ws.send(Message::Pong(p)).await.is_err() {
                             return;
