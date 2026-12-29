@@ -718,6 +718,20 @@ impl Updates {
 
     /// Schedule a reboot on `host_id` via a tracked background job.
     pub async fn reboot(&self, host_id: &str, key: Option<i64>) -> Result<String, ApiError> {
+        self.power_action(host_id, "host.reboot", key).await
+    }
+
+    /// Schedule a shutdown on `host_id` via a tracked background job.
+    pub async fn shutdown(&self, host_id: &str, key: Option<i64>) -> Result<String, ApiError> {
+        self.power_action(host_id, "host.shutdown", key).await
+    }
+
+    async fn power_action(
+        &self,
+        host_id: &str,
+        op: &'static str,
+        key: Option<i64>,
+    ) -> Result<String, ApiError> {
         let view = self.require_v3_online_host(host_id).await?;
         let hello = view.hello.as_ref().ok_or(ApiError::HOST_OFFLINE)?;
         if !hello.update_enabled {
@@ -731,8 +745,8 @@ impl Updates {
         let hid = host_id.to_owned();
         let job_id = self
             .jobs
-            .spawn(NewJob::new("host.reboot", host_id).key(key), async move {
-                reg.call_timeout(&hid, "host.reboot", json!({}), REBOOT_RPC_TIMEOUT)
+            .spawn(NewJob::new(op, host_id).key(key), async move {
+                reg.call_timeout(&hid, op, json!({}), REBOOT_RPC_TIMEOUT)
                     .await
                     .map(|_| ())
                     .map_err(|e| e.message)

@@ -91,6 +91,7 @@ extension TaskView on Task {
     ('instance.limits', _) => 'Set limits',
     ('project.delete', _) => 'Delete project',
     ('host.reboot', _) => 'Reboot',
+    ('host.shutdown', _) => 'Shut down',
     ('host.rollback', _) => 'Roll back',
     ('host.update', final scope?) =>
       UpdateScope.values
@@ -123,7 +124,12 @@ extension TaskView on Task {
   String? path(List<HostSummary> hosts, List<InstanceSummary> instances) {
     if (isAboutHost) {
       if (!hosts.any((h) => h.id == hostId)) return null;
-      return hostPath(hostId, tab: kind == 'host.reboot' ? null : 'updates');
+      return hostPath(
+        hostId,
+        tab: kind == 'host.reboot' || kind == 'host.shutdown'
+            ? null
+            : 'updates',
+      );
     }
     // What isn't about an instance leads to its list, whatever its name.
     final list = switch (kind.split('.').first) {

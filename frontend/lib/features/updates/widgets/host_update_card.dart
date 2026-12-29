@@ -4,10 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
-import '../../../core/confirm.dart';
 import '../../../core/format.dart';
-import '../../../core/jobs.dart';
-import '../../../core/reauth.dart';
 import '../../../core/status_label.dart';
 import '../../../core/tag.dart';
 import '../../../core/tokens.dart';
@@ -15,6 +12,7 @@ import '../../hosts/data/host_view.dart' show hostPath;
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../data/update_view.dart';
 import '../providers/updates_provider.dart';
+import 'host_power_actions.dart';
 import 'input_changes.dart';
 import 'update_log_viewer.dart';
 import 'update_preview_dialog.dart';
@@ -74,42 +72,13 @@ class _HostUpdateCardState extends ConsumerState<HostUpdateCard> {
   }
 
   Future<void> _reboot() async {
-    final name = _host.hostName;
-    final sure = await confirm(
-      context,
-      title: 'Reboot $name?',
-      text: 'Everything on it is down until it is back.',
-      action: 'Reboot',
-    );
-    if (!sure || !mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    final updates = ref.read(updatesProvider.notifier);
-    final jobs = ref.read(jobsProvider.notifier);
     setState(() => _rebooting = true);
-    String? said;
-    try {
-      String? job;
-      await withFreshCode(
-        context,
-        ref,
-        () async => job = await updates.reboot(_host.hostId),
-        reason: 'A reboot stops everything on $name.',
-      );
-      if (job case final job?) {
-        await jobs.follow(job);
-        said = '$name is rebooting.';
-      }
-    } on ActionOutcomeUnknown {
-      // The hub went down with its own host, or was away meanwhile.
-      said = 'Reboot $name: sent, result unknown';
-    } on ActionFailed catch (error) {
-      said = 'Reboot $name: $error';
-    } on Object catch (error) {
-      said = 'Reboot $name: ${errorMessage(error)}';
-    }
-    if (said != null) {
-      messenger.showSnackBar(SnackBar(content: Text(said)));
-    }
+    await confirmAndRebootHost(
+      context,
+      ref,
+      hostId: _host.hostId,
+      hostName: _host.hostName,
+    );
     if (mounted) setState(() => _rebooting = false);
   }
 

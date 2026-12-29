@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../api/incus_ui_api.dart' show InstanceSummary, Kind;
 import '../../../../core/theme.dart';
 import '../../../../core/tokens.dart';
+import '../../../screen/widgets/agent_drive_button.dart';
 import '../../../screen/widgets/screen_pane.dart';
 import '../../../terminal/data/shell_target.dart';
 import '../../../terminal/providers/open_shells.dart';
@@ -185,6 +186,7 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
+        if (_view == _View.screen) AgentDriveButton(instance: widget.instance),
       ],
     ),
   );

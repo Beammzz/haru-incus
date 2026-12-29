@@ -450,6 +450,11 @@ pub async fn handle(ctx: &Ctx, id: u64, op: &str, args: Value) -> AgentMsg {
                 .handle_reboot(&ctx.state_dir, ctx.update.as_ref())
                 .await
         }
+        "host.shutdown" => {
+            ctx.updates
+                .handle_shutdown(&ctx.state_dir, ctx.update.as_ref())
+                .await
+        }
         "host.generations" => ctx.updates.handle_generations(&ctx.root),
         "host.logs" => crate::journal::handle(Path::new("journalctl"), ctx.is_hub_host, args).await,
         op if op.starts_with("files.") => files::handle(ctx, op, args).await,

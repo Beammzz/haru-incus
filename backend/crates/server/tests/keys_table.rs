@@ -163,6 +163,7 @@ const RULES: &[(&str, Rule)] = &[
         Rule::Needs(Area::Updates, Level::Write),
     ),
     ("rebootHost", Rule::Needs(Area::Updates, Level::Write)),
+    ("shutdownHost", Rule::Needs(Area::Updates, Level::Write)),
     // Sockets (Task 6)
     ("connectEvents", Rule::AnyKey),
     ("instanceShell", Rule::Needs(Area::Shell, Level::Write)),

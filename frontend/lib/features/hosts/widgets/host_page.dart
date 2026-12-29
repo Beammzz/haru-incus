@@ -259,6 +259,7 @@ class _Overview extends StatelessWidget {
             Fact('Last seen', hostLastSeen(host)),
           ],
         ),
+        _PowerControls(host),
         Align(
           alignment: Alignment.centerLeft,
           child: OutlinedButton.icon(
@@ -289,6 +290,114 @@ class _Overview extends StatelessWidget {
               spacing: Space.lg,
               children: [instances, _Elsewhere(host), facts],
             ),
+    );
+  }
+}
+
+class _PowerControls extends ConsumerStatefulWidget {
+  const _PowerControls(this.host);
+
+  final HostSummary host;
+
+  @override
+  ConsumerState<_PowerControls> createState() => _PowerControlsState();
+}
+
+class _PowerControlsState extends ConsumerState<_PowerControls> {
+  bool _busy = false;
+
+  Future<void> _run(
+    Future<void> Function(
+      BuildContext context,
+      WidgetRef ref, {
+      required String hostId,
+      required String hostName,
+    })
+    action,
+  ) async {
+    setState(() => _busy = true);
+    await action(
+      context,
+      ref,
+      hostId: widget.host.id,
+      hostName: widget.host.name,
+    );
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final host = widget.host;
+    final updates = ref.watch(updatesProvider).value;
+    final info = updates?.hosts.where((h) => h.hostId == host.id).firstOrNull;
+    final rollout = updates?.activeRollout != null;
+    final enabled =
+        host.isOnline &&
+        info != null &&
+        !info.agentTooOld &&
+        info.configured &&
+        info.allowReboot &&
+        info.activeRun == null &&
+        !rollout &&
+        !_busy;
+    final String? note = switch ((host.isOnline, info)) {
+      (false, _) => 'The host is offline.',
+      (_, null) => null,
+      (_, final u) when u.agentTooOld =>
+        'Agent too old for remote power controls.',
+      (_, final u) when !u.configured =>
+        'Updates are off on this host, so reboot and shut down are disabled.',
+      (_, final u) when !u.allowReboot =>
+        u.rebootNote ?? 'Reboot and shut down are disabled on this host.',
+      (_, final u) when u.activeRun != null =>
+        'Wait until the update on this host is done.',
+      _ when rollout => 'Wait until “Update all” is done.',
+      _ => null,
+    };
+    final error = Theme.of(context).colorScheme.error;
+    return Section(
+      title: 'Power',
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(Space.lg),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: Space.sm,
+            children: [
+              Wrap(
+                spacing: Space.sm,
+                runSpacing: Space.sm,
+                children: [
+                  OutlinedButton.icon(
+                    key: const ValueKey('reboot-host'),
+                    onPressed: enabled
+                        ? () => _run(confirmAndRebootHost)
+                        : null,
+                    icon: const Icon(Icons.restart_alt),
+                    label: const Text('Reboot'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('shutdown-host'),
+                    style: OutlinedButton.styleFrom(foregroundColor: error),
+                    onPressed: enabled
+                        ? () => _run(confirmAndShutdownHost)
+                        : null,
+                    icon: const Icon(Icons.power_settings_new),
+                    label: const Text('Shut down'),
+                  ),
+                ],
+              ),
+              if (note != null)
+                Text(
+                  note,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
