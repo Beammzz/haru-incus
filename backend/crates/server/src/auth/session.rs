@@ -159,6 +159,7 @@ pub async fn delete_all(pool: &SqlitePool) -> anyhow::Result<u64> {
         .await?;
     crate::keys::store::turn_off_all(&mut *tx).await?;
     crate::metrics::settings::turn_off(&mut *tx).await?;
+    crate::rdp::store::delete_all(&mut *tx).await?;
     tx.commit().await?;
     Ok(done.rows_affected())
 }

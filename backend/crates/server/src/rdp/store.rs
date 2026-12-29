@@ -1,0 +1,454 @@
+//! Token storage, UUID target generation, `.rdp` file rendering, and
+//! failed-auth rate limiting for the RD Gateway.
+
+use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use sqlx::{Row, SqliteExecutor, SqlitePool};
+use tokio::sync::broadcast;
+use utoipa::ToSchema;
+
+/// Quick-connect tokens are valid for 5 minutes to establish a tunnel.
+pub const QUICK_TTL_SECS: i64 = 5 * 60;
+/// Maximum in-memory quick-connect tokens kept at once.
+const MAX_QUICK_TOKENS: usize = 256;
+/// Failed gateway token checks per client IP before rate-limiting.
+const LIMIT_ATTEMPTS: usize = 20;
+const LIMIT_WINDOW: Duration = Duration::from_secs(15 * 60);
+const REVOKE_CHANNEL_CAP: usize = 64;
+
+/// Broadcast when tokens are revoked so active tunnels end at once.
+#[derive(Debug, Clone)]
+pub enum RevokeEvent {
+    Token(i64),
+    Instance {
+        host_id: String,
+        project: String,
+        instance: String,
+    },
+    Host(String),
+    All,
+}
+
+impl RevokeEvent {
+    pub fn matches(&self, target: &ResolvedToken) -> bool {
+        match self {
+            RevokeEvent::Token(id) => target.saved_id == Some(*id),
+            RevokeEvent::Instance {
+                host_id,
+                project,
+                instance,
+            } => {
+                target.host_id == *host_id
+                    && target.project == *project
+                    && target.instance == *instance
+            }
+            RevokeEvent::Host(host_id) => target.host_id == *host_id,
+            RevokeEvent::All => true,
+        }
+    }
+}
+
+/// What a valid PAA token grants access to.
+#[derive(Debug, Clone)]
+pub struct ResolvedToken {
+    /// `Some(id)` for a saved DB token; `None` for a short-lived quick token.
+    pub saved_id: Option<i64>,
+    pub host_id: String,
+    pub project: String,
+    pub instance: String,
+    pub port: u16,
+    pub target_uuid: String,
+}
+
+impl ResolvedToken {
+    pub fn target_hostname(&self) -> String {
+        format!("{}.incus", self.target_uuid)
+    }
+}
+
+struct QuickEntry {
+    target: ResolvedToken,
+    expires_at: i64,
+}
+
+/// Metadata for a saved (revocable) `.rdp` token. Never contains the raw secret.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RdpTokenSummary {
+    pub id: i64,
+    pub label: String,
+    pub port: u16,
+    pub target_uuid: String,
+    pub created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
+}
+
+/// Shared in-memory RD Gateway state held on `AppState`.
+pub struct RdpState {
+    quick: Mutex<HashMap<String, QuickEntry>>,
+    revoked: broadcast::Sender<RevokeEvent>,
+    limiter: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+}
+
+impl Default for RdpState {
+    fn default() -> Self {
+        Self {
+            quick: Mutex::default(),
+            revoked: broadcast::channel(REVOKE_CHANNEL_CAP).0,
+            limiter: Mutex::default(),
+        }
+    }
+}
+
+impl RdpState {
+    pub fn subscribe_revokes(&self) -> broadcast::Receiver<RevokeEvent> {
+        self.revoked.subscribe()
+    }
+
+    pub fn notify_revoke(&self, event: RevokeEvent) {
+        if matches!(event, RevokeEvent::All) {
+            self.quick.lock().unwrap().clear();
+        }
+        let _ = self.revoked.send(event);
+    }
+
+    /// Mint a 5-minute in-memory quick-connect token. Returns `(raw_token, target_uuid, expires_at)`.
+    pub fn mint_quick(
+        &self,
+        host_id: String,
+        project: String,
+        instance: String,
+        port: u16,
+        now: i64,
+    ) -> (String, String, i64) {
+        let raw = generate_token("rdp_q_");
+        let hash = sha256_hex(&raw);
+        let target_uuid = generate_uuid_v4();
+        let expires_at = now + QUICK_TTL_SECS;
+
+        let mut map = self.quick.lock().unwrap();
+        map.retain(|_, v| v.expires_at > now);
+        if map.len() >= MAX_QUICK_TOKENS
+            && let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, v)| v.expires_at)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+        map.insert(
+            hash,
+            QuickEntry {
+                target: ResolvedToken {
+                    saved_id: None,
+                    host_id,
+                    project,
+                    instance,
+                    port,
+                    target_uuid: target_uuid.clone(),
+                },
+                expires_at,
+            },
+        );
+        (raw, target_uuid, expires_at)
+    }
+
+    /// Check whether `ip` is currently rate-limited for failed gateway auth.
+    pub fn is_rate_limited(&self, ip: IpAddr, now: Instant) -> bool {
+        let mut map = self.limiter.lock().unwrap();
+        let Some(entries) = map.get_mut(&ip) else {
+            return false;
+        };
+        while entries
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= LIMIT_WINDOW)
+        {
+            entries.pop_front();
+        }
+        entries.len() >= LIMIT_ATTEMPTS
+    }
+
+    /// Record a failed gateway token attempt for `ip`.
+    pub fn record_failure(&self, ip: IpAddr, now: Instant) {
+        let mut map = self.limiter.lock().unwrap();
+        let entries = map.entry(ip).or_default();
+        while entries
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= LIMIT_WINDOW)
+        {
+            entries.pop_front();
+        }
+        entries.push_back(now);
+    }
+
+    /// Resolve a raw PAA token from either quick-connect memory or `rdp_tokens`.
+    pub async fn resolve_token(
+        &self,
+        db: &SqlitePool,
+        now: i64,
+        raw_token: &str,
+    ) -> Option<ResolvedToken> {
+        if raw_token.is_empty() || raw_token.len() > 256 {
+            return None;
+        }
+        let hash = sha256_hex(raw_token);
+
+        {
+            let mut map = self.quick.lock().unwrap();
+            map.retain(|_, v| v.expires_at > now);
+            if let Some(entry) = map.get(&hash) {
+                return Some(entry.target.clone());
+            }
+        }
+
+        let row = sqlx::query(
+            "SELECT id, host_id, project, instance, port, target_uuid, expires_at \
+             FROM rdp_tokens WHERE token_hash = ?",
+        )
+        .bind(&hash)
+        .fetch_optional(db)
+        .await
+        .ok()??;
+
+        let expires_at: Option<i64> = row.get("expires_at");
+        if expires_at.is_some_and(|e| e <= now) {
+            return None;
+        }
+
+        let id: i64 = row.get("id");
+        let port_i64: i64 = row.get("port");
+        let port = u16::try_from(port_i64).ok()?;
+        let _ = sqlx::query("UPDATE rdp_tokens SET last_used_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(id)
+            .execute(db)
+            .await;
+
+        Some(ResolvedToken {
+            saved_id: Some(id),
+            host_id: row.get("host_id"),
+            project: row.get("project"),
+            instance: row.get("instance"),
+            port,
+            target_uuid: row.get("target_uuid"),
+        })
+    }
+}
+
+pub async fn list_tokens(
+    db: &SqlitePool,
+    host_id: &str,
+    project: &str,
+    instance: &str,
+) -> anyhow::Result<Vec<RdpTokenSummary>> {
+    let rows = sqlx::query(
+        "SELECT id, label, port, target_uuid, created_at, expires_at, last_used_at \
+         FROM rdp_tokens \
+         WHERE host_id = ? AND project = ? AND instance = ? \
+         ORDER BY created_at DESC, id DESC",
+    )
+    .bind(host_id)
+    .bind(project)
+    .bind(instance)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| RdpTokenSummary {
+            id: row.get("id"),
+            label: row.get("label"),
+            port: row.get::<i64, _>("port") as u16,
+            target_uuid: row.get("target_uuid"),
+            created_at: row.get("created_at"),
+            expires_at: row.get("expires_at"),
+            last_used_at: row.get("last_used_at"),
+        })
+        .collect())
+}
+
+pub async fn create_saved_token(
+    db: &SqlitePool,
+    host_id: &str,
+    project: &str,
+    instance: &str,
+    port: u16,
+    label: &str,
+    now: i64,
+    expires_at: Option<i64>,
+) -> anyhow::Result<(RdpTokenSummary, String)> {
+    let raw = generate_token("rdp_s_");
+    let hash = sha256_hex(&raw);
+    let target_uuid = generate_uuid_v4();
+
+    let res = sqlx::query(
+        "INSERT INTO rdp_tokens \
+         (host_id, project, instance, port, label, target_uuid, token_hash, created_at, expires_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(host_id)
+    .bind(project)
+    .bind(instance)
+    .bind(i64::from(port))
+    .bind(label)
+    .bind(&target_uuid)
+    .bind(&hash)
+    .bind(now)
+    .bind(expires_at)
+    .execute(db)
+    .await?;
+
+    let summary = RdpTokenSummary {
+        id: res.last_insert_rowid(),
+        label: label.to_owned(),
+        port,
+        target_uuid,
+        created_at: now,
+        expires_at,
+        last_used_at: None,
+    };
+    Ok((summary, raw))
+}
+
+pub async fn delete_token(
+    db: &SqlitePool,
+    id: i64,
+    host_id: &str,
+    project: &str,
+    instance: &str,
+) -> anyhow::Result<bool> {
+    let res = sqlx::query(
+        "DELETE FROM rdp_tokens \
+         WHERE id = ? AND host_id = ? AND project = ? AND instance = ?",
+    )
+    .bind(id)
+    .bind(host_id)
+    .bind(project)
+    .bind(instance)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn delete_for_instance(
+    db: &SqlitePool,
+    host_id: &str,
+    project: &str,
+    instance: &str,
+) -> anyhow::Result<u64> {
+    let res =
+        sqlx::query("DELETE FROM rdp_tokens WHERE host_id = ? AND project = ? AND instance = ?")
+            .bind(host_id)
+            .bind(project)
+            .bind(instance)
+            .execute(db)
+            .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn delete_all<'e, E: SqliteExecutor<'e>>(exec: E) -> anyhow::Result<u64> {
+    let res = sqlx::query("DELETE FROM rdp_tokens").execute(exec).await?;
+    Ok(res.rows_affected())
+}
+
+pub fn generate_uuid_v4() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("OS RNG available");
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
+}
+
+fn generate_token(prefix: &str) -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("OS RNG available");
+    format!("{prefix}{}", URL_SAFE_NO_PAD.encode(bytes))
+}
+
+pub fn sha256_hex(input: &str) -> String {
+    hex::encode(Sha256::digest(input.as_bytes()))
+}
+
+/// Render a `.rdp` file pointing at the hub's RD Gateway (`public_origin` host)
+/// with the UUID target and PAA `gatewayaccesstoken`.
+pub fn render_rdp_file(
+    gateway_host: &str,
+    target_uuid: &str,
+    port: u16,
+    token: &str,
+    username: Option<&str>,
+) -> String {
+    let mut lines = vec![
+        format!("full address:s:{target_uuid}.incus:{port}"),
+        format!("gatewayhostname:s:{gateway_host}"),
+        "gatewayusagemethod:i:1".to_owned(),
+        "gatewayprofileusagemethod:i:1".to_owned(),
+        "gatewaycredentialmethod:i:1".to_owned(),
+        "gatewaycredentialssource:i:5".to_owned(),
+        format!("gatewayaccesstoken:s:{token}"),
+        "prompt for credentials:i:1".to_owned(),
+    ];
+    if let Some(user) = username.map(str::trim).filter(|u| !u.is_empty()) {
+        // Strip CR/LF to prevent injecting extra .rdp directives.
+        let clean: String = user.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+        if !clean.is_empty() {
+            lines.push(format!("username:s:{clean}"));
+        }
+    }
+    lines.join("\r\n") + "\r\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uuid_v4_has_valid_shape() {
+        let u = generate_uuid_v4();
+        assert_eq!(u.len(), 36);
+        assert_eq!(&u[14..15], "4");
+        assert!(matches!(&u[19..20], "8" | "9" | "a" | "b"));
+    }
+
+    #[test]
+    fn rdp_file_strips_newlines_from_username() {
+        let rdp = render_rdp_file(
+            "incus.example.com",
+            "11111111-2222-4333-8444-555555555555",
+            3389,
+            "rdp_q_abc",
+            Some("alice\r\ngatewayhostname:s:evil.example"),
+        );
+        assert!(rdp.contains("gatewayhostname:s:incus.example.com\r\n"));
+        assert!(!rdp.contains("\r\ngatewayhostname:s:evil.example"));
+        assert!(rdp.contains("full address:s:11111111-2222-4333-8444-555555555555.incus:3389\r\n"));
+        assert!(rdp.contains("gatewaycredentialssource:i:5\r\n"));
+    }
+}

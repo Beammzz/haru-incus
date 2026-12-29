@@ -6,6 +6,7 @@ import '../../../core/api.dart';
 import '../../../core/confirm.dart';
 import '../../../core/jobs.dart';
 import '../../../core/tokens.dart';
+import '../../rdp/widgets/rdp_dialog.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../../transfers/widgets/instance_menu.dart';
 import '../data/instance_op.dart';
@@ -200,6 +201,17 @@ class InstancePageActions extends ConsumerWidget {
                 label: Text(op.label),
                 onPressed: start(op),
               ),
+        if (wide && instance.isRunning)
+          OutlinedButton.icon(
+            key: ValueKey('rdp:$key'),
+            icon: const Icon(Icons.desktop_windows_outlined),
+            label: const Text('RDP'),
+            onPressed: () => showRdpDialog(
+              context,
+              instance: instance,
+              hostOnline: enabled,
+            ),
+          ),
         PopupMenuButton<VoidCallback>(
           key: ValueKey('more:$key'),
           tooltip: 'More actions',
@@ -207,6 +219,17 @@ class InstancePageActions extends ConsumerWidget {
           useRootNavigator: true,
           onSelected: (run) => run(),
           itemBuilder: (_) => [
+            if (!(wide && instance.isRunning))
+              item(
+                'rdp',
+                Icons.desktop_windows_outlined,
+                'RDP',
+                () => showRdpDialog(
+                  context,
+                  instance: instance,
+                  hostOnline: enabled,
+                ),
+              ),
             if (wide)
               item(
                 'pin',

@@ -414,6 +414,7 @@ fn dispatch(
 pub async fn handle(ctx: &Ctx, id: u64, op: &str, args: Value) -> AgentMsg {
     let result = match op {
         "incus.request" => ctx.incus.handle_request(args).await,
+        "tcp.probe_rdp" => crate::tcp_forward::probe_rdp(&ctx.incus, args).await,
         "host.info" => info::host_info(&ctx.root)
             .map(|i| serde_json::to_value(i).expect("host info serializes"))
             .map_err(|e| RpcError {

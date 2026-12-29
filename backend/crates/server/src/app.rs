@@ -41,7 +41,7 @@ use crate::packages::{self, Packages};
 use crate::updates::{self, Updates};
 use crate::{
     access_log, diag, files, host_logs, hosts, instances, jobs, keys, local_images, metrics,
-    networks, oci, profiles, projects, shells, storage, tasks, transfers,
+    networks, oci, profiles, projects, rdp, shells, storage, tasks, transfers,
 };
 
 /// State shared by all handlers.
@@ -109,6 +109,8 @@ pub struct AppState {
     /// How long a host shell may go without typing
     /// ([`shells::HOST_IDLE`]; tests lower it).
     pub host_shell_idle: Duration,
+    /// In-memory quick-connect RDP tokens, revocation channel, and gateway rate limiter.
+    pub rdp: Arc<rdp::RdpState>,
 }
 
 impl AppState {
@@ -146,6 +148,7 @@ impl AppState {
             session_check: guard::CHECK_EVERY,
             shell_silence: shells::SILENCE,
             host_shell_idle: shells::HOST_IDLE,
+            rdp: Arc::default(),
             clock,
             db,
             limiter: Arc::new(Limiter::default()),
@@ -206,6 +209,8 @@ pub fn router(state: AppState) -> Router {
         .merge(packages::routes())
         .merge(profiles::routes())
         .merge(projects::routes())
+        .merge(rdp::api::routes())
+        .merge(rdp::gateway::routes())
         .merge(shells::routes())
         .merge(snippets::routes())
         .merge(storage::routes())

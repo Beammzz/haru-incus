@@ -3,7 +3,7 @@ id: reference-proxy
 type: reference
 status: active
 tags: [proxy, netbird, websocket, network]
-updated: 2026-12-20
+updated: 2026-12-29
 summary: Measured behaviour of the NetBird Reverse Proxy (beta) in front of the hub: WebSockets, throughput, headers.
 ---
 
@@ -20,6 +20,7 @@ with the proxy route sending HTTPS traffic to the hub's NetBird IP on `:8484`. T
 | WebSocket idle 600 s, server ping every 20 s | stayed open, echo OK |
 | 100 KB/s for 60 s | every byte echoed (6,144,000 bytes) |
 | Burst | 5 MB echoed in 1.8 s (about 2.9 MB/s) |
+| `RDG_OUT_DATA /remoteDesktopGateway/` + `Upgrade: websocket` (2026-12-29) | `101 Switching Protocols`, 64 KiB echo OK, Windows `mstsc` → `xrdp` OK |
 
 - Headers reaching the hub: `X-Forwarded-For` and `X-Real-IP` = client IP, `X-Forwarded-Proto: https`,
   `X-Forwarded-Host`, `X-Forwarded-Port: 443`. With "Pass Host Header" on, `Host` is the public name.
