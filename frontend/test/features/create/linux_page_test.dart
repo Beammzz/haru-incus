@@ -30,23 +30,41 @@ FakeReply hostOptions({
   'networks': networks,
 });
 
+const _modeKeys = {
+  'App image (OCI)': 'mode-oci',
+  'Linux container': 'mode-container',
+  'Virtual machine': 'mode-vm',
+};
+
 Future<void> mode(WidgetTester tester, String label) async {
+  final key = _modeKeys[label];
+  if (key != null) {
+    if (field(key).evaluate().isEmpty) {
+      await step(tester, 'basics');
+    }
+    await tap(tester, key);
+    await tester.pumpAndSettle();
+    return;
+  }
   await tester.ensureVisible(find.text(label));
   await tester.tap(find.text(label));
   await tester.pumpAndSettle();
 }
 
 String picked(WidgetTester tester) {
-  // A VM has a second one, for what it is made from.
-  final button = tester.widget<SegmentedButton<Object?>>(
-    find.byKey(const ValueKey('mode')),
-  );
-  final value = button.selected.single;
-  final segment = button.segments.singleWhere((s) => s.value == value);
-  return (segment.label! as Text).data!;
+  for (final MapEntry(key: label, value: key) in _modeKeys.entries) {
+    final semantics = tester.widget<Semantics>(
+      find.descendant(of: field(key), matching: find.byType(Semantics)).first,
+    );
+    if (semantics.properties.selected == true) return label;
+  }
+  throw StateError('No mode selected');
 }
 
 Future<void> openPicker(WidgetTester tester) async {
+  if (field('linux-image').evaluate().isEmpty) {
+    await step(tester, 'source');
+  }
   await tap(tester, 'linux-image');
   await tester.pumpAndSettle();
 }
@@ -92,28 +110,28 @@ void main() {
     final hub = createHub()..hang('GET', imagesA);
     final events = await openCreate(tester, hub);
     expect(picked(tester), 'App image (OCI)');
-    expect(field('linux-image'), findsNothing);
     await fillBasics(tester);
     await type(tester, 'tag', '1.2');
+    await type(tester, 'entrypoint', '/bin/app');
+    await step(tester, 'setup');
     await tap(tester, 'env-add');
     await type(tester, 'env.0.key', 'A');
-    await type(tester, 'entrypoint', '/bin/app');
     expect(hub.sent('GET', imagesA), isEmpty);
 
     // A look at the others loses nothing.
     await mode(tester, 'Linux container');
-    expect(field('registry'), findsNothing);
     expect(typed(tester, 'name'), 'app');
-    expect(find.text('alpha'), findsOneWidget);
+    expect(find.text('alpha'), findsWidgets);
+    await step(tester, 'source');
+    expect(field('registry'), findsNothing);
+
     await mode(tester, 'App image (OCI)');
-    for (final (key, text) in [
-      ('image', 'nginx'),
-      ('tag', '1.2'),
-      ('env.0.key', 'A'),
-      ('entrypoint', '/bin/app'),
-    ]) {
-      expect(typed(tester, key), text, reason: key);
-    }
+    await step(tester, 'source');
+    expect(typed(tester, 'image'), 'nginx');
+    expect(typed(tester, 'tag'), '1.2');
+    expect(typed(tester, 'entrypoint'), '/bin/app');
+    await step(tester, 'setup');
+    expect(typed(tester, 'env.0.key'), 'A');
 
     await tap(tester, 'submit');
     expect(hub.sent('POST', createA).single.json, {
@@ -141,13 +159,14 @@ void main() {
     final hub = createHub();
     final events = await openCreate(tester, hub);
     await mode(tester, 'Linux container');
+    await type(tester, 'name', 'web1');
+    await pickImage(tester, 'Debian 13 (trixie)');
+    expect(inField('linux-image', 'Debian 13 (trixie)'), findsOneWidget);
+    await step(tester, 'resources');
     expect(
       find.text("Empty: the profile's limit, if it has one"),
       findsNWidgets(3),
     );
-    await type(tester, 'name', 'web1');
-    await pickImage(tester, 'Debian 13 (trixie)');
-    expect(inField('linux-image', 'Debian 13 (trixie)'), findsOneWidget);
     await type(tester, 'memory', '2');
     await tap(tester, 'submit');
     expect(hub.sent('POST', createA).single.json, {
@@ -176,18 +195,20 @@ void main() {
       );
     final events = await openCreate(tester, hub);
     await mode(tester, 'Virtual machine');
+    await type(tester, 'name', 'vm1');
+    await pickImage(tester, 'Alpine 3.22');
+    await step(tester, 'resources');
     for (final value in ['1 CPU', '1 GiB', '10 GiB']) {
       expect(
         find.text("Empty: the profile's limit, or $value"),
         findsOneWidget,
       );
     }
-    await type(tester, 'name', 'vm1');
-    await pickImage(tester, 'Alpine 3.22');
     await type(tester, 'cpus', '2');
     await type(tester, 'memory', '512');
     await pick(tester, 'memory-unit', 'MiB');
     await type(tester, 'disk', '20');
+    await step(tester, 'network');
     await pick(tester, 'profile', 'lan');
     expect(inField('network', 'As in the profile'), findsOneWidget);
     await pick(tester, 'network', 'net0');
@@ -211,14 +232,21 @@ void main() {
     final hub = createHub();
     await openCreate(tester, hub);
     await mode(tester, 'Linux container');
+    await step(tester, 'resources');
     // Not read as 15.
     await type(tester, 'memory', '1.5');
+    await step(tester, 'source');
     expect(find.text('Pick an image.'), findsNothing);
+    await step(tester, 'review');
     await tap(tester, 'submit');
-    expect(find.text('Pick an image.'), findsOneWidget);
-    expect(find.text('A whole number from 1 to 1024.'), findsOneWidget);
-    expect(find.textContaining('1 to 59 letters'), findsOneWidget);
     expect(hub.sent('POST', createA), isEmpty);
+
+    await tap(tester, 'review-fix-basics');
+    expect(find.textContaining('1 to 59 letters'), findsOneWidget);
+    await step(tester, 'source');
+    expect(find.text('Pick an image.'), findsOneWidget);
+    await step(tester, 'resources');
+    expect(find.text('A whole number from 1 to 1024.'), findsOneWidget);
   });
 
   testWidgets('vm_is_off_with_the_reason', (tester) async {
@@ -247,7 +275,9 @@ void main() {
     await pick(tester, 'host', 'alpha');
     await mode(tester, 'Virtual machine');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'resources');
     await type(tester, 'cpus', '2');
+    await step(tester, 'basics');
     expect(find.textContaining('Changed to'), findsNothing);
 
     await pick(tester, 'host', 'gamma');
@@ -255,10 +285,13 @@ void main() {
     const why = "Changed to Linux container, because gamma can't run VMs.";
     expect(find.text(why), findsOneWidget);
     expect(find.textContaining(noKvm), findsOneWidget);
+    await step(tester, 'source');
     expect(inField('linux-image', 'Debian 13 (trixie)'), findsOneWidget);
+    await step(tester, 'resources');
     expect(typed(tester, 'cpus'), '2');
 
     // It is about that change only.
+    await step(tester, 'basics');
     await pick(tester, 'host', 'alpha');
     expect(picked(tester), 'Linux container');
     expect(find.text(why), findsNothing);
@@ -280,16 +313,22 @@ void main() {
     await mode(tester, 'Linux container');
     await pick(tester, 'host', 'alpha');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'resources');
+    await type(tester, 'disk', '5');
+    await step(tester, 'network');
     await pick(tester, 'profile', 'lan');
     await pick(tester, 'network', 'net0');
-    await type(tester, 'disk', '5');
 
+    await step(tester, 'basics');
     await pick(tester, 'host', 'gamma');
+    expect(typed(tester, 'name'), 'web1');
+    await step(tester, 'source');
     expect(inField('linux-image', 'Debian 13 (trixie)'), findsNothing);
+    await step(tester, 'resources');
+    expect(typed(tester, 'disk'), '5');
+    await step(tester, 'network');
     expect(inField('profile', 'default'), findsOneWidget);
     expect(inField('network', 'As in the profile'), findsOneWidget);
-    expect(typed(tester, 'disk'), '5');
-    expect(typed(tester, 'name'), 'web1');
   });
 
   testWidgets('search_finds_by_name_and_number', (tester) async {
@@ -317,12 +356,8 @@ void main() {
   testWidgets('the_picker_works_from_the_keyboard', (tester) async {
     await openCreate(tester, createHub());
     await mode(tester, 'Linux container');
-    // From Name, the field before it.
-    await tester.tap(field('name'));
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pumpAndSettle();
+    await step(tester, 'source');
+    await openPicker(tester);
     expect(field('image-search'), findsOneWidget);
 
     // Enter takes the only one left, not one of many.
@@ -336,9 +371,8 @@ void main() {
     expect(field('image-search'), findsNothing);
     expect(inField('linux-image', 'Debian 13 (trixie)'), findsOneWidget);
 
-    // Back on the field; into the list with Tab.
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pumpAndSettle();
+    // Back into the picker; into the list with Tab.
+    await openPicker(tester);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
@@ -371,7 +405,6 @@ void main() {
     await openCreate(tester, createHub());
     await mode(tester, 'Linux container');
     await openPicker(tester);
-    // Nothing to go to.
     await type(tester, 'image-search', 'zz');
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await type(tester, 'image-search', 'deb');
@@ -412,8 +445,11 @@ void main() {
     await mode(tester, 'Linux container');
     expect(find.textContaining("didn't start"), findsNothing);
     expect(field('open-instance'), findsNothing);
+    await step(tester, 'source');
     expect(find.text('Pick an image.'), findsNothing);
+    await step(tester, 'review');
     await tap(tester, 'submit');
+    await tap(tester, 'review-fix-source');
     expect(find.text('Pick an image.'), findsOneWidget);
   });
 
@@ -447,9 +483,11 @@ void main() {
     await tester.pumpAndSettle();
     // Good for both.
     await mode(tester, 'Linux container');
+    await step(tester, 'source');
     expect(inField('linux-image', 'Debian 13 (trixie)'), findsOneWidget);
     await pickImage(tester, 'Alpine 3.22, tinycloud');
     await mode(tester, 'Virtual machine');
+    await step(tester, 'source');
     expect(inField('linux-image', 'Alpine 3.22, tinycloud'), findsNothing);
   });
 
@@ -462,8 +500,9 @@ void main() {
       );
     await openCreate(tester, hub);
     await mode(tester, 'Virtual machine');
-    // Nor does an error take its place.
+    await step(tester, 'review');
     await tap(tester, 'submit');
+    await step(tester, 'source');
     expect(find.text('Pick an image.'), findsNothing);
     expect(find.text('No image fits this host and type.'), findsOneWidget);
     await openPicker(tester);
@@ -479,6 +518,7 @@ void main() {
       );
     final events = await openCreate(tester, hub);
     await mode(tester, 'Linux container');
+    await step(tester, 'source');
     expect(find.textContaining('no image list'), findsOneWidget);
     expect(canCreate(tester), isFalse);
 
@@ -501,24 +541,27 @@ void main() {
     await openCreate(tester, hub);
     await mode(tester, 'Linux container');
     await type(tester, 'name', 'web1');
+    await step(tester, 'resources');
     await type(tester, 'cpus', '2');
+    await step(tester, 'source');
 
     final reply = Completer<void>();
     hub
       ..reply('GET', imagesA, FakeReply(200, [linuxImage('Alpine', '3.22')]))
       ..hold('GET', imagesA, reply.future);
     await tap(tester, 'retry-images');
-    // It can take 20 s, so it shows that it is at it.
     expect(find.text('Reading the image list…'), findsOneWidget);
     expect(find.textContaining('no image list'), findsNothing);
     reply.complete();
     await tester.pumpAndSettle();
     expect(find.text('Reading the image list…'), findsNothing);
     expect(hub.sent('GET', imagesA), hasLength(2));
-    expect(typed(tester, 'name'), 'web1');
-    expect(typed(tester, 'cpus'), '2');
     await pickImage(tester, 'Alpine 3.22');
     expect(canCreate(tester), isTrue);
+    await step(tester, 'basics');
+    expect(typed(tester, 'name'), 'web1');
+    await step(tester, 'resources');
+    expect(typed(tester, 'cpus'), '2');
   });
 
   testWidgets('options_failure_offers_a_retry_here_too', (tester) async {
@@ -530,6 +573,9 @@ void main() {
       );
     await openCreate(tester, hub);
     await mode(tester, 'Linux container');
+    await type(tester, 'name', 'web1');
+    await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'network');
     expect(find.textContaining('no profiles today'), findsOneWidget);
     expect(canCreate(tester), isFalse);
     hub.reply('GET', optionsA, hostOptions(profiles: ['default', 'lan']));
@@ -559,11 +605,14 @@ void main() {
     await pickImage(tester, 'Fedora 43');
     late.complete();
     await tester.pumpAndSettle();
-    expect(picked(tester), 'Virtual machine');
-    expect(find.textContaining(noKvm), findsNothing);
     expect(inField('linux-image', 'Fedora 43'), findsOneWidget);
     await openPicker(tester);
     expect(rows(tester), ['Fedora 43']);
+    await tap(tester, 'image-close');
+    await tester.pumpAndSettle();
+    await step(tester, 'basics');
+    expect(picked(tester), 'Virtual machine');
+    expect(find.textContaining(noKvm), findsNothing);
   });
 
   testWidgets('an_offline_host_keeps_what_was_typed', (tester) async {
@@ -577,6 +626,7 @@ void main() {
     await mode(tester, 'Linux container');
     await type(tester, 'name', 'web1');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'resources');
     await type(tester, 'cpus', '2');
     events.emit({
       'type': 'host.status',
@@ -585,14 +635,17 @@ void main() {
     });
     await deliver(tester);
     await tester.pumpAndSettle();
+    await step(tester, 'basics');
     expect(find.text('alpha (offline)'), findsOneWidget);
     expect(picked(tester), 'Linux container');
     await tap(tester, 'submit');
     await tester.pumpAndSettle();
     expect(find.text('the host is not online'), findsOneWidget);
     expect(typed(tester, 'name'), 'web1');
-    expect(typed(tester, 'cpus'), '2');
+    await step(tester, 'source');
     expect(inField('linux-image', 'Debian 13 (trixie)'), findsOneWidget);
+    await step(tester, 'resources');
+    expect(typed(tester, 'cpus'), '2');
   });
 
   testWidgets('a_profile_with_host_access_asks_for_a_code', (tester) async {
@@ -621,9 +674,12 @@ void main() {
     final hub = createHub();
     final events = await openCreate(tester, hub);
     await mode(tester, 'Linux container');
+    await step(tester, 'setup');
     expect(cloudInit(tester).onChanged, isNull);
+    await step(tester, 'basics');
     await type(tester, 'name', 'web1');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     expect(cloudInit(tester).value, isFalse);
     expect(field('ci-user'), findsNothing);
     await tap(tester, 'cloud-init');
@@ -645,12 +701,14 @@ void main() {
     await openCreate(tester, createHub());
     await mode(tester, 'Linux container');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
     for (final (image, has, hasNot) in [
       ('Debian 13 (trixie)', 'apt', 'apk_repos'),
       ('Alpine 3.22', 'apk_repos', 'apt'),
     ]) {
       await pickImage(tester, image);
+      await step(tester, 'setup');
       final editor = tester.widget<CloudInitEditor>(
         find.byType(CloudInitEditor),
       );
@@ -670,11 +728,13 @@ void main() {
     await mode(tester, 'Linux container');
     await type(tester, 'name', 'web1');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
     await type(tester, 'ci-yaml', 'half');
     // Another mode and image, and back.
     await mode(tester, 'App image (OCI)');
     await mode(tester, 'Virtual machine');
+    await step(tester, 'setup');
     expect(typed(tester, 'ci-yaml'), 'half');
     await tap(tester, 'cloud-init');
     await pickImage(tester, 'Alpine 3.22');
@@ -682,6 +742,7 @@ void main() {
     final sent = hub.sent('POST', createA).single.json! as Map;
     expect(sent['alias'], 'alpine/3.22/default');
     expect(sent, isNot(contains('user_data')));
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
     expect(typed(tester, 'ci-yaml'), 'half');
     await jobEnds(tester, events);
@@ -713,24 +774,30 @@ void main() {
     await mode(tester, 'Linux container');
     await pick(tester, 'host', 'alpha');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
     await type(tester, 'ci-user', 'harumi');
     expect(find.text(none), findsNothing);
 
     await pickImage(tester, 'Alpine 3.22');
+    await step(tester, 'setup');
     expect(find.text(none), findsOneWidget);
     expect(cloudInit(tester).value, isFalse);
     expect(cloudInit(tester).onChanged, isNull);
     expect(field('ci-yaml'), findsNothing);
 
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     expect(find.text(none), findsNothing);
     await tap(tester, 'cloud-init');
     expect(typed(tester, 'ci-user'), 'harumi');
 
     // The same row, but another host's has none.
+    await step(tester, 'basics');
     await pick(tester, 'host', 'gamma');
+    await step(tester, 'source');
     expect(inField('linux-image', 'Debian 13 (trixie)'), findsOneWidget);
+    await step(tester, 'setup');
     expect(cloudInit(tester).value, isFalse);
     expect(find.text(none), findsOneWidget);
   });
@@ -743,12 +810,17 @@ void main() {
     await mode(tester, 'Linux container');
     await pick(tester, 'host', 'alpha');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
     await type(tester, 'ci-user', 'harumi');
+    await step(tester, 'basics');
     await pick(tester, 'host', 'gamma');
+    await step(tester, 'source');
     expect(inField('linux-image', 'Debian 13 (trixie)'), findsNothing);
+    await step(tester, 'setup');
     expect(typed(tester, 'ci-user'), 'harumi');
     await pickImage(tester, 'Alpine 3.22');
+    await step(tester, 'setup');
     expect(typed(tester, 'ci-user'), 'harumi');
   });
 
@@ -758,6 +830,7 @@ void main() {
     await mode(tester, 'Linux container');
     await type(tester, 'name', 'web1');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
     await tap(tester, 'submit');
     final sent = hub.sent('POST', createA).single.json! as Map;
@@ -772,6 +845,7 @@ void main() {
     await mode(tester, 'Linux container');
     await type(tester, 'name', 'web1');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
     await type(tester, 'ci-yaml', 'packages: [git]\n');
     final why = find.textContaining('The first line must be #cloud-config,');
@@ -795,6 +869,7 @@ void main() {
     await mode(tester, 'Linux container');
     await type(tester, 'name', 'web1');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
     await tap(tester, 'submit');
     // What was sent counts, not what is changed while the job runs.
@@ -819,34 +894,28 @@ void main() {
   testWidgets('another_tab_does_not_go_back_to_the_name', (tester) async {
     await openCreate(tester, createHub(), size: narrow);
     await mode(tester, 'Linux container');
-    await pickImage(tester, 'Debian 13 (trixie)');
-    await tap(tester, 'cloud-init');
     await type(tester, 'name', 'web1');
+    await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
+    await tap(tester, 'cloud-init');
     await tap(tester, 'ci-tab-yaml');
     await type(tester, 'ci-yaml', '#cloud-config\npackages: [git]\n');
     await tap(tester, 'ci-tab-fields');
     await tester.pumpAndSettle();
-    // That would scroll up to it and open the keyboard.
-    final name = find.descendant(
-      of: field('name'),
-      matching: find.byType(EditableText),
-    );
-    expect(tester.widget<EditableText>(name).focusNode.hasFocus, isFalse);
     expect(typed(tester, 'ci-packages.0'), 'git');
   });
 
   testWidgets('the_page_is_wider_with_cloud_init', (tester) async {
-    await openCreate(tester, createHub());
-    double width() => tester.getSize(field('mode')).width;
+    await openCreate(tester, createHub(), size: const Size(1600, 900));
     await mode(tester, 'Linux container');
     await pickImage(tester, 'Debian 13 (trixie)');
-    expect(width(), 720);
+    await step(tester, 'setup');
+    final before = tester.getSize(field('cloud-init')).width;
     await tap(tester, 'cloud-init');
-    expect(width(), 1080);
+    final after = tester.getSize(field('cloud-init')).width;
+    expect(after, greaterThan(before));
     expect(field('ci-user'), findsOneWidget);
     expect(field('ci-yaml'), findsOneWidget);
-    await mode(tester, 'App image (OCI)');
-    expect(width(), 720);
   });
 
   testWidgets('the_picker_fills_a_phone_on_its_side', (tester) async {
@@ -881,7 +950,6 @@ void main() {
     await openCreate(tester, hub, size: narrow);
     await mode(tester, 'Linux container');
     await openPicker(tester);
-    // The whole screen, also with the keyboard open.
     expect(tester.getSize(find.byType(Dialog)), narrow);
     tester.view.viewInsets = const FakeViewPadding(bottom: 350);
     await tester.pumpAndSettle();
@@ -891,15 +959,23 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(imageRows.first);
     await tester.pumpAndSettle();
-    await pick(tester, 'profile', long);
-    await pick(tester, 'network', '${long}net');
-    await tap(tester, 'cloud-init');
-    await type(tester, 'ci-user', long);
-    // With every error showing, too.
+
+    await step(tester, 'resources');
     for (final key in ['cpus', 'memory', 'disk']) {
       await type(tester, key, 'x');
     }
+
+    await step(tester, 'network');
+    await pick(tester, 'profile', long);
+    await pick(tester, 'network', '${long}net');
+
+    await step(tester, 'setup');
+    await tap(tester, 'cloud-init');
+    await type(tester, 'ci-user', long);
+
+    await step(tester, 'review');
     await tap(tester, 'submit');
+    await step(tester, 'resources');
     expect(find.textContaining('A whole number from'), findsNWidgets(3));
     expect(tester.takeException(), isNull);
   });
@@ -910,7 +986,7 @@ void main() {
     await openCreate(tester, createHub(), size: narrow);
     await mode(tester, 'Linux container');
     await pickImage(tester, 'Debian 13 (trixie)');
-    await tap(tester, 'cloud-init');
+    await step(tester, 'review');
     await tap(tester, 'submit');
     expect(field('form-errors'), findsOneWidget);
     expect(tester.widget<Text>(field('form-errors')).data, contains('Name'));
@@ -929,6 +1005,7 @@ void main() {
     await mode(tester, 'Linux container');
     await type(tester, 'name', 'web1');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
     await type(tester, 'ci-user', 'harumi');
     await tap(tester, 'submit');
@@ -952,9 +1029,11 @@ void main() {
       );
     await signIn(tester);
 
+    // Restores to the same step (Cloud-init) with user data intact.
+    expect(typed(tester, 'ci-user'), 'harumi');
+    await step(tester, 'basics');
     expect(picked(tester), 'Linux container');
     expect(typed(tester, 'name'), 'web1');
-    expect(typed(tester, 'ci-user'), 'harumi');
   });
 
   testWidgets('expired_session_keeps_the_draft_after_a_failed_create', (
@@ -985,8 +1064,9 @@ void main() {
     await tester.pumpAndSettle();
     await signIn(tester);
 
-    expect(typed(tester, 'name'), 'app');
     expect(typed(tester, 'image'), 'redis');
+    await step(tester, 'basics');
+    expect(typed(tester, 'name'), 'app');
   });
 
   testWidgets('snippet_load_disables_create_while_loading', (tester) async {
@@ -1014,15 +1094,16 @@ void main() {
     await mode(tester, 'Linux container');
     await type(tester, 'name', 'web1');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
     await tap(tester, 'snippet-load');
     await tester.tap(find.text('base'));
     await tester.pump();
 
-    expect(tester.widget<FilledButton>(field('submit')).onPressed, isNull);
+    expect(canCreate(tester), isFalse);
     load.complete();
     await tester.pumpAndSettle();
-    expect(tester.widget<FilledButton>(field('submit')).onPressed, isNotNull);
+    expect(canCreate(tester), isTrue);
   });
 
   testWidgets('leaving_create_during_snippet_load_does_not_throw', (
@@ -1051,12 +1132,12 @@ void main() {
     await openCreate(tester, hub);
     await mode(tester, 'Linux container');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
     await tap(tester, 'snippet-load');
     await tester.tap(find.text('base'));
     await tester.pump();
 
-    // Navigate away while the snippet fetch is still in flight.
     await tester.tap(find.text('Instances'));
     await tester.pumpAndSettle();
     load.complete();

@@ -250,9 +250,12 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - On a phone both mark Hosts in the bottom bar. Back, and the arrow, lead to the picked host's page, or to the Hosts page.
 
 ## Create page
-- Route `/create`, opened by Create in the header of the Instances page. One scrolling column, at most 720 px wide (1080 px with cloud-init).
-  Cancel, Create, the progress and what went wrong are in a bar that stays at the bottom.
-- A switch at the top: App image (OCI), first, then Linux container and Virtual machine. The page keeps host, name and mode; each kind has its own fields, and what was typed in them stays.
+- Route `/create`, opened by Create in the header of the Instances page. Guided step-by-step wizard showing one section at a time (`Basics`, `Source`, `Resources`, `Profiles & network`, `Storage & devices`, `Environment` or `Cloud-init` — omitted for VMs from an ISO, `Advanced`, `Review`).
+  - Wide layouts (`>= 720 px`) show a left vertical step rail (`WizardStepRail`) with live per-step summaries, completion checkmarks and error marks beside the scrolling step body (at most 720 px, or 1080 px when Cloud-init is on); narrow layouts show a compact top progress bar and clickable horizontal step chips (`WizardStepBar`).
+  - `Cancel`, `Back`, `Next` and `Create`, plus the progress bar and any errors, stay in a pinned bar at the bottom (wrapping cleanly on phones and scrolling with the form below 320 px height). `Create` becomes available early once required fields are filled so optional steps can be skipped, and is the primary filled button on `Review`. Submitting with errors highlights errored steps and jumps to the first step with an error.
+  - All three modes share optional `description`, ordered multiple `profiles` (add, reorder, remove), `extra_devices` (existing volumes, host folders, extra network cards, port forwards, GPUs via `ExtraDeviceDialog`), boot & security settings (`boot.autostart*`, `security.nesting`, `security.privileged`, `security.protection.delete`, `security.secureboot`), and arbitrary raw `config` keys (refusing hidden `volatile.*`, `image.*`, `user.incusui.*`).
+  - `Review` summarises every section with `Edit` jump links and shows a host-access notice when a fresh 6-digit code will be asked for.
+- Mode cards on Step 1 (`Basics`): App image (OCI), Linux container and Virtual machine. The page keeps host, name, description, extras, mode and step; each kind keeps what was typed in its own fields.
 - "Virtual machine" is off on a host that can't run VMs, with the reason. If it was picked and the host changes to such a one, the mode becomes Linux container and a line says why.
 
 ### OCI form

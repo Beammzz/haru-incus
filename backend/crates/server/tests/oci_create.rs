@@ -74,6 +74,10 @@ fn answer(script: &Script, call: &Call) -> (u16, Value) {
             "name": "default", "config": {"environment.SHARED": "from-the-profile"},
             "devices": script.devices,
         })),
+        ("GET", "/1.0/profiles?recursion=1") => sync(json!([
+            {"name": "default", "config": {"environment.SHARED": "from-the-profile"}, "devices": script.devices},
+            {"name": "lan", "config": {}, "devices": {}},
+        ])),
         ("GET", IMAGES) => sync(script.images.clone()),
         ("GET", INSTANCE) => sync(json!({"name": "web", "config": script.config})),
         ("POST", "/1.0/instances") => accepted("create"),
@@ -666,6 +670,7 @@ async fn options_list_pools_and_volumes() {
         ])),
         "/1.0" => sync(json!({"environment": {"driver": "lxc | qemu"}})),
         "/1.0/profiles?recursion=1" | "/1.0/networks?recursion=1" => sync(json!([])),
+        "/1.0/resources" => sync(json!({})),
         other => panic!("unexpected {other}"),
     }))
     .await;
@@ -719,6 +724,7 @@ async fn options(offer: Offer) -> Value {
         "/1.0/profiles?recursion=1" => sync(offer.profiles.clone()),
         "/1.0/networks?recursion=1" => sync(offer.networks.clone()),
         "/1.0/storage-pools" => sync(json!([])),
+        "/1.0/resources" => sync(json!({})),
         other => panic!("unexpected {other}"),
     }))
     .await;
@@ -869,4 +875,80 @@ async fn env_values_stay_out_of_errors() {
     for value in ["hush", "psst", "from-the-profile"] {
         assert!(!text.contains(value), "{value}: {text}");
     }
+}
+
+#[tokio::test]
+async fn oci_with_description_profiles_extra_devices_and_config() {
+    let (env, _registry) = setup(Script::default()).await;
+    let body = with(json!({
+        "description": "Reverse proxy",
+        "profiles": ["default", "lan"],
+        "extra_devices": [
+            {"name": "gpu0", "device": {"kind": "gpu", "pci": "0000:01:00.0"}},
+        ],
+        "config": [
+            {"key": "boot.autostart", "value": "true"},
+        ],
+    }));
+    let job = create(&env, body).await;
+    assert_eq!(job["state"], "success", "{job}");
+    let sent = env.fake.calls();
+    let post = sent
+        .iter()
+        .find(|c| c.method == "POST" && c.path == "/1.0/instances")
+        .unwrap();
+    let body = &post.body;
+    assert_eq!(body["description"], "Reverse proxy");
+    assert_eq!(body["profiles"], json!(["default", "lan"]));
+    assert_eq!(body["config"]["boot.autostart"], "true");
+    assert_eq!(
+        body["devices"]["gpu0"],
+        json!({"type": "gpu", "pci": "0000:01:00.0"})
+    );
+}
+
+#[tokio::test]
+async fn oci_extra_device_collision_with_volume_or_port_is_refused() {
+    let (env, _registry) = setup(Script::default()).await;
+    let vol_collision = with(json!({
+        "volumes": [new_volume("data", "/data")],
+        "extra_devices": [{"name": "vol-0", "device": {"kind": "gpu"}}],
+    }));
+    let (status, reply) = env.hub.post(&url(&env.host), vol_collision).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("conflicts with another device"),
+        "{reply}"
+    );
+}
+
+#[tokio::test]
+async fn options_lists_gpus_when_present() {
+    let env = env(incus(|call| match call.path.as_str() {
+        "/1.0" => sync(json!({"environment": {"driver": "lxc | qemu"}})),
+        "/1.0/storage-pools" | "/1.0/profiles?recursion=1" | "/1.0/networks?recursion=1" => {
+            sync(json!([]))
+        }
+        "/1.0/resources" => sync(json!({
+            "gpu": {
+                "cards": [
+                    {"pci_address": "0000:01:00.0", "product": "RTX 4090"},
+                ]
+            }
+        })),
+        other => panic!("unexpected {other}"),
+    }))
+    .await;
+    let (status, body) = env
+        .hub
+        .get(&format!("/api/v1/hosts/{}/options", env.host))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["gpus"],
+        json!([{"pci": "0000:01:00.0", "name": "RTX 4090"}])
+    );
 }

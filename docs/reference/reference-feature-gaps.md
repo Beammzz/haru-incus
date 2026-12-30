@@ -3,7 +3,7 @@ id: reference-feature-gaps
 type: reference
 status: active
 tags: [frontend, backend, incus-api, overview]
-updated: 2026-12-28
+updated: 2026-12-30
 summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; read it before picking the next feature.
 ---
 
@@ -21,7 +21,7 @@ summary: What incus-ui-canonical has and incus-ui doesn't, clustering aside; rea
 - Rebuild.
 - Copy or move to another host.
 - Bulk actions (start, stop, delete several).
-- Create: several profiles, extra devices, raw config or YAML, from an external disk file.
+- Create: from an external disk file.
 - Terminal: own command, user or environment (it always opens bash or sh).
 - Tables: column selector.
 

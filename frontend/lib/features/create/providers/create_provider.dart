@@ -5,9 +5,11 @@ import '../../../core/api.dart';
 import '../../../core/jobs.dart';
 import '../../../core/session.dart';
 import '../../instances/data/instance_view.dart';
+import '../data/create_extras.dart';
 import '../data/create_form.dart';
 import '../data/iso_form.dart';
 import '../data/linux_form.dart';
+import '../data/wizard_steps.dart';
 
 /// The registries the hub knows.
 final registriesProvider = FutureProvider.autoDispose<List<Registry>>((ref) {
@@ -71,7 +73,9 @@ typedef CreateDraft = ({
   CreateForm form,
   LinuxForm linux,
   IsoForm iso,
+  CreateExtras extras,
   CreateMode mode,
+  CreateStep step,
 });
 
 /// Whose form it was.

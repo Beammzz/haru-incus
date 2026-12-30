@@ -19,7 +19,7 @@ const MAX_DEPTH: usize = 3;
 /// by itself; none of the others is. Credentials and SMBIOS data go to files; of
 /// base64, line ends are skipped. `initial.*` is a VM's, for its NVRAM, and in no
 /// LXC config.
-const MORE_LINES: [&str; 9] = [
+pub(crate) const MORE_LINES: [&str; 9] = [
     "raw.",
     "cloud-init.",
     "user.",
@@ -473,7 +473,7 @@ pub fn from_yaml(yaml: &str, sections: &[Section]) -> Result<Draft, String> {
 
 /// A key for a message. It can be a value typed into the name, so only what can
 /// be a key's name is quoted.
-fn named(key: &str) -> &str {
+pub(crate) fn named(key: &str) -> &str {
     let name = key
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));

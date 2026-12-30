@@ -201,13 +201,31 @@ void main() {
             await _settle(tester);
             expect(find.byType(Dialog), findsNothing, reason: reason);
           }
-          // The VM from an ISO is a form of the create page.
+          // Walk through the Create wizard steps, including VM from an ISO and
+          // ExtraDeviceDialog.
           router.go('/create');
           await _settle(tester);
-          for (final what in ['Virtual machine', 'ISO', 'windows']) {
+          for (final what in [
+            'mode-vm',
+            'step-source',
+            'ISO',
+            'windows',
+            'step-resources',
+            'step-network',
+            'step-storage',
+            'step-advanced',
+            'step-review',
+          ]) {
             await _tap(tester, what);
           }
           expect(tester.takeException(), isNull, reason: 'create from an ISO');
+          await _tap(tester, 'step-storage');
+          await _tap(tester, 'extra-device-add');
+          await _tap(tester, 'add-extra-gpu');
+          expect(tester.takeException(), isNull, reason: 'extra device dialog');
+          expect(find.byType(Dialog), findsOne);
+          tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+          await _settle(tester);
           await tester.pumpWidget(const SizedBox());
           await tester.pump(const Duration(seconds: 10));
         },

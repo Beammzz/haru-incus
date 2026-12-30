@@ -189,6 +189,7 @@ void main() {
       [null, 'media'],
     );
     await tester.enterText(find.byKey(const ValueKey('name')), 'app');
+    await tap(tester, 'step-source');
     await tester.enterText(find.byKey(const ValueKey('image')), 'nginx');
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey('submit')));

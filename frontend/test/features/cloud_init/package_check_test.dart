@@ -192,10 +192,12 @@ void main() {
     await tester.tap(find.text('Linux container'));
     await tester.pumpAndSettle();
     await create.type(tester, 'name', 'web1');
+    await create.tap(tester, 'step-source');
     await create.tap(tester, 'linux-image');
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ListTile, 'Debian 13 (trixie)'));
     await tester.pumpAndSettle();
+    await create.tap(tester, 'step-setup');
     await create.tap(tester, 'cloud-init');
     await create.tap(tester, 'ci-packages-add');
     await create.type(tester, 'ci-packages.0', 'git');
