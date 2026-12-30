@@ -133,9 +133,8 @@ class _ImageDialogState extends State<_ImageDialog> {
   final _start = FocusNode();
 
   late final List<String> _distributions = () {
-    final seen = <String>{
-      for (final image in widget.images) image.os,
-    }.toList()..sort();
+    final seen = <String>{for (final image in widget.images) image.os}.toList()
+      ..sort();
     return seen;
   }();
 
@@ -215,7 +214,12 @@ class _ImageDialogState extends State<_ImageDialog> {
     final monoMuted = codeStyle.copyWith(color: scheme.onSurfaceVariant);
 
     Widget header(String text, int count) => Padding(
-      padding: const EdgeInsets.fromLTRB(Space.lg, Space.md, Space.lg, Space.xs),
+      padding: const EdgeInsets.fromLTRB(
+        Space.lg,
+        Space.md,
+        Space.lg,
+        Space.xs,
+      ),
       child: Row(
         spacing: Space.sm,
         children: [

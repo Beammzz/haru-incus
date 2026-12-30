@@ -72,9 +72,7 @@ class SearchDialog extends StatelessWidget {
     );
 
     final searchField = CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.arrowDown): ?onDown,
-      },
+      bindings: {const SingleActivator(LogicalKeyboardKey.arrowDown): ?onDown},
       child: TextField(
         key: ValueKey('$name-search'),
         autofocus: true,

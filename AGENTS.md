@@ -3,7 +3,8 @@
 incus-ui: one dashboard over several independent Incus hosts. Hub + per-host agent in Rust (`backend/`), app in Flutter (`frontend/`, web + Android).
 
 - Start with `docs/INDEX.md`, then open only the docs you need.
-- Picking the next feature: see what is still missing against `incus-ui-canonical` in [docs/reference/reference-feature-gaps.md](docs/reference/reference-feature-gaps.md).
+- Picking the next feature: see what is still missing against `incus-ui-canonical` and Incus in [docs/reference/reference-feature-gaps.md](docs/reference/reference-feature-gaps.md) (sorted by priority).
+- Whenever you add a new feature or close a gap, update [docs/reference/reference-feature-gaps.md](docs/reference/reference-feature-gaps.md) and its `updated:` date in the same commit.
 - Doc rules: `docs/README.md`. New doc: copy `docs/_TEMPLATE.md`, then run `docs/index.sh`.
 - When you change behaviour, update the matching doc and its `updated:` date in the same commit.
 - This repo is public. Never commit secrets (certs, keys, passwords, tokens, `.env`), real IPs,
