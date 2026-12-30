@@ -133,7 +133,7 @@ String stepSummary(
         if (iso.iso == null) return 'Pick an ISO';
         return iso.windows ? '${iso.iso!} · Windows' : iso.iso!;
       }
-      return linux.local?.name ?? linux.image?.title ?? 'Pick an image';
+      return linux.local?.label ?? linux.image?.title ?? 'Pick an image';
     case CreateStep.resources:
       final limits = oci ? form : linux;
       final parts = <String>[

@@ -947,6 +947,71 @@ void main() {
       expect(find.text('Image server'), findsNothing);
     });
 
+    testWidgets(
+      'cached image uses description as title and picker filters work',
+      (tester) async {
+        final h = _hub(
+          images: [
+            _image(
+              _cached,
+              cached: true,
+              cloudInit: true,
+              description: 'Debian trixie amd64 (cloud) (20261230_05:24)',
+            ),
+            _image(_web, aliases: ['golden'], description: 'Web base'),
+          ],
+        );
+        await openLinux(tester, h);
+        await _tap(tester, _key('step-source'));
+        await _tap(tester, _key('linux-image'));
+
+        final cachedTile = tester.widget<ListTile>(
+          find.widgetWithText(
+            ListTile,
+            'Debian trixie amd64 (cloud) (20261230_05:24)',
+          ),
+        );
+        expect(
+          (cachedTile.title! as Text).data,
+          'Debian trixie amd64 (cloud) (20261230_05:24)',
+        );
+        expect(find.text('Cached'), findsOneWidget);
+        expect(find.text('debian/trixie/default'), findsOneWidget);
+
+        // Origin filter: Local only hides the image server section.
+        await _tap(tester, find.text('Local').first);
+        expect(find.text('On this host'), findsOneWidget);
+        expect(find.text('Image server'), findsNothing);
+
+        // Cloud-init filter keeps only cloud-init images.
+        await _tap(tester, _key('image-filter-cloud-init'));
+        expect(
+          find.widgetWithText(
+            ListTile,
+            'Debian trixie amd64 (cloud) (20261230_05:24)',
+          ),
+          findsOneWidget,
+        );
+        expect(find.widgetWithText(ListTile, 'golden'), findsNothing);
+
+        // Selecting the cached image shows its description in the field, not the hash.
+        await _tap(
+          tester,
+          find.widgetWithText(
+            ListTile,
+            'Debian trixie amd64 (cloud) (20261230_05:24)',
+          ),
+        );
+        expect(
+          find.descendant(
+            of: _key('linux-image'),
+            matching: find.text('Debian trixie amd64 (cloud) (20261230_05:24)'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
     testWidgets('keeps cloud-init off for an image without it, and warns', (
       tester,
     ) async {
