@@ -69,6 +69,7 @@ class _ImagePickerState extends State<ImagePicker> {
         ? 'No image fits this host and type.'
         : widget.hint;
     return Semantics(
+      container: true,
       button: true,
       enabled: on,
       child: InkWell(

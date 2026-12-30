@@ -1,4 +1,5 @@
 import '../../../api/incus_ui_api.dart';
+import 'create_extras.dart';
 import 'linux_form.dart';
 
 /// What a VM from an ISO has beside what [LinuxForm] shares with one from an
@@ -31,18 +32,34 @@ class IsoForm {
   };
 
   /// Only for a form without [errors].
-  CreateInstanceIso toRequest(String name, LinuxForm linux) =>
-      CreateInstanceIso(
-        kind: CreateInstanceIsoKind.iso,
-        name: name,
-        pool: pool!,
-        iso: iso!,
-        cpus: linux.cpuCount,
-        memoryMib: linux.memoryMib,
-        diskGib: linux.diskGib!,
-        profile: linux.profile,
-        network: linux.network,
-        secureBoot: secureBoot,
-        windows: windows,
-      );
+  CreateInstanceIso toRequest(
+    String name,
+    LinuxForm linux, {
+    CreateExtras? extras,
+  }) {
+    final desc = extras?.description.trim();
+    final pickedProfiles = extras?.profiles;
+    final firstProfile = pickedProfiles != null && pickedProfiles.isNotEmpty
+        ? pickedProfiles.first
+        : linux.profile;
+    return CreateInstanceIso(
+      kind: CreateInstanceIsoKind.iso,
+      name: name,
+      description: desc == null || desc.isEmpty ? null : desc,
+      pool: pool!,
+      iso: iso!,
+      cpus: linux.cpuCount,
+      memoryMib: linux.memoryMib,
+      diskGib: linux.diskGib!,
+      profile: firstProfile,
+      profiles: pickedProfiles != null && pickedProfiles.length > 1
+          ? List.of(pickedProfiles)
+          : null,
+      network: linux.network,
+      secureBoot: secureBoot,
+      windows: windows,
+      extraDevices: extras?.toExtraDevices(),
+      config: extras?.toConfigEntries(isVm: true, fromIso: true),
+    );
+  }
 }

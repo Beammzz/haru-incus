@@ -3,13 +3,14 @@ import 'package:flutter/foundation.dart' show UniqueKey;
 import '../../../api/incus_ui_api.dart';
 import '../../instances/data/instance_view.dart';
 import 'compute_limits.dart';
+import 'create_extras.dart';
 
 /// What `/create` makes: an OCI container, or a Linux one or a VM from an image
 /// of the image server.
 enum CreateMode { oci, container, vm }
 
 /// One row of a list in the form. [id] stays with it when others are removed.
-sealed class FormRow {
+abstract class FormRow {
   final id = UniqueKey();
 
   /// Nothing typed: the row isn't checked or sent.
@@ -291,37 +292,49 @@ class CreateForm with ComputeLimits {
   }
 
   /// Only for a form without [errors].
-  CreateInstanceOci toRequest() => CreateInstanceOci(
-    kind: CreateInstanceOciKind.oci,
-    name: name.trim(),
-    registry: registry!,
-    image: image.trim(),
-    tag: tag.trim(),
-    entrypoint: entrypoint.trim().isEmpty ? null : entrypoint,
-    cpus: cpuCount,
-    memoryMib: memoryMib,
-    env: [
-      for (final row in env)
-        if (!row.isBlank) ConfigEntry(key: row.name.trim(), value: row.value),
-    ],
-    ports: [
-      for (final row in ports)
-        if (!row.isBlank)
-          PortMap(
-            protocol: row.protocol,
-            host: int.parse(row.host),
-            container: int.parse(row.container),
-          ),
-    ],
-    volumes: [
-      for (final row in volumes)
-        if (!row.isBlank)
-          VolumeMount(
-            kind: row.kind,
-            pool: row.kind == VolumeKind.path ? null : row.pool,
-            source: row.source.trim(),
-            path: row.path.trim(),
-          ),
-    ],
-  );
+  CreateInstanceOci toRequest({CreateExtras? extras}) {
+    final desc = extras?.description.trim();
+    final profiles = extras?.profiles;
+    final hasCustomProfiles =
+        profiles != null &&
+        profiles.isNotEmpty &&
+        (profiles.length > 1 || profiles.single != 'default');
+    return CreateInstanceOci(
+      kind: CreateInstanceOciKind.oci,
+      name: name.trim(),
+      description: desc == null || desc.isEmpty ? null : desc,
+      registry: registry!,
+      image: image.trim(),
+      tag: tag.trim(),
+      entrypoint: entrypoint.trim().isEmpty ? null : entrypoint,
+      cpus: cpuCount,
+      memoryMib: memoryMib,
+      profiles: hasCustomProfiles ? List.of(profiles) : null,
+      extraDevices: extras?.toExtraDevices(),
+      config: extras?.toConfigEntries(isVm: false, fromIso: false),
+      env: [
+        for (final row in env)
+          if (!row.isBlank) ConfigEntry(key: row.name.trim(), value: row.value),
+      ],
+      ports: [
+        for (final row in ports)
+          if (!row.isBlank)
+            PortMap(
+              protocol: row.protocol,
+              host: int.parse(row.host),
+              container: int.parse(row.container),
+            ),
+      ],
+      volumes: [
+        for (final row in volumes)
+          if (!row.isBlank)
+            VolumeMount(
+              kind: row.kind,
+              pool: row.kind == VolumeKind.path ? null : row.pool,
+              source: row.source.trim(),
+              path: row.path.trim(),
+            ),
+      ],
+    );
+  }
 }

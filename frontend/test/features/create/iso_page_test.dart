@@ -34,8 +34,8 @@ Future<FakeEvents> _openIso(
   Size size = wide,
 }) async {
   final events = await openCreate(tester, hub, size: size);
-  // The only online host of the default two.
   await mode(tester, 'Virtual machine');
+  await step(tester, 'source');
   await mode(tester, 'ISO');
   return events;
 }
@@ -49,17 +49,21 @@ Future<void> _pickIso(WidgetTester tester, String name) =>
 void main() {
   testWidgets('the_choice_is_only_under_virtual_machine', (tester) async {
     await openCreate(tester, _hub());
+    await step(tester, 'source');
     expect(field('source'), findsNothing);
     await mode(tester, 'Linux container');
+    await step(tester, 'source');
     expect(field('source'), findsNothing);
     await mode(tester, 'Virtual machine');
+    await step(tester, 'source');
     expect(field('source'), findsOneWidget);
     expect(field('linux-image'), findsOneWidget);
     expect(field('iso'), findsNothing);
 
     await mode(tester, 'ISO');
     expect(field('linux-image'), findsNothing);
-    expect(field('cloud-init'), findsNothing);
+    // Cloud-init step is omitted for VM from ISO.
+    expect(field('step-setup'), findsNothing);
     expect(_switch(tester, 'secure-boot').value, true);
     expect(_switch(tester, 'windows').value, false);
   });
@@ -67,15 +71,19 @@ void main() {
   testWidgets('an_iso_and_a_disk_are_needed', (tester) async {
     final hub = _hub();
     await _openIso(tester, hub);
+    await step(tester, 'basics');
     await type(tester, 'name', 'vm1');
+    await step(tester, 'review');
     await tap(tester, 'submit');
-    expect(find.text('Pick an ISO.'), findsOneWidget);
-    expect(find.text('A VM from an ISO needs a disk size.'), findsOneWidget);
     expect(
       find.text('Check the highlighted fields above: ISO, Disk.'),
       findsOneWidget,
     );
     expect(hub.sent('POST', createA), isEmpty);
+    await tap(tester, 'review-fix-source');
+    expect(find.text('Pick an ISO.'), findsOneWidget);
+    await step(tester, 'resources');
+    expect(find.text('A VM from an ISO needs a disk size.'), findsOneWidget);
   });
 
   testWidgets('the_vm_is_sent_and_its_screen_opens', (tester) async {
@@ -85,16 +93,28 @@ void main() {
     final events = await openCreate(tester, hub);
     await mode(tester, 'Virtual machine');
     // What was typed for an image and fits both stays; what doesn't isn't sent.
+    await step(tester, 'source');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'setup');
     await tap(tester, 'cloud-init');
+    await step(tester, 'resources');
     await type(tester, 'cpus', '2');
     await type(tester, 'memory', '4');
+
+    await step(tester, 'source');
     await mode(tester, 'ISO');
-    expect(typed(tester, 'cpus'), '2');
-    await type(tester, 'name', 'vm1');
     await _pickIso(tester, 'debian');
+
+    await step(tester, 'resources');
+    expect(typed(tester, 'cpus'), '2');
     await type(tester, 'disk', '20');
+
+    await step(tester, 'network');
     await pick(tester, 'network', 'incusbr0');
+
+    await step(tester, 'basics');
+    await type(tester, 'name', 'vm1');
+
     await tap(tester, 'submit');
     expect(hub.sent('POST', createA).single.json, {
       'kind': 'iso',
@@ -127,8 +147,9 @@ void main() {
     await _pickIso(tester, 'debian');
     await tap(tester, 'windows');
     await mode(tester, 'Image');
-    await type(tester, 'name', 'vm1');
     await pickImage(tester, 'Debian 13 (trixie)');
+    await step(tester, 'basics');
+    await type(tester, 'name', 'vm1');
     await tap(tester, 'submit');
     final sent = hub.sent('POST', createA).single.json as Map<String, Object?>;
     expect(sent['kind'], 'image');
@@ -155,12 +176,12 @@ void main() {
     await tester.tap(find.widgetWithText(TextButton, 'Cancel').last);
     await tester.pumpAndSettle();
 
-    await type(tester, 'name', 'vm1');
-    // The name field still scrolls into view.
-    await tester.pumpAndSettle();
     await _pickIso(tester, 'win11');
-    await type(tester, 'disk', '64');
     await tap(tester, 'secure-boot');
+    await step(tester, 'basics');
+    await type(tester, 'name', 'vm1');
+    await step(tester, 'resources');
+    await type(tester, 'disk', '64');
     await tap(tester, 'submit');
     final sent = hub.sent('POST', createA).single.json as Map<String, Object?>;
     expect(sent['windows'], true);
@@ -177,17 +198,28 @@ void main() {
     await openCreate(tester, hub);
     await pick(tester, 'host', 'alpha');
     await mode(tester, 'Virtual machine');
+    await step(tester, 'source');
     await mode(tester, 'ISO');
     await _pickIso(tester, 'debian');
+    await step(tester, 'basics');
     await pick(tester, 'host', 'gamma');
+    await step(tester, 'source');
     expect(inField('iso', 'debian'), findsOneWidget);
+    await step(tester, 'basics');
     await pick(tester, 'host', 'alpha');
+    await step(tester, 'source');
     await _pickIso(tester, 'win11');
+    await step(tester, 'basics');
     await pick(tester, 'host', 'gamma');
+    await step(tester, 'source');
     expect(inField('iso', 'win11'), findsNothing);
+    await step(tester, 'basics');
     await type(tester, 'name', 'vm1');
+    await step(tester, 'resources');
     await type(tester, 'disk', '20');
+    await step(tester, 'review');
     await tap(tester, 'submit');
+    await tap(tester, 'review-fix-source');
     expect(find.text('Pick an ISO.'), findsOneWidget);
   });
 
@@ -198,9 +230,12 @@ void main() {
     await openCreate(tester, hub);
     await pick(tester, 'host', 'alpha');
     await mode(tester, 'Virtual machine');
+    await step(tester, 'source');
     await mode(tester, 'ISO');
+    await step(tester, 'basics');
     await pick(tester, 'host', 'gamma');
     expect(picked(tester), 'Linux container');
+    await step(tester, 'source');
     expect(field('iso'), findsNothing);
   });
 
@@ -218,6 +253,7 @@ void main() {
     final answered = Completer<void>();
     final hub = _hub()..hold('GET', _storageA, answered.future);
     await _openIso(tester, hub);
+    await step(tester, 'review');
     expect(canCreate(tester), false);
     answered.complete();
     await tester.pumpAndSettle();

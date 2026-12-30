@@ -388,7 +388,7 @@ async fn a_shell_never_reaches_the_log() {
         let login = dir.join("login");
         let script = "#!/bin/sh\ntest \"$*\" = '-f harumi' && echo pid $$ && read -r line && \
             echo host-$line && read -r line\n";
-        std::fs::write(&login, script).unwrap();
+        common::write_executable(&login, script);
         std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o700)).unwrap();
         let log_file = dir.join("log");
         let mut agent = std::process::Command::new(env!("CARGO_BIN_EXE_incus-ui-agent"))

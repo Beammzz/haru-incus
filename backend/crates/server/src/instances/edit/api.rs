@@ -208,7 +208,7 @@ async fn inherited(
 }
 
 /// The graphics cards on PCI, which a `gpu` device can name.
-async fn gpus(registry: &Registry, host: &str) -> Vec<Gpu> {
+pub(crate) async fn gpus(registry: &Registry, host: &str) -> Vec<Gpu> {
     // Without them the editor still loads.
     let resources = incus::get(registry, host, "/1.0/resources").await;
     let resources = resources.unwrap_or_default();

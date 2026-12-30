@@ -927,6 +927,7 @@ void main() {
       tester,
     ) async {
       await openLinux(tester, hub());
+      await _tap(tester, _key('step-source'));
 
       await _tap(tester, _key('linux-image'));
       expect(find.text('On this host'), findsOneWidget);
@@ -952,8 +953,10 @@ void main() {
       final h = hub();
       final events = await openLinux(tester, h);
       await _type(tester, 'name', 'web2');
+      await _tap(tester, _key('step-source'));
       await _tap(tester, _key('linux-image'));
       await _tap(tester, find.widgetWithText(ListTile, 'golden'));
+      await _tap(tester, _key('step-setup'));
 
       expect(cloudInit(tester).value, isFalse);
       expect(cloudInit(tester).onChanged, isNotNull);
@@ -981,9 +984,10 @@ void main() {
       await _menu(tester, _split, 'create-image');
       await tester.pumpAndSettle();
       expect(find.text('split-vm'), findsOneWidget);
+      await _type(tester, 'name', 'vm2');
+      await _tap(tester, _key('step-setup'));
       // It has cloud-init, which stays to be switched on.
       expect(cloudInit(tester).value, isFalse);
-      await _type(tester, 'name', 'vm2');
       await _press(tester, _key('submit'));
       expect(h.sent('POST', _create).single.json, {
         'kind': 'image',
@@ -1007,6 +1011,7 @@ void main() {
         );
       final events = await openLinux(tester, h);
       await _type(tester, 'name', 'web2');
+      await _tap(tester, _key('step-source'));
       await _tap(tester, _key('linux-image'));
       await _tap(tester, find.widgetWithText(ListTile, 'golden'));
       await _press(tester, _key('submit'));

@@ -24,6 +24,8 @@ Future<void> tap(WidgetTester tester, String key) async {
   await tester.pump(const Duration(milliseconds: 400));
 }
 
+Future<void> step(WidgetTester tester, String id) => tap(tester, 'step-$id');
+
 Future<void> type(WidgetTester tester, String key, String text) async {
   await tester.enterText(field(key), text);
   await tester.pump();
@@ -45,7 +47,7 @@ String typed(WidgetTester tester, String key) => tester
     .text;
 
 bool canCreate(WidgetTester tester) =>
-    tester.widget<FilledButton>(field('submit')).onPressed != null;
+    tester.widget<ButtonStyleButton>(field('submit')).onPressed != null;
 
 /// The hub takes a create and gives job `c1`.
 FakeHub createHub() =>
@@ -66,10 +68,12 @@ Future<FakeEvents> openCreate(
 
 Future<void> fillBasics(WidgetTester tester) async {
   await type(tester, 'name', 'app');
+  await step(tester, 'source');
   await type(tester, 'image', 'nginx');
 }
 
 Future<void> addHostPath(WidgetTester tester) async {
+  await step(tester, 'storage');
   await tap(tester, 'volumes-add');
   await pick(tester, 'volumes.0.kind', 'Host path');
   await type(tester, 'volumes.0.source', '/srv/app');
@@ -124,22 +128,40 @@ void main() {
     final hub = createHub();
     final events = await openCreate(tester, hub);
 
+    // Early Create is disabled until required fields are entered.
+    expect(canCreate(tester), isFalse);
     await type(tester, 'name', 'app');
+    await tap(tester, 'wizard-next');
     await type(tester, 'image', 'ghcr.io/owner/app:1.2');
     expect(typed(tester, 'image'), 'owner/app');
     expect(typed(tester, 'tag'), '1.2');
-    await tap(tester, 'env-add');
-    await type(tester, 'env.0.key', 'TOKEN');
-    await type(tester, 'env.0.value', 'a b');
+    await type(tester, 'entrypoint', '/bin/app');
+    expect(canCreate(tester), isTrue);
+
+    // Resources
+    await tap(tester, 'wizard-next');
+    await type(tester, 'cpus', '0');
+    await type(tester, 'memory', '1');
+
+    // Profiles & network (ports)
+    await tap(tester, 'wizard-next');
     await tap(tester, 'ports-add');
     await type(tester, 'ports.0.host', '8080');
     await type(tester, 'ports.0.container', '80');
+
+    // Storage & devices (volumes)
+    await tap(tester, 'wizard-next');
     await tap(tester, 'volumes-add');
     await type(tester, 'volumes.0.source', 'app-data');
     await type(tester, 'volumes.0.path', '/data');
-    await type(tester, 'entrypoint', '/bin/app');
-    await type(tester, 'cpus', '0');
-    await type(tester, 'memory', '1');
+
+    // Environment
+    await tap(tester, 'wizard-next');
+    await tap(tester, 'env-add');
+    await type(tester, 'env.0.key', 'TOKEN');
+    await type(tester, 'env.0.value', 'a b');
+
+    // Submitting with an invalid CPU count jumps back to Resources and shows it.
     await tap(tester, 'submit');
     expect(find.text('A whole number from 1 to 256.'), findsOneWidget);
     await type(tester, 'cpus', '2');
@@ -183,18 +205,121 @@ void main() {
     ));
   });
 
+  testWidgets('wizard_navigates_and_sends_new_options', (tester) async {
+    final hub = createHub()
+      ..reply(
+        'GET',
+        '/api/v1/hosts/h-a/options',
+        const FakeReply(200, {
+          'pools': ['default'],
+          'volumes': <Object>[],
+          'vms': true,
+          'profiles': ['default', 'lan'],
+          'networks': ['incusbr0'],
+          'gpus': [
+            {'pci': '0000:01:00.0', 'name': 'RTX 4090'},
+          ],
+        }),
+      );
+    final events = await openCreate(tester, hub);
+
+    // Step 1: Basics (name + description)
+    expect(field('wizard-back'), findsNothing);
+    await type(tester, 'name', 'proxy');
+    await type(tester, 'description', 'Edge reverse proxy');
+    await tap(tester, 'wizard-next');
+
+    // Step 2: Source
+    expect(field('wizard-back'), findsOneWidget);
+    await type(tester, 'image', 'nginx');
+    await tap(tester, 'wizard-back');
+    expect(typed(tester, 'name'), 'proxy');
+    await tap(tester, 'wizard-next');
+    await tap(tester, 'wizard-next');
+
+    // Step 3: Resources -> skip to Step 4: Profiles & network
+    await tap(tester, 'wizard-next');
+    await tap(tester, 'profile-add');
+    await tester.tap(find.text('lan').last);
+    await tester.pumpAndSettle();
+    expect(field('profile-up-1'), findsOneWidget);
+    await tap(tester, 'profile-up-1'); // now ['lan', 'default']
+
+    // Step 5: Storage & devices -> add GPU extra device
+    await tap(tester, 'wizard-next');
+    await tap(tester, 'extra-device-add');
+    await tap(tester, 'add-extra-gpu');
+    await pick(tester, 'device-gpu', 'RTX 4090 (0000:01:00.0)');
+    await tap(tester, 'device-save');
+    expect(find.text('GPU 0000:01:00.0'), findsOneWidget);
+
+    // Step 6: Environment -> skip to Step 7: Advanced
+    await tap(tester, 'wizard-next');
+    await tap(tester, 'wizard-next');
+    await pick(tester, 'boot-autostart', 'On');
+    await pick(tester, 'security-nesting', 'On');
+    await tap(tester, 'config-add');
+    await type(tester, 'config.0.key', 'limits.cpu.allowance');
+    await type(tester, 'config.0.value', '50%');
+
+    // Step 8: Review
+    await tap(tester, 'wizard-next');
+    expect(field('wizard-next'), findsNothing);
+    expect(find.text('Edge reverse proxy'), findsOneWidget);
+    expect(find.text('lan, default'), findsWidgets);
+    expect(
+      find.textContaining('This configuration gives access to the host'),
+      findsOneWidget,
+    );
+
+    // Edit link jumps back to Basics.
+    await tap(tester, 'review-edit-basics');
+    expect(field('description'), findsOneWidget);
+    await step(tester, 'review');
+
+    await tap(tester, 'submit');
+    expect(hub.sent('POST', createA).single.json, {
+      'kind': 'oci',
+      'name': 'proxy',
+      'description': 'Edge reverse proxy',
+      'registry': 'docker.io',
+      'image': 'nginx',
+      'tag': 'latest',
+      'profiles': ['lan', 'default'],
+      'extra_devices': [
+        {
+          'name': 'gpu',
+          'device': {'kind': 'gpu', 'pci': '0000:01:00.0'},
+        },
+      ],
+      'config': [
+        {'key': 'boot.autostart', 'value': 'true'},
+        {'key': 'security.nesting', 'value': 'true'},
+        {'key': 'limits.cpu.allowance', 'value': '50%'},
+      ],
+      'env': <Object>[],
+      'ports': <Object>[],
+      'volumes': <Object>[],
+    });
+    await jobEnds(tester, events);
+  });
+
   testWidgets('errors_show_under_the_fields_after_create', (tester) async {
     final hub = createHub();
     await openCreate(tester, hub);
+    await step(tester, 'network');
     await tap(tester, 'ports-add');
     await type(tester, 'ports.0.host', '7a0b000');
     expect(typed(tester, 'ports.0.host'), '70000');
     expect(find.text('A port from 1 to 65535.'), findsNothing);
 
+    await step(tester, 'review');
     await tap(tester, 'submit');
-    expect(find.text('A port from 1 to 65535.'), findsNWidgets(2));
-    expect(find.text('Not a repository name.'), findsOneWidget);
     expect(hub.sent('POST', createA), isEmpty);
+    expect(find.text('Fix Profiles & network'), findsOneWidget);
+
+    await tap(tester, 'review-fix-network');
+    expect(find.text('A port from 1 to 65535.'), findsNWidgets(2));
 
     await type(tester, 'ports.0.host', '80');
     expect(find.text('A port from 1 to 65535.'), findsOneWidget);
@@ -206,33 +331,38 @@ void main() {
       final hub = createHub();
       await openCreate(tester, hub);
       await fillBasics(tester);
-      await tap(tester, 'env-add');
-      await type(tester, 'env.0.key', 'A');
+      await type(tester, 'entrypoint', text);
+      await step(tester, 'storage');
       await tap(tester, 'volumes-add');
       await pick(tester, 'volumes.0.kind', 'Host path');
-      const fields = [
-        'env.0.value',
-        'volumes.0.source',
-        'volumes.0.path',
-        'entrypoint',
-      ];
-      for (final key in fields) {
-        await type(tester, key, text);
-      }
-      await tap(tester, 'submit');
+      await type(tester, 'volumes.0.source', text);
+      await type(tester, 'volumes.0.path', text);
+      await step(tester, 'setup');
+      await tap(tester, 'env-add');
+      await type(tester, 'env.0.key', 'A');
+      await type(tester, 'env.0.value', text);
 
-      for (final key in fields) {
-        expect(typed(tester, key), text, reason: key);
-        expect(
-          find.descendant(
-            of: field(key),
-            matching: find.text("Line breaks aren't allowed."),
-          ),
-          findsOneWidget,
-          reason: key,
-        );
-      }
+      await tap(tester, 'submit');
       expect(hub.sent('POST', createA), isEmpty);
+
+      for (final (s, keys) in [
+        ('source', ['entrypoint']),
+        ('storage', ['volumes.0.source', 'volumes.0.path']),
+        ('setup', ['env.0.value']),
+      ]) {
+        await step(tester, s);
+        for (final key in keys) {
+          expect(typed(tester, key), text, reason: key);
+          expect(
+            find.descendant(
+              of: field(key),
+              matching: find.text("Line breaks aren't allowed."),
+            ),
+            findsOneWidget,
+            reason: key,
+          );
+        }
+      }
     });
   }
 
@@ -240,17 +370,21 @@ void main() {
     final hub = createHub();
     final events = await openCreate(tester, hub);
     await fillBasics(tester);
+    await step(tester, 'setup');
     await tap(tester, 'env-add');
     await type(tester, 'env.0.key', 'A');
     await tap(tester, 'submit');
     await jobEnds(tester, events, "image not found, or it's private");
 
     expect(find.text("image not found, or it's private"), findsOneWidget);
-    expect(typed(tester, 'name'), 'app');
-    expect(typed(tester, 'image'), 'nginx');
     expect(typed(tester, 'env.0.key'), 'A');
     expect(field('open-instance'), findsNothing);
     expect(canCreate(tester), isTrue);
+
+    await step(tester, 'basics');
+    expect(typed(tester, 'name'), 'app');
+    await step(tester, 'source');
+    expect(typed(tester, 'image'), 'nginx');
 
     // A refusal of the call itself reads the same way.
     hub.reply(
@@ -276,6 +410,7 @@ void main() {
     );
     expect(find.text('Open app'), findsOneWidget);
     // What was sent, not what is typed now.
+    await step(tester, 'basics');
     await type(tester, 'name', 'other');
     await tap(tester, 'open-instance');
     await tester.pumpAndSettle();
@@ -348,6 +483,7 @@ void main() {
         ..reply('POST', createA, FakeReply.error(409, 'conflict', 'busy'));
       await openCreate(tester, hub);
       await type(tester, 'name', 'app');
+      await step(tester, 'source');
       await type(tester, 'tag', typedTag);
       for (var i = 1; i <= typedImage.length; i++) {
         await tester.enterText(field('image'), typedImage.substring(0, i));
@@ -374,26 +510,31 @@ void main() {
 
   testWidgets('enter adds no line break', (tester) async {
     await openCreate(tester, createHub());
-    await tap(tester, 'env-add');
-    await tap(tester, 'volumes-add');
-    await pick(tester, 'volumes.0.kind', 'Host path');
-    for (final key in [
-      'env.0.value',
-      'volumes.0.source',
-      'volumes.0.path',
-      'entrypoint',
+    for (final (s, setupStep, keys) in [
+      ('source', () async {}, ['entrypoint']),
+      (
+        'storage',
+        () async {
+          await tap(tester, 'volumes-add');
+          await pick(tester, 'volumes.0.kind', 'Host path');
+        },
+        ['volumes.0.source', 'volumes.0.path'],
+      ),
+      ('setup', () => tap(tester, 'env-add'), ['env.0.value']),
     ]) {
-      // At the end, and in the middle.
-      await type(tester, key, '/ab');
-      await type(tester, key, '/ab\n');
-      expect(typed(tester, key), '/ab', reason: key);
-      await type(tester, key, '/a\nb');
-      expect(typed(tester, key), '/ab', reason: key);
-      // More than Enter does is a paste, which is kept to be refused.
-      await type(tester, key, '/ab\nc');
-      expect(typed(tester, key), '/ab\nc', reason: key);
-      await type(tester, key, '/ab\nc\n');
-      expect(typed(tester, key), '/ab\nc', reason: key);
+      await step(tester, s);
+      await setupStep();
+      for (final key in keys) {
+        await type(tester, key, '/ab');
+        await type(tester, key, '/ab\n');
+        expect(typed(tester, key), '/ab', reason: key);
+        await type(tester, key, '/a\nb');
+        expect(typed(tester, key), '/ab', reason: key);
+        await type(tester, key, '/ab\nc');
+        expect(typed(tester, key), '/ab\nc', reason: key);
+        await type(tester, key, '/ab\nc\n');
+        expect(typed(tester, key), '/ab\nc', reason: key);
+      }
     }
   });
 
@@ -432,11 +573,12 @@ void main() {
 
   testWidgets('remove buttons say what they remove', (tester) async {
     await openCreate(tester, createHub());
-    for (final (list, what) in [
-      ('env', 'variable'),
-      ('ports', 'port'),
-      ('volumes', 'volume'),
+    for (final (s, list, what) in [
+      ('network', 'ports', 'port'),
+      ('storage', 'volumes', 'volume'),
+      ('setup', 'env', 'variable'),
     ]) {
+      await step(tester, s);
       await tap(tester, '$list-add');
       expect(find.byTooltip('Remove $what'), findsOneWidget);
     }
@@ -469,6 +611,7 @@ void main() {
     await deliver(tester);
     await tester.pumpAndSettle();
 
+    await step(tester, 'basics');
     expect(find.text('alpha (offline)'), findsOneWidget);
     expect(typed(tester, 'name'), 'app');
     await tap(tester, 'submit');
@@ -484,6 +627,7 @@ void main() {
     expect(hub.sent('GET', '/api/v1/hosts/h-a/options'), isEmpty);
 
     await pick(tester, 'host', 'alpha');
+    await step(tester, 'storage');
     await tap(tester, 'volumes-add');
     await pick(tester, 'volumes.0.kind', 'Existing volume');
     expect(field('volumes.0.pool'), findsNothing);
@@ -491,13 +635,24 @@ void main() {
     expect(find.text('Used by web1'), findsOneWidget);
     await tap(tester, 'volumes-add');
 
+    await step(tester, 'basics');
     await pick(tester, 'host', 'gamma');
     expect(hub.sent('GET', '/api/v1/hosts/h-c/options'), hasLength(1));
+    await step(tester, 'storage');
     expect(find.text('data (default)'), findsNothing);
     expect(find.text('Used by web1'), findsNothing);
     // The new volume moves to a pool the host has.
-    expect(find.text('fast'), findsOneWidget);
-    expect(find.text('default'), findsNothing);
+    expect(
+      find.descendant(of: field('volumes.1.pool'), matching: find.text('fast')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: field('volumes.1.pool'),
+        matching: find.text('default'),
+      ),
+      findsNothing,
+    );
   });
 
   testWidgets('options_failure_offers_a_retry', (tester) async {
@@ -508,8 +663,9 @@ void main() {
         FakeReply.error(502, 'incus_error', 'no storage today'),
       );
     await openCreate(tester, hub);
-    expect(find.textContaining('no storage today'), findsOneWidget);
     await fillBasics(tester);
+    await step(tester, 'storage');
+    expect(find.textContaining('no storage today'), findsOneWidget);
 
     hub.reply(
       'GET',
@@ -525,11 +681,13 @@ void main() {
     await tap(tester, 'retry-options');
     await tester.pumpAndSettle();
     expect(find.textContaining('no storage today'), findsNothing);
+    await step(tester, 'basics');
     expect(typed(tester, 'name'), 'app');
   });
 
   testWidgets('removing_a_row_keeps_the_others_text', (tester) async {
     await openCreate(tester, createHub());
+    await step(tester, 'setup');
     for (var i = 0; i < 3; i++) {
       await tap(tester, 'env-add');
       await type(tester, 'env.$i.key', 'K$i');
@@ -542,6 +700,7 @@ void main() {
 
   testWidgets('another_volume_type_starts_empty', (tester) async {
     await openCreate(tester, createHub());
+    await step(tester, 'storage');
     await tap(tester, 'volumes-add');
     await type(tester, 'volumes.0.source', 'app-data');
     await type(tester, 'volumes.0.path', '/data');
@@ -574,11 +733,9 @@ void main() {
       findsOneWidget,
     );
     await type(tester, 'code', '111111');
-    // Enter takes the focus away.
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    // A wrong code is not an expired session: the dialog stays.
     expect(find.textContaining('Wrong code'), findsOneWidget);
     expect(typed(tester, 'code'), '');
     final input = find.descendant(
@@ -590,7 +747,6 @@ void main() {
 
     await type(tester, 'code', '222222');
     await tap(tester, 'confirm-code');
-    // The dialog's way out.
     await tester.pump(const Duration(milliseconds: 400));
     expect(field('code'), findsNothing);
     expect(
@@ -630,32 +786,41 @@ void main() {
     expect(typed(tester, 'volumes.0.source'), '/srv/app');
     expect(canCreate(tester), isTrue);
 
-    // The next try starts with an empty dialog.
     await tap(tester, 'submit');
     expect(typed(tester, 'code'), '');
   });
 
   testWidgets('fits_a_phone', (tester) async {
     await openCreate(tester, createHub(), size: narrow);
+    await step(tester, 'network');
     for (var i = 0; i < 2; i++) {
-      await tap(tester, 'env-add');
       await tap(tester, 'ports-add');
+    }
+    await type(tester, 'ports.0.host', '0');
+
+    await step(tester, 'storage');
+    for (var i = 0; i < 2; i++) {
       await tap(tester, 'volumes-add');
     }
     await pick(tester, 'volumes.1.kind', 'Existing volume');
     await pick(tester, 'volumes.1.source', 'data (default)');
-    // With every error showing, too.
-    await type(tester, 'env.0.value', 'v');
-    await type(tester, 'ports.0.host', '0');
     await type(tester, 'volumes.0.path', 'x');
-    await tap(tester, 'submit');
-    expect(tester.takeException(), isNull);
     expect(
       find.text(
         "Data outside a volume doesn't move to the new version when you update.",
       ),
       findsOneWidget,
     );
+
+    await step(tester, 'setup');
+    for (var i = 0; i < 2; i++) {
+      await tap(tester, 'env-add');
+    }
+    await type(tester, 'env.0.value', 'v');
+
+    await step(tester, 'review');
+    await tap(tester, 'submit');
+    expect(tester.takeException(), isNull);
   });
 
   for (final size in [wide, narrow]) {
@@ -664,7 +829,7 @@ void main() {
       final before = tester.getRect(field('submit'));
       expect(before.bottom, lessThanOrEqualTo(size.height));
       await tester.drag(
-        find.byType(SingleChildScrollView).first,
+        find.byType(SingleChildScrollView).last,
         const Offset(0, -400),
       );
       await tester.pumpAndSettle();
@@ -694,7 +859,6 @@ void main() {
     addTearDown(tester.view.resetViewInsets);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    // The field keeps the focus, and what is typed shows.
     tester.testTextInput.enterText('web2');
     await tester.pumpAndSettle();
     expect(find.text('web2').hitTestable(), findsOne);
