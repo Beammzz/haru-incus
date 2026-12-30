@@ -638,19 +638,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('web servers'), findsOneWidget);
       expect(_key('user:web1'), findsOneWidget);
-      for (final key in [
-        'profile-actions',
-        'edit-general',
-        'edit-resources',
-        'edit-boot',
-        'edit-security',
-        'edit-environment',
-        'edit-cloud-init',
-        'add-device',
-        'edit-yaml',
-      ]) {
+      for (final key in ['profile-actions', 'edit-general', 'edit-yaml']) {
         expect(_enabled(tester, key), isFalse, reason: key);
       }
+      for (final (section, button) in [
+        ('section-resources', 'edit-resources'),
+        ('section-boot', 'edit-boot'),
+        ('section-security', 'edit-security'),
+        ('section-environment', 'edit-environment'),
+        ('section-cloud-init', 'edit-cloud-init'),
+      ]) {
+        await _tap(tester, section);
+        expect(_enabled(tester, button), isFalse, reason: button);
+      }
+      await _tap(tester, 'section-devices');
+      expect(_enabled(tester, 'add-device'), isFalse, reason: 'add-device');
       expect(tester.widget<TextButton>(_key('edit:eth0')).onPressed, isNull);
       expect(tester.widget<TextButton>(_key('remove:eth0')).onPressed, isNull);
     });
