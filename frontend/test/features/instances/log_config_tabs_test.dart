@@ -150,12 +150,29 @@ void main() {
   testWidgets('config_hides_secrets_until_tapped', (tester) async {
     await pumpApp(tester, hub: hubWithLog(''));
     await openTab(tester, 'config');
+
+    await tester.tap(key('section-resources'));
+    await tester.pumpAndSettle();
     expect(find.text('384MB'), findsOneWidget);
+
+    await tester.tap(key('section-devices'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('nvme'), findsOneWidget);
-    expect(find.textContaining('hunter2'), findsNothing);
+
+    await tester.tap(key('section-cloud-init'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('tops3cret'), findsNothing);
+    expect(find.text('••••••'), findsOneWidget);
+
+    await tester.tap(key('section-other-settings'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('v3ndor'), findsNothing);
-    expect(find.text('••••••'), findsNWidgets(3));
+    expect(find.text('••••••'), findsOneWidget);
+
+    await tester.tap(key('section-environment'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('hunter2'), findsNothing);
+    expect(find.text('••••••'), findsOneWidget);
 
     await tester.ensureVisible(key('reveal:environment.DB_PASSWORD'));
     await tester.pump();
@@ -176,6 +193,9 @@ void main() {
     await tester.tap(find.widgetWithText(Tab, 'Config'));
     await tester.pumpAndSettle();
     expect(location(tester), '/hosts/h-a/instances/web1?tab=config');
+    await tester.ensureVisible(key('section-resources'));
+    await tester.tap(key('section-resources'));
+    await tester.pumpAndSettle();
     expect(find.text('384MB'), findsOneWidget);
     // Switching tabs does not read the detail again.
     expect(hub.sent('GET', web), hasLength(1));

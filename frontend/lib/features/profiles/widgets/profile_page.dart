@@ -74,7 +74,7 @@ class ProfilePage extends ConsumerWidget {
                       Center(
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(
-                            maxWidth: Widths.page,
+                            maxWidth: Widths.pageWide,
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,

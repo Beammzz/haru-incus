@@ -5,9 +5,11 @@ import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../api/incus_ui_api.dart' show TaskState;
 import '../../../core/api.dart';
 import '../../../core/hub_socket.dart';
 import '../../../core/session.dart';
+import '../../tasks/providers/local_tasks_provider.dart';
 import '../providers/open_shells.dart';
 import 'shell_target.dart';
 
@@ -86,6 +88,7 @@ class ShellConnection {
         : null;
     final auth = ref.read(apiProvider).auth;
     final openShells = ref.read(openShellsProvider.notifier);
+    final localTasks = ref.read(localTasksProvider.notifier);
     // Neither a failed upgrade nor a lost socket says whether the session is
     // over. If it is, this call's 401 signs the app out.
     void probe() => auth.getMe().ignore();
@@ -149,13 +152,39 @@ class ShellConnection {
     // Closing either ends nothing in the instance.
     final console = target.console || target.screen;
     final screen = target.screen;
+    final taskKind = name == null
+        ? 'session.host_shell'
+        : screen
+        ? 'session.screen'
+        : target.console
+        ? 'session.console'
+        : 'session.shell';
     openShells.add(console: console, screen: screen, name: name);
-    opened.done
-        .then(
-          (_) =>
-              openShells.remove(console: console, screen: screen, name: name),
-        )
-        .ignore();
+    final taskId = localTasks.start(
+      kind: taskKind,
+      hostId: target.hostId,
+      project: target.project,
+      target: name,
+      message: 'Connected',
+    );
+    opened.done.then((end) {
+      openShells.remove(console: console, screen: screen, name: name);
+      final failed = end.error != null || end.lost;
+      final message = end.error != null
+          ? end.error!.message
+          : end.lost
+          ? 'Connection lost'
+          : console
+          ? 'Closed'
+          : end.code == null
+          ? 'Ended'
+          : 'Ended (code ${end.code})';
+      localTasks.finish(
+        taskId,
+        state: failed ? TaskState.failure : TaskState.success,
+        message: message,
+      );
+    }).ignore();
     return opened;
   }
 

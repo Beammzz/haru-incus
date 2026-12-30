@@ -6,6 +6,7 @@ import '../../../core/api.dart';
 import '../../../core/confirm.dart';
 import '../../../core/tokens.dart';
 import '../../instances/data/instance_view.dart';
+import '../../tasks/providers/local_tasks_provider.dart';
 import '../data/rdp_api.dart';
 import '../data/rdp_download.dart';
 
@@ -107,6 +108,15 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
             username: _userCtrl.text.trim(),
           );
       final downloaded = await saveRdpFile(res.filename, res.rdpFile);
+      ref
+          .read(localTasksProvider.notifier)
+          .record(
+            kind: 'session.rdp_short',
+            hostId: widget.instance.hostId,
+            project: widget.instance.inProject,
+            target: widget.instance.name,
+            message: 'Port $port (5 min)',
+          );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -164,6 +174,15 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
             expiresInDays: days,
           );
       final downloaded = await saveRdpFile(res.filename, res.rdpFile);
+      ref
+          .read(localTasksProvider.notifier)
+          .record(
+            kind: 'session.rdp_long',
+            hostId: widget.instance.hostId,
+            project: widget.instance.inProject,
+            target: widget.instance.name,
+            message: '${res.token.label} (port $port)',
+          );
       if (!mounted) return;
       _labelCtrl.clear();
       _daysCtrl.clear();

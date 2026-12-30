@@ -6,6 +6,7 @@ import '../../../../core/theme.dart';
 import '../../../../core/tokens.dart';
 import '../../../screen/widgets/agent_drive_button.dart';
 import '../../../screen/widgets/screen_pane.dart';
+import '../../../terminal/data/popout.dart';
 import '../../../terminal/data/shell_target.dart';
 import '../../../terminal/providers/open_shells.dart';
 import '../../../terminal/widgets/terminal_bar.dart';
@@ -21,6 +22,12 @@ enum _View {
   const _View(this.label);
 
   final String label;
+
+  static _View parse(String? raw) => switch (raw) {
+    'console' => _View.console,
+    'screen' => _View.screen,
+    _ => _View.shell,
+  };
 }
 
 /// A shell in the instance, its console, or the screen of a VM. Opened when first [shown] with the
@@ -34,7 +41,7 @@ class TerminalTab extends ConsumerStatefulWidget {
     required this.online,
     required this.shown,
     this.onBack,
-    this.screenFirst = false,
+    this.initialView,
     required this.error,
     required this.onRetry,
   });
@@ -54,8 +61,8 @@ class TerminalTab extends ConsumerStatefulWidget {
   /// as the way back.
   final VoidCallback? onBack;
 
-  /// Start on the screen of a VM instead of a shell.
-  final bool screenFirst;
+  /// Initial view (`shell`, `console`, or `screen`).
+  final String? initialView;
   final Object? error;
   final VoidCallback onRetry;
 
@@ -65,7 +72,7 @@ class TerminalTab extends ConsumerStatefulWidget {
 
 class _TerminalTabState extends ConsumerState<TerminalTab> {
   bool _started = false;
-  late var _view = widget.screenFirst ? _View.screen : _View.shell;
+  late var _view = _View.parse(widget.initialView);
 
   bool get _console => _view == _View.console;
 
@@ -111,6 +118,16 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
     console: _console,
     force: force,
   );
+
+  void _popOut(void Function(String path, String name) open) {
+    final path = instancePopoutPath(
+      hostId: widget.instance.hostId,
+      name: widget.instance.name,
+      project: widget.instance.queryProject,
+      view: _view.name,
+    );
+    open(path, 'incus-${widget.instance.key}-${_view.name}');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -160,36 +177,47 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
   }
 
   /// The choice between them.
-  Widget _choice(BuildContext context) => Padding(
-    padding: EdgeInsets.symmetric(
-      horizontal: pageEdge(context),
-      vertical: Space.sm,
-    ),
-    child: Wrap(
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: Space.lg,
-      runSpacing: Space.sm,
-      children: [
-        SegmentedButton<_View>(
-          segments: [
-            for (final view in _views)
-              ButtonSegment(value: view, label: Text(view.label)),
-          ],
-          selected: {_view},
-          onSelectionChanged: (picked) => _use(picked.single),
-        ),
-        if (_console)
-          Text(
-            "This is the instance's own console. In an OCI container, "
-            'Ctrl-C stops the app.',
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+  Widget _choice(BuildContext context) {
+    final openPopout = ref.watch(openPopoutProvider);
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: pageEdge(context),
+        vertical: Space.sm,
+      ),
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: Space.lg,
+        runSpacing: Space.sm,
+        children: [
+          SegmentedButton<_View>(
+            segments: [
+              for (final view in _views)
+                ButtonSegment(value: view, label: Text(view.label)),
+            ],
+            selected: {_view},
+            onSelectionChanged: (picked) => _use(picked.single),
           ),
-        if (_view == _View.screen) AgentDriveButton(instance: widget.instance),
-      ],
-    ),
-  );
+          if (openPopout != null)
+            OutlinedButton.icon(
+              key: const ValueKey('pop-out'),
+              onPressed: () => _popOut(openPopout),
+              icon: const Icon(Icons.open_in_new, size: Sizes.iconSmall),
+              label: const Text('Pop out'),
+            ),
+          if (_console)
+            Text(
+              "This is the instance's own console. In an OCI container, "
+              'Ctrl-C stops the app.',
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          if (_view == _View.screen)
+            AgentDriveButton(instance: widget.instance),
+        ],
+      ),
+    );
+  }
 
   /// The same in one slim bar.
   Widget _bar(VoidCallback onBack) => TerminalBar(

@@ -29,6 +29,7 @@ import '../../shell_layout/widgets/page_header.dart';
 import '../../shell_layout/widgets/route_tabs.dart';
 import '../../shell_layout/widgets/shell_layout.dart' show isWide;
 import '../../storage/data/storage_view.dart';
+import '../../terminal/data/popout.dart';
 import '../../terminal/data/shell_target.dart';
 import '../../terminal/widgets/terminal_bar.dart';
 import '../../terminal/widgets/terminal_pane.dart';
@@ -588,11 +589,28 @@ class _ShellTabState extends ConsumerState<_ShellTab> {
               horizontal: pageEdge(context),
               vertical: Space.sm,
             ),
-            child: Text(
-              'A shell on ${widget.host.name} itself, as its shell user.',
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: Space.lg,
+              runSpacing: Space.sm,
+              children: [
+                Text(
+                  'A shell on ${widget.host.name} itself, as its shell user.',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                if (ref.watch(openPopoutProvider) case final openPopout?)
+                  OutlinedButton.icon(
+                    key: const ValueKey('pop-out'),
+                    onPressed: () => openPopout(
+                      hostPopoutPath(widget.host.id),
+                      'incus-host-${widget.host.id}-shell',
+                    ),
+                    icon: const Icon(Icons.open_in_new, size: Sizes.iconSmall),
+                    label: const Text('Pop out'),
+                  ),
+              ],
             ),
           ),
         Expanded(

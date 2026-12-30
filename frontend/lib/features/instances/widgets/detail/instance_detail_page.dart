@@ -163,7 +163,7 @@ class InstanceDetailPage extends ConsumerWidget {
                   online: availability.online,
                   shown: tab == DetailTab.terminal,
                   onBack: toFirstTab,
-                  screenFirst: view == 'screen',
+                  initialView: view,
                   error: state.error,
                   onRetry: ref
                       .read(instanceDetailProvider(instance).notifier)
