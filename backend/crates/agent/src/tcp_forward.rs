@@ -168,7 +168,7 @@ async fn relay(tcp: TcpStream, mut io: StreamIo) -> StreamEnd {
         return StreamEnd::default();
     }
     let (mut rd, mut wr) = tcp.into_split();
-    let mut buf = vec![0u8; STREAM_CHUNK];
+    let mut buf = vec![0u8; 4 * STREAM_CHUNK];
 
     let read_from_tcp = async {
         loop {

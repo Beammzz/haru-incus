@@ -32,6 +32,7 @@ pub const E_PROXY_CAPABILITYMISMATCH: u32 = 0x8007_59E9;
 pub const E_PROXY_COOKIE_AUTHENTICATION_ACCESS_DENIED: u32 = 0x8007_59F8;
 
 pub const HEADER_LEN: usize = 8;
+pub const DATA_HEADER_LEN: usize = HEADER_LEN + 2;
 pub const MAX_PACKET_SIZE: usize = 65536 + HEADER_LEN;
 
 /// One decoded MS-TSGU packet (`[type:u16][reserved:u16][size:u32][body]`).
@@ -41,9 +42,18 @@ pub struct Packet {
     pub body: Vec<u8>,
 }
 
-/// Try to pop one complete packet from `buf`. Returns `Ok(None)` when more
-/// bytes are needed, or `Err` if the declared packet size is invalid.
-pub fn take_packet(buf: &mut Vec<u8>) -> Result<Option<Packet>, &'static str> {
+/// One borrowed MS-TSGU packet inside a read buffer.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PacketRef<'a> {
+    pub pkt_type: u16,
+    pub body: &'a [u8],
+    pub size: usize,
+}
+
+/// Inspect one complete packet at the start of `buf` without allocating or
+/// mutating `buf`. Returns `Ok(None)` when more bytes are needed, or `Err` on
+/// an invalid size.
+pub fn peek_packet(buf: &[u8]) -> Result<Option<PacketRef<'_>>, &'static str> {
     if buf.len() < HEADER_LEN {
         return Ok(None);
     }
@@ -55,7 +65,22 @@ pub fn take_packet(buf: &mut Vec<u8>) -> Result<Option<Packet>, &'static str> {
     if buf.len() < size {
         return Ok(None);
     }
-    let body = buf[HEADER_LEN..size].to_vec();
+    Ok(Some(PacketRef {
+        pkt_type,
+        body: &buf[HEADER_LEN..size],
+        size,
+    }))
+}
+
+/// Try to pop one complete packet from `buf`. Returns `Ok(None)` when more
+/// bytes are needed, or `Err` if the declared packet size is invalid.
+pub fn take_packet(buf: &mut Vec<u8>) -> Result<Option<Packet>, &'static str> {
+    let Some(pkt) = peek_packet(buf)? else {
+        return Ok(None);
+    };
+    let pkt_type = pkt.pkt_type;
+    let body = pkt.body.to_vec();
+    let size = pkt.size;
     buf.drain(..size);
     Ok(Some(Packet { pkt_type, body }))
 }
@@ -186,10 +211,14 @@ pub fn parse_data_payload(body: &[u8]) -> Option<&[u8]> {
 
 pub fn encode_data(chunk: &[u8]) -> Vec<u8> {
     let len = u16::try_from(chunk.len()).expect("RDP data chunk fits in u16");
-    let mut body = Vec::with_capacity(2 + chunk.len());
-    body.extend_from_slice(&len.to_le_bytes());
-    body.extend_from_slice(chunk);
-    encode_packet(PKT_TYPE_DATA, &body)
+    let size = (DATA_HEADER_LEN + chunk.len()) as u32;
+    let mut out = Vec::with_capacity(size as usize);
+    out.extend_from_slice(&PKT_TYPE_DATA.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(chunk);
+    out
 }
 
 fn decode_utf16le(bytes: &[u8]) -> String {

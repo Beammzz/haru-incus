@@ -307,6 +307,11 @@ impl AgentStream {
         }
     }
 
+    /// Take the next already-queued event without waiting, if any.
+    pub fn try_next(&self) -> Option<StreamEvent> {
+        self.events.take()
+    }
+
     /// Send input to the program, in frames of at most `STREAM_CHUNK`. Waits
     /// while [`MAX_INPUT`] are queued; `host_offline` once the link is lost.
     pub async fn input(&self, bytes: &[u8]) -> Result<(), RpcError> {
