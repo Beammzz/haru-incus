@@ -319,5 +319,8 @@ async fn remove(
         return Err(ApiError::HOST_NOT_FOUND);
     }
     state.registry.remove(&id);
+    state
+        .rdp
+        .notify_revoke(crate::rdp::store::RevokeEvent::Host(id));
     Ok(StatusCode::NO_CONTENT)
 }

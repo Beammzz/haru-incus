@@ -331,15 +331,26 @@ pub async fn remove_instance(
     InProject(project): InProject,
 ) -> Result<Accepted, ApiError> {
     target::check(&state, &host, &project, &name).await?;
-    target::spawn_request(
-        &state,
-        &caller,
-        "instance.delete",
-        &host,
-        &project,
-        &name,
-        "DELETE",
-        format!("/1.0/instances/{name}"),
-        None,
-    )
+    let registry = state.registry.clone();
+    let db = state.db.clone();
+    let rdp = state.rdp.clone();
+    let host_id = host.clone();
+    let project_name = project.name().to_owned();
+    let instance_name = name.clone();
+    let path = project.path(&format!("/1.0/instances/{name}"));
+    let job = crate::jobs::NewJob::new("instance.delete", &host);
+    target::spawn_write(&state, &caller, job, &host, &project, &name, async move {
+        crate::incus::call(&registry, &host_id, "DELETE", &path, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        let _ =
+            crate::rdp::store::delete_for_instance(&db, &host_id, &project_name, &instance_name)
+                .await;
+        rdp.notify_revoke(crate::rdp::store::RevokeEvent::Instance {
+            host_id,
+            project: project_name,
+            instance: instance_name,
+        });
+        Ok(())
+    })
 }
