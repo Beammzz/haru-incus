@@ -4,8 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import 'app.dart';
 import 'core/fallback_fonts.dart';
 import 'core/font_license.dart';
+import 'core/web_binding.dart';
 
 void main() {
+  ensureAppBindingInitialized();
   addFontLicenses();
   runApp(
     ProviderScope(

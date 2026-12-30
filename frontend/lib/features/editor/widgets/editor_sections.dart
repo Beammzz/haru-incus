@@ -23,16 +23,71 @@ import 'device_dialog.dart';
 import 'reach_question.dart';
 import 'settings_dialog.dart';
 
+enum _ConfigSection {
+  general('General', 'general'),
+  devices('Devices', 'devices'),
+  devicesDisk('Disk', 'devices-disk'),
+  devicesNetwork('Network', 'devices-network'),
+  devicesGpu('GPU', 'devices-gpu'),
+  devicesProxy('Proxy', 'devices-proxy'),
+  devicesOther('Other', 'devices-other'),
+  resources('Resources', 'resources'),
+  security('Security', 'security'),
+  boot('Boot', 'boot'),
+  environment('Environment', 'environment'),
+  cloudInit('Cloud-init', 'cloud-init'),
+  otherSettings('Other settings', 'other-settings');
+
+  const _ConfigSection(this.label, this.id);
+
+  final String label;
+  final String id;
+
+  bool get isDevice => switch (this) {
+    devices ||
+    devicesDisk ||
+    devicesNetwork ||
+    devicesGpu ||
+    devicesProxy ||
+    devicesOther => true,
+    _ => false,
+  };
+
+  Set<DeviceKind>? get deviceKinds => switch (this) {
+    devicesDisk => const {
+      DeviceKind.rootDisk,
+      DeviceKind.volume,
+      DeviceKind.folder,
+    },
+    devicesNetwork => const {DeviceKind.nic},
+    devicesGpu => const {DeviceKind.gpu},
+    devicesProxy => const {DeviceKind.portForward},
+    devicesOther => const {DeviceKind.other, DeviceKind.removed},
+    _ => null,
+  };
+}
+
 /// What [target] is set to, section by section, each with the way to change
 /// it. Nothing can be changed while the host is offline.
-class EditorSections extends ConsumerWidget {
+class EditorSections extends ConsumerStatefulWidget {
   const EditorSections({super.key, required this.target});
 
   final EditorTarget target;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final target = this.target;
+  ConsumerState<EditorSections> createState() => _EditorSectionsState();
+}
+
+class _EditorSectionsState extends ConsumerState<EditorSections> {
+  static const _navWidth = 216.0;
+  static const _accentBarWidth = 3.0;
+
+  var _section = _ConfigSection.general;
+  var _devicesExpanded = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final target = widget.target;
     final read = ref.watch(editorProvider(target));
     final online =
         ref.watch(hostsByIdProvider)[target.hostId]?.isOnline != false;
@@ -108,6 +163,10 @@ class EditorSections extends ConsumerWidget {
             .toList()
           ..sort();
 
+    final selected = _section == _ConfigSection.otherSettings && others.isEmpty
+        ? _ConfigSection.general
+        : _section;
+
     Widget setting(String key, String label) {
       final value = own[key] ?? effective[key]!;
       final name = own.containsKey(key) ? label : '$label (from a profile)';
@@ -116,170 +175,416 @@ class EditorSections extends ConsumerWidget {
           : _Row(name, Text(value));
     }
 
-    final root = deviceEntries(now)
+    final devices = deviceEntries(now);
+    final root = devices
         .where((e) => e.kind == DeviceKind.rootDisk)
         .firstOrNull;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: Space.lg,
-      children: [
-        if (read.hasError && !read.isLoading && online)
-          Row(
-            spacing: Space.sm,
-            children: [
-              Expanded(
-                child: Text(
-                  "Couldn't read the settings again: "
-                  '${errorMessage(read.error!)}',
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ),
-              TextButton(
-                key: const ValueKey('read-settings'),
-                onPressed: () => ref.invalidate(editorProvider(target)),
-                child: const Text('Try again'),
-              ),
-            ],
+    Widget sectionBody() => switch (selected) {
+      _ConfigSection.general => Section(
+        title: 'General',
+        action: editButton(SettingsSection.general, 'general'),
+        children: [
+          Fact(
+            'Description',
+            now.description.isEmpty ? 'None' : now.description,
           ),
-        if (isVersion)
-          const Text(
-            'This is a version that an update keeps. It can’t be changed.',
-          ),
-        Section(
-          title: 'General',
-          action: editButton(SettingsSection.general, 'general'),
-          children: [
+          if (now.kind != 'profile')
             Fact(
-              'Description',
-              now.description.isEmpty ? 'None' : now.description,
+              'Profiles',
+              now.profiles.isEmpty ? 'None' : now.profiles.join(', '),
+              mono: true,
             ),
-            if (now.kind != 'profile')
-              Fact(
-                'Profiles',
-                now.profiles.isEmpty ? 'None' : now.profiles.join(', '),
-                mono: true,
+        ],
+      ),
+      _ConfigSection.resources => Section(
+        title: 'Resources',
+        // An instance's limits have their own form, below.
+        action: target is InstanceTarget
+            ? null
+            : editButton(SettingsSection.resources, 'resources'),
+        children: [
+          fact('Memory limit', 'limits.memory'),
+          fact('CPU limit', 'limits.cpu'),
+          Fact(
+            'Root disk',
+            root == null
+                ? 'None'
+                : '${root.props['size'] ?? 'No size limit'}'
+                      '${root.own ? '' : ' (from profile ${root.profile})'}',
+          ),
+          if (target is! InstanceTarget)
+            const Text('The root disk is changed in YAML.')
+          else
+            Wrap(
+              spacing: Space.sm,
+              runSpacing: Space.sm,
+              children: [
+                OutlinedButton(
+                  key: const ValueKey('instance-limits'),
+                  onPressed: enabled
+                      ? () => _changeLimits(context, ref, target)
+                      : null,
+                  child: const Text('Change limits'),
+                ),
+                OutlinedButton(
+                  key: const ValueKey('edit-root'),
+                  onPressed: enabled && root != null
+                      ? () => showDialog<void>(
+                          context: context,
+                          builder: (_) => DeviceDialog(
+                            target: target,
+                            kind: DeviceKind.rootDisk,
+                            name: root.name,
+                            overrides: !root.own,
+                          ),
+                        )
+                      : null,
+                  child: const Text('Change disk size'),
+                ),
+              ],
+            ),
+        ],
+      ),
+      _ConfigSection.boot => Section(
+        title: 'Boot',
+        action: editButton(SettingsSection.boot, 'boot'),
+        children: [
+          fact('Autostart', 'boot.autostart', yesNo: true),
+          fact('Start order', 'boot.autostart.priority'),
+          fact('Delay after it (s)', 'boot.autostart.delay'),
+        ],
+      ),
+      _ConfigSection.security => Section(
+        title: 'Security',
+        action: editButton(SettingsSection.security, 'security'),
+        children: [
+          if (now.kind != 'vm') ...[
+            fact('Nesting', 'security.nesting', yesNo: true),
+            fact('Privileged', 'security.privileged', yesNo: true),
+          ],
+          fact('Delete protection', 'security.protection.delete', yesNo: true),
+          if (now.kind == 'vm' || now.kind == 'profile')
+            fact('Secure Boot', 'security.secureboot', yesNo: true),
+        ],
+      ),
+      _ConfigSection.environment => Section(
+        title: 'Environment',
+        action: editButton(SettingsSection.environment, 'environment'),
+        rows: true,
+        children: [
+          if (variables.isEmpty) const _Note('No variables.'),
+          for (final key in variables)
+            setting(key, key.substring(environment.length)),
+        ],
+      ),
+      _ConfigSection.cloudInit => Section(
+        title: 'Cloud-init',
+        action: editButton(SettingsSection.cloudInit, 'cloud-init'),
+        rows: true,
+        children: [
+          for (final (key, label) in const [
+            (userDataKey, 'User data'),
+            (networkConfigKey, 'Network config'),
+          ])
+            own.containsKey(key) || effective.containsKey(key)
+                ? setting(key, label)
+                : _Row(label, const Text('Not set')),
+        ],
+      ),
+      _ConfigSection.devices ||
+      _ConfigSection.devicesDisk ||
+      _ConfigSection.devicesNetwork ||
+      _ConfigSection.devicesGpu ||
+      _ConfigSection.devicesProxy ||
+      _ConfigSection.devicesOther => _Devices(
+        target: target,
+        now: now,
+        online: online,
+        enabled: enabled,
+        title: selected == _ConfigSection.devices
+            ? 'Devices'
+            : 'Devices — ${selected.label}',
+        filter: selected.deviceKinds,
+      ),
+      _ConfigSection.otherSettings => Section(
+        title: 'Other settings',
+        rows: true,
+        children: [
+          const _Note('These have no form: change them in YAML.'),
+          for (final key in others) setting(key, key),
+        ],
+      ),
+    };
+
+    final yamlButton = OutlinedButton.icon(
+      key: const ValueKey('edit-yaml'),
+      onPressed: enabled ? () => context.go(target.yamlPath) : null,
+      icon: const Icon(Icons.code),
+      label: const Text('Edit as YAML'),
+    );
+
+    final banners = <Widget>[
+      if (read.hasError && !read.isLoading && online)
+        Row(
+          spacing: Space.sm,
+          children: [
+            Expanded(
+              child: Text(
+                "Couldn't read the settings again: "
+                '${errorMessage(read.error!)}',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
+            ),
+            TextButton(
+              key: const ValueKey('read-settings'),
+              onPressed: () => ref.invalidate(editorProvider(target)),
+              child: const Text('Try again'),
+            ),
           ],
         ),
-        Section(
-          title: 'Resources',
-          // An instance's limits have their own form, below.
-          action: target is InstanceTarget
-              ? null
-              : editButton(SettingsSection.resources, 'resources'),
-          children: [
-            fact('Memory limit', 'limits.memory'),
-            fact('CPU limit', 'limits.cpu'),
-            Fact(
-              'Root disk',
-              root == null
-                  ? 'None'
-                  : '${root.props['size'] ?? 'No size limit'}'
-                        '${root.own ? '' : ' (from profile ${root.profile})'}',
-            ),
-            if (target is! InstanceTarget)
-              const Text('The root disk is changed in YAML.')
-            else
-              Wrap(
-                spacing: Space.sm,
-                runSpacing: Space.sm,
+      if (isVersion)
+        const Text(
+          'This is a version that an update keeps. It can’t be changed.',
+        ),
+    ];
+
+    int deviceCount(_ConfigSection s) {
+      final kinds = s.deviceKinds;
+      if (kinds == null) return devices.length;
+      return devices.where((e) => kinds.contains(e.kind)).length;
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= Widths.page;
+        if (wide) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: Space.lg,
+            children: [
+              ...banners,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: Space.xl,
                 children: [
-                  OutlinedButton(
-                    key: const ValueKey('instance-limits'),
-                    onPressed: enabled
-                        ? () => _changeLimits(context, ref, target)
-                        : null,
-                    child: const Text('Change limits'),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints.tightFor(
+                      width: _navWidth,
+                    ),
+                    child: _sidebar(
+                      context,
+                      selected: selected,
+                      hasOthers: others.isNotEmpty,
+                      deviceCount: deviceCount,
+                      yamlButton: yamlButton,
+                    ),
                   ),
-                  OutlinedButton(
-                    key: const ValueKey('edit-root'),
-                    onPressed: enabled && root != null
-                        ? () => showDialog<void>(
-                            context: context,
-                            builder: (_) => DeviceDialog(
-                              target: target,
-                              kind: DeviceKind.rootDisk,
-                              name: root.name,
-                              overrides: !root.own,
-                            ),
-                          )
-                        : null,
-                    child: const Text('Change disk size'),
-                  ),
+                  Expanded(child: sectionBody()),
                 ],
               ),
-          ],
-        ),
-        Section(
-          title: 'Boot',
-          action: editButton(SettingsSection.boot, 'boot'),
-          children: [
-            fact('Autostart', 'boot.autostart', yesNo: true),
-            fact('Start order', 'boot.autostart.priority'),
-            fact('Delay after it (s)', 'boot.autostart.delay'),
-          ],
-        ),
-        Section(
-          title: 'Security',
-          action: editButton(SettingsSection.security, 'security'),
-          children: [
-            if (now.kind != 'vm') ...[
-              fact('Nesting', 'security.nesting', yesNo: true),
-              fact('Privileged', 'security.privileged', yesNo: true),
             ],
-            fact(
-              'Delete protection',
-              'security.protection.delete',
-              yesNo: true,
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: Space.lg,
+          children: [
+            ...banners,
+            _chips(
+              selected: selected,
+              hasOthers: others.isNotEmpty,
+              deviceCount: deviceCount,
             ),
-            if (now.kind == 'vm' || now.kind == 'profile')
-              fact('Secure Boot', 'security.secureboot', yesNo: true),
+            sectionBody(),
+            Align(alignment: Alignment.centerLeft, child: yamlButton),
           ],
+        );
+      },
+    );
+  }
+
+  Widget _sidebar(
+    BuildContext context, {
+    required _ConfigSection selected,
+    required bool hasOthers,
+    required int Function(_ConfigSection) deviceCount,
+    required Widget yamlButton,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    Widget item(
+      _ConfigSection section, {
+      bool indent = false,
+      int? count,
+      Widget? leading,
+    }) {
+      final active = selected == section;
+      return Material(
+        color: active ? scheme.surfaceContainerHighest : Colors.transparent,
+        borderRadius: BorderRadius.circular(Corner.sm),
+        child: InkWell(
+          key: ValueKey('section-${section.id}'),
+          borderRadius: BorderRadius.circular(Corner.sm),
+          onTap: () => setState(() => _section = section),
+          child: Container(
+            decoration: active
+                ? BoxDecoration(
+                    border: Border(
+                      left: BorderSide(
+                        color: scheme.primary,
+                        width: _accentBarWidth,
+                      ),
+                    ),
+                  )
+                : null,
+            padding: EdgeInsets.fromLTRB(
+              indent ? Space.xl : Space.md,
+              Space.sm,
+              Space.md,
+              Space.sm,
+            ),
+            child: Row(
+              spacing: Space.sm,
+              children: [
+                ?leading,
+                Expanded(
+                  child: Text(
+                    section.label,
+                    style: active
+                        ? TextStyle(
+                            fontWeight: Weights.heading,
+                            color: scheme.onSurface,
+                          )
+                        : TextStyle(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+                if (count != null && count > 0)
+                  Text(
+                    '$count',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+              ],
+            ),
+          ),
         ),
-        Section(
-          title: 'Environment',
-          action: editButton(SettingsSection.environment, 'environment'),
-          rows: true,
+      );
+    }
+
+    const deviceSubs = [
+      _ConfigSection.devicesDisk,
+      _ConfigSection.devicesNetwork,
+      _ConfigSection.devicesGpu,
+      _ConfigSection.devicesProxy,
+      _ConfigSection.devicesOther,
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.xs,
+      children: [
+        item(_ConfigSection.general),
+        Row(
           children: [
-            if (variables.isEmpty) const _Note('No variables.'),
-            for (final key in variables)
-              setting(key, key.substring(environment.length)),
+            IconButton(
+              key: const ValueKey('toggle-devices-nav'),
+              visualDensity: VisualDensity.compact,
+              iconSize: Sizes.iconSmall,
+              tooltip: _devicesExpanded ? 'Collapse devices' : 'Expand devices',
+              onPressed: () =>
+                  setState(() => _devicesExpanded = !_devicesExpanded),
+              icon: Icon(
+                _devicesExpanded ? Icons.expand_more : Icons.chevron_right,
+              ),
+            ),
+            Expanded(
+              child: item(
+                _ConfigSection.devices,
+                count: deviceCount(_ConfigSection.devices),
+              ),
+            ),
           ],
         ),
-        Section(
-          title: 'Cloud-init',
-          action: editButton(SettingsSection.cloudInit, 'cloud-init'),
-          rows: true,
-          children: [
-            for (final (key, label) in const [
-              (userDataKey, 'User data'),
-              (networkConfigKey, 'Network config'),
-            ])
-              own.containsKey(key) || effective.containsKey(key)
-                  ? setting(key, label)
-                  : _Row(label, const Text('Not set')),
-          ],
-        ),
-        _Devices(target: target, now: now, online: online, enabled: enabled),
-        if (others.isNotEmpty)
-          Section(
-            title: 'Other settings',
-            rows: true,
+        if (_devicesExpanded)
+          for (final sub in deviceSubs)
+            item(sub, indent: true, count: deviceCount(sub)),
+        item(_ConfigSection.resources),
+        item(_ConfigSection.security),
+        item(_ConfigSection.boot),
+        item(_ConfigSection.environment),
+        item(_ConfigSection.cloudInit),
+        if (hasOthers) item(_ConfigSection.otherSettings),
+        const Divider(),
+        yamlButton,
+      ],
+    );
+  }
+
+  Widget _chips({
+    required _ConfigSection selected,
+    required bool hasOthers,
+    required int Function(_ConfigSection) deviceCount,
+  }) {
+    final top = [
+      _ConfigSection.general,
+      _ConfigSection.devices,
+      _ConfigSection.resources,
+      _ConfigSection.security,
+      _ConfigSection.boot,
+      _ConfigSection.environment,
+      _ConfigSection.cloudInit,
+      if (hasOthers) _ConfigSection.otherSettings,
+    ];
+    const deviceFilters = [
+      (_ConfigSection.devices, 'All'),
+      (_ConfigSection.devicesDisk, 'Disk'),
+      (_ConfigSection.devicesNetwork, 'Network'),
+      (_ConfigSection.devicesGpu, 'GPU'),
+      (_ConfigSection.devicesProxy, 'Proxy'),
+      (_ConfigSection.devicesOther, 'Other'),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.sm,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            spacing: Space.sm,
             children: [
-              const _Note('These have no form: change them in YAML.'),
-              for (final key in others) setting(key, key),
+              for (final section in top)
+                ChoiceChip(
+                  key: ValueKey('section-${section.id}'),
+                  label: Text(section.label),
+                  selected: section == _ConfigSection.devices
+                      ? selected.isDevice
+                      : selected == section,
+                  onSelected: (_) => setState(() => _section = section),
+                ),
             ],
           ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: OutlinedButton.icon(
-            key: const ValueKey('edit-yaml'),
-            onPressed: enabled ? () => context.go(target.yamlPath) : null,
-            icon: const Icon(Icons.code),
-            label: const Text('Edit as YAML'),
-          ),
         ),
+        if (selected.isDevice)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              spacing: Space.sm,
+              children: [
+                for (final (section, label) in deviceFilters)
+                  ChoiceChip(
+                    key: ValueKey('device-filter-${section.id}'),
+                    label: Text(
+                      deviceCount(section) > 0 &&
+                              section != _ConfigSection.devices
+                          ? '$label (${deviceCount(section)})'
+                          : label,
+                    ),
+                    selected: selected == section,
+                    onSelected: (_) => setState(() => _section = section),
+                  ),
+              ],
+            ),
+          ),
       ],
     );
   }
@@ -464,6 +769,8 @@ class _Devices extends ConsumerStatefulWidget {
     required this.now,
     required this.online,
     required this.enabled,
+    this.title = 'Devices',
+    this.filter,
   });
 
   final EditorTarget target;
@@ -474,6 +781,9 @@ class _Devices extends ConsumerStatefulWidget {
 
   /// Whether anything can be changed.
   final bool enabled;
+
+  final String title;
+  final Set<DeviceKind>? filter;
 
   @override
   ConsumerState<_Devices> createState() => _DevicesState();
@@ -487,7 +797,11 @@ class _DevicesState extends ConsumerState<_Devices> {
 
   @override
   Widget build(BuildContext context) {
-    final entries = deviceEntries(widget.now);
+    final all = deviceEntries(widget.now);
+    final filter = widget.filter;
+    final entries = filter == null
+        ? all
+        : all.where((e) => filter.contains(e.kind)).toList();
     final target = widget.target;
     // Only for the volumes' kinds; an offline host isn't asked.
     final storage =
@@ -495,7 +809,7 @@ class _DevicesState extends ConsumerState<_Devices> {
         ? ref.watch(storageProvider(target.hostId)).value
         : null;
     return Section(
-      title: 'Devices',
+      title: widget.title,
       action: PopupMenuButton<VoidCallback>(
         key: const ValueKey('add-device'),
         tooltip: 'Add a device',

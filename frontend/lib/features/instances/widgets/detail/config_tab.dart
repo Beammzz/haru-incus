@@ -20,7 +20,7 @@ class ConfigTab extends ConsumerWidget {
     children: [
       Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: Widths.page),
+          constraints: const BoxConstraints(maxWidth: Widths.pageWide),
           child: EditorSections(
             target: InstanceTarget(ref.watch(apiProvider).instances, instance),
           ),

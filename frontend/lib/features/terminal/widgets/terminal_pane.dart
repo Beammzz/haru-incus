@@ -10,6 +10,7 @@ import 'package:xterm_plus/xterm_plus.dart';
 import '../../../core/api.dart';
 import '../../../core/tokens.dart';
 import '../../shell_layout/widgets/shell_layout.dart';
+import '../data/browser_paste.dart';
 import '../data/shell_connection.dart';
 import '../data/shell_target.dart';
 import '../data/sticky_keys.dart';
@@ -142,9 +143,15 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   /// Read once: [dispose] needs it too.
   late final _screen = ref.read(screenAwakeProvider);
 
+  /// Removes the browser's `paste` listener, when on the web.
+  VoidCallback? _unlistenPaste;
+
+  bool get _hasBrowserPaste => _unlistenPaste != null;
+
   @override
   void initState() {
     super.initState();
+    _unlistenPaste = ref.read(browserPasteProvider)?.call(_onBrowserPaste);
     _app = AppLifecycleListener(
       onResume: () {
         if (_endedAway) _toButton();
@@ -176,6 +183,7 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
 
   @override
   void dispose() {
+    _unlistenPaste?.call();
     _terminal.onOutput = null;
     // Not open yet, so nobody was asked: it must not open after all.
     _opening?.cancel();
@@ -316,9 +324,39 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
     return KeyEventResult.handled;
   }
 
+  /// Whether [event] is a paste shortcut that the browser turns into a `paste`
+  /// event when left unhandled.
+  static bool _isPasteKey(KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
+    final keys = HardwareKeyboard.instance;
+    final apple =
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+    if (apple) {
+      return event.logicalKey == LogicalKeyboardKey.keyV &&
+          keys.isMetaPressed &&
+          !keys.isControlPressed &&
+          !keys.isAltPressed;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.keyV) {
+      return keys.isControlPressed && !keys.isAltPressed && !keys.isMetaPressed;
+    }
+    return event.logicalKey == LogicalKeyboardKey.insert &&
+        keys.isShiftPressed &&
+        !keys.isControlPressed &&
+        !keys.isAltPressed &&
+        !keys.isMetaPressed;
+  }
+
+  /// On the web, paste keys are left to the browser so its `paste` event
+  /// supplies the clipboard without prompting (Firefox and Safari otherwise
+  /// show a "Paste" button for every `navigator.clipboard.readText`).
   /// Tab leaves a terminal without a shell, unless it was still meant for the
   /// shell. An open one gets every key.
   KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (_hasBrowserPaste && _isPasteKey(event)) {
+      return KeyEventResult.skipRemainingHandlers;
+    }
     if (!_status.canOpen) return KeyEventResult.ignored;
     final typing = _typing?.isActive ?? false;
     if (typing) _waitForPause();
@@ -395,6 +433,18 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
   void _say(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
+  bool _onBrowserPaste(String text) {
+    if (!mounted || !_visible || !_onTop || !_focus.hasFocus) return false;
+    _pasteText(text);
+    return true;
+  }
+
+  void _pasteText(String text) {
+    if (text.isEmpty) return;
+    _terminal.paste(text);
+    _selection.clearSelection();
+  }
+
   /// As the view does it by itself, which says nothing when it can't.
   Future<void> _paste() async {
     final ClipboardData? data;
@@ -405,9 +455,8 @@ class TerminalPaneState extends ConsumerState<TerminalPane> {
       return;
     }
     final text = data?.text ?? '';
-    if (!mounted || text.isEmpty) return;
-    _terminal.paste(text);
-    _selection.clearSelection();
+    if (!mounted) return;
+    _pasteText(text);
   }
 
   /// The view does this itself for what is typed, but not for the extra keys.

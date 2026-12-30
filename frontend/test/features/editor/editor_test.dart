@@ -113,16 +113,21 @@ GoRouter _router(WidgetTester tester) =>
 String _location(WidgetTester tester) =>
     _router(tester).routerDelegate.currentConfiguration.uri.toString();
 
+Future<void> _goSection(WidgetTester tester, String section) =>
+    _tap(tester, 'section-$section');
+
 Future<FakeEvents> _open(
   WidgetTester tester,
   FakeHub hub, {
   Size size = wide,
   String path = '/hosts/h-a/instances/web1?tab=config',
+  String? section,
 }) async {
   final events = FakeEvents();
   await pumpApp(tester, hub: hub, events: events, size: size);
   _router(tester).go(path);
   await tester.pumpAndSettle();
+  if (section != null) await _goSection(tester, section);
   return events;
 }
 
@@ -161,25 +166,56 @@ void main() {
     for (final size in [wide, narrow]) {
       testWidgets('shows every section (${size.width})', (tester) async {
         await _open(tester, _hub(), size: size);
-        for (final title in [
-          'General',
-          'Resources',
-          'Boot',
-          'Security',
-          'Environment',
-          'Cloud-init',
-          'Devices',
+        for (final id in [
+          'general',
+          'devices',
+          'resources',
+          'security',
+          'boot',
+          'environment',
+          'cloud-init',
         ]) {
-          expect(find.text(title), findsOneWidget, reason: title);
+          expect(_key('section-$id'), findsOneWidget, reason: id);
         }
         expect(_key('edit-yaml'), findsOneWidget);
         expect(find.text('the web server'), findsOneWidget);
+        await _goSection(tester, 'resources');
+        expect(find.text('Memory limit'), findsOneWidget);
+        await _goSection(tester, 'devices');
+        expect(_key('add-device'), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
     }
 
+    testWidgets('filters devices by category', (tester) async {
+      await _open(
+        tester,
+        _hub(
+          _one(
+            devices: {
+              'gpu0': {'type': 'gpu'},
+              'p80': {
+                'type': 'proxy',
+                'listen': 'tcp:0.0.0.0:8080',
+                'connect': 'tcp:127.0.0.1:80',
+              },
+            },
+          ),
+        ),
+      );
+      await _goSection(tester, 'devices-network');
+      expect(_key('device-row:eth0'), findsOneWidget);
+      expect(_key('device-row:gpu0'), findsNothing);
+      await _goSection(tester, 'devices-gpu');
+      expect(_key('device-row:gpu0'), findsOneWidget);
+      expect(_key('device-row:eth0'), findsNothing);
+      await _goSection(tester, 'devices-proxy');
+      expect(_key('device-row:p80'), findsOneWidget);
+      expect(_key('device-row:gpu0'), findsNothing);
+    });
+
     testWidgets('hides environment values until shown', (tester) async {
-      await _open(tester, _hub());
+      await _open(tester, _hub(), section: 'environment');
       expect(find.textContaining('hunter2'), findsNothing);
       await _tap(tester, 'reveal:environment.DB_PASSWORD');
       expect(find.text('hunter2'), findsOneWidget);
@@ -189,7 +225,7 @@ void main() {
       tester,
     ) async {
       final hub = _hub(_one(config: {'boot.autostart': 'last-state'}));
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'boot');
       expect(find.text('Last state'), findsOneWidget);
       await _tap(tester, 'edit-boot');
       expect(inDialog(find.text('Last state')), findsOneWidget);
@@ -210,7 +246,7 @@ void main() {
       tester,
     ) async {
       final hub = _hub(_one(config: {'security.nesting': 'maybe'}));
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'security');
       expect(find.text('maybe'), findsOneWidget);
       await _tap(tester, 'edit-security');
       expect(inDialog(find.text('maybe')), findsOneWidget);
@@ -224,7 +260,7 @@ void main() {
     });
 
     testWidgets('has Secure Boot only for a VM', (tester) async {
-      await _open(tester, _hub());
+      await _open(tester, _hub(), section: 'security');
       expect(find.text('Secure Boot'), findsNothing);
       expect(find.text('Privileged'), findsOneWidget);
       await _tap(tester, 'edit-security');
@@ -233,7 +269,7 @@ void main() {
     });
 
     testWidgets('has Secure Boot for a VM', (tester) async {
-      await _open(tester, _hub(_one(kind: 'vm')));
+      await _open(tester, _hub(_one(kind: 'vm')), section: 'security');
       expect(find.text('Secure Boot'), findsOneWidget);
       expect(find.text('Privileged'), findsNothing);
       await _tap(tester, 'edit-security');
@@ -254,23 +290,29 @@ void main() {
           ),
         ),
       );
-      const buttons = [
-        'edit-general',
-        'instance-limits',
-        'edit-root',
-        'edit-boot',
-        'edit-security',
-        'edit-environment',
-        'edit-cloud-init',
-        'add-device',
-        'override:eth0',
-        'drop:eth0',
-        'edit:gpu0',
-        'remove:gpu0',
-        'edit-yaml',
+      const bySection = <(String, List<String>)>[
+        ('general', ['edit-general', 'edit-yaml']),
+        ('resources', ['instance-limits', 'edit-root']),
+        ('boot', ['edit-boot']),
+        ('security', ['edit-security']),
+        ('environment', ['edit-environment']),
+        ('cloud-init', ['edit-cloud-init']),
+        (
+          'devices',
+          [
+            'add-device',
+            'override:eth0',
+            'drop:eth0',
+            'edit:gpu0',
+            'remove:gpu0',
+          ],
+        ),
       ];
-      for (final key in buttons) {
-        expect(_enabled(tester, key), isTrue, reason: key);
+      for (final (section, buttons) in bySection) {
+        await _goSection(tester, section);
+        for (final key in buttons) {
+          expect(_enabled(tester, key), isTrue, reason: key);
+        }
       }
       events.emit({
         'type': 'host.status',
@@ -279,8 +321,11 @@ void main() {
       });
       await deliver(tester);
       await tester.pumpAndSettle();
-      for (final key in buttons) {
-        expect(_enabled(tester, key), isFalse, reason: key);
+      for (final (section, buttons) in bySection) {
+        await _goSection(tester, section);
+        for (final key in buttons) {
+          expect(_enabled(tester, key), isFalse, reason: key);
+        }
       }
     });
 
@@ -309,7 +354,7 @@ void main() {
   group('a device of a profile', () {
     testWidgets('is marked and can be taken away', (tester) async {
       final hub = _hub();
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       expect(find.text('from profile default'), findsOneWidget);
       expect(_key('override:eth0'), findsOneWidget);
       expect(find.text('Remove from this instance'), findsOneWidget);
@@ -334,7 +379,7 @@ void main() {
             ? FakeReply.error(403, 'reauth_required', 'a fresh code is needed')
             : _accepted,
       );
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       await _tap(tester, 'drop:eth0');
       await _press(tester, 'confirm');
       await tester.enterText(_key('code'), '123456');
@@ -345,7 +390,7 @@ void main() {
 
     testWidgets('is overridden from its own values', (tester) async {
       final hub = _hub();
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       await _tap(tester, 'override:eth0');
       expect(find.text('Override eth0'), findsOneWidget);
       await _press(tester, 'confirm');
@@ -365,7 +410,7 @@ void main() {
           },
         ),
       )..reply('DELETE', '$_web/devices/eth0', _accepted);
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       await _tap(tester, 'restore:eth0');
       await _press(tester, 'confirm');
       expect(hub.sent('DELETE', '$_web/devices/eth0').single.query, {
@@ -384,7 +429,7 @@ void main() {
           },
         ),
       )..reply('DELETE', '$_web/devices/gpu0', _accepted);
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       await _tap(tester, 'remove:gpu0');
       await _press(tester, 'confirm');
       expect(hub.sent('DELETE', '$_web/devices/gpu0').single.query, {
@@ -404,7 +449,11 @@ void main() {
         'listen': 'tcp:127.0.0.1:80',
         'connect': 'tcp:192.0.2.1:80',
       };
-      await _open(tester, _hub(_one(devices: {'in': inside})));
+      await _open(
+        tester,
+        _hub(_one(devices: {'in': inside})),
+        section: 'devices',
+      );
       expect(_key('edit:in'), findsNothing);
       expect(_key('remove:in'), findsOneWidget);
       expect(find.textContaining('proxy'), findsOneWidget);
@@ -412,7 +461,7 @@ void main() {
 
     testWidgets('is added, but not under a name that is taken', (tester) async {
       final hub = _hub()..reply('PUT', '$_web/devices/web', _accepted);
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       await _tap(tester, 'add-device');
       await _tap(tester, 'add-port');
       await _type(tester, 'device-name', 'eth0');
@@ -438,7 +487,7 @@ void main() {
 
     testWidgets('a network card is picked from the host', (tester) async {
       final hub = _hub()..reply('PUT', '$_web/devices/eth1', _accepted);
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       await _tap(tester, 'add-device');
       await _tap(tester, 'add-nic');
       await _pick(tester, 'device:network', 'br0 (host bridge)');
@@ -459,6 +508,7 @@ void main() {
         tester,
         hub,
         path: '/hosts/h-a/instances/web1?project=media&tab=config',
+        section: 'devices',
       );
       await _tap(tester, 'add-device');
       await _tap(tester, 'add-nic');
@@ -474,7 +524,7 @@ void main() {
           gpus: [('0000:01:00.0', 'Example GPU')],
         ),
       );
-      await _open(tester, hub);
+      await _open(tester, hub, section: 'devices');
       await _tap(tester, 'edit:gpu0');
       expect(find.textContaining('vendor'), findsWidgets);
       await _pick(tester, 'device:pci', 'Example GPU (0000:01:00.0)');
@@ -491,7 +541,7 @@ void main() {
           },
         ),
       )..reply('PUT', '$_web/devices/gpu0', _accepted);
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       await _tap(tester, 'edit:gpu0');
       expect(find.text('All GPUs'), findsNothing);
       expect(_enabled(tester, 'confirm'), isFalse);
@@ -508,7 +558,11 @@ void main() {
       tester,
     ) async {
       final gpu = {'type': 'gpu', 'productid': '1234'};
-      await _open(tester, _hub(_one(inherited: {'gpu0': ('default', gpu)})));
+      await _open(
+        tester,
+        _hub(_one(inherited: {'gpu0': ('default', gpu)})),
+        section: 'devices',
+      );
       await _tap(tester, 'override:gpu0');
       expect(_enabled(tester, 'confirm'), isFalse);
       await _pick(tester, 'device:pci', 'All GPUs');
@@ -517,7 +571,7 @@ void main() {
 
     testWidgets('a volume is attached', (tester) async {
       final hub = _hub()..reply('POST', '$_web/volumes', _accepted);
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       await _tap(tester, 'add-device');
       await _tap(tester, 'add-volume');
       await _pick(tester, 'attach-volume', 'default/data');
@@ -541,7 +595,7 @@ void main() {
       };
       final hub = _hub(_one(devices: {'vol-0': volume}))
         ..reply('DELETE', '$_web/volumes/vol-0', _accepted);
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       await _tap(tester, 'detach:vol-0');
       await _press(tester, 'confirm');
       expect(hub.sent('DELETE', '$_web/volumes/vol-0'), hasLength(1));
@@ -558,7 +612,7 @@ void main() {
       };
       final hub = _hub(_one(kind: 'vm', inherited: {'root': ('default', root)}))
         ..reply('PUT', '$_web/devices/root', _accepted);
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'resources');
       await _tap(tester, 'edit-root');
       await _type(tester, 'device:size', '10');
       expect(find.textContaining('only grows'), findsOneWidget);
@@ -582,7 +636,11 @@ void main() {
         'pool': 'default',
         'size': '20GiB',
       };
-      await _open(tester, _hub(_one(inherited: {'root': ('default', root)})));
+      await _open(
+        tester,
+        _hub(_one(inherited: {'root': ('default', root)})),
+        section: 'resources',
+      );
       await _tap(tester, 'edit-root');
       expect(_enabled(tester, 'confirm'), isFalse);
       await _type(tester, 'device:size', '30');
@@ -601,6 +659,7 @@ void main() {
             },
           ),
         ),
+        section: 'devices',
       );
       expect(find.text('from profile lan'), findsOneWidget);
       expect(_key('drop:eth0'), findsNothing);
@@ -619,9 +678,10 @@ void main() {
         );
       await _open(tester, hub);
       expect(find.textContaining('an update keeps'), findsOneWidget);
-      for (final key in ['edit-general', 'add-device', 'edit-yaml']) {
-        expect(_enabled(tester, key), isFalse, reason: key);
-      }
+      expect(_enabled(tester, 'edit-general'), isFalse);
+      expect(_enabled(tester, 'edit-yaml'), isFalse);
+      await _goSection(tester, 'devices');
+      expect(_enabled(tester, 'add-device'), isFalse);
     });
   });
 
@@ -679,7 +739,7 @@ void main() {
           }),
         )
         ..reply('PATCH', '$_web/limits', _accepted);
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'resources');
       await _tap(tester, 'instance-limits');
       await _type(tester, 'limit:web1/memory', '512');
       await _press(tester, 'confirm');
@@ -697,7 +757,7 @@ void main() {
             ? FakeReply.error(403, 'reauth_required', 'a fresh code is needed')
             : _accepted,
       );
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'security');
       await _tap(tester, 'edit-security');
       await _pick(tester, 'set:security.privileged', 'On');
       await _press(tester, 'confirm');
@@ -723,7 +783,7 @@ void main() {
             FakeReply.error(409, 'conflict', _changed),
           );
         }
-        final events = await _open(tester, hub);
+        final events = await _open(tester, hub, section: 'boot');
         await _tap(tester, 'edit-boot');
         await _type(tester, 'set:boot.autostart.delay', '7');
         hub.reply(
@@ -751,7 +811,7 @@ void main() {
 
     testWidgets('sets and takes away variables', (tester) async {
       final hub = _hub();
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'environment');
       await _tap(tester, 'edit-environment');
       final dialog = find.byType(AlertDialog);
       expect(
@@ -778,7 +838,7 @@ void main() {
 
     testWidgets('says that cloud-init acts on the first start', (tester) async {
       final hub = _hub();
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'cloud-init');
       await _tap(tester, 'edit-cloud-init');
       expect(find.textContaining('first start'), findsOneWidget);
       await _type(tester, 'set:cloud-init.user-data', 'packages: [htop]');
@@ -843,7 +903,7 @@ void main() {
       tester,
     ) async {
       final hub = _hub()..reply('PATCH', _settings, refused());
-      await _open(tester, hub);
+      await _open(tester, hub, section: 'environment');
       await _tap(tester, 'edit-environment');
       await _tap(tester, 'env.0.show');
       await _type(tester, 'env.0.value', 'mine');
@@ -863,7 +923,7 @@ void main() {
 
     testWidgets('shows what a switch is now', (tester) async {
       final hub = _hub()..reply('PATCH', _settings, refused());
-      await _open(tester, hub);
+      await _open(tester, hub, section: 'boot');
       await _tap(tester, 'edit-boot');
       await _pick(tester, 'set:boot.autostart', 'Not set');
       await _type(tester, 'set:boot.autostart.delay', '7');
@@ -895,7 +955,7 @@ void main() {
       };
       final hub = _hub(_one(devices: proxy(8080, 80)))
         ..reply('PUT', '$_web/devices/web', refused());
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       await _tap(tester, 'edit:web');
       await _type(tester, 'device:listen', '9000');
       hub.reply(
@@ -935,7 +995,7 @@ void main() {
       };
       final hub = _hub(_one(devices: proxy(8080)))
         ..reply('PUT', '$_web/devices/web', refused());
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'devices');
       await _tap(tester, 'edit:web');
       await _type(tester, 'device:listen', '9000');
       await _type(tester, 'device:listen', '8080');
@@ -960,7 +1020,7 @@ void main() {
     testWidgets('has nothing to save for a switch put back', (tester) async {
       // Written outside the app, not as the app writes it.
       final hub = _hub(_one(config: {'security.nesting': 'True'}));
-      await _open(tester, hub);
+      await _open(tester, hub, section: 'security');
       await _tap(tester, 'edit-security');
       await _pick(tester, 'set:security.nesting', 'Off');
       expect(_enabled(tester, 'confirm'), isTrue);
@@ -977,14 +1037,14 @@ void main() {
     };
 
     testWidgets('leaves an untouched form untouched', (tester) async {
-      await _open(tester, _hub(_one(config: config)));
+      await _open(tester, _hub(_one(config: config)), section: 'environment');
       await _tap(tester, 'edit-environment');
       expect(_enabled(tester, 'confirm'), isFalse);
     });
 
     testWidgets('does not hold up a change of another', (tester) async {
       final hub = _hub(_one(config: config));
-      final events = await _open(tester, hub);
+      final events = await _open(tester, hub, section: 'environment');
       await _tap(tester, 'edit-environment');
       await _tap(tester, 'env-add');
       await _type(tester, 'env.3.key', 'also bad');
@@ -1046,7 +1106,7 @@ void main() {
       expect(find.text('hunter2'), findsOneWidget);
       fake.reply('GET', _editable, FakeReply(200, _one()));
       await _tap(tester, 'read-settings');
-      expect(find.text('General'), findsOneWidget);
+      expect(_key('section-general'), findsOneWidget);
       expect(find.textContaining('Editing is off'), findsNothing);
     });
 

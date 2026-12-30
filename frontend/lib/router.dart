@@ -34,6 +34,7 @@ import 'features/files/widgets/file_page.dart';
 import 'features/shell_layout/widgets/route_tabs.dart';
 import 'features/shell_layout/widgets/shell_layout.dart';
 import 'features/terminal/providers/open_shells.dart';
+import 'features/terminal/widgets/popout_page.dart';
 import 'features/updates/widgets/updates_page.dart';
 
 const _home = '/instances';
@@ -41,7 +42,8 @@ const _home = '/instances';
 /// `/login`, `/instances`, `/create`, `/hosts`, `/storage`, `/networks`, `/profiles`, `/images`,
 /// `/hosts/:h/profiles/:p` (with `/yaml`), `/projects`, `/hosts/:h`,
 /// `/hosts/:h/instances/:n` (`?project=` outside of `default`), both with `/edit` for a file, `/dashboard`, `/updates`, `/settings`, `/settings/snippets` with
-/// `/new` and `/:id`. Signed out, everything goes to `/login` (remembering where it was
+/// `/new` and `/:id`, and `/popout/hosts/:h/shell` + `/popout/hosts/:h/instances/:n`.
+/// Signed out, everything goes to `/login` (remembering where it was
 /// going); `/splash` while auth loads, and while the hub can't be asked.
 final routerProvider = Provider<GoRouter>((ref) {
   final authChanged = ValueNotifier<int>(0);
@@ -56,6 +58,35 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/', redirect: (_, _) => _home),
       GoRoute(path: '/splash', builder: (_, _) => const _Splash()),
       GoRoute(path: '/login', builder: (_, _) => const LoginPage()),
+      GoRoute(
+        path: '/popout/hosts/:h/shell',
+        onExit: mayExitShellPage,
+        pageBuilder: (_, state) {
+          final hostId = state.pathParameters['h']!;
+          return NoTransitionPage(
+            key: ValueKey('popout:host:$hostId'),
+            child: HostPopoutPage(hostId: hostId),
+          );
+        },
+      ),
+      GoRoute(
+        path: '/popout/hosts/:h/instances/:n',
+        onExit: mayExitShellPage,
+        pageBuilder: (_, state) {
+          final instance = (
+            hostId: state.pathParameters['h']!,
+            project: _project(state) ?? defaultProject,
+            name: state.pathParameters['n']!,
+          );
+          return NoTransitionPage(
+            key: ValueKey('popout:instance:${instance.key}'),
+            child: InstancePopoutPage(
+              instance: instance,
+              initialView: state.uri.queryParameters['view'],
+            ),
+          );
+        },
+      ),
       ShellRoute(
         builder: (context, state, child) => ShellLayout(
           location: state.matchedLocation,
@@ -72,9 +103,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/create',
             pageBuilder: (_, state) => NoTransitionPage(
-              child: CreatePage(
-                preset: imagePreset(state.uri.queryParameters),
-              ),
+              child: CreatePage(preset: imagePreset(state.uri.queryParameters)),
             ),
           ),
           GoRoute(
