@@ -19,6 +19,7 @@ import 'exports.dart'
         PackagesClient,
         ProfilesClient,
         ProjectsClient,
+        RdpClient,
         RegistriesClient,
         ShellsClient,
         StorageClient,
@@ -31,7 +32,7 @@ final class IncusUiApi {
   static const String title = "incus-ui hub API";
 
   /// API version from info.version.
-  static const String apiVersion = "1.4.4";
+  static const String apiVersion = "1.4.5";
 
   /// Exact Swagger or OpenAPI version.
   static const String specVersion = "3.1.0";
@@ -57,6 +58,7 @@ final class IncusUiApi {
   late final clients.PackagesClient packages = clients.PackagesClient(_client);
   late final clients.ProfilesClient profiles = clients.ProfilesClient(_client);
   late final clients.ProjectsClient projects = clients.ProjectsClient(_client);
+  late final clients.RdpClient rdp = clients.RdpClient(_client);
   late final clients.RegistriesClient registries = clients.RegistriesClient(
     _client,
   );

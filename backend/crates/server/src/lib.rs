@@ -31,6 +31,7 @@ pub mod openapi;
 pub mod packages;
 pub mod profiles;
 pub mod projects;
+pub mod rdp;
 pub mod shells;
 pub mod storage;
 pub mod tasks;

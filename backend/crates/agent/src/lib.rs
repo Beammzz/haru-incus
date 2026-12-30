@@ -23,5 +23,6 @@ pub mod spice;
 pub mod state;
 pub mod streams;
 pub mod tar_end;
+pub mod tcp_forward;
 pub mod tls;
 pub mod updates;

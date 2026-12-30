@@ -19,7 +19,7 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::link::{Ctx, text};
-use crate::{backup, exec, files, host_shell, image, iso, screen};
+use crate::{backup, exec, files, host_shell, image, iso, screen, tcp_forward};
 
 /// Frames of all streams waiting to go to the hub.
 pub const STREAM_OUTBOX: usize = 64;
@@ -299,6 +299,9 @@ impl Streams {
             "backup.import" => {
                 self.start(id, |io| async move { backup::import(&ctx, args, io).await })
             }
+            "tcp.forward" => self.start(id, |io| async move {
+                tcp_forward::forward(&ctx.incus, args, io).await
+            }),
             _ => self.refuse(id, "unknown_kind", format!("unknown stream kind {kind:?}")),
         }
     }

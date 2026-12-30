@@ -64,6 +64,7 @@ pub async fn reset_login(pool: &SqlitePool, password: &str, secret: &str) -> any
         .await?;
     crate::keys::store::turn_off_all(&mut *tx).await?;
     crate::metrics::settings::turn_off(&mut *tx).await?;
+    crate::rdp::store::delete_all(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
