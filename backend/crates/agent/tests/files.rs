@@ -426,8 +426,7 @@ async fn an_upload_whose_server_dies_leaves_nothing() {
         pid.display(),
         sftp_server().display()
     );
-    fs::write(&script, text).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_executable(&script, &text);
     let mut ctx = ctx(Path::new("/nonexistent"), &fixture_root());
     Arc::<Ctx>::get_mut(&mut ctx).unwrap().sftp_server = Some(script);
     let mut s = Setup {

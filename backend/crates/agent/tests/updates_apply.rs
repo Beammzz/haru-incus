@@ -15,12 +15,7 @@ use protocol::AgentMsg;
 use serde_json::{Value, json};
 
 mod common;
-use common::{fixture_root, temp_dir, write_fake_nix};
-
-fn write_executable(path: &Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
+use common::{fixture_root, temp_dir, write_executable, write_fake_nix};
 
 fn agent_exe() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_incus-ui-agent"))

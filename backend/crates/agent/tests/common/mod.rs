@@ -42,6 +42,26 @@ pub fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// Write an executable script via a child shell so the test process itself
+/// never opens the executable inode for writing — avoiding Linux `ETXTBSY`
+/// ("Text file busy") when another test thread calls `fork()` concurrently.
+pub fn write_executable(path: &Path, body: &str) {
+    let mut src = path.as_os_str().to_os_string();
+    src.push(".src");
+    let src = PathBuf::from(src);
+    std::fs::write(&src, body).unwrap();
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", "rm -f \"$2\" && cat \"$1\" > \"$2\"", "sh"])
+        .arg(&src)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    let _ = std::fs::remove_file(&src);
+    assert!(status.success(), "writing {}: {status}", path.display());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// A fake `nix` that runs the shell script `body` on the arguments after the
 /// features. Without those it fails, like the real one on a host that hasn't
 /// enabled them.
@@ -56,8 +76,7 @@ fi
 shift 2
 {body}"#
     );
-    std::fs::write(path, script).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(path, &script);
 }
 
 /// A host root with the `/proc`, `/etc` and `/run` files the agent reads.
