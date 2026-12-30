@@ -68,7 +68,6 @@ class StepBasics extends ConsumerWidget {
             _ModePicker(
               mode: mode,
               noVms: noVms,
-              noVmsReason: options?.noVmsReason,
               modeChanged: modeChanged,
               onPick: onPickMode,
             ),
@@ -185,23 +184,17 @@ class _ModePicker extends StatelessWidget {
   const _ModePicker({
     required this.mode,
     required this.noVms,
-    required this.noVmsReason,
     required this.modeChanged,
     required this.onPick,
   });
 
   final CreateMode mode;
   final bool noVms;
-  final String? noVmsReason;
   final String? modeChanged;
   final ValueChanged<CreateMode> onPick;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final noteStyle = theme.textTheme.bodySmall?.copyWith(
-      color: theme.colorScheme.onSurfaceVariant,
-    );
     final cards = [
       (
         mode: CreateMode.oci,
@@ -266,12 +259,6 @@ class _ModePicker extends StatelessWidget {
         ),
         if (modeChanged case final why?)
           Semantics(liveRegion: true, child: Text(why)),
-        if (noVms)
-          Text(
-            'Virtual machine is off: '
-            "${noVmsReason ?? "This host can't run VMs"}",
-            style: noteStyle,
-          ),
       ],
     );
   }

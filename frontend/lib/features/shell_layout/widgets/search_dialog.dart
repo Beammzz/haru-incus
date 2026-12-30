@@ -16,12 +16,18 @@ class SearchDialog extends StatelessWidget {
     required this.onSearch,
     required this.onSubmitted,
     required this.onDown,
+    this.showHeader = false,
+    this.countText,
+    this.filters,
+    this.width = 480,
+    this.height = 560,
   });
 
   /// Starts the keys of the search field and the close button.
   final String name;
 
-  /// Only a screen reader says it.
+  /// Shown in the header when [showHeader] is true, and always read by screen
+  /// readers.
   final String title;
   final String searchLabel;
 
@@ -35,52 +41,132 @@ class SearchDialog extends StatelessWidget {
   /// focus: it would jump to the next one that shows, in the middle of typing.
   final VoidCallback? onDown;
 
+  /// Shows a title bar above the search field (omitted on very short screens so
+  /// the list keeps enough room).
+  final bool showHeader;
+
+  /// Optional subtle count next to [title] when [showHeader] is true.
+  final String? countText;
+
+  /// Optional filter controls shown above the search field.
+  final Widget? filters;
+
+  /// Desktop dialog dimensions.
+  final double width;
+  final double height;
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final size = MediaQuery.sizeOf(context);
+    // A phone on its side can be as wide as a desktop window.
+    final phone = !isWide(context) || size.shortestSide < 600;
+    final compactHeight = size.height < 520;
+    final useHeader = showHeader && !compactHeight;
+
+    final closeButton = IconButton(
+      key: ValueKey('$name-close'),
+      tooltip: 'Close',
+      icon: const Icon(Icons.close),
+      onPressed: () => Navigator.pop(context),
+    );
+
+    final searchField = CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.arrowDown): ?onDown},
+      child: TextField(
+        key: ValueKey('$name-search'),
+        autofocus: true,
+        decoration: InputDecoration(
+          labelText: searchLabel,
+          prefixIcon: showHeader ? const Icon(Icons.search) : null,
+        ),
+        textInputAction: TextInputAction.search,
+        autocorrect: false,
+        enableSuggestions: false,
+        onChanged: onSearch,
+        onSubmitted: (_) => onSubmitted(),
+      ),
+    );
+
     final content = Semantics(
       scopesRoute: true,
       explicitChildNodes: true,
       namesRoute: true,
       label: title,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.sm,
-              Space.md,
-              Space.lg,
-              Space.sm,
-            ),
-            child: Row(
-              children: [
-                IconButton(
-                  key: ValueKey('$name-close'),
-                  tooltip: 'Close',
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.pop(context),
-                ),
-                const SizedBox(width: Space.sm),
-                Expanded(
-                  child: CallbackShortcuts(
-                    bindings: {
-                      const SingleActivator(LogicalKeyboardKey.arrowDown):
-                          ?onDown,
-                    },
-                    child: TextField(
-                      key: ValueKey('$name-search'),
-                      autofocus: true,
-                      decoration: InputDecoration(labelText: searchLabel),
-                      textInputAction: TextInputAction.search,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      onChanged: onSearch,
-                      onSubmitted: (_) => onSubmitted(),
+          if (useHeader) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.lg,
+                Space.md,
+                Space.sm,
+                Space.xs,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Row(
+                      spacing: Space.sm,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            title,
+                            style: theme.textTheme.titleMedium,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (countText case final count?)
+                          Text(
+                            count,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                ),
-              ],
+                  closeButton,
+                ],
+              ),
             ),
-          ),
+            if (filters case final bar?)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  Space.lg,
+                  Space.xs,
+                  Space.lg,
+                  Space.sm,
+                ),
+                child: bar,
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.lg,
+                0,
+                Space.lg,
+                Space.md,
+              ),
+              child: searchField,
+            ),
+            const Divider(height: 1),
+          ] else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.sm,
+                Space.md,
+                Space.lg,
+                Space.sm,
+              ),
+              child: Row(
+                children: [
+                  closeButton,
+                  const SizedBox(width: Space.sm),
+                  Expanded(child: searchField),
+                ],
+              ),
+            ),
           Expanded(
             child: rows.isEmpty
                 ? Align(
@@ -99,14 +185,11 @@ class SearchDialog extends StatelessWidget {
         ],
       ),
     );
-    // A phone on its side can be as wide as a desktop window.
-    final phone =
-        !isWide(context) || MediaQuery.sizeOf(context).shortestSide < 600;
     return phone
         ? Dialog.fullscreen(child: SafeArea(child: content))
         : Dialog(
             clipBehavior: Clip.antiAlias,
-            child: SizedBox(width: 480, height: 560, child: content),
+            child: SizedBox(width: width, height: height, child: content),
           );
   }
 }

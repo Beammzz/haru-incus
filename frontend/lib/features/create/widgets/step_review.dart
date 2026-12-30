@@ -177,8 +177,11 @@ class StepReview extends StatelessWidget {
             ] else ...[
               Fact(
                 'Image',
-                linux.local?.name ?? linux.image?.title ?? 'Not selected',
-                mono: linux.local != null,
+                linux.local?.label ?? linux.image?.title ?? 'Not selected',
+                mono:
+                    linux.local != null &&
+                    linux.local!.aliases.isEmpty &&
+                    linux.local!.description.trim().isEmpty,
               ),
               if (linux.local != null) const Fact('Origin', 'On this host'),
             ],
