@@ -3,7 +3,7 @@ id: spec-rdp-gateway
 type: spec
 status: active
 tags: [agent, backend, frontend, auth, network, websocket, protocol]
-updated: 2026-12-29
+updated: 2026-12-30
 summary: Native RDP over HTTPS via Microsoft RD Gateway (MS-TSGU WebSocket), UUID targets, short-lived and revocable .rdp tokens.
 ---
 
@@ -29,7 +29,7 @@ summary: Native RDP over HTTPS via Microsoft RD Gateway (MS-TSGU WebSocket), UUI
   - `PKT_TYPE_TUNNEL_CREATE` → reads the UTF-16LE PAA cookie (`gatewayaccesstoken`) and validates it against either the in-memory quick-connect map or `rdp_tokens` in SQLite (SHA-256).
   - `PKT_TYPE_TUNNEL_AUTH` → responds `ERROR_SUCCESS` with `HTTP_TUNNEL_REDIR_ENABLE_ALL` and `idleTimeout = 0`.
   - `PKT_TYPE_CHANNEL_CREATE` → verifies the requested target equals `<target_uuid>.incus` (case-insensitive) for that token, opens `tcp.forward` on the instance's host agent, and replies `ERROR_SUCCESS` (`channelId = 1`).
-  - `PKT_TYPE_DATA` ↔ agent stream bytes; `PKT_TYPE_KEEPALIVE` ignored; `PKT_TYPE_CLOSE_CHANNEL` closes cleanly.
+  - `PKT_TYPE_DATA` ↔ agent stream bytes over split full-duplex send/receive halves (up to 16 KiB per `PKT_TYPE_DATA` packet, batched flushes up to 64 KiB so outgoing bursts never starve client input/ACKs); `PKT_TYPE_KEEPALIVE` ignored; `PKT_TYPE_CLOSE_CHANNEL` closes cleanly.
 - Active sessions watch the in-memory revoke channel and, for saved tokens, re-check SQLite on `session_check` so revoking a token or running `admin sign-out-all` / `admin reset-login` ends open tunnels.
 - Failed token checks are rate-limited per client IP (IPv6 `/64`, 20 failures per 15 min).
 
@@ -43,7 +43,7 @@ summary: Native RDP over HTTPS via Microsoft RD Gateway (MS-TSGU WebSocket), UUI
   - `POST /api/v1/hosts/{host}/instances/{name}/rdp/tokens?project=` `{label, port?, username?, expires_in_days?}` → `201` `{token: RdpTokenSummary, rdp_file, filename}` (`Cache-Control: no-store`).
   - `DELETE /api/v1/hosts/{host}/instances/{name}/rdp/tokens/{id}?project=` → `204` (deletes row and closes active tunnels using that token).
 - `admin sign-out-all` and `admin reset-login` delete all `rdp_tokens`. Deleting an instance deletes its `rdp_tokens` once Incus confirms deletion.
-- Generated `.rdp` file sets `gatewayhostname:s:<host of public_origin>`, `full address:s:<target_uuid>.incus:<port>`, `gatewayusagemethod:i:1`, `gatewayprofileusagemethod:i:1`, `gatewaycredentialmethod:i:1`, `gatewaycredentialssource:i:5`, `gatewayaccesstoken:s:<token>`, and optional `username:s:<username>`.
+- Generated `.rdp` file sets `gatewayhostname:s:<host of public_origin>`, `full address:s:<target_uuid>.incus:<port>`, `gatewayusagemethod:i:1`, `gatewayprofileusagemethod:i:1`, `gatewaycredentialmethod:i:1`, `gatewaycredentialssource:i:5`, `gatewayaccesstoken:s:<token>`, `prompt for credentials:i:1`, `compression:i:1`, `bitmapcachepersistenable:i:1`, `connection type:i:7`, `networkautodetect:i:1`, `bandwidthautodetect:i:1`, `dynamic resolution:i:1`, and optional `username:s:<username>`.
 
 ## App
 - **RDP** button on a running instance's detail page opens an RDP dialog:

@@ -447,6 +447,12 @@ pub fn render_rdp_file(
         "gatewaycredentialssource:i:5".to_owned(),
         format!("gatewayaccesstoken:s:{token}"),
         "prompt for credentials:i:1".to_owned(),
+        "compression:i:1".to_owned(),
+        "bitmapcachepersistenable:i:1".to_owned(),
+        "connection type:i:7".to_owned(),
+        "networkautodetect:i:1".to_owned(),
+        "bandwidthautodetect:i:1".to_owned(),
+        "dynamic resolution:i:1".to_owned(),
     ];
     if let Some(user) = username.map(str::trim).filter(|u| !u.is_empty()) {
         // Strip CR/LF to prevent injecting extra .rdp directives.
@@ -483,5 +489,11 @@ mod tests {
         assert!(!rdp.contains("\r\ngatewayhostname:s:evil.example"));
         assert!(rdp.contains("full address:s:11111111-2222-4333-8444-555555555555.incus:3389\r\n"));
         assert!(rdp.contains("gatewaycredentialssource:i:5\r\n"));
+        assert!(rdp.contains("compression:i:1\r\n"));
+        assert!(rdp.contains("bitmapcachepersistenable:i:1\r\n"));
+        assert!(rdp.contains("connection type:i:7\r\n"));
+        assert!(rdp.contains("networkautodetect:i:1\r\n"));
+        assert!(rdp.contains("bandwidthautodetect:i:1\r\n"));
+        assert!(rdp.contains("dynamic resolution:i:1\r\n"));
     }
 }
