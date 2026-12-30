@@ -52,8 +52,8 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 ```
 - Another host reads its images, profiles and networks again. A picked image or profile that the new host doesn't have is cleared; all else stays.
 - The switch keeps host and name. OCI is first and works as before.
-- "Virtual machine" is off on a host that can't run VMs, with the reason.
-- Image: one row per system and release, newest first inside a system. Special variants (desktop, `openrc`, `zfs`, `tinycloud`, ...) are rows of their own.
+- "Virtual machine" is disabled on a host that can't run VMs; switching from Virtual machine to such a host switches to Linux container and notes why.
+- Image: a large searchable picker with origin, distribution and cloud-init filters, one row per system and release, newest first inside a system, showing aliases, architecture/size/date and cloud-init/variant tags. Local cached images without aliases show their description as the title instead of the fingerprint hash. Special variants (desktop, `openrc`, `zfs`, `tinycloud`, ...) are rows of their own.
   The app takes the matching cloud variant (`cloud` for `default`, `cloud+zfs` for `default+zfs`) when Cloud-init is on. If the image has none, the switch is off with the reason, and the text is kept.
 - Limits: a hint shows what empty means: the profile's limit, or without one what Incus gives a VM (1 CPU, 1 GiB of memory and a 10 GiB disk). A container then has no limit.
 - After success the instance page opens. With cloud-init on, a snack bar says that setup goes on inside and that `cloud-init status --wait` in the Terminal shows when it is done.

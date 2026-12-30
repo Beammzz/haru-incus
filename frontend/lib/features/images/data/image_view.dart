@@ -46,6 +46,14 @@ extension LocalImageView on LocalImage {
   /// Its names, else the start of its fingerprint.
   String get name => aliases.isEmpty ? shortFingerprint : aliases.join(', ');
 
+  /// Human-readable title for pickers and summaries: its aliases, else its
+  /// description, else the start of its fingerprint.
+  String get label {
+    if (aliases.isNotEmpty) return aliases.join(', ');
+    final text = description.trim();
+    return text.isEmpty ? shortFingerprint : text;
+  }
+
   /// `OCI`, `VM` or `Container`.
   String get kindText {
     if (oci) return 'OCI';

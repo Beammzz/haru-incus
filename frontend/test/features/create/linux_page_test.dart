@@ -249,14 +249,15 @@ void main() {
     expect(find.text('A whole number from 1 to 1024.'), findsOneWidget);
   });
 
-  testWidgets('vm_is_off_with_the_reason', (tester) async {
+  testWidgets('vm_is_off_without_extra_explanation', (tester) async {
     final hub = createHub()..reply('GET', optionsA, hostOptions(noVms: noKvm));
     await openCreate(tester, hub);
-    expect(find.textContaining(noKvm), findsOneWidget);
+    expect(find.textContaining(noKvm), findsNothing);
+    expect(find.textContaining('Virtual machine is off'), findsNothing);
     await mode(tester, 'Virtual machine');
     expect(picked(tester), 'App image (OCI)');
     await mode(tester, 'Linux container');
-    expect(find.textContaining(noKvm), findsOneWidget);
+    expect(find.textContaining(noKvm), findsNothing);
     await mode(tester, 'Virtual machine');
     expect(picked(tester), 'Linux container');
   });
@@ -284,7 +285,7 @@ void main() {
     expect(picked(tester), 'Linux container');
     const why = "Changed to Linux container, because gamma can't run VMs.";
     expect(find.text(why), findsOneWidget);
-    expect(find.textContaining(noKvm), findsOneWidget);
+    expect(find.textContaining(noKvm), findsNothing);
     await step(tester, 'source');
     expect(inField('linux-image', 'Debian 13 (trixie)'), findsOneWidget);
     await step(tester, 'resources');
