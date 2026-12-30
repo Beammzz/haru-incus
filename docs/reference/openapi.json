@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.4.7"
+    "version": "1.4.8"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -2156,7 +2156,7 @@
             }
           },
           "403": {
-            "description": "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), an API key with `kind: iso` or with `local: true` (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "description": "A host path, or a profile, device or setting that gives access to the host, without a fresh TOTP (`reauth_required`), an API key with `kind: iso` or with `local: true` (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -14918,6 +14918,172 @@
           }
         }
       },
+      "CreateDevice": {
+        "type": "object",
+        "description": "An extra device attached to a new instance.",
+        "required": [
+          "name",
+          "device"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/CreateDeviceSpec"
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 63 letters, digits, `.`, `_` or `-`, starting with a letter or digit."
+          }
+        }
+      },
+      "CreateDeviceSpec": {
+        "oneOf": [
+          {
+            "type": "object",
+            "title": "Volume",
+            "description": "An existing custom filesystem volume in a storage pool.",
+            "required": [
+              "pool",
+              "source",
+              "path",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "volume"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "pool": {
+                "type": "string"
+              },
+              "readonly": {
+                "type": "boolean"
+              },
+              "source": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "HostPath",
+            "description": "A folder of the host. Needs a fresh TOTP.",
+            "required": [
+              "source",
+              "path",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "host_path"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "readonly": {
+                "type": "boolean"
+              },
+              "source": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "Nic",
+            "description": "A network card.",
+            "required": [
+              "network",
+              "managed",
+              "kind"
+            ],
+            "properties": {
+              "ipv4": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "nic"
+                ]
+              },
+              "mac": {
+                "type": "string"
+              },
+              "managed": {
+                "type": "boolean"
+              },
+              "network": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "PortForward",
+            "description": "A port of the host that leads to one of the instance.",
+            "required": [
+              "protocol",
+              "listen_address",
+              "listen_port",
+              "connect_port",
+              "kind"
+            ],
+            "properties": {
+              "connect_port": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "port_forward"
+                ]
+              },
+              "listen_address": {
+                "type": "string"
+              },
+              "listen_port": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "protocol": {
+                "$ref": "#/components/schemas/PortProtocol"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "title": "Gpu",
+            "description": "A GPU of the host. Needs a fresh TOTP.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "gpu"
+                ]
+              },
+              "pci": {
+                "type": "string",
+                "description": "The PCI address of one card; without it all of them."
+              }
+            }
+          }
+        ],
+        "description": "What kind of extra device to attach on creation."
+      },
       "CreateImage": {
         "type": "object",
         "description": "A container or virtual machine from an image of the image server, or of the\nhost.",
@@ -14932,17 +15098,35 @@
             "type": "string",
             "description": "An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`. With\n`local`, the fingerprint (12 to 64 hex digits) of an image of the\nproject, from `GET /api/v1/hosts/{host}/local-images`."
           },
+          "config": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigEntry"
+            },
+            "description": "Extra Incus config keys (boot, security, raw). Keys that reach the host\nneed a fresh TOTP."
+          },
           "cpus": {
             "type": "integer",
             "format": "int32",
             "description": "1 to 256. Without it the profile decides, as for the other two limits.",
             "minimum": 0
           },
+          "description": {
+            "type": "string",
+            "description": "Optional human description of the instance."
+          },
           "disk_gib": {
             "type": "integer",
             "format": "int32",
             "description": "1 to 65536.",
             "minimum": 0
+          },
+          "extra_devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreateDevice"
+            },
+            "description": "Extra devices to attach on creation. Devices that reach the host need a\nfresh TOTP."
           },
           "local": {
             "type": "boolean",
@@ -14964,7 +15148,14 @@
           },
           "profile": {
             "type": "string",
-            "description": "A profile of the host. One that gives access to the host needs a fresh\nTOTP."
+            "description": "A profile of the host. One that gives access to the host needs a fresh\nTOTP. Ignored when `profiles` is given."
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered list of profiles. When omitted, `[profile]` is used."
           },
           "type": {
             "$ref": "#/components/schemas/ImageType"
@@ -15059,17 +15250,35 @@
           "windows"
         ],
         "properties": {
+          "config": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigEntry"
+            },
+            "description": "Extra Incus config keys (boot, security, raw). Keys that reach the host\nneed a fresh TOTP."
+          },
           "cpus": {
             "type": "integer",
             "format": "int32",
             "description": "1 to 256. Without it the profile decides, as for the memory.",
             "minimum": 0
           },
+          "description": {
+            "type": "string",
+            "description": "Optional human description of the instance."
+          },
           "disk_gib": {
             "type": "integer",
             "format": "int32",
             "description": "1 to 65536, of the profile's root disk, which starts empty.",
             "minimum": 0
+          },
+          "extra_devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreateDevice"
+            },
+            "description": "Extra devices to attach on creation. Devices that reach the host need a\nfresh TOTP."
           },
           "iso": {
             "type": "string",
@@ -15095,7 +15304,14 @@
           },
           "profile": {
             "type": "string",
-            "description": "A profile of the host. One that gives access to the host needs a fresh\nTOTP."
+            "description": "A profile of the host. One that gives access to the host needs a fresh\nTOTP. Ignored when `profiles` is given."
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered list of profiles. When omitted, `[profile]` is used."
           },
           "secure_boot": {
             "type": "boolean"
@@ -15183,11 +15399,22 @@
           "volumes"
         ],
         "properties": {
+          "config": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigEntry"
+            },
+            "description": "Extra Incus config keys (boot, security, raw). Keys that reach the host\nneed a fresh TOTP."
+          },
           "cpus": {
             "type": "integer",
             "format": "int32",
             "description": "1 to 256. Without it the profile decides, as for the memory.",
             "minimum": 0
+          },
+          "description": {
+            "type": "string",
+            "description": "Optional human description of the instance."
           },
           "entrypoint": {
             "type": "string",
@@ -15198,6 +15425,13 @@
             "items": {
               "$ref": "#/components/schemas/ConfigEntry"
             }
+          },
+          "extra_devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreateDevice"
+            },
+            "description": "Extra devices to attach on creation. Devices that reach the host need a\nfresh TOTP."
           },
           "image": {
             "type": "string",
@@ -15218,6 +15452,13 @@
             "items": {
               "$ref": "#/components/schemas/PortMap"
             }
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered list of profiles. When omitted, `[\"default\"]` is used."
           },
           "registry": {
             "type": "string",
@@ -16231,6 +16472,13 @@
           "networks"
         ],
         "properties": {
+          "gpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Gpu"
+            },
+            "description": "Graphics cards of the host; omitted when there are none or Incus can't tell."
+          },
           "networks": {
             "type": "array",
             "items": {

@@ -125,6 +125,15 @@ fn answer(script: &Script, call: &Call) -> (u16, Value) {
             "last_message": "KVM support is missing (no /dev/kvm)",
         }])),
         ("GET", PROFILES) => sync(script.profiles.clone()),
+        ("GET", net) if net.starts_with("/1.0/networks/") => {
+            let name = net.strip_prefix("/1.0/networks/").unwrap();
+            let kind = if name == "phys0" {
+                "physical"
+            } else {
+                "bridge"
+            };
+            sync(json!({"name": name, "type": kind, "managed": true}))
+        }
         ("GET", CREATE_WAIT | START_WAIT) => operation(200, ""),
         ("GET", INSTANCE) => sync(json!({
             "name": "web", "config": script.config, "expanded_config": script.config,
@@ -990,4 +999,189 @@ async fn a_key_may_not_create_from_a_local_image() {
         assert_eq!(reply["error"]["code"], "key_forbidden", "{reply}");
     }
     assert_eq!(lines(&env), [] as [&str; 0]);
+}
+
+#[tokio::test]
+async fn multiple_profiles_description_extra_devices_and_config() {
+    let env = setup(Script::default()).await;
+    let body = with(json!({
+        "description": "Web frontend",
+        "profiles": ["default", "lan"],
+        "extra_devices": [
+            {
+                "name": "data",
+                "device": {
+                    "kind": "volume",
+                    "pool": "default",
+                    "source": "app-data",
+                    "path": "/data",
+                    "readonly": true,
+                },
+            },
+            {
+                "name": "shared",
+                "device": {
+                    "kind": "host_path",
+                    "source": "/srv/shared",
+                    "path": "/mnt/shared",
+                    "readonly": false,
+                },
+            },
+            {
+                "name": "eth1",
+                "device": {
+                    "kind": "nic",
+                    "network": "incusbr0",
+                    "managed": true,
+                    "ipv4": "10.0.0.50",
+                    "mac": "00:16:3e:11:22:33",
+                },
+            },
+            {
+                "name": "http",
+                "device": {
+                    "kind": "port_forward",
+                    "protocol": "tcp",
+                    "listen_address": "0.0.0.0",
+                    "listen_port": 8080,
+                    "connect_port": 80,
+                },
+            },
+            {
+                "name": "gpu0",
+                "device": {
+                    "kind": "gpu",
+                    "pci": "0000:01:00.0",
+                },
+            },
+        ],
+        "config": [
+            {"key": "boot.autostart", "value": "true"},
+            {"key": "security.nesting", "value": "true"},
+            {"key": "raw.lxc", "value": "lxc.apparmor.profile=unconfined\n"},
+        ],
+    }));
+    created(&env, body).await;
+    let sent = env.fake.calls();
+    let post = sent
+        .iter()
+        .find(|c| c.method == "POST" && c.path == INSTANCES)
+        .unwrap();
+    let body = &post.body;
+    assert_eq!(body["description"], "Web frontend");
+    assert_eq!(body["profiles"], json!(["default", "lan"]));
+    assert_eq!(body["config"]["boot.autostart"], "true");
+    assert_eq!(body["config"]["security.nesting"], "true");
+    assert_eq!(
+        body["config"]["raw.lxc"],
+        "lxc.apparmor.profile=unconfined\n"
+    );
+    assert_eq!(
+        body["devices"]["data"],
+        json!({"type": "disk", "pool": "default", "source": "app-data", "path": "/data", "readonly": "true"})
+    );
+    // Containers get shift=true on host paths.
+    assert_eq!(
+        body["devices"]["shared"],
+        json!({"type": "disk", "source": "/srv/shared", "path": "/mnt/shared", "shift": "true"})
+    );
+    assert_eq!(
+        body["devices"]["eth1"],
+        json!({"type": "nic", "network": "incusbr0", "ipv4.address": "10.0.0.50", "hwaddr": "00:16:3e:11:22:33"})
+    );
+    assert_eq!(
+        body["devices"]["http"],
+        json!({"type": "proxy", "listen": "tcp:0.0.0.0:8080", "connect": "tcp:127.0.0.1:80"})
+    );
+    assert_eq!(
+        body["devices"]["gpu0"],
+        json!({"type": "gpu", "pci": "0000:01:00.0"})
+    );
+}
+
+#[tokio::test]
+async fn extra_options_that_open_host_require_fresh_code() {
+    let privileged = profile("priv", json!({"security.privileged": "true"}), json!({}));
+    let env = setup(Script {
+        profiles: json!([profile("default", json!({}), json!({})), privileged]),
+        ..Script::default()
+    })
+    .await;
+    env.hub.clock.advance(STALE);
+
+    let cases = [
+        with(json!({"profiles": ["default", "priv"]})),
+        with(json!({"config": [{"key": "security.privileged", "value": "true"}]})),
+        with(json!({"config": [{"key": "raw.lxc", "value": "a=b"}]})),
+        with(json!({"extra_devices": [{"name": "gpu0", "device": {"kind": "gpu"}}]})),
+        with(
+            json!({"extra_devices": [{"name": "hp", "device": {"kind": "host_path", "source": "/srv", "path": "/mnt"}}]}),
+        ),
+        with(
+            json!({"extra_devices": [{"name": "nic1", "device": {"kind": "nic", "network": "phys0", "managed": true}}]}),
+        ),
+    ];
+    for body in cases {
+        let (status, error) = refused(&env, body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}: {error}");
+        assert_eq!(error["code"], "reauth_required", "{body}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn extra_options_refusals() {
+    let env = setup(Script::default()).await;
+    let cases = [
+        (
+            with(json!({"profiles": []})),
+            "profiles: pick at least one profile",
+        ),
+        (
+            with(json!({"profiles": ["default", "default"]})),
+            "profiles: given twice",
+        ),
+        (
+            with(json!({"profiles": ["default", "missing"]})),
+            "profile: not on this host",
+        ),
+        (
+            with(json!({"config": [{"key": "volatile.uuid", "value": "1"}]})),
+            "can't be set here",
+        ),
+        (
+            with(json!({"config": [{"key": "boot.autostart", "value": "true\nline2"}]})),
+            "has control characters",
+        ),
+        (
+            with(
+                json!({"config": [{"key": "boot.autostart", "value": "true"}, {"key": "boot.autostart", "value": "false"}]}),
+            ),
+            "given twice",
+        ),
+        (
+            with(json!({"extra_devices": [{"name": "bad/name", "device": {"kind": "gpu"}}]})),
+            "not a device name",
+        ),
+        (
+            with(
+                json!({"extra_devices": [{"name": "gpu0", "device": {"kind": "gpu"}}, {"name": "gpu0", "device": {"kind": "gpu"}}]}),
+            ),
+            "given twice",
+        ),
+        (
+            with(
+                json!({"disk_gib": 10, "extra_devices": [{"name": "disk0", "device": {"kind": "gpu"}}]}),
+            ),
+            "conflicts with another device",
+        ),
+    ];
+    for (body, want) in cases {
+        let (status, error) = refused(&env, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {error}");
+        let msg = error["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains(want),
+            "expected `{want}` in `{msg}` for {body}"
+        );
+    }
 }

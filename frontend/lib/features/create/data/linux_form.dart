@@ -3,6 +3,7 @@ import '../../cloud_init/data/cloud_config.dart';
 import '../../cloud_init/data/user_data.dart';
 import '../../images/data/image_view.dart';
 import 'compute_limits.dart';
+import 'create_extras.dart';
 import 'create_form.dart';
 
 /// Reading a [LinuxImage] for display.
@@ -111,22 +112,38 @@ class LinuxForm with ComputeLimits {
   int? get diskGib => int.tryParse(disk.trim());
 
   /// Only for a form without [errors].
-  CreateInstance toRequest(String name, CreateMode mode) {
+  CreateInstance toRequest(
+    String name,
+    CreateMode mode, {
+    CreateExtras? extras,
+  }) {
     // The header alone says nothing to cloud-init.
     final hasUserData = cloudInit && userData.trim() != emptyCloudConfig.trim();
+    final isVm = mode == CreateMode.vm;
+    final desc = extras?.description.trim();
+    final pickedProfiles = extras?.profiles;
+    final firstProfile = pickedProfiles != null && pickedProfiles.isNotEmpty
+        ? pickedProfiles.first
+        : profile;
     return CreateInstanceImage(
       kind: CreateInstanceImageKind.image,
       name: name,
-      type: mode == CreateMode.vm ? ImageType.vm : ImageType.container,
+      description: desc == null || desc.isEmpty ? null : desc,
+      type: isVm ? ImageType.vm : ImageType.container,
       alias:
           local?.fingerprint ?? (cloudInit ? image!.cloudAlias! : image!.alias),
       local: local == null ? null : true,
       cpus: cpuCount,
       memoryMib: memoryMib,
       diskGib: diskGib,
-      profile: profile,
+      profile: firstProfile,
+      profiles: pickedProfiles != null && pickedProfiles.length > 1
+          ? List.of(pickedProfiles)
+          : null,
       network: network,
       userData: hasUserData ? userData : null,
+      extraDevices: extras?.toExtraDevices(),
+      config: extras?.toConfigEntries(isVm: isVm, fromIso: false),
     );
   }
 }

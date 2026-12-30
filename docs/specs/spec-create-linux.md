@@ -3,7 +3,7 @@ id: spec-create-linux
 type: spec
 status: active
 tags: [backend, frontend, incus-api, cloud-init]
-updated: 2026-12-28
+updated: 2026-12-30
 summary: Create normal containers and VMs from the images: server, with limits, profile, network and cloud-init.
 ---
 
@@ -126,13 +126,13 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   Requests during a read share it. An old list is answered at once while it is read again; a failed read keeps it and is tried again after 5 min.
   Without a list a request waits up to 20 s, under the app's own 30 s, then or on a failed read gets `502 registry_error`; the read goes on. At most 16 MiB, 30 s, no redirects.
 - `GET /hosts/{host}/images` → the images for that host's architecture: `{alias, os, release, version?, variant, search, container, vm, cloud_alias?}`. `version` is `13` for `trixie`.
-- `GET /hosts/{host}/options` also gets `vms: bool`, `no_vms_reason?`, `profiles: [name]` and `networks: [name]` (managed ones).
+- `GET /hosts/{host}/options` also gets `vms: bool`, `no_vms_reason?`, `profiles: [name]`, `networks: [name]` (managed ones), and optional `gpus: [{pci, name}]` from `/1.0/resources` when present.
   - `vms` is true when Incus's `environment.driver` has `qemu`. Incus finds that out once, when it starts: `/dev/kvm`, `vhost_vsock`, `/dev/vsock` and a working QEMU.
   - The reason is the text of Incus's own warning "Instance type not operational" (`/1.0/warnings`, not the one about `lxc`), such as "KVM support is missing (no /dev/kvm)"; without one, or if that read fails, the hub gives "This host can't run VMs".
   - Read when the form picks a host, and again by the hub before it creates a VM. Not at enroll or connect, and on no timer.
 - `POST /hosts/{host}/instances` also takes
-  `{kind: "image", name, type: container|vm, alias, cpus?, memory_mib?, disk_gib?, profile, network?, user_data?}`.
-  Same name rule and `202 {job_id}` as OCI. What needs the host or the image list is checked after the host is known to be online.
+  `{kind: "image", name, description?, type: container|vm, alias, cpus?, memory_mib?, disk_gib?, profile, profiles?, network?, user_data?, extra_devices?, config?}` (and `description?`, `profiles?`, `extra_devices?`, `config?` on `kind: "oci"` and `kind: "iso"` too).
+  Same name rule and `202 {job_id}` as OCI. What needs the host or the image list is checked after the host is known to be online. Any profile, extra device (`host_path`, `gpu`, or a `nic` on a `physical`/`sriov` network) or config key that opens the host requires a fresh TOTP; hidden keys (`volatile.*`, `image.*`, `user.incusui.*`) are refused and secret values are redacted from errors and logs.
   With `local: true` the image is one that the host keeps ([From an image of the host](#from-an-image-of-the-host)); the next two points and the job's image source are then as said there.
   - `alias` must be in the list for that host and type. `user_data` needs a cloud variant.
   - `user_data`: at most 64 KiB. Its first line (ignoring trailing spaces, tabs and CR) is `#cloud-config` (followed by a YAML mapping), starts with `#!` (a script) or is `## template: jinja` (not checked further). Anything else is refused, since cloud-init would mostly ignore it without a word.

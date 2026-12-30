@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:incusui/api/incus_ui_api.dart';
+import 'package:incusui/features/create/data/create_extras.dart';
 import 'package:incusui/features/create/data/create_form.dart';
+import 'package:incusui/features/create/data/wizard_steps.dart';
 
 const registries = ['docker.io', 'ghcr.io'];
 
@@ -208,6 +210,66 @@ void main() {
         (VolumeKind.existing, 'fast', 'old', '/old'),
         (VolumeKind.path, null, '/srv/a', '/a'),
       ],
+    );
+  });
+
+  test('create_extras_validates_config_and_devices', () {
+    final extras = CreateExtras()
+      ..autostart = 'true'
+      ..autostartPriority = 'abc'
+      ..rawConfig.addAll([
+        RawConfigRow(key: 'volatile.uuid', value: '1'),
+        RawConfigRow(key: 'boot.autostart', value: 'false'),
+        RawConfigRow(key: 'limits.cpu.allowance', value: '50%\nline2'),
+        RawConfigRow(key: 'raw.lxc', value: 'a=b\nc=d'),
+      ])
+      ..extraDevices.addAll([
+        ExtraDeviceRow(name: 'bad/name', kind: ExtraDeviceKind.gpu),
+        ExtraDeviceRow(
+          name: 'nic1',
+          kind: ExtraDeviceKind.nic,
+          network: 'br0',
+          managed: true,
+          ipv4: 'not-an-ip',
+          mac: 'bad-mac',
+        ),
+      ]);
+    final errors = extras.errors(isVm: false, fromIso: false);
+    expect(errors['autostart.priority'], isNotNull);
+    expect(errors['config.0.key'], "Can't be set here.");
+    expect(errors['config.1.key'], 'Given twice.');
+    expect(errors['config.2.value'], contains('Line breaks'));
+    expect(errors['config.3.value'], isNull);
+    expect(errors['extra_devices.0.name'], 'Not a device name.');
+    expect(errors['extra_devices.1.ipv4'], 'Not an IPv4 address.');
+    expect(errors['extra_devices.1.mac'], 'Not a MAC address.');
+    expect(extras.needsHostAccess(isVm: false, fromIso: false), isTrue);
+  });
+
+  test('wizard_steps_adapts_to_mode_and_maps_error_keys', () {
+    expect(
+      stepsFor(CreateMode.oci, fromIso: false),
+      contains(CreateStep.setup),
+    );
+    expect(
+      stepsFor(CreateMode.vm, fromIso: true),
+      isNot(contains(CreateStep.setup)),
+    );
+    expect(stepForErrorKey('name', CreateMode.oci), CreateStep.basics);
+    expect(stepForErrorKey('image', CreateMode.oci), CreateStep.source);
+    expect(stepForErrorKey('disk', CreateMode.vm), CreateStep.resources);
+    expect(stepForErrorKey('ports.0.host', CreateMode.oci), CreateStep.network);
+    expect(
+      stepForErrorKey('extra_devices.0.name', CreateMode.container),
+      CreateStep.storage,
+    );
+    expect(
+      stepForErrorKey('user_data', CreateMode.container),
+      CreateStep.setup,
+    );
+    expect(
+      stepForErrorKey('config.0.key', CreateMode.oci),
+      CreateStep.advanced,
     );
   });
 }

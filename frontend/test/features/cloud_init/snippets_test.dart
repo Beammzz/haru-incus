@@ -94,7 +94,9 @@ Future<void> openCloudInit(
 }) async {
   await openCreate(tester, hub, size: size);
   await mode(tester, 'Linux container');
+  await tap(tester, 'step-source');
   await pickImage(tester, 'Debian 13 (trixie)');
+  await tap(tester, 'step-setup');
   await tap(tester, 'cloud-init');
   await tester.pumpAndSettle();
 }

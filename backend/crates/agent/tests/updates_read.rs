@@ -1,7 +1,7 @@
 //! Integration tests for `host.update.check`, `host.update.preview`, and `host.generations`.
 
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent::host_shell::HostShell;
@@ -12,12 +12,7 @@ use protocol::AgentMsg;
 use serde_json::{Value, json};
 
 mod common;
-use common::{fixture_root, temp_dir, write_fake_nix};
-
-fn write_executable(path: &Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
+use common::{fixture_root, temp_dir, write_executable, write_fake_nix};
 
 fn old_lock_json() -> &'static str {
     r#"{

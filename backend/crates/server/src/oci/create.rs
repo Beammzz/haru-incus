@@ -18,7 +18,7 @@ use crate::app::AppState;
 use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
 use crate::images;
-use crate::images::create::CreateImage;
+use crate::images::create::{CreateDevice, CreateImage};
 use crate::images::from_iso::CreateIso;
 use crate::incus;
 use crate::instances::detail::ConfigEntry;
@@ -68,6 +68,10 @@ where
 pub struct CreateOci {
     /// 1 to 59 letters, digits or `-`; starts with a letter, no `-` at the end.
     name: String,
+    /// Optional human description of the instance.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    description: Option<String>,
     /// A name from `GET /api/v1/registries`.
     registry: String,
     /// The repository, such as `nginx` or `owner/app`.
@@ -85,6 +89,20 @@ pub struct CreateOci {
     /// 64 to 1048576.
     #[schema(nullable = false)]
     memory_mib: Option<u32>,
+    /// Ordered list of profiles. When omitted, `["default"]` is used.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    profiles: Option<Vec<String>>,
+    /// Extra devices to attach on creation. Devices that reach the host need a
+    /// fresh TOTP.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    extra_devices: Option<Vec<CreateDevice>>,
+    /// Extra Incus config keys (boot, security, raw). Keys that reach the host
+    /// need a fresh TOTP.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    config: Option<Vec<ConfigEntry>>,
 }
 
 #[derive(Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Hash)]
@@ -161,11 +179,12 @@ pub(crate) fn mount_path(path: &str) -> bool {
 
 impl CreateOci {
     /// Everything but the registry, which needs the database. The messages
-    /// never quote an env value.
-    fn check(&self) -> Result<ImageRef, String> {
+    /// never quote an env or raw config value.
+    fn check(&self) -> Result<(ImageRef, Vec<String>), String> {
         if !target::valid_new_name(&self.name) {
             return Err(target::BAD_NEW_NAME.into());
         }
+        images::create::check_description(self.description.as_deref())?;
         images::create::check_limits(self.cpus, self.memory_mib, None)?;
         // A tag that is always good tells a bad image from a bad tag.
         if ImageRef::new(&self.registry, &self.image, "latest").is_none() {
@@ -228,11 +247,21 @@ impl CreateOci {
                 return Err(format!("volumes[{i}].path: given twice"));
             }
         }
-        Ok(image)
+        let profiles = images::create::check_profiles(self.profiles.as_deref(), "default")?;
+        if let Some(config) = &self.config {
+            images::create::check_extra_config(config)?;
+        }
+        if let Some(devices) = &self.extra_devices {
+            images::create::check_extra_devices(devices)?;
+        }
+        self.initial_devices()?;
+        Ok((image, profiles))
     }
 
     fn config(&self) -> Map<String, Value> {
-        let mut config = images::create::limit_config(self.cpus, self.memory_mib);
+        let mut config = Map::new();
+        images::create::apply_extra_config(&mut config, self.config.as_deref());
+        config.extend(images::create::limit_config(self.cpus, self.memory_mib));
         config.extend(
             self.env
                 .iter()
@@ -244,20 +273,29 @@ impl CreateOci {
         config
     }
 
-    fn port_devices(&self) -> Value {
-        let devices = self.ports.iter().map(|port| {
-            let protocol = match port.protocol {
-                PortProtocol::Tcp => "tcp",
-                PortProtocol::Udp => "udp",
-            };
-            let device = json!({
-                "type": "proxy",
-                "listen": format!("{protocol}:0.0.0.0:{}", port.host),
-                "connect": format!("{protocol}:127.0.0.1:{}", port.container),
-            });
-            (format!("port-{protocol}-{}", port.host), device)
-        });
-        Value::Object(devices.collect())
+    fn initial_devices(&self) -> Result<Value, String> {
+        let mut devices: Map<String, Value> = self
+            .ports
+            .iter()
+            .map(|port| {
+                let protocol = match port.protocol {
+                    PortProtocol::Tcp => "tcp",
+                    PortProtocol::Udp => "udp",
+                };
+                let device = json!({
+                    "type": "proxy",
+                    "listen": format!("{protocol}:0.0.0.0:{}", port.host),
+                    "connect": format!("{protocol}:127.0.0.1:{}", port.container),
+                });
+                (format!("port-{protocol}-{}", port.host), device)
+            })
+            .collect();
+        let reserved: HashSet<String> = (0..self.volumes.len())
+            .map(|i| format!("vol-{i}"))
+            .collect();
+        let extra = images::create::extra_devices_json(self.extra_devices.as_deref(), false);
+        images::create::merge_extra_devices(&mut devices, extra, &reserved)?;
+        Ok(Value::Object(devices))
     }
 
     fn volume_devices(&self) -> Value {
@@ -314,13 +352,16 @@ async fn add_volumes(
 }
 
 /// The `instance.create` job. A failure before the start removes what it made.
+#[allow(clippy::too_many_arguments)]
 async fn run(
     mut target: Target,
     req: CreateOci,
     image: ImageRef,
     server: String,
     url: Url,
-    profile: Value,
+    profile_names: Vec<String>,
+    profiles: Vec<Value>,
+    devices: Value,
 ) -> Result<(), String> {
     let digest = target
         .state
@@ -330,17 +371,19 @@ async fn run(
         .map_err(|e| e.to_string())?;
     let config = req.config();
     target.hide_secrets(&config);
-    if let Some(config) = profile["config"].as_object() {
-        target.hide_secrets(config);
+    for profile in &profiles {
+        if let Some(config) = profile["config"].as_object() {
+            target.hide_secrets(config);
+        }
     }
     target.evict(&image, &server, &digest).await;
     let record = target
         .create_stopped(
             &req.name,
             config,
-            req.port_devices(),
-            json!(["default"]),
-            "",
+            devices,
+            json!(profile_names),
+            req.description.as_deref().unwrap_or(""),
             &image,
             &server,
             &digest,
@@ -362,8 +405,8 @@ async fn run(
 
 /// `POST /api/v1/hosts/{host}/instances` → `202 {job_id}`. A mounted host path
 /// is as strong as a host shell, so it needs a fresh TOTP, and so does a profile
-/// that gives access to the host. API keys may not create a VM from an ISO, nor
-/// from an image of the host.
+/// or setting that gives access to the host. API keys may not create a VM from
+/// an ISO, nor from an image of the host.
 #[utoipa::path(
     post,
     path = "/api/v1/hosts/{host}/instances",
@@ -377,7 +420,7 @@ async fn run(
         (status = 202, description = "Started", body = ActionResponse),
         (status = 400, description = "Bad body; the message names the field", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
-        (status = 403, description = "A host path, or a profile that gives access to the host, without a fresh TOTP (`reauth_required`), an API key with `kind: iso` or with `local: true` (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 403, description = "A host path, or a profile, device or setting that gives access to the host, without a fresh TOTP (`reauth_required`), an API key with `kind: iso` or with `local: true` (`key_forbidden`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
         (status = 409, description = "The host is not online (`host_offline`), or an update or rollback needs that name (`conflict`)", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message), or, for an image, its list can't be read (`registry_error`)", body = ErrorResponse),
@@ -401,7 +444,8 @@ pub async fn create(
             return images::from_iso::create(&state, &caller, &host, &project, req).await;
         }
     };
-    let image = req.check().map_err(ApiError::bad_request)?;
+    let (image, profile_names) = req.check().map_err(ApiError::bad_request)?;
+    let devices = req.initial_devices().map_err(ApiError::bad_request)?;
     let server = oci::registry_url(&state, &image.registry)
         .await?
         .ok_or_else(|| ApiError::bad_request("registry: unknown registry"))?;
@@ -411,19 +455,44 @@ pub async fn create(
     }
     target::check_host(&state, &host).await?;
     target::check_project(&state, &host, &project)?;
-    let profile = incus::get(
-        &state.registry,
+    let profiles = if profile_names == ["default"] {
+        vec![
+            incus::get(
+                &state.registry,
+                &host,
+                &project.path("/1.0/profiles/default"),
+            )
+            .await?,
+        ]
+    } else {
+        images::create::profiles_named(&state, &host, &project, &profile_names).await?
+    };
+    images::create::check_create_host_access(
+        &state,
+        &caller,
         &host,
-        &project.path("/1.0/profiles/default"),
+        &project,
+        &images::create::CreateAccess {
+            profiles: &profiles,
+            config: req.config.as_deref(),
+            extra_devices: req.extra_devices.as_deref(),
+            is_vm: false,
+        },
     )
     .await?;
-    if images::create::gives_host_access(&profile["config"], &profile["devices"]) {
-        caller.host_access(&host, unix(state.clock.now()))?;
-    }
 
     let target = Target::new(state.clone(), host.clone(), project.clone());
     let name = req.name.clone();
-    let job = run(target, req, image, server, url, profile);
+    let job = run(
+        target,
+        req,
+        image,
+        server,
+        url,
+        profile_names,
+        profiles,
+        devices,
+    );
     let new = NewJob::new("instance.create", &host);
     target::spawn_write(&state, &caller, new, &host, &project, &name, job)
 }
