@@ -248,7 +248,9 @@ where
                     send(sink, frame).await?;
                 }
             }
-            Some(frame) = stream_rx.recv() => send(sink, frame).await?,
+            Some(frame) = stream_rx.recv() => {
+                send_stream_batch(sink, frame, &mut stream_rx).await?;
+            }
         }
     }
 }
@@ -336,6 +338,40 @@ where
     K: Sink<Message, Error = tungstenite::Error> + Unpin,
 {
     tokio::time::timeout(SILENCE_LIMIT, sink.send(msg))
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "sending to the hub timed out after {} s",
+                SILENCE_LIMIT.as_secs()
+            )
+        })?
+        .context("sending to the hub")
+}
+
+/// Feed `first` plus up to `STREAM_FLUSH_BATCH - 1` immediately-queued stream
+/// frames, then flush once under `SILENCE_LIMIT`. Single interactive frames
+/// flush immediately; bursts (such as RDP screen updates) coalesce into one
+/// TLS/TCP write.
+async fn send_stream_batch<K>(
+    sink: &mut K,
+    first: Message,
+    stream_rx: &mut mpsc::Receiver<Message>,
+) -> anyhow::Result<()>
+where
+    K: Sink<Message, Error = tungstenite::Error> + Unpin,
+{
+    const STREAM_FLUSH_BATCH: usize = 4;
+    let batch = async {
+        sink.feed(first).await?;
+        for _ in 1..STREAM_FLUSH_BATCH {
+            match stream_rx.try_recv() {
+                Ok(more) => sink.feed(more).await?,
+                Err(_) => break,
+            }
+        }
+        sink.flush().await
+    };
+    tokio::time::timeout(SILENCE_LIMIT, batch)
         .await
         .map_err(|_| {
             anyhow::anyhow!(

@@ -228,24 +228,46 @@ async fn write_agent(
     mut stream_outbox: mpsc::UnboundedReceiver<Queued>,
     ping_every: Duration,
 ) {
+    const STREAM_FLUSH_BATCH: usize = 4;
     let mut ping = tokio::time::interval_at(Instant::now() + ping_every, ping_every);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         // Not biased: no queue can keep the others waiting.
-        // The place is free again after the send.
-        let (msg, _place) = tokio::select! {
+        tokio::select! {
             out = outbox.recv() => {
                 let Some(msg) = out else { return };
-                (msg, None)
+                if send(sink, msg).await.is_err() {
+                    return;
+                }
             }
             Some(queued) = stream_outbox.recv() => {
-                let Some(frame) = streams.to_send(queued) else { continue };
-                frame
+                let Some((first, first_place)) = streams.to_send(queued) else { continue };
+                let mut places = Vec::with_capacity(STREAM_FLUSH_BATCH);
+                places.push(first_place);
+                let mut batch = Vec::with_capacity(STREAM_FLUSH_BATCH);
+                batch.push(first);
+                while batch.len() < STREAM_FLUSH_BATCH {
+                    match stream_outbox.try_recv() {
+                        Ok(next) => {
+                            if let Some((msg, place)) = streams.to_send(next) {
+                                batch.push(msg);
+                                places.push(place);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if send_batch(sink, batch).await.is_err() {
+                    return;
+                }
+                // The places are free again after the flush.
+                drop(places);
             }
-            _ = ping.tick() => (Message::Ping(Bytes::new()), None),
-        };
-        if send(sink, msg).await.is_err() {
-            return;
+            _ = ping.tick() => {
+                if send(sink, Message::Ping(Bytes::new())).await.is_err() {
+                    return;
+                }
+            }
         }
     }
 }
@@ -307,6 +329,18 @@ async fn send(sink: &mut Sink, msg: Message) -> anyhow::Result<()> {
     timeout(SEND_TIMEOUT, sink.send(msg))
         .await
         .map_err(|_| anyhow::anyhow!("send timed out"))??;
+    Ok(())
+}
+
+async fn send_batch(sink: &mut Sink, msgs: Vec<Message>) -> anyhow::Result<()> {
+    timeout(SEND_TIMEOUT, async {
+        for msg in msgs {
+            sink.feed(msg).await?;
+        }
+        sink.flush().await
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("send timed out"))??;
     Ok(())
 }
 
