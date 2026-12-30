@@ -366,26 +366,16 @@ void main() {
         expect(find.text('Used by'), findsOneWidget);
         expect(_key('user:web1'), findsOneWidget);
         expect(_key('user:media/api'), findsOneWidget);
-        for (final title in [
-          'General',
-          'Resources',
-          'Boot',
-          'Security',
-          'Environment',
-          'Cloud-init',
-          'Devices',
+        for (final id in [
+          'general',
+          'devices',
+          'resources',
+          'security',
+          'boot',
+          'environment',
+          'cloud-init',
         ]) {
-          await tester.scrollUntilVisible(
-            find.text(title),
-            200,
-            scrollable: find
-                .descendant(
-                  of: find.byType(ListView),
-                  matching: find.byType(Scrollable),
-                )
-                .first,
-          );
-          expect(find.text(title), findsOneWidget, reason: title);
+          expect(_key('section-$id'), findsOneWidget, reason: id);
         }
         expect(tester.takeException(), isNull);
       });
@@ -394,10 +384,13 @@ void main() {
     testWidgets('has no profiles, and both kinds of settings', (tester) async {
       await _open(tester, _hub());
       expect(find.text('Profiles'), findsOneWidget, reason: 'the sidebar');
+      await _tap(tester, 'section-security');
       expect(find.text('Nesting'), findsOneWidget);
       expect(find.text('Privileged'), findsOneWidget);
       expect(find.text('Secure Boot'), findsOneWidget);
+      await _tap(tester, 'section-resources');
       expect(_key('instance-limits'), findsNothing);
+      await _tap(tester, 'section-general');
       await _tap(tester, 'edit-general');
       expect(_inDialog(find.text('Profiles')), findsNothing);
     });
@@ -414,8 +407,10 @@ void main() {
         'none0': {'type': 'none'},
       };
       await _open(tester, _hub(detail: _detail(devices: devices)));
+      await _tap(tester, 'section-resources');
       expect(_key('edit-root'), findsNothing);
       expect(find.text('The root disk is changed in YAML.'), findsOneWidget);
+      await _tap(tester, 'section-devices');
       for (final name in ['root', 'data']) {
         expect(
           find.descendant(
@@ -428,6 +423,7 @@ void main() {
       }
       expect(find.text('Takes away one of an earlier profile'), findsOne);
       expect(_key('remove:none0'), findsOneWidget);
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'add-device');
       expect(_key('add-volume'), findsNothing);
       expect(_key('add-folder'), findsOneWidget);
@@ -438,6 +434,7 @@ void main() {
     ) async {
       final hub = _hub();
       final events = await _open(tester, hub);
+      await _tap(tester, 'section-resources');
       await _tap(tester, 'edit-resources');
       await _type(tester, 'set:limits.memory', '2GiB');
       await _type(tester, 'set:limits.cpu', '2');
@@ -476,6 +473,7 @@ void main() {
       final hub = _hub(users: const []);
       final events = await _open(tester, hub);
       expect(find.text('No instance uses it.'), findsOneWidget);
+      await _tap(tester, 'section-resources');
       await _tap(tester, 'edit-resources');
       await _type(tester, 'set:limits.memory', '');
       await _press(tester, 'confirm');
@@ -539,6 +537,7 @@ void main() {
       final hub = _hub(users: const [])
         ..reply('PUT', '$_web/devices/eth1', _accepted);
       final events = await _open(tester, hub, path: '$_page?project=media');
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'add-device');
       await _tap(tester, 'add-nic');
       expect(hub.sent('GET', '/api/v1/hosts/h-a/networks').last.query, {
@@ -558,12 +557,14 @@ void main() {
     testWidgets('asks who uses it before a device is removed', (tester) async {
       final hub = _hub();
       final events = await _open(tester, hub);
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'remove:eth0');
       expect(find.text('Remove eth0?'), findsOneWidget);
       expect(find.textContaining('web1\nmedia/api'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(_writes(hub), isEmpty);
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'remove:eth0');
       await _press(tester, 'confirm');
       expect(hub.sent('DELETE', '$_web/devices/eth0').last.query, {
@@ -728,6 +729,7 @@ void main() {
       const mac = '00:16:3e:00:00:01';
       final hub = _hub();
       final events = await _open(tester, hub);
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'edit:eth0');
       await _type(tester, 'device:mac', mac);
       await _tap(tester, 'confirm');
@@ -757,6 +759,7 @@ void main() {
     ) async {
       final hub = _hub()..reply('PUT', '$_web/devices/eth1', _accepted);
       final events = await _open(tester, hub);
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'add-device');
       await _tap(tester, 'add-nic');
       await _tap(tester, 'device:network');
@@ -797,6 +800,7 @@ void main() {
     ) async {
       final hub = _hub(users: const []);
       final events = await _open(tester, hub);
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'remove:eth0');
       await _press(tester, 'confirm');
       hub.reply(
@@ -897,6 +901,7 @@ void main() {
     ) async {
       final hub = _hub(users: const []);
       final events = await _open(tester, hub, size: narrow);
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'remove:eth0');
       await _press(tester, 'confirm');
       await _end(tester, events, failure: _manyFailed);
@@ -943,6 +948,7 @@ void main() {
     testWidgets('goes with a device form', (tester) async {
       final hub = _hub();
       final events = await _open(tester, hub);
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'edit:eth0');
       await _type(tester, 'device:mac', '00:16:3e:00:00:01');
       await _tap(tester, 'confirm');
@@ -955,6 +961,7 @@ void main() {
     testWidgets('goes with a removal', (tester) async {
       final hub = _hub();
       final events = await _open(tester, hub);
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'remove:eth0');
       nowUsedByMore(hub);
       await _press(tester, 'confirm');
@@ -1102,6 +1109,7 @@ void main() {
     testWidgets('keeps the form of a new device', (tester) async {
       final hub = _hub()..reply('PUT', '$_web/devices/eth1', _accepted);
       final events = await _open(tester, hub);
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'add-device');
       await _tap(tester, 'add-nic');
       await _tap(tester, 'device:network');
@@ -1118,6 +1126,7 @@ void main() {
       tester,
     ) async {
       final events = await _open(tester, _hub(users: const []));
+      await _tap(tester, 'section-devices');
       await _tap(tester, 'remove:eth0');
       await _press(tester, 'confirm');
       await _end(tester, events, failure: _cutOff);
@@ -1153,6 +1162,7 @@ void main() {
       await _open(tester, hub);
       final answer = Completer<void>();
       hub.hold('GET', _web, answer.future);
+      await _tap(tester, 'section-devices');
       await _press(tester, 'remove:eth0');
       await _press(tester, 'edit-yaml');
       expect(_location(tester), '$_page/yaml');

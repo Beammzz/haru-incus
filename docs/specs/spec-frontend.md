@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-28
+updated: 2026-12-30
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -101,7 +101,8 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Editing an instance
 Why and how: [spec-instance-editing](spec-instance-editing.md). `lib/features/editor/`. The Config tab is `EditorSections` over an `EditorTarget`, so the pages of profiles can use it.
-- Sections: General, Resources, Boot, Security, Environment, Cloud-init, Devices, "Other settings" (keys without a form) and "Edit as YAML".
+- Sections: General, Devices (collapsible sub-filters: Disk, Network, GPU, Proxy, Other), Resources, Security, Boot, Environment, Cloud-init, "Other settings" (keys without a form) and "Edit as YAML".
+  On wide screens a left section sidebar shows one section at a time (like `incus-ui-canonical`); on narrow screens horizontal chips switch sections.
   A value that only a profile gives says "from a profile". Values of `environment.*`, `cloud-init.*`, `systemd.credential*`, `smbios11.*`, `user.user-data` and `user.vendor-data`
   are hidden until tapped, since they often hold passwords; so are the variables in the Environment form.
 - What is read for the editor, and the YAML, can hold passwords: it stays in memory, only while the tab or page is open, and is never logged or stored.
@@ -417,7 +418,10 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - For a screen reader the terminal is one thing, "Terminal, web1", and on Android activating it brings up the keyboard (the web: see the known limits). What is on the screen isn't read out.
 - Opening gives up after 20 s. A failed upgrade and a lost connection ask `GET /auth/me`, so an expired session goes to sign-in.
 - One paste or key sends at most 256 KiB, in messages of at most 64 KiB; a larger one is refused whole, with a snack bar.
+  On the web, paste shortcuts are left to the browser so its own `paste` event gives the text directly (`browser_paste_web.dart`), and `web_binding.dart` answers `Clipboard.hasStrings` without calling `navigator.clipboard.readText()` (which otherwise makes Firefox and Safari show a "Paste" popup when opening a terminal or pasting).
   A paste for which the browser doesn't give out the clipboard says so in a snack bar too.
+- On the web, Shell, Console, VM Screen and Host shell offer a "Pop out" button (`popout_web.dart`, `/popout/hosts/:h/...`) that opens the session in a standalone chromeless browser window.
+- Active and recent Shells, Consoles, VM Screens and Short/Long RDP connections are also shown in the bottom Tasks bar (`local_tasks_provider.dart`).
 - Whole screen: below 840 px, and on a phone on its side even if that is wider (Android or iOS, shortest side under 600 px: no height to spare), the Terminal or Shell tab has no page header, tabs or navigation.
   One slim bar has the name, what it is (in an OCI container's console also that Ctrl-C stops the app), a menu for Shell/Console, and a back arrow.
   - The arrow goes to the page's first tab and the shell stays open. Android's Back does the same there; from the other tabs it leaves the page, which asks.

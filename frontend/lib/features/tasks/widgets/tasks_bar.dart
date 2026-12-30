@@ -14,6 +14,7 @@ import '../../hosts/providers/hosts_provider.dart';
 import '../../instances/providers/instances_provider.dart';
 import '../../instances/widgets/project_label.dart';
 import '../data/task_view.dart';
+import '../providers/local_tasks_provider.dart';
 import '../providers/tasks_provider.dart';
 
 /// What people did on the hosts, at the bottom of the frame. Folded it is a
@@ -41,10 +42,12 @@ class _TasksBarState extends ConsumerState<TasksBar> {
   Widget build(BuildContext context) {
     final wide = widget.wide;
     final tasks = ref.watch(tasksProvider);
+    final local = ref.watch(localTasksProvider);
     final loaded = tasks.value;
     // A hub without a history, or nothing to say yet on a small screen.
     if (tasks.hasValue && loaded == null) return const SizedBox.shrink();
-    final latest = loaded?.tasks.firstOrNull;
+    final combined = mergeTasks(loaded?.tasks ?? const [], local);
+    final latest = combined.firstOrNull;
     if (!wide && latest == null) return const SizedBox.shrink();
 
     final open = wide ? ref.watch(openPartProvider('tasks')) : _openOnPhone;
@@ -101,7 +104,7 @@ class _TasksBarState extends ConsumerState<TasksBar> {
                       _listHeightPhone,
                       MediaQuery.sizeOf(context).height / 3,
                     ),
-              child: _List(tasks: tasks, wide: wide),
+              child: _List(tasks: tasks, local: local, wide: wide),
             ),
           ],
         ],
@@ -215,15 +218,16 @@ class _Grey extends StatelessWidget {
 }
 
 class _List extends ConsumerWidget {
-  const _List({required this.tasks, required this.wide});
+  const _List({required this.tasks, required this.local, required this.wide});
 
   final AsyncValue<TasksState?> tasks;
+  final List<Task> local;
   final bool wide;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final loaded = tasks.value;
-    if (loaded == null) {
+    if (loaded == null && local.isEmpty) {
       if (tasks.isLoading) {
         return const Center(child: CircularProgressIndicator());
       }
@@ -245,21 +249,22 @@ class _List extends ConsumerWidget {
         ),
       );
     }
-    if (loaded.tasks.isEmpty) {
+    final combined = mergeTasks(loaded?.tasks ?? const [], local);
+    if (combined.isEmpty) {
       return const Center(child: _Grey('No tasks yet.'));
     }
     final hosts = ref.watch(hostsProvider).value ?? const <HostSummary>[];
     final instances =
         ref.watch(instancesProvider).value ?? const <InstanceSummary>[];
-    final more = loaded.next != null;
+    final more = loaded?.next != null;
     return ListView.separated(
-      itemCount: loaded.tasks.length + (more ? 1 : 0),
+      itemCount: combined.length + (more ? 1 : 0),
       separatorBuilder: (_, _) => const Divider(),
       itemBuilder: (context, i) {
-        if (i == loaded.tasks.length) {
-          return _Older(loaded);
+        if (i == combined.length) {
+          return _Older(loaded!);
         }
-        final task = loaded.tasks[i];
+        final task = combined[i];
         final path = task.path(hosts, instances);
         return InkWell(
           key: ValueKey('task:${task.id}'),

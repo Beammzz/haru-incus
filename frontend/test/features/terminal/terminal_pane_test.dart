@@ -9,6 +9,7 @@ import 'package:incusui/core/api.dart';
 import 'package:incusui/core/hub_socket.dart';
 import 'package:incusui/core/session.dart';
 import 'package:incusui/features/auth/widgets/login_page.dart';
+import 'package:incusui/features/terminal/data/browser_paste.dart';
 import 'package:incusui/features/terminal/data/shell_target.dart';
 import 'package:incusui/features/terminal/providers/open_shells.dart';
 import 'package:incusui/features/terminal/providers/screen_awake.dart';
@@ -1080,6 +1081,72 @@ void main() {
       findsOneWidget,
     );
     await _end(tester, shells);
+  }, variant: _linux);
+
+  testWidgets('web_paste_uses_browser_event_without_reading_clipboard', (
+    tester,
+  ) async {
+    var clipboardReads = 0;
+    _clipboard(tester, () {
+      clipboardReads++;
+      return 'should not be read';
+    });
+    BrowserPasteHandler? listener;
+    var unsubscribed = false;
+    final shells = FakeShells();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authModeProvider.overrideWithValue(AuthMode.cookie),
+          webOriginProvider.overrideWithValue(webOrigin),
+          hubSocketConnectorProvider.overrideWithValue(shells.connect),
+          keepScreenOnProvider.overrideWithValue((_) async {}),
+          browserPasteProvider.overrideWithValue((handler) {
+            listener = handler;
+            return () => unsubscribed = true;
+          }),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: TerminalPane(
+              target: ShellTarget.instance('h-a', 'web1'),
+              title: 'web1',
+              autoStart: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(listener, isNotNull);
+    shells.last.print('\x1b[?2004h');
+    await tester.pumpAndSettle();
+
+    // Ctrl+Shift+V and Ctrl+V are left to the browser (no Clipboard.getData,
+    // no ^V sent to the shell).
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await _ctrlV(tester);
+    expect(clipboardReads, 0);
+    expect(shells.last.typed, '');
+
+    // The browser's own paste event delivers the text directly.
+    expect(listener!('one two'), isTrue);
+    await tester.pump();
+    expect(shells.last.typed, '\x1b[200~one two\x1b[201~');
+
+    // Unfocused: the listener declines so other fields can take the paste.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    expect(listener!('other'), isFalse);
+    expect(shells.last.typed, '\x1b[200~one two\x1b[201~');
+
+    await _end(tester, shells);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(unsubscribed, isTrue);
   }, variant: _linux);
 }
 

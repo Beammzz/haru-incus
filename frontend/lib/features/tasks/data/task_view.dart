@@ -28,7 +28,8 @@ extension TaskView on Task {
           finishedAt: finishedAt,
         );
 
-  bool get isAboutHost => kind.startsWith('host.');
+  bool get isAboutHost =>
+      kind.startsWith('host.') || kind == 'session.host_shell';
 
   /// Whether the host is all that can be named: its job has no target.
   bool get namesHost => isAboutHost || kind == 's3.set';
@@ -100,6 +101,12 @@ extension TaskView on Task {
               ?.action ??
           'Update',
     ('host.update', _) => 'Update',
+    ('session.shell', _) => 'Shell',
+    ('session.host_shell', _) => 'Host shell',
+    ('session.console', _) => 'Console',
+    ('session.screen', _) => 'Screen (VNC)',
+    ('session.rdp_short', _) => 'Short RDP',
+    ('session.rdp_long', _) => 'Long RDP',
     _ => kind, // a newer hub's
   };
 
@@ -126,7 +133,9 @@ extension TaskView on Task {
       if (!hosts.any((h) => h.id == hostId)) return null;
       return hostPath(
         hostId,
-        tab: kind == 'host.reboot' || kind == 'host.shutdown'
+        tab: kind == 'session.host_shell'
+            ? 'shell'
+            : kind == 'host.reboot' || kind == 'host.shutdown'
             ? null
             : 'updates',
       );
@@ -158,7 +167,14 @@ extension TaskView on Task {
       was,
     ];
     final there = candidates.where((ref) => instances.any((i) => i.ref == ref));
-    return there.isEmpty ? null : instancePath(there.first);
+    if (there.isEmpty) return null;
+    final ref = there.first;
+    return switch (kind) {
+      'session.shell' => instancePath(ref, tab: 'terminal'),
+      'session.console' => instancePath(ref, tab: 'terminal', view: 'console'),
+      'session.screen' => instancePath(ref, tab: 'terminal', view: 'screen'),
+      _ => instancePath(ref),
+    };
   }
 }
 
