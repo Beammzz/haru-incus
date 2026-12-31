@@ -3,7 +3,7 @@ id: spec-redesign
 type: spec
 status: active
 tags: [frontend, flutter, backend, web, android, overview]
-updated: 2026-12-25
+updated: 2026-12-31
 summary: Redesign of the app in three parts; part 1 is every existing screen, a real sidebar and a Tasks bar with history.
 ---
 
@@ -63,7 +63,8 @@ Wide (from 840 px): a sidebar of 204 px, also below 1100 px, where it is a rail 
 ## Tasks
 A bar at the bottom of the wide layout; open, it is a list with time, what, on what, host, state and result or error. Folded or open is remembered on the device. "Show older" reads the next 50.
 
-- **A task** is a job of the hub (create, start, stop, restart, delete, snapshots, image update and roll back, reboot) or a run of a host update or roll back. A person started it, in this app or on another device.
+- **A task** is a job of the hub (create, start, stop, restart, delete, snapshots including edit/rename/bulk delete, image update and roll back, copy, move, cross-host migrate, reboot, shut down) or a run of a host update or roll back. A person started it, in this app or on another device.
+- The app also shows local active and recent interactive sessions (`session.shell`, `session.host_shell`, `session.console`, `session.screen`, `session.rdp_short`, `session.rdp_long`) in the Tasks bar alongside hub tasks (`local_tasks_provider.dart`).
 - What an API key starts is no task: it stays under Settings → API keys → Activity, as today. The instance or host itself still changes live.
 - Not tasks either: checks, copying, sign-in, saved snippets, files, keys. They keep their snack bars. So does a failed task: the bar may be folded.
 - An update opens its log on the host's Updates tab; any other task opens its instance, if it still exists.

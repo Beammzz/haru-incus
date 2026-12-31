@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-29
+updated: 2026-12-31
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -20,14 +20,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `yaml-rust2` (checks cloud-init text), `flate2` (Alpine's package index).
 - `sqlx` (SQLite) with migrations. `argon2`, `totp-rs`, `rcgen` (hub cert), `utoipa` (OpenAPI), `tracing`.
 - Cargo workspace in `backend/`: `crates/server` (this hub), `crates/agent`, `crates/protocol` (shared wire types).
-- `server` modules: `config`, `db`, `auth`, `access_log`, `client_ip`, `cli`, `clock`, `error`, `listen`, `diag`, `agents` (link, enroll, rpc, streams), `shells`, `events`, `files`, `host_logs`, `incus` (typed calls over `incus.request`),
+- `server` modules: `config`, `db`, `auth`, `access_log`, `client_ip`, `cli`, `clock`, `error`, `listen`, `diag`, `agents` (link, enroll, rpc, streams), `shells`, `rdp` (RD Gateway HTTP tunnel and token management), `events`, `files`, `host_logs`, `incus` (typed calls over `incus.request`),
   `hosts`, `instances` (cache, model, API), `storage`, `networks`, `profiles`, `projects`, `oci`, `images` (list of the image server, create of containers and VMs),
-  `local_images` (the images a host keeps), `transfers` (rename, copy, pool move, export, import), `metrics`, `keys`, `updates`,
+  `local_images` (the images a host keeps), `transfers` (rename, copy, pool move, export, import, cross-host migrate), `metrics`, `keys`, `updates`,
   `cloud_init` (check of the text, snippets), `packages` (lookup at Debian, Ubuntu, Alpine), `fetch` (bounded reads from outside servers), `jobs`, `tasks` (their history), `openapi`.
 
 ## Config and state
 - On NixOS: `services.incus-ui-hub` (`nixosModules.hub` in the flake). Its `settings` (TOML) become `/etc/incus-ui/config.toml`;
-  `data_dir` is `/var/lib/incus-ui` and `web_dir` defaults to the flake's `web` package. Unit `incus-ui` runs as the static system user/group
+  `data_dir` is `/var/lib/incus-ui` and `web_dir` defaults to the flake's `web-release` package (downloads the tagged web build on `stable`, builds `web` elsewhere). Unit `incus-ui` runs as the static system user/group
   `incus-ui`, `StateDirectory=incus-ui` (0700), `Restart=always` (5 s), hardened (`ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`,
   `NoNewPrivileges`, no capabilities, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `MemoryDenyWriteExecute`, `@system-service` syscalls).
   `openFirewallOn` (default none) opens the `bind` port and `openAgentFirewallOn` (default none) the `agent_bind` port on the listed interfaces only
@@ -44,7 +44,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   and only loads it after that; if just one of the two files exists it refuses to start rather than replace it (that would lock out every agent). The hub sets umask 077, makes `data_dir` 0700 (also when it already exists) and the db 0600: the db holds the password hash and the TOTP secret.
 - DB tables: `users`, `sessions`, `hosts` (id, name, agent cert fingerprint, last hello), `enroll_tokens`, `registries`, `cloud_init_snippets` (id, never reused; unique name, text, updated_at),
   `update_rollouts`, `host_update_runs`, `api_keys`, `api_key_hosts`, `api_key_activity`, `jobs` (includes `project` since migration 8),
-  `host_samples`, `host_samples_5m`, `metrics_settings`.
+  `host_samples` and `host_samples_5m` (include battery columns since migration 9), `metrics_settings`, `rdp_tokens` (migration 10, [spec-rdp-gateway](spec-rdp-gateway.md)).
   Everything else is in memory: rebuilt from the agents, or, for the image list and package answers, read again from their servers.
 
 ## Auth (user → backend)
@@ -94,10 +94,10 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - In memory (`agents::registry`): the live link per host, status, `last_seen`, the last `hello` and the last `stats`.
   Only `hosts.last_hello` (unix s) is written. After a hub restart a host that ever said hello shows `offline` with `last_seen` = `last_hello`
   and null agent fields until its agent reconnects; one that never did is `pending`. An `error` status is not kept across restarts.
-- `GET /api/v1/hosts` (signed in) → `200 [{id, name, status, last_seen, arch, os, incus_version, agent_version}]`, by name;
-  `last_seen` is unix seconds or null, the agent fields are null until a hello.
-- `GET /api/v1/hosts/{id}` (signed in) → the same object plus `hostname`, `kernel`, `system`, `booted_kernel` and `host_info`
-  (the latest `stats` push, or null; no live call). Unknown id: `404 not_found`.
+- `GET /api/v1/hosts` (signed in) → `200 [{id, name, status, last_seen, arch, os, incus_version, agent_version, protocol_version, is_hub_host, update_enabled, host_info}]`, by name;
+  `last_seen` is unix seconds or null, the agent fields are null until a hello, and `host_info` is the latest `stats` push (or null).
+- `GET /api/v1/hosts/{id}` (signed in) → the same object plus `hostname`, `kernel`, `system`, `booted_kernel`, `current_kernel`, `allow_reboot`, `reboot_note` and `host_info`
+  (no live call). Unknown id: `404 not_found`.
 - `DELETE /api/v1/hosts/{id}` (fresh TOTP, normal CSRF rules) → `204`: deletes the host row, its tokens and pinned cert,
   closes the agent link (waiting calls and open shells fail with `host_offline`) and broadcasts `host.removed`. Unknown id: `404 not_found`.
 - **Incus projects** ([spec-projects](spec-projects.md)): every endpoint below `/hosts/{host}/instances`, and `/hosts/{host}/options`, takes `?project=`; without it `default`.
@@ -157,8 +157,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   devices as above), so what Incus keeps for itself doesn't change it.
 - `GET .../{name}/yaml?project=` → `{version, yaml}`: the same own settings and devices as YAML, `no-store`, with the same `version`.
 - Writes, each `202 {job_id}` with job kind `instance.config`:
-  - `PATCH .../{name}/settings` `SettingsUpdate {version, description?, profiles?, set, unset}`: only the keys that have a form.
-  - `PUT .../{name}/devices/{device}` `DeviceUpdate {version, device: {kind: root_disk|host_path|nic|port_forward|gpu|removed, ...}}`.
+  - `PATCH .../{name}/settings` `SettingsUpdate {version, description?, profiles?, set, unset}`: only the keys that have a form (including `snapshots.schedule`, `snapshots.schedule.stopped`, `snapshots.expiry`, `snapshots.pattern`).
+  - `PUT .../{name}/devices/{device}` `DeviceUpdate {version, device: {kind: root_disk|host_path|nic|port_forward|gpu|agent_disk|removed, ...}}`.
     A new `host_path` in a container gets `shift=true`. A new device's name is 1 to 63 letters, digits, `.`, `_`, `-`; one the instance or a
     profile has may be any Incus took, without control characters (percent-encoded in the path). `host_path` starts only from a disk with a
     `path`, `gpu` only from one whose `gputype` is unset or `physical`; else the device is replaced whole.
@@ -325,9 +325,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 
 ## Snapshots and delete
 - `GET .../{name}/snapshots` → `[{name, created_at, expires_at, stateful, size}]`, newest first, read live. `size` is null when the storage driver cannot tell.
-- Jobs (`202 {job_id}`, kind in brackets): `POST .../snapshots {name?}` (`snapshot.create`, never stateful; no name: Incus picks one),
+- Jobs (`202 {job_id}`, kind in brackets): `POST .../snapshots {name?, expires_at?}` (`snapshot.create`, never stateful; no name: Incus picks one; optional RFC 3339 `expires_at`),
+  `PATCH .../snapshots/{snap} {expires_at}` (`snapshot.update`; null clears expiry), `POST .../snapshots/{snap}/rename {name}` (`snapshot.rename`),
   `POST .../snapshots/{snap}/restore` (`snapshot.restore`; Incus restarts a running instance), `DELETE .../snapshots/{snap}` (`snapshot.delete`),
-  `DELETE .../{name}` (`instance.delete`; snapshots go too, a running instance fails with Incus's text).
+  `POST .../snapshots:delete {names}` (bulk `snapshot.delete`, deletes snapshots sequentially),
+  `DELETE .../{name}` (`instance.delete`; snapshots go too, also revokes/deletes the instance's `rdp_tokens`, a running instance fails with Incus's text).
 - A new snapshot name: 1–63 letters, digits, `-`, `_`, `.`. An existing one may be anything without `/` or control characters (other tools use spaces and `:`).
   Neither may be `.` or `..`. Else `400 bad_request`.
 - A restore puts back the whole config, so a version of an updated container (see OCI) would lose its marks and get back the MAC the container has now. The job reads the instance
@@ -341,7 +343,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - Auth: a person's session (bearer token or session cookie) or a live API key (`Caller`). A cookie request needs an `Origin` equal to `public_origin`
   (rule R10); a cookie request with no `Origin` is refused too, because browsers always send one on a WebSocket: `403 csrf`.
   Not signed in (or key off/expired): `401`. An API key with none of `hosts`, `instances` or `updates` at `read` or above: `403 key_forbidden`. Signed in but not a WebSocket upgrade: `400 bad_request`.
-- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` and `snapshot.*` jobs, `updates: read` for `host.reboot`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed`, `networks.changed`, `projects.changed`, `profiles.changed` or `local_images.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
+- For an API key, each event is filtered against the key's current grant (`events::visible`): `host.*` needs `hosts: read` and the host; `instance.*` needs `instances: read` and the host; `job.updated` too for `instance.*` (including `instance.migrate`) and `snapshot.*` jobs, `updates: read` for `host.reboot` and `host.shutdown`, and no key gets any other kind (`jobs::area`); no key gets `storage.changed`, `networks.changed`, `projects.changed`, `profiles.changed` or `local_images.changed`; `update.*` needs `updates: read` and the host (`update.rollout` needs `all_hosts`); `resync` always passes.
 - Messages (server to app, one JSON text message each, `type` first; the `AppEvent` schema in `openapi.json` describes them):
   | `type` | Other fields | When |
   |---|---|---|
@@ -357,6 +359,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   | `profiles.changed` | `host_id` | the same for a `profile-*` event: read the host's profiles again |
   | `local_images.changed` | `host_id` | the same for an `image-*` event (images and their aliases): read the host's local images again |
   | `job.updated` | `job` (as `GET /jobs/{id}`) | a job started (`running`), got on (`progress`, at most once a second) or ended (`success`, `failure`) |
+  | `update.status`, `update.run`, `update.log`, `update.rollout` | see [spec-updates](spec-updates.md) | host NixOS update checks, runs, live build logs, and rollouts |
   | `resync` | none | this client was too slow and missed events, or its API key's permissions changed: read the lists again |
 - `host.removed` and the `instance.removed` of that host's instances may arrive in either order (they come from two channels).
 - Nothing is replayed. The app connects first, then fetches `/hosts` and `/instances`, then applies events on top.
@@ -456,8 +459,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - Source and copy both there: the job fails naming the copy, which is not deleted: it may be the only whole one.
 
 ## Copy
-- `POST /hosts/{host}/instances/{name}/copy?project= {to, project?, pool?, snapshots, keep?}` (`copyInstance`, people only) → `202`, job `instance.copy`, `target` the
-  source, `project` the source's. Code: `transfers/copy.rs`. The source may run, and may be a kept or unfinished version.
+- `POST /hosts/{host}/instances/{name}/copy?project= {to, project?, pool?, snapshots, snapshot?, keep?}` (`copyInstance`, people only) → `202`, job `instance.copy`, `target` the
+  source, `project` the source's. Code: `transfers/copy.rs`. The source may run, and may be a kept or unfinished version. When `snapshot` is given, Incus copies from that single snapshot (`source: "<name>/<snapshot>"`) instead of the live instance.
 - `to` is a new name as for a create, `project` the copy's (the source's if not given), `pool` that of its root disk. `409 conflict` if `to` is taken there.
 - Left out unless `keep` names them, of its own devices: disks with a `source` (a volume or a host path; not those Incus makes: `agent:config`,
   `cloud-init:config`, `tmpfs:`, `tmpfs-overlay:`), proxies, and what hands over hardware of the host (`unix-block`, `unix-char`, `unix-hotplug`, `usb`, `gpu`,
@@ -498,6 +501,14 @@ Code: `transfers/backup.rs`. Both need a fresh TOTP code, checked before anythin
   Snapshots keep their marks, MACs and `boot.autostart` (restoring one brings them back), and fixed `ipv4.address` / `ipv6.address` values on cards stay.
   It never starts or deletes the instance. Where Incus's end or the clean-up fails, the message says that it may be there and wasn't cleaned up; so also after a restart of the hub.
 - An Incus error that may quote the file's settings is replaced with a fixed text.
+
+## Migrate
+Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
+- `POST /api/v1/hosts/{host}/instances/{name}/migrate?project= {target_host, to?, project?, pool, snapshots?, delete_source?}` (`migrateInstance`) → `202 {job_id}`, job `instance.migrate`, `target` the source instance, `project` the source's.
+- Streams the source agent's `backup.export` directly into the destination agent's `backup.import` (with `size` omitted so it streams chunked) through the hub without writing the archive to disk. Both agents hold a stream; destination back-pressure caps unwritten bytes at 512 KiB.
+- Refused before the job: same host, offline/unknown source or target host, taken destination name, missing target project or pool, or a kept/unfinished OCI update version. With `delete_source: true` (move), also requires the source instance to be `Stopped` and without sibling `-old`/`-new` OCI update versions.
+- Locks: destination `<to>`, `<to>-old`, `<to>-new` exclusively; source holds a shared write lock for copy or an exclusive claim for `delete_source: true`.
+- Destination clean-up matches import (`boot.autostart: "false"`, clears `user.incusui.*`, drops clashing MACs; never started). When `delete_source: true`, the source instance is deleted (and its `rdp_tokens` revoked) only after destination creation and clean-up succeed. Attached custom volumes are not included.
 
 ## Storage and networks
 - Read live from Incus, people only ([spec-storage-networks](spec-storage-networks.md)). Code: `storage/`, `networks/`.
@@ -586,6 +597,7 @@ Code: `transfers/backup.rs`. Both need a fresh TOTP code, checked before anythin
 | POST | `/hosts/{host}/instances/{name}/rename` | rename a stopped instance and its kept version ([Rename](#rename)). Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/copy` | copy it on its host ([Copy](#copy)). Not for API keys |
 | POST | `/hosts/{host}/instances/{name}/pool` | move it to another storage pool ([Move to pool](#move-to-pool)). Not for API keys |
+| POST | `/hosts/{host}/instances/{name}/migrate` | copy or move it to another host (fresh TOTP, [Migrate](#migrate)). Not for API keys |
 | GET | `/hosts/{host}/instances/{name}/export` | stream `<name>-<yyyymmdd>.tar.gz` (fresh TOTP, [Export and import](#export-and-import)). Not for API keys |
 | PUT | `/hosts/{host}/instance-imports/{name}` | import an exported instance (fresh TOTP, [Export and import](#export-and-import)). Not for API keys |
 | GET, POST | `/hosts/{host}/networks` | the host's networks / create a bridge. Not for API keys |
@@ -606,13 +618,17 @@ Code: `transfers/backup.rs`. Both need a fresh TOTP code, checked before anythin
 | POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (see OCI), `{kind: image, ...}`, a container or VM, or `{kind: iso, ...}`, a VM from an ISO, people only ([spec-create-linux](spec-create-linux.md)) |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
 | POST | `/hosts/{host}/instances/{name}/actions` | `{action: start|stop|restart, force}` |
-| GET, POST | `.../{name}/snapshots` | list / create `{name?}` |
-| POST, DELETE | `.../{name}/snapshots/{snap}[/restore]` | restore / delete |
+| GET, POST | `.../{name}/snapshots` | list / create `{name?, expires_at?}` |
+| PATCH, POST, DELETE | `.../{name}/snapshots/{snap}[/rename\|/restore]` | update expiry / rename / restore / delete |
+| POST | `.../{name}/snapshots:delete` | bulk delete snapshots `{names}` |
 | GET | `.../{name}/log` | console log (OCI app output) |
 | GET | `.../{name}/editable` | its own settings and devices, and what its profiles give ([Instance editing](#instance-editing)). Not for API keys |
 | PATCH | `.../{name}/settings` | description, profiles and settings. Not for API keys |
 | PUT, DELETE | `.../{name}/devices/{device}` | set / remove a device. Not for API keys |
 | GET, PUT | `.../{name}/yaml` | read / write the same as YAML. Not for API keys |
+| POST | `.../{name}/rdp/connect` | issue a short-lived one-time RD Gateway `.rdp` file (fresh TOTP, [spec-rdp-gateway](spec-rdp-gateway.md)). Not for API keys |
+| GET, POST | `.../{name}/rdp/tokens` | list saved RD Gateway tokens / create a long-lived saved `.rdp` token (fresh TOTP). Not for API keys |
+| DELETE | `.../{name}/rdp/tokens/{id}` | revoke a saved RD Gateway token and close its active tunnels. Not for API keys |
 | GET | `.../{name}/oci/update-check` | `{image, running_digest, latest_digest, update_available}` |
 | POST | `.../{name}/oci/update`, `.../{name}/oci/rollback` | swap to the newest image / back to the kept version (see OCI) |
 | GET | `/registries` | configured OCI registries |
@@ -660,7 +676,7 @@ Code: `transfers/backup.rs`. Both need a fresh TOTP code, checked before anythin
 ## Web app (static files)
 - `web_dir` (optional) is the Flutter web build (`flutter build web --no-web-resources-cdn`, so CanvasKit and the fonts come from the hub, not a CDN).
   Without it the hub serves no web app: `/` and every other unmatched path answer a JSON `404 not_found`.
-- Routes win over files: `/healthz`, `/diag` (only with `diag = true`) and `/api/...` are matched first. Of what is left, a path that is a file in `web_dir` serves
+- Routes win over files: `/healthz`, `/metrics`, `/remoteDesktopGateway/` (`RDG_OUT_DATA` for RD Gateway, [spec-rdp-gateway](spec-rdp-gateway.md)), `/diag` (only with `diag = true`) and `/api/...` are matched first. Of what is left, a path that is a file in `web_dir` serves
   that file. A missing path whose last segment has no `.` (an app route such as `/instances/web-1`) serves `index.html` (200, so deep links load the app).
   A missing path whose last segment has a `.` (`/favicon.ico`, `/main.dart.js.map`) is a plain 404, not HTML. An unmatched `/api` or `/api/...` path is always
   the JSON `404 not_found`, never `index.html`. Paths that climb out of `web_dir` (`..`, also percent-encoded) never serve a file outside it

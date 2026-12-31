@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-30
+updated: 2026-12-31
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -52,10 +52,11 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 |---|---|
 | `/instances` | All instances, with "n of m" when filtered. Columns: name, host, type (container / VM / OCI), status, IPv4, image (from 950 px). Filters: host, project, status, type. Search. |
 | `/hosts` | Hosts with status (offline: "last seen …" below it), CPU, memory and disk as bars, instance count and, from 950 px, Incus version, agent version and arch. "—" for the CPU if the agent is older. Without numbers while offline. "Add host" = name → token + install command to copy; only Done closes that, as it is shown once. |
-| `/hosts/:h?tab=` | Host detail: Overview (the host's instances; CPU, memory, disk and CPU load while it is online; the Hosts page's facts; and "Remove host", which asks to type the name and for a fresh code), Shell, [Files](#files) and Updates (status, last log, generations, roll back). Later: stats. |
-| `/dashboard` | What needs attention, each leading to its page; CPU, memory and network of every host as graphs or a table, over 5 minutes to 90 days; the instances that use the most ([spec-redesign-metrics](spec-redesign-metrics.md#dashboard)). |
+| `/hosts/:h?tab=` | Host detail: Overview (the host's instances; CPU, memory, disk and CPU load while it is online; the Hosts page's facts; Power card with Reboot and Shut down; and "Remove host", which asks to type the name and for a fresh code), Shell (with Pop out on web), [Files](#files) and Updates (status, last log, generations, roll back). |
+| `/dashboard` | What needs attention, each leading to its page; CPU, memory, network and (where reported) battery of every host as graphs or a table, over 5 minutes to 90 days; the instances that use the most ([spec-redesign-metrics](spec-redesign-metrics.md#dashboard)). |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
-| `/hosts/:h/instances/:n?project=&tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, [Config](#editing-an-instance). The tab is in the URL; `tab=terminal&view=screen` starts on a VM's screen. |
+| `/hosts/:h/instances/:n?project=&tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, [Config](#editing-an-instance). The tab is in the URL; `tab=terminal&view=screen` starts on a VM's screen. Running instances offer an RDP button ([spec-rdp-gateway](spec-rdp-gateway.md)). |
+| `/popout/hosts/:h/shell`, `/popout/hosts/:h/instances/:n` | Standalone chromeless pop-out window (web) for a host shell or an instance Shell / Console / VM Screen (`?project=&view=`). |
 | `/hosts/:h/edit`, `/hosts/:h/instances/:n/edit` | The editor of a text file (`?tab=files&path=<folder>&file=<name>`), see [Files](#files). |
 | `/hosts/:h/instances/:n/yaml?project=` | The instance as YAML ([Editing an instance](#editing-an-instance)). |
 | `/storage?tab=&host=` | Volumes, ISOs and buckets of every host ([Storage and networks](#storage-and-networks)). |
@@ -79,7 +80,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   Internal addresses (`docker0`, `br-*` and `veth*`, see [spec-backend](spec-backend.md)) are folded as "n internal bridges": nothing outside the instance can reach them.
 - Projects ([spec-projects](spec-projects.md)): an instance is its host, project and name (`InstanceRef`); `default` is never written, neither in the URL nor in a request or a pin.
   One of another project has that name as a label wherever it is listed. The filter, and the project of the create form, are there once an instance is in a second one.
-- Buttons in the header: start, or stop and restart (a phone has restart in the menu). The "…" menu has the rest: pin to the sidebar (wide only), force stop, [publish as image](#images), delete.
+- Buttons in the header: start, or stop, restart and RDP (for running instances; opens the Remote Desktop dialog from [spec-rdp-gateway](spec-rdp-gateway.md); a phone has restart in the menu). The "…" menu has the rest: pin to the sidebar (wide only), force stop, [publish as image](#images), rename, copy, move to pool, migrate to host, export, delete.
   An OCI container made here also has the Image card (see [OCI update and roll back](#oci-update-and-roll-back)).
 - Instance page: opened from the name in the table or the whole row. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
   offline host too; the body then shows the last detail under "Out of date", or asks for the host to be online. A deleted instance shows "This instance no longer exists."
@@ -88,7 +89,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
     A read that fails for another reason shows that error with Try again, not "no longer exists".
   - Overview shows CPU, memory and disks as bars (just the used amount when there is no known limit), then processes, uptime and facts. No history or graphs.
     Usage has no events, so it reads the detail every 5 s, only while the tab is on screen, the app in the foreground, the host online and the instance running.
-  - Snapshots: create (name optional, typed on the page; it stays there when the create fails), restore and delete, both after asking, and [publish as image](#images). The list is read again on `instance.changed` and after every operation here.
+  - Snapshots: an Automatic snapshots schedule summary card (linking to Config → Snapshots), inline create with optional name and expiry (`Never`, `1 day`, `7 days`, `30 days`, `Custom`), multi-select checkboxes for bulk delete (`Delete N`), and per-snapshot actions for Restore, Edit (rename and expiry), Copy from snapshot, [Publish as image](#images) and Delete. The list is read again on `instance.changed` and after every operation here.
   - Log: escape sequences stripped, opens at its end, Copy and Refresh. It loads when opened and on Refresh, never on events: reading a log can raise an event itself.
   - Config: see [Editing an instance](#editing-an-instance).
   - When a read fails, the old data stays under "Out of date" with the reason and Try again. Android's Back goes to the instance list.
@@ -101,7 +102,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 
 ## Editing an instance
 Why and how: [spec-instance-editing](spec-instance-editing.md). `lib/features/editor/`. The Config tab is `EditorSections` over an `EditorTarget`, so the pages of profiles can use it.
-- Sections: General, Devices (collapsible sub-filters: Disk, Network, GPU, Proxy, Other), Resources, Security, Boot, Environment, Cloud-init, "Other settings" (keys without a form) and "Edit as YAML".
+- Sections: General, Devices (collapsible sub-filters: Disk, Network, GPU, Proxy, Other), Resources, Security, Boot, Snapshots (`snapshots.schedule`, `snapshots.schedule.stopped`, `snapshots.expiry`, `snapshots.pattern`), Environment, Cloud-init, "Other settings" (keys without a form) and "Edit as YAML".
   On wide screens a left section sidebar shows one section at a time (like `incus-ui-canonical`); on narrow screens horizontal chips switch sections.
   A value that only a profile gives says "from a profile". Values of `environment.*`, `cloud-init.*`, `systemd.credential*`, `smbios11.*`, `user.user-data` and `user.vendor-data`
   are hidden until tapped, since they often hold passwords; so are the variables in the Environment form.
@@ -166,12 +167,13 @@ Why and how: [spec-images](spec-images.md). `lib/features/images/`.
 - "Publish as image" (the instance's "…" menu, or a snapshot's row): from "As it is now" (only a stopped instance) or a snapshot, a name and a description. It says that the image holds
   all files, passwords too. What the hub refuses meanwhile is shown as any other refusal.
 
-## Rename, copy, move, export and import
-- An instance's "…" menu: Rename, Copy, Move to pool (only with two or more pools) and Export. Rename and Move are off while it
+## Rename, copy, move, migrate, export and import
+- An instance's "…" menu: Rename, Copy, Move to pool (only with two or more pools), Migrate to host (when another online host exists) and Export. Rename and Move are off while it
   runs, and for a kept or unfinished version, with the reason. Pins follow a rename: the job doesn't say the new name, so the app keeps it.
-- "Copy": name, project, pool, with or without snapshots, and each own device that the copy would share (volume, host path, port,
+- "Copy": name, project, pool, with or without snapshots (or from a specific snapshot when opened from a snapshot's row), and each own device that the copy would share (volume, host path, port,
   host hardware, a card on a physical network), none ticked. It says that what profiles give comes along, and that a copied
   snapshot brings left-out devices back. What the hub refuses (snapshots too) stays in the form.
+- "Migrate to host": target host (another online host), destination name, project, pool, with or without snapshots, and an optional "Delete source after transfer (move)" toggle (requires the source to be stopped and without sibling OCI update versions). Asks for a fresh 6-digit code and notes that attached custom volumes are not included.
 - "Export": says that attached volumes aren't in the file. A fresh code is asked first (`ensureFresh`), then `DeviceFiles.save`:
   the browser downloads it; Android shows the bytes so far.
 - "Import" (on Instances): file, host, project, name, pool, with the upload time. It says that volumes and host ports named in
@@ -391,6 +393,7 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - A frame is answered once it is drawn. Behind another tab, or in a window that can't be seen, nothing is answered, and the agent soon stops sending.
 - The keyboard gives scan codes by place. All keys go up when the focus leaves. A hidden text field brings up a phone's keyboard.
 - Ctrl, Alt and Win in the row stay down until the next key or click. The browser keeps some keys for itself (Ctrl+W, on most systems Win).
+- A toolbar toggle (`Add agent drive` / `Remove agent drive`, `AgentDriveButton`) attaches or removes Incus's `agent:config` CD-ROM device on VMs from the Terminal/Screen view and web pop-out window.
 
 ## Terminal
 - One terminal widget for instance shells and host shells (`lib/features/terminal/`, protocol in [spec-backend](spec-backend.md#shells)). It sends `resize` on layout change.
@@ -398,7 +401,7 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - A bar under it shows the state: "Connecting…", nothing while open, then "Shell ended (code 3)", "Shell ended" (no code), "Console closed", "Connection lost" or the error's message.
   The bar is always there, so opening a shell doesn't change the terminal's size. With the whole screen it isn't there while a shell is open:
   before that it covers the terminal's last lines, and after it, it goes below them.
-- Instance page: a choice between Shell (default), Console and, for a VM, [Screen](#screen). It opens when the tab is first shown with the instance running. `agent_unavailable` and `no_shell` offer the console; `console_busy` offers to take it over,
+- Instance page: a choice between Shell (default), Console and, for a VM, [Screen](#screen). It opens when the tab is first shown with the instance running. `agent_unavailable` and `no_shell` offer the console (and VMs offer the `Add agent drive` button to mount `agent:config`); `console_busy` offers to take it over,
   for that one time: a later Reconnect takes it from nobody. In an OCI container the console is the app itself, so Ctrl-C stops it: the page says so.
   - Before the first shell, a stopped instance or an offline host is said instead. After it, the tab keeps the output and the bar, also when the instance stops.
 - Host shell (the Shell tab): opens only from a button, "Open shell", also after a reload of `?tab=shell`. The hub's `reauth_required` comes as a message on the socket;

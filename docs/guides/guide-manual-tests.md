@@ -3,7 +3,7 @@ id: guide-manual-tests
 type: guide
 status: active
 tags: [frontend, backend, agent, android, web, incus-api, storage, oci, network]
-updated: 2026-12-28
+updated: 2026-12-31
 summary: Checklist of manual tests to run on real Incus hosts, in a browser, and on Android.
 ---
 
@@ -11,7 +11,7 @@ summary: Checklist of manual tests to run on real Incus hosts, in a browser, and
 
 Checks that cannot be verified by unit tests alone and should be run by hand on real Incus hosts, a browser, and an Android phone.
 
-## Copy, backup, rename & pool move
+## Copy, backup, rename, pool move & cross-host migration
 - [ ] **Export → delete → import → start** an instance, on **both web and Android** (check progress on Android and that saved files are complete).
 - [ ] **Kept version isolation on import:** export a container that has a kept rollback version, import it under another name, rename the import, and confirm the **original** can still roll back.
 - [ ] **Backup import (`X-Incus-copy: true`):** import an exported `.tar.gz` and confirm Incus accepts it without the `volatile.uuid` error.
@@ -19,13 +19,25 @@ Checks that cannot be verified by unit tests alone and should be run by hand on 
 - [ ] **Copy with an attached volume left unticked:** confirm the copy does not have the volume.
 - [ ] **Move an instance to another pool** on a host with two or more pools.
 - [ ] **Move to pool aggregate-limit note:** when a project's limit (`limits.cpu`, `limits.memory`, `limits.disk`) is full, confirm the dialog shows the temporary-copy hint.
+- [ ] **Cross-host migration (copy & move):** migrate an instance to another online host (with and without `snapshots`, and with `delete_source: true` on a stopped instance), confirm autostart is off and MACs do not clash, and confirm the source is deleted only after destination creation succeeds.
 - [ ] **Running container export/copy on real Incus (btrfs):** confirm both produce a usable backup/copy.
 - [ ] **Imported instance startup:** confirm it starts cleanly without a MAC conflict (note that fixed `ipv4.address` / `ipv6.address` values stay as imported).
 
-## Instance editing & host images
-- [ ] **Edit an instance:** add a port forward, then make an edit that requires a fresh TOTP code (for example, a host path or privileged setting).
+## Snapshot lifecycle
+- [ ] **Expiry, rename, bulk delete & copy from snapshot:** create a snapshot with an expiry, edit/clear its expiry, rename it, copy an instance from it, and bulk-delete multiple selected snapshots.
+- [ ] **Automatic snapshots schedule:** edit `snapshots.schedule`, `snapshots.schedule.stopped`, `snapshots.expiry`, and `snapshots.pattern` from both the Snapshots tab card and Config → Snapshots.
+
+## Instance editing, Create wizard & host images
+- [ ] **Create wizard:** create OCI, Linux container, Linux VM, and ISO VM instances through the step-by-step wizard (multi-profile, extra devices, raw config, enriched image picker).
+- [ ] **Edit an instance (sectioned Config):** add a port forward, then make an edit that requires a fresh TOTP code (for example, a host path or privileged setting).
 - [ ] **Upload & download host images:** test both a single-file image and a two-file image (`metadata` + `rootfs`), then download them again on web and Android.
 - [ ] **Publish & create:** publish a stopped instance as an image, then create a new instance from that image.
+
+## Host power, VM agent drive, pop-out terminals & RD Gateway
+- [ ] **Host power controls:** trigger Reboot and Shut down from a host's Overview Power card (with fresh TOTP).
+- [ ] **VM agent drive button:** on a VM's Screen view, toggle `Add agent drive` / `Remove agent drive` (`agent:config`).
+- [ ] **Pop-out terminals & web clipboard:** pop out an instance Shell/Console/Screen and a host shell on web, confirm `Ctrl+V` paste works without a browser prompt, and confirm session entries appear in the Tasks bar.
+- [ ] **RD Gateway:** download a 5-minute quick-connect `.rdp` and a saved revocable `.rdp`, connect via `mstsc` / Windows App / FreeRDP over HTTPS, then revoke the saved token while connected and confirm the tunnel closes immediately.
 
 ## Auto-firewall & Dashboard battery
 - [ ] **Auto-firewall (host-bound proxy):** add a non-loopback `proxy` device on a running instance and confirm it is reachable from the LAN without editing the host's NixOS firewall config.
@@ -41,4 +53,4 @@ Checks that cannot be verified by unit tests alone and should be run by hand on 
 - [ ] **Limits dialog failure:** when saving limits from the Config tab fails, confirm the Config tab refreshes.
 
 ## See also
-- [plan-copy-backup](../plans/plan-copy-backup.md), [spec-copy-backup](../specs/spec-copy-backup.md), [spec-agent](../specs/spec-agent.md)
+- [plan-copy-backup](../plans/plan-copy-backup.md), [spec-copy-backup](../specs/spec-copy-backup.md), [spec-rdp-gateway](../specs/spec-rdp-gateway.md), [spec-agent](../specs/spec-agent.md)
