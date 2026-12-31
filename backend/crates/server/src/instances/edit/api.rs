@@ -393,6 +393,14 @@ async fn save_with(
     Ok(target::spawn_host_job(state, caller, new, job))
 }
 
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct EditableQuery {
+    /// When set, read this snapshot's own settings and devices instead of the
+    /// instance's current ones.
+    snapshot: Option<String>,
+}
+
 /// `GET /api/v1/hosts/{host}/instances/{name}/editable` → [`Editable`], read
 /// live. Not cached by browsers: the config can hold passwords.
 #[utoipa::path(
@@ -406,13 +414,14 @@ async fn save_with(
         ("host" = String, Path, description = "Host id"),
         ("name" = String, Path, description = "Instance name"),
         ProjectQuery,
+        EditableQuery,
     ),
     responses(
         (status = 200, description = "The instance's own settings and devices", body = Editable),
-        (status = 400, description = "Bad instance name", body = ErrorResponse),
+        (status = 400, description = "Bad instance or snapshot name", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`)", body = ErrorResponse),
-        (status = 404, description = "No such host, instance or profile", body = ErrorResponse),
+        (status = 404, description = "No such host, instance, snapshot or profile", body = ErrorResponse),
         (status = 409, description = "The host is not online (`host_offline`), or its agent is too old (`agent_too_old`)", body = ErrorResponse),
         (status = 502, description = "Incus refused (`incus_error`, with its message)", body = ErrorResponse),
     ),
@@ -422,15 +431,43 @@ pub async fn editable(
     _user: AuthUser,
     Path((host, name)): Path<(String, String)>,
     InProject(project): InProject,
+    query: Result<Query<EditableQuery>, QueryRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let Query(query) = query.map_err(|_| ApiError::BAD_QUERY)?;
+    let path = match &query.snapshot {
+        Some(snap) => {
+            if !crate::instances::snapshots::valid_existing_name(snap) {
+                return Err(ApiError::BAD_SNAPSHOT_NAME);
+            }
+            project.path(&format!(
+                "/1.0/instances/{name}/snapshots/{}",
+                segment(snap)
+            ))
+        }
+        None => instance_path(&project, &name),
+    };
     target::check(&state, &host, &project, &name).await?;
     let registry = &state.registry;
-    let read = incus::get_tagged(registry, &host, &instance_path(&project, &name)).await?;
+    let read = incus::get_tagged(registry, &host, &path).await?;
     let record = read.value;
-    let kind = match kind_of(&record) {
-        Kind::Container => "container",
-        Kind::Vm => "vm",
-        Kind::Oci => "oci",
+    let kind = match record.get("type").and_then(Value::as_str) {
+        Some(_) => match kind_of(&record) {
+            Kind::Container => "container",
+            Kind::Vm => "vm",
+            Kind::Oci => "oci",
+        },
+        None => match state
+            .instances
+            .list(Some(&host))
+            .into_iter()
+            .find(|i| i.project == project.name() && i.name == name)
+            .map(|i| i.kind)
+            .unwrap_or_else(|| kind_of(&record))
+        {
+            Kind::Container => "container",
+            Kind::Vm => "vm",
+            Kind::Oci => "oci",
+        },
     };
     let profiles = Draft::from_record(&record).profiles;
     let inherited = inherited(registry, &host, &project, &profiles).await?;

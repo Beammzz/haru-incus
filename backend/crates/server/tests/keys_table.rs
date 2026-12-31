@@ -81,6 +81,7 @@ const RULES: &[(&str, Rule)] = &[
     ("moveInstance", Rule::Never),
     ("renameInstance", Rule::Never),
     ("copyInstance", Rule::Never),
+    ("migrateInstance", Rule::Never),
     ("moveInstancePool", Rule::Never),
     ("exportInstance", Rule::Never),
     ("importInstance", Rule::Never),
@@ -150,8 +151,11 @@ const RULES: &[(&str, Rule)] = &[
     ("instanceAction", Rule::Needs(Area::Instances, Level::Write)),
     ("deleteInstance", Rule::Needs(Area::Delete, Level::Write)),
     ("createSnapshot", Rule::Needs(Area::Instances, Level::Write)),
+    ("updateSnapshot", Rule::Needs(Area::Instances, Level::Write)),
+    ("renameSnapshot", Rule::Needs(Area::Instances, Level::Write)),
     ("restoreSnapshot", Rule::Needs(Area::Delete, Level::Write)),
     ("deleteSnapshot", Rule::Needs(Area::Delete, Level::Write)),
+    ("deleteSnapshots", Rule::Needs(Area::Delete, Level::Write)),
     ("createInstance", Rule::Needs(Area::Instances, Level::Write)),
     ("updateInstance", Rule::Needs(Area::Instances, Level::Write)),
     (
@@ -305,6 +309,9 @@ fn materialize(op_id: &str, path: &str, host: &str) -> (String, Option<Value>) {
             "alias": "debian/12",
             "profile": "default",
         })),
+        "updateSnapshot" => Some(json!({"expires_at": null})),
+        "renameSnapshot" => Some(json!({"name": "snap-2"})),
+        "deleteSnapshots" => Some(json!({"names": ["snap-1"]})),
         _ => None,
     };
     (uri, body)

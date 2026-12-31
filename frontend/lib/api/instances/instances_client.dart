@@ -13,16 +13,26 @@ import 'models/create_instance.dart' as models show CreateInstance;
 import 'models/create_snapshot_request.dart'
     as models
     show CreateSnapshotRequest;
+import 'models/delete_snapshots_request.dart'
+    as models
+    show DeleteSnapshotsRequest;
 import 'models/device_update.dart' as models show DeviceUpdate;
 import 'models/editable.dart' as models show Editable;
 import 'models/instance_detail.dart' as models show InstanceDetail;
 import 'models/instance_log.dart' as models show InstanceLog;
 import 'models/instance_summary.dart' as models show InstanceSummary;
+import 'models/migrate_instance.dart' as models show MigrateInstance;
 import 'models/move_to_pool.dart' as models show MoveToPool;
 import 'models/rename_instance.dart' as models show RenameInstance;
+import 'models/rename_snapshot_request.dart'
+    as models
+    show RenameSnapshotRequest;
 import 'models/settings_update.dart' as models show SettingsUpdate;
 import 'models/snapshot.dart' as models show Snapshot;
 import 'models/update_check.dart' as models show UpdateCheck;
+import 'models/update_snapshot_request.dart'
+    as models
+    show UpdateSnapshotRequest;
 import 'models/yaml_document.dart' as models show YamlDocument;
 
 class InstancesClient {
@@ -538,6 +548,10 @@ class InstancesClient {
 
     /// The Incus project; `default` if it isn't given.
     String? project,
+
+    /// When set, read this snapshot's own settings and devices instead of the
+    /// instance's current ones.
+    String? snapshot,
   }) async {
     if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
       throw ArgumentError('Invalid path segment.');
@@ -561,6 +575,7 @@ class InstancesClient {
       options: _options,
       queryParameters: <String, Object?>{
         if (project != null) "project": project,
+        if (snapshot != null) "snapshot": snapshot,
       },
       cancelToken: cancelToken,
     );
@@ -677,6 +692,70 @@ class InstancesClient {
       cancelToken: cancelToken,
     );
     return models.InstanceLog.fromJson(response.data as Map<String, Object?>);
+  }
+
+  /// Copy or move an instance to another host
+  ///
+  /// Streams an exported archive from the source host straight into the destination host through the hub. The destination instance is left stopped with autostart off, none of incus-ui's marks, and no clashing MAC addresses. Attached volumes aren't included. With `delete_source: true`, deletes the source instance only after the destination succeeds (requires the source to be stopped). Needs a fresh TOTP code.
+  Future<models.ActionResponse> migrateInstance({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Source host id
+    required String host,
+
+    /// Source instance name
+    required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+    required models.MigrateInstance body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(name))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "POST",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/instances/" +
+          Uri.encodeComponent(name) +
+          "/migrate",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      data: convert.jsonEncode(body),
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
   }
 
   /// Go back to the version the last update of an OCI container kept
@@ -1206,6 +1285,145 @@ class InstancesClient {
     );
   }
 
+  /// Change or clear a snapshot's expiry
+  Future<models.ActionResponse> updateSnapshot({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Instance name
+    required String name,
+
+    /// Snapshot name
+    required String snap,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+    required models.UpdateSnapshotRequest body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(name))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(snap))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "PATCH",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/instances/" +
+          Uri.encodeComponent(name) +
+          "/snapshots/" +
+          Uri.encodeComponent(snap),
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      data: convert.jsonEncode(body),
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
+  }
+
+  /// Rename a snapshot
+  Future<models.ActionResponse> renameSnapshot({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Instance name
+    required String name,
+
+    /// Snapshot name
+    required String snap,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+    required models.RenameSnapshotRequest body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(name))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(snap))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "POST",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/instances/" +
+          Uri.encodeComponent(name) +
+          "/snapshots/" +
+          Uri.encodeComponent(snap) +
+          "/rename",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      data: convert.jsonEncode(body),
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
+  }
+
   /// Put an instance back to a snapshot
   Future<models.ActionResponse> restoreSnapshot({
     Map<String, Object?> extra = const {
@@ -1261,6 +1479,68 @@ class InstancesClient {
       queryParameters: <String, Object?>{
         if (project != null) "project": project,
       },
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
+  }
+
+  /// Delete multiple snapshots
+  Future<models.ActionResponse> deleteSnapshots({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+
+    /// Instance name
+    required String name,
+
+    /// The Incus project; `default` if it isn't given.
+    String? project,
+    required models.DeleteSnapshotsRequest body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(name))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "POST",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" +
+          Uri.encodeComponent(host) +
+          "/instances/" +
+          Uri.encodeComponent(name) +
+          "/snapshots:delete",
+      options: _options,
+      queryParameters: <String, Object?>{
+        if (project != null) "project": project,
+      },
+      data: convert.jsonEncode(body),
       cancelToken: cancelToken,
     );
     return models.ActionResponse.fromJson(

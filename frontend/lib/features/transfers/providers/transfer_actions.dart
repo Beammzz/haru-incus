@@ -5,17 +5,18 @@ import '../../../core/api.dart';
 import '../../../core/session.dart';
 import '../../instances/data/instance_view.dart';
 
-/// What the instance has of its own, as a copy would find it. It can hold
-/// passwords, so it is in memory only, while the form is open.
+/// What the instance or snapshot has of its own, as a copy would find it. It
+/// can hold passwords, so it is in memory only, while the form is open.
 final copySourceProvider = FutureProvider.autoDispose
-    .family<Editable, InstanceRef>((ref, instance) {
+    .family<Editable, ({InstanceRef instance, String? snapshot})>((ref, args) {
       ref.watch(sessionEpochProvider);
       return ref
           .read(apiProvider)
           .instances
           .getEditableInstance(
-            host: instance.hostId,
-            project: instance.queryProject,
-            name: instance.name,
+            host: args.instance.hostId,
+            project: args.instance.queryProject,
+            name: args.instance.name,
+            snapshot: args.snapshot,
           );
     });

@@ -8,8 +8,11 @@ enum InstanceOp {
   rollback('Roll back'),
   delete('Delete'),
   createSnapshot('Create snapshot'),
+  updateSnapshot('Edit snapshot'),
+  renameSnapshot('Rename snapshot'),
   restoreSnapshot('Restore snapshot'),
-  deleteSnapshot('Delete snapshot');
+  deleteSnapshot('Delete snapshot'),
+  deleteSnapshots('Delete snapshots');
 
   const InstanceOp(this.label);
 

@@ -74,7 +74,11 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
   );
 
   /// Without a [name] Incus picks one.
-  Future<bool> createSnapshot(InstanceRef instance, {String? name}) => _busy(
+  Future<bool> createSnapshot(
+    InstanceRef instance, {
+    String? name,
+    int? expiresAt,
+  }) => _busy(
     instance,
     InstanceOp.createSnapshot,
     () => _follow(
@@ -82,7 +86,43 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
         host: instance.hostId,
         project: instance.queryProject,
         name: instance.name,
-        body: CreateSnapshotRequest(name: name),
+        body: CreateSnapshotRequest(name: name, expiresAt: expiresAt),
+      ),
+    ),
+  );
+
+  Future<bool> updateSnapshot(
+    InstanceRef instance,
+    String snapshot, {
+    required int? expiresAt,
+  }) => _busy(
+    instance,
+    InstanceOp.updateSnapshot,
+    () => _follow(
+      _api.updateSnapshot(
+        host: instance.hostId,
+        project: instance.queryProject,
+        name: instance.name,
+        snap: snapshot,
+        body: UpdateSnapshotRequest(expiresAt: expiresAt),
+      ),
+    ),
+  );
+
+  Future<bool> renameSnapshot(
+    InstanceRef instance,
+    String snapshot, {
+    required String newName,
+  }) => _busy(
+    instance,
+    InstanceOp.renameSnapshot,
+    () => _follow(
+      _api.renameSnapshot(
+        host: instance.hostId,
+        project: instance.queryProject,
+        name: instance.name,
+        snap: snapshot,
+        body: RenameSnapshotRequest(name: newName),
       ),
     ),
   );
@@ -112,6 +152,20 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
       ),
     ),
   );
+
+  Future<bool> deleteSnapshots(InstanceRef instance, List<String> names) =>
+      _busy(
+        instance,
+        InstanceOp.deleteSnapshots,
+        () => _follow(
+          _api.deleteSnapshots(
+            host: instance.hostId,
+            project: instance.queryProject,
+            name: instance.name,
+            body: DeleteSnapshotsRequest(names: names),
+          ),
+        ),
+      );
 
   Future<void> _action(InstanceRef instance, InstanceOp op) => _follow(
     _api.instanceAction(

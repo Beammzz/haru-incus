@@ -25,6 +25,7 @@ enum SettingsSection {
   resources('Resources'),
   boot('Boot'),
   security('Security'),
+  snapshots('Snapshots'),
   environment('Environment'),
   cloudInit('Cloud-init');
 
@@ -45,6 +46,10 @@ const _labels = {
   'security.privileged': 'Privileged',
   'security.protection.delete': 'Delete protection',
   'security.secureboot': 'Secure Boot',
+  'snapshots.schedule': 'Schedule',
+  'snapshots.schedule.stopped': 'Snapshot when stopped',
+  'snapshots.expiry': 'Expiry',
+  'snapshots.pattern': 'Name pattern',
   userDataKey: 'User data',
   networkConfigKey: 'Network config',
 };
@@ -231,6 +236,17 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
             errors['env.$i.value'] = "Line breaks and the like aren't allowed.";
           }
         }
+      case SettingsSection.snapshots:
+        for (final key in const [
+          'snapshots.schedule',
+          'snapshots.expiry',
+          'snapshots.pattern',
+        ]) {
+          if (changed(key) case final value?
+              when _controlButTab.hasMatch(value)) {
+            errors[key] = "Line breaks and the like aren't allowed.";
+          }
+        }
       case SettingsSection.cloudInit:
         final userData = changed(userDataKey);
         if (userData != null) {
@@ -301,7 +317,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
       final value = now.config[field];
       return '$name: now ${switch (value) {
         null => 'Not set',
-        _ when field.startsWith('security.') || field == 'boot.autostart' => switchText(value),
+        _ when field.startsWith('security.') || field == 'boot.autostart' || field == 'snapshots.schedule.stopped' => switchText(value),
         _ => value,
       }}';
     }
@@ -351,6 +367,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
               SettingsSection.resources => _resources(enabled),
               SettingsSection.boot => _boot(errors, enabled),
               SettingsSection.security => _security(enabled),
+              SettingsSection.snapshots => _snapshots(errors, enabled),
               SettingsSection.environment => [_environment(errors, enabled)],
               SettingsSection.cloudInit => _cloudInit(errors, enabled),
             },
@@ -539,6 +556,81 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     if (_base.kind == 'vm' || _base.kind == 'profile')
       _choice('security.secureboot', enabled),
   ];
+
+  List<Widget> _snapshots(Map<String, String> errors, bool enabled) {
+    const presets = ['@hourly', '@daily', '@weekly', '@monthly'];
+    return [
+      TextFormField(
+        key: const ValueKey('set:snapshots.schedule'),
+        initialValue: _draft.config['snapshots.schedule'],
+        enabled: enabled,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration:
+            fieldDecoration(
+              _labels['snapshots.schedule']!,
+              errors['snapshots.schedule'],
+            ).copyWith(
+              helperText: 'Cron expression (e.g. 0 3 * * *) or @hourly, @daily, @weekly, @monthly, @startup, @never.',
+              helperMaxLines: 3,
+            ),
+        onChanged: (text) =>
+            setState(() => _draft.config['snapshots.schedule'] = text.trim()),
+      ),
+      Wrap(
+        spacing: Space.xs,
+        runSpacing: Space.xs,
+        children: [
+          for (final preset in presets)
+            ActionChip(
+              key: ValueKey('schedule-preset:$preset'),
+              label: Text(preset),
+              onPressed: enabled
+                  ? () => setState(() {
+                      _draft.config['snapshots.schedule'] = preset;
+                      _generation++;
+                    })
+                  : null,
+            ),
+        ],
+      ),
+      _choice('snapshots.schedule.stopped', enabled),
+      TextFormField(
+        key: const ValueKey('set:snapshots.expiry'),
+        initialValue: _draft.config['snapshots.expiry'],
+        enabled: enabled,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration:
+            fieldDecoration(
+              _labels['snapshots.expiry']!,
+              errors['snapshots.expiry'],
+            ).copyWith(
+              helperText: 'Default retention, e.g. 7d, 2w, 1M, 1y. Empty keeps snapshots until deleted.',
+              helperMaxLines: 3,
+            ),
+        onChanged: (text) =>
+            setState(() => _draft.config['snapshots.expiry'] = text.trim()),
+      ),
+      TextFormField(
+        key: const ValueKey('set:snapshots.pattern'),
+        initialValue: _draft.config['snapshots.pattern'],
+        enabled: enabled,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration:
+            fieldDecoration(
+              _labels['snapshots.pattern']!,
+              errors['snapshots.pattern'],
+            ).copyWith(
+              helperText: 'Automatic name pattern (default: snap%d).',
+              helperMaxLines: 3,
+            ),
+        onChanged: (text) =>
+            setState(() => _draft.config['snapshots.pattern'] = text.trim()),
+      ),
+    ];
+  }
 
   Widget _environment(Map<String, String> errors, bool enabled) {
     // Errors of a row come once Save was pressed: a new one is half typed.

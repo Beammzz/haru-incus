@@ -322,6 +322,13 @@ impl AgentStream {
         Ok(())
     }
 
+    /// Signal end-of-input to a streaming consumer (such as `backup.import`
+    /// without an upfront `size`) by sending an empty binary frame.
+    pub async fn finish_input(&self) -> Result<(), RpcError> {
+        self.send(Message::binary(frame::encode(self.id, b"")))
+            .await
+    }
+
     /// Tell the program the new size of the terminal.
     pub async fn resize(&self, cols: u16, rows: u16) {
         let resize = HubMsg::StreamResize {

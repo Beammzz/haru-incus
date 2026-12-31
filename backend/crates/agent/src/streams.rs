@@ -367,15 +367,13 @@ impl Streams {
         tokio::spawn(async move { tx.send(msg).await });
     }
 
-    /// Input for the program.
+    /// Input for the program. An empty frame signals end-of-input for streams
+    /// whose total size is not known upfront.
     pub fn input(&self, id: u32, bytes: &[u8]) {
         let mut open = self.lock();
         let Some(entry) = open.get(&id) else { return };
         let len = bytes.len();
-        if len == 0 {
-            return;
-        }
-        if entry.waiting.fetch_add(len, Ordering::AcqRel) + len > MAX_WAITING_INPUT {
+        if len > 0 && entry.waiting.fetch_add(len, Ordering::AcqRel) + len > MAX_WAITING_INPUT {
             entry.stop.send_replace(Stop::InputOverflow);
             open.remove(&id);
             return;
