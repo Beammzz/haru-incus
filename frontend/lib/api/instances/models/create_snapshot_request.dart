@@ -2,6 +2,10 @@
 
 class CreateSnapshotRequest {
   const CreateSnapshotRequest({
+    /// Unix seconds when the snapshot expires. Left out, Incus applies
+    /// `snapshots.expiry` (or never expires).
+    this.expiresAt,
+
     /// 1 to 63 letters, digits, `-`, `_` or `.`. Left out, Incus picks one.
     this.name,
     this.additionalProperties = const {},
@@ -9,6 +13,9 @@ class CreateSnapshotRequest {
 
   factory CreateSnapshotRequest.fromJson(Map<String, Object?> json) =>
       CreateSnapshotRequest(
+        expiresAt: json.containsKey("expires_at")
+            ? _readJsonInteger(json["expires_at"])
+            : null,
         name: json.containsKey("name") ? json["name"] as String : null,
         additionalProperties: {
           for (final entry in json.entries)
@@ -16,16 +23,31 @@ class CreateSnapshotRequest {
         },
       );
 
+  /// Unix seconds when the snapshot expires. Left out, Incus applies
+  /// `snapshots.expiry` (or never expires).
+  final int? expiresAt;
+
   /// 1 to 63 letters, digits, `-`, `_` or `.`. Left out, Incus picks one.
   final String? name;
 
-  static const _knownKeys = <String>{"name"};
+  static const _knownKeys = <String>{"expires_at", "name"};
 
   final Map<String, Object?> additionalProperties;
 
   Map<String, Object?> toJson() => {
     for (final entry in additionalProperties.entries)
       if (!_knownKeys.contains(entry.key)) entry.key: entry.value,
+    if (this.expiresAt != null) "expires_at": this.expiresAt,
     if (this.name != null) "name": this.name,
   };
+}
+
+int _readJsonInteger(Object? value) {
+  if (value is int) {
+    return value;
+  }
+  if (value is double && value.isFinite && value == value.toInt()) {
+    return value.toInt();
+  }
+  throw FormatException('Expected a JSON integer.', value);
 }

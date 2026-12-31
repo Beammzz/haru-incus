@@ -3,7 +3,7 @@ id: reference-feature-gaps
 type: reference
 status: active
 tags: [frontend, backend, incus-api, overview]
-updated: 2026-12-30
+updated: 2026-12-31
 summary: What incus-ui-canonical and Incus have that incus-ui doesn't, sorted by priority; read before picking a feature and update whenever a feature lands.
 ---
 
@@ -15,9 +15,7 @@ summary: What incus-ui-canonical and Incus have that incus-ui doesn't, sorted by
 - **Maintenance rule**: whenever a new feature is added or a gap is closed, remove/update its line here and bump `updated:` in the same commit.
 
 ## Must have
-- **Snapshots — lifecycle & automation**: schedules & retention (`snapshots.schedule`, `snapshots.expiry`, `snapshots.pattern`), per-snapshot expiry, rename/edit, bulk delete, and **create an instance from a snapshot**.
 - **Instances — core actions**: **freeze / unfreeze** (pause), **rebuild** (re-install rootfs from an image while keeping config/devices), and **bulk actions** (multi-select start, stop, restart, freeze, delete).
-- **Instances — cross-host migration**: copy or move an instance to another independent host via the hub.
 - **Server — Warnings & Incus operations**: Warnings page (`/1.0/warnings` with acknowledge/delete) and native Incus operations (`/1.0/operations` with live status and cancel — Tasks currently shows only `haru-incus`'s own jobs).
 - **Networks — bridge essentials**: DHCP leases & IPAM view, network forwards (port forwarding at network level), and bridge DNS/MTU settings.
 - **Instances — terminal options**: custom `exec` command, user, group, working directory, or environment (currently always opens `bash` or `sh`).

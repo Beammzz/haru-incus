@@ -13,11 +13,12 @@ import '../../storage/widgets/job_dialog.dart';
 import '../data/transfer_form.dart';
 import '../providers/transfer_actions.dart';
 
-/// A new instance like [instance], on the same host.
+/// A new instance like [instance] (or its [snapshot]), on the same host.
 class CopyDialog extends ConsumerStatefulWidget {
-  const CopyDialog(this.instance, {super.key});
+  const CopyDialog(this.instance, {this.snapshot, super.key});
 
   final InstanceRef instance;
+  final String? snapshot;
 
   @override
   ConsumerState<CopyDialog> createState() => _CopyDialogState();
@@ -35,10 +36,13 @@ class _CopyDialogState extends ConsumerState<CopyDialog> {
   @override
   Widget build(BuildContext context) {
     final instance = widget.instance;
+    final snapshot = widget.snapshot;
     final host = instance.hostId;
     final to = _to.trim();
     final error = to.isEmpty ? null : instanceNameError(to);
-    final source = ref.watch(copySourceProvider(instance));
+    final source = ref.watch(
+      copySourceProvider((instance: instance, snapshot: snapshot)),
+    );
     final networks = ref.watch(
       cardNetworksProvider((hostId: host, project: instance.project)),
     );
@@ -63,8 +67,10 @@ class _CopyDialogState extends ConsumerState<CopyDialog> {
             ?.pools ??
         const <String>[];
     return JobDialog(
-      title: 'Copy ${instance.name}',
-      action: 'Copy',
+      title: snapshot == null
+          ? 'Copy ${instance.name}'
+          : 'New instance from ${instance.name}/$snapshot',
+      action: snapshot == null ? 'Copy' : 'Create',
       hostId: host,
       codeReason: 'A copy that reaches the host needs a code.',
       // Not before what it would share is listed.
@@ -77,9 +83,10 @@ class _CopyDialogState extends ConsumerState<CopyDialog> {
         final api = ref.read(apiProvider).instances;
         final body = CopyInstance(
           to: to,
+          snapshot: snapshot,
           project: _project == instance.project ? null : _project,
           pool: pools.contains(_pool) ? _pool : null,
-          snapshots: _snapshots,
+          snapshots: snapshot == null && _snapshots,
           keep: [
             for (final (name, _, _) in shared)
               if (_keep.contains(name)) name,
@@ -92,14 +99,17 @@ class _CopyDialogState extends ConsumerState<CopyDialog> {
           body: body,
         );
       },
-      onDone: _sayDone(context, to),
+      onDone: _sayDone(context, to, snapshot),
       children: (enabled) => [
         TextFormField(
           key: const ValueKey('copy-to'),
           enabled: enabled,
           autocorrect: false,
           enableSuggestions: false,
-          decoration: fieldDecoration('Name of the copy', error),
+          decoration: fieldDecoration(
+            snapshot == null ? 'Name of the copy' : 'Instance name',
+            error,
+          ),
           onChanged: (text) => setState(() => _to = text),
         ),
         if (projects.length > 1)
@@ -128,20 +138,21 @@ class _CopyDialogState extends ConsumerState<CopyDialog> {
           ],
           onChanged: enabled ? (pool) => setState(() => _pool = pool) : null,
         ),
-        CheckboxListTile(
-          key: const ValueKey('copy-snapshots'),
-          contentPadding: EdgeInsets.zero,
-          title: const Text('With snapshots'),
-          subtitle: const Text(
-            'Restoring a copied snapshot brings back the devices it had, also '
-            'left-out ones. So snapshots can\'t go along while one holds such '
-            'a device.',
+        if (snapshot == null)
+          CheckboxListTile(
+            key: const ValueKey('copy-snapshots'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('With snapshots'),
+            subtitle: const Text(
+              'Restoring a copied snapshot brings back the devices it had, also '
+              'left-out ones. So snapshots can\'t go along while one holds such '
+              'a device.',
+            ),
+            value: _snapshots,
+            onChanged: enabled
+                ? (value) => setState(() => _snapshots = value!)
+                : null,
           ),
-          value: _snapshots,
-          onChanged: enabled
-              ? (value) => setState(() => _snapshots = value!)
-              : null,
-        ),
         if (shared.isNotEmpty)
           const Text(
             'The copy would share these with the original, or clash with it. '
@@ -179,11 +190,17 @@ class _CopyDialogState extends ConsumerState<CopyDialog> {
   }
 
   /// Said on whatever page is open once the job is done.
-  VoidCallback _sayDone(BuildContext context, String to) {
+  VoidCallback _sayDone(BuildContext context, String to, String? snapshot) {
     final messenger = ScaffoldMessenger.of(context);
     return () {
       if (!messenger.mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text('Copied to $to.')));
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            snapshot == null ? 'Copied to $to.' : 'Created $to from $snapshot.',
+          ),
+        ),
+      );
     };
   }
 }

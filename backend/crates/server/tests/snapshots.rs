@@ -223,12 +223,311 @@ async fn deleting_a_running_instance_fails_with_incus_text() {
     assert_eq!(job["message"], "Instance is running");
 }
 
-fn all_writes() -> [(Method, &'static str, Option<Value>); 4] {
+#[tokio::test]
+async fn create_with_expiry_sends_rfc3339_and_rejects_bad_expiry() {
+    let env = env(incus(writes_work)).await;
+    let body = Some(json!({"name": "keep-a-week", "expires_at": 1_797_742_800}));
+    let (sent, kind) = done(&env, Method::POST, "/snapshots", body).await;
+    assert_eq!(kind, "snapshot.create");
+    assert_eq!(
+        sent.body,
+        json!({
+            "name": "keep-a-week",
+            "stateful": false,
+            "expires_at": "2026-12-20T05:00:00Z"
+        })
+    );
+    for bad in [0, -10] {
+        let (status, _) = write(
+            &env,
+            Method::POST,
+            "/snapshots",
+            Some(json!({"expires_at": bad})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "expires_at={bad}");
+    }
+}
+
+#[tokio::test]
+async fn update_snapshot_sets_and_clears_expiry() {
+    let env = env(incus(writes_work)).await;
+    let (sent, kind) = done(
+        &env,
+        Method::PATCH,
+        "/snapshots/snap0",
+        Some(json!({"expires_at": 1_797_742_800})),
+    )
+    .await;
+    assert_eq!(kind, "snapshot.update");
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        ("PUT", "/1.0/instances/web/snapshots/snap0")
+    );
+    assert_eq!(sent.body, json!({"expires_at": "2026-12-20T05:00:00Z"}));
+
+    let (sent, kind) = done(
+        &env,
+        Method::PATCH,
+        "/snapshots/before%20upgrade%2012%3A30",
+        Some(json!({"expires_at": null})),
+    )
+    .await;
+    assert_eq!(kind, "snapshot.update");
+    assert_eq!(
+        sent.path,
+        "/1.0/instances/web/snapshots/before%20upgrade%2012%3A30"
+    );
+    assert_eq!(sent.body, json!({"expires_at": "0001-01-01T00:00:00Z"}));
+
+    let (status, _) = write(
+        &env,
+        Method::PATCH,
+        "/snapshots/snap0",
+        Some(json!({"expires_at": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Omitting `expires_at` must be rejected, not silently clear expiry.
+    let (status, _) = write(&env, Method::PATCH, "/snapshots/snap0", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A snapshot literally named `delete` is not shadowed by `snapshots:delete`.
+    let (sent, kind) = done(
+        &env,
+        Method::PATCH,
+        "/snapshots/delete",
+        Some(json!({"expires_at": null})),
+    )
+    .await;
+    assert_eq!(kind, "snapshot.update");
+    assert_eq!(sent.path, "/1.0/instances/web/snapshots/delete");
+    let (sent, kind) = done(&env, Method::DELETE, "/snapshots/delete", None).await;
+    assert_eq!(kind, "snapshot.delete");
+    assert_eq!(sent.path, "/1.0/instances/web/snapshots/delete");
+}
+
+#[tokio::test]
+async fn rename_snapshot_posts_new_name() {
+    let env = env(incus(writes_work)).await;
+    let (sent, kind) = done(
+        &env,
+        Method::POST,
+        "/snapshots/before%20upgrade%2012%3A30/rename",
+        Some(json!({"name": "after-upgrade"})),
+    )
+    .await;
+    assert_eq!(kind, "snapshot.rename");
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        (
+            "POST",
+            "/1.0/instances/web/snapshots/before%20upgrade%2012%3A30"
+        )
+    );
+    assert_eq!(sent.body, json!({"name": "after-upgrade"}));
+
+    for bad in ["", "a b", "..", "a/b"] {
+        let (status, _) = write(
+            &env,
+            Method::POST,
+            "/snapshots/snap0/rename",
+            Some(json!({"name": bad})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "rename to {bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn bulk_delete_snapshots_deletes_deduplicated_names() {
+    let env = env(incus(writes_work)).await;
+    let (status, reply) = write(
+        &env,
+        Method::POST,
+        "/snapshots:delete",
+        Some(json!({"names": ["snap0", "before upgrade 12:30", "snap0"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    let job = env.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
+    assert_eq!(job["kind"], "snapshot.delete");
+    let deleted: Vec<String> = env
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.method == "DELETE")
+        .map(|c| c.path)
+        .collect();
+    assert_eq!(
+        deleted,
+        vec![
+            "/1.0/instances/web/snapshots/snap0",
+            "/1.0/instances/web/snapshots/before%20upgrade%2012%3A30",
+        ]
+    );
+
+    let (status, _) = write(
+        &env,
+        Method::POST,
+        "/snapshots:delete",
+        Some(json!({"names": []})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = write(
+        &env,
+        Method::POST,
+        "/snapshots:delete",
+        Some(json!({"names": ["ok", "bad/name"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn copy_from_snapshot_and_editable_snapshot() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let created = AtomicBool::new(false);
+    let env = env(incus(move |call| {
+        if call.path.starts_with(OP) {
+            return operation(200, "");
+        }
+        match (call.method.as_str(), call.path.as_str()) {
+            ("GET", "/1.0/instances/web/snapshots/snap0") => {
+                let (status, mut body) = sync(json!({
+                    "name": "snap0",
+                    "description": "from snap",
+                    "architecture": "x86_64",
+                    "ephemeral": false,
+                    "stateful": false,
+                    "profiles": ["default"],
+                    "config": {"user.incusui.image": "docker.io/library/nginx:latest", "boot.autostart": "true"},
+                    "devices": {"vol-0": {"type": "disk", "pool": "default", "source": "data", "path": "/data"}},
+                    "expanded_devices": {"vol-0": {"type": "disk", "pool": "default", "source": "data", "path": "/data"}},
+                }));
+                body["etag"] = json!("snap-etag-1");
+                (status, body)
+            }
+            ("GET", "/1.0/profiles/default") => sync(json!({"name": "default", "config": {}, "devices": {}})),
+            ("GET", "/1.0/resources") => sync(json!({})),
+            ("GET", "/1.0/instances/web-fresh") => {
+                if created.load(Ordering::Acquire) {
+                    sync(json!({
+                        "name": "web-fresh",
+                        "description": "from snap",
+                        "architecture": "x86_64",
+                        "ephemeral": false,
+                        "stateful": false,
+                        "profiles": ["default"],
+                        "config": {"volatile.uuid": "uuid-copy", "user.incusui.image": "docker.io/library/nginx:latest", "boot.autostart": "false"},
+                        "devices": {"vol-0": {"type": "none"}},
+                    }))
+                } else {
+                    error(404, "Instance not found")
+                }
+            }
+            ("POST", "/1.0/instances") => {
+                created.store(true, Ordering::Release);
+                (
+                    202,
+                    json!({"type": "async", "operation": OP, "metadata": {}}),
+                )
+            }
+            ("PUT", "/1.0/instances/web-fresh") => (
+                202,
+                json!({"type": "async", "operation": OP, "metadata": {}}),
+            ),
+            _ => error(404, &format!("unexpected {} {}", call.method, call.path)),
+        }
+    }))
+    .await;
+
+    // Reading editable for a snapshot returns its own devices and description.
+    let (status, editable) = env
+        .hub
+        .get(&format!("{}/editable?snapshot=snap0", base(&env.host)))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{editable}");
+    assert_eq!(editable["description"], "from snap");
+    assert_eq!(editable["devices"][0]["name"], "vol-0");
+
+    // Rejects snapshots: true when copying from a snapshot.
+    let (status, reply) = write(
+        &env,
+        Method::POST,
+        "/copy",
+        Some(json!({"to": "web-fresh", "snapshot": "snap0", "snapshots": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+
+    // Rejects bad snapshot name.
+    let (status, _) = write(
+        &env,
+        Method::POST,
+        "/copy",
+        Some(json!({"to": "web-fresh", "snapshot": "a/b"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Copies from snapshot with source "web/snap0" and completes cleanup PUT.
+    let (status, reply) = write(
+        &env,
+        Method::POST,
+        "/copy",
+        Some(json!({"to": "web-fresh", "snapshot": "snap0"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    let job = env.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
+    let calls = env.fake.calls();
+    let create = calls
+        .iter()
+        .find(|c| c.method == "POST" && c.path == "/1.0/instances")
+        .expect("POST /1.0/instances was sent");
+    assert_eq!(
+        create.body["source"],
+        json!({
+            "type": "copy",
+            "source": "web/snap0",
+            "project": "default",
+            "instance_only": true,
+        })
+    );
+    let cleanup = calls
+        .iter()
+        .find(|c| c.method == "PUT" && c.path == "/1.0/instances/web-fresh")
+        .expect("PUT /1.0/instances/web-fresh cleanup was sent");
+    assert!(cleanup.body["config"].get("user.incusui.image").is_none());
+    assert_eq!(cleanup.body["devices"], json!({}));
+}
+
+fn all_writes() -> [(Method, &'static str, Option<Value>); 7] {
     [
         (Method::DELETE, "", None),
         (Method::POST, "/snapshots", Some(json!({}))),
+        (
+            Method::PATCH,
+            "/snapshots/s1",
+            Some(json!({"expires_at": null})),
+        ),
+        (
+            Method::POST,
+            "/snapshots/s1/rename",
+            Some(json!({"name": "s2"})),
+        ),
         (Method::POST, "/snapshots/s1/restore", None),
         (Method::DELETE, "/snapshots/s1", None),
+        (
+            Method::POST,
+            "/snapshots:delete",
+            Some(json!({"names": ["s1"]})),
+        ),
     ]
 }
 

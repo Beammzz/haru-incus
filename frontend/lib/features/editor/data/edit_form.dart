@@ -21,6 +21,10 @@ const _formKeys = {
   'security.privileged',
   'security.protection.delete',
   'security.secureboot',
+  'snapshots.schedule',
+  'snapshots.schedule.stopped',
+  'snapshots.expiry',
+  'snapshots.pattern',
   userDataKey,
   networkConfigKey,
 };

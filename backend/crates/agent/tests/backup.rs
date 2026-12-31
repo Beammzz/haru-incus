@@ -217,3 +217,65 @@ async fn a_short_body_cuts_the_connection() {
     hub.send(serde_json::to_value(close).unwrap()).await;
     assert!(!got.recv().await.unwrap().ended);
 }
+
+#[tokio::test]
+async fn streaming_import_without_size_finishes_on_empty_frame() {
+    let (mut hub, mut got) = setup(accepted()).await;
+    let args = json!({"name": "web", "pool": "tank"});
+    open(&mut hub, "backup.import", args).await;
+    assert_eq!(
+        hub.next_stream().await,
+        Frame::Msg(AgentMsg::StreamOpened { stream_id: 1 })
+    );
+    hub.input(1, b"hel").await;
+    hub.input(1, b"lo").await;
+    hub.input(1, b"").await;
+    let (said, error) = rest(&mut hub).await;
+    assert_eq!(error, None);
+    let line = b"{\"operation\":\"/1.0/operations/abc\"}\n";
+    assert_eq!(
+        said,
+        [&3u32.to_be_bytes()[..], &2u32.to_be_bytes()[..], line].concat()
+    );
+    let got = got.recv().await.unwrap();
+    assert_eq!((got.body.as_slice(), got.ended), (&b"hello"[..], true));
+}
+
+#[tokio::test]
+async fn streaming_import_without_empty_frame_cuts_the_connection() {
+    let (mut hub, mut got) = setup(accepted()).await;
+    let args = json!({"name": "web", "pool": "tank"});
+    open(&mut hub, "backup.import", args).await;
+    assert_eq!(
+        hub.next_stream().await,
+        Frame::Msg(AgentMsg::StreamOpened { stream_id: 1 })
+    );
+    hub.input(1, b"hello").await;
+    let close = HubMsg::StreamClose { stream_id: 1 };
+    hub.send(serde_json::to_value(close).unwrap()).await;
+    assert!(!got.recv().await.unwrap().ended);
+}
+
+#[tokio::test]
+async fn streaming_import_rejects_empty_archive_and_early_empty_frame() {
+    let (mut hub, _got) = setup(accepted()).await;
+    open(
+        &mut hub,
+        "backup.import",
+        json!({"name": "web", "pool": "tank"}),
+    )
+    .await;
+    assert_eq!(
+        hub.next_stream().await,
+        Frame::Msg(AgentMsg::StreamOpened { stream_id: 1 })
+    );
+    hub.input(1, b"").await;
+    let (_, error) = rest(&mut hub).await;
+    assert_eq!(error.expect("empty archive fails").code, "bad_args");
+
+    let (mut hub, _got) = setup(accepted()).await;
+    importing(&mut hub, 10).await;
+    hub.input(1, b"").await;
+    let (_, error) = rest(&mut hub).await;
+    assert_eq!(error.expect("early empty frame fails").code, "bad_args");
+}

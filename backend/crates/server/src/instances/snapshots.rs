@@ -1,6 +1,8 @@
 //! An instance's snapshots, and deleting the instance itself. The list is read
 //! live from Incus; every write is a job.
 
+use std::collections::BTreeSet;
+
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -8,6 +10,7 @@ use axum::http::StatusCode;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use utoipa::ToSchema;
 
 use crate::app::AppState;
@@ -20,6 +23,9 @@ use crate::keys::extract::{Allow, Delete, ReadInstances, WriteInstances};
 use crate::oci::steps::{NEW_FOR, PREVIOUS_OF, Target, config_value, is_version};
 use crate::oci::update::hide_secrets;
 use crate::projects::{InProject, ProjectQuery};
+
+/// Zero time in RFC 3339: tells Incus a snapshot never expires.
+const NO_EXPIRY: &str = "0001-01-01T00:00:00Z";
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Snapshot {
@@ -43,6 +49,62 @@ pub struct CreateSnapshotRequest {
     #[serde(default)]
     #[schema(nullable = false)]
     name: Option<String>,
+    /// Unix seconds when the snapshot expires. Left out, Incus applies
+    /// `snapshots.expiry` (or never expires).
+    #[serde(default)]
+    #[schema(nullable = false)]
+    expires_at: Option<i64>,
+}
+
+fn present_nullable_i64<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<i64>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateSnapshotRequest {
+    /// Unix seconds when the snapshot expires; null clears expiry so it is kept
+    /// until deleted.
+    #[serde(default, deserialize_with = "present_nullable_i64")]
+    #[schema(value_type = Option<i64>, required = true)]
+    expires_at: Option<Option<i64>>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct RenameSnapshotRequest {
+    /// 1 to 63 letters, digits, `-`, `_` or `.`.
+    name: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct DeleteSnapshotsRequest {
+    /// One or more existing snapshot names to delete.
+    names: Vec<String>,
+}
+
+/// Format unix seconds as an RFC 3339 UTC timestamp for Incus `expires_at`.
+fn format_expiry(seconds: i64) -> Result<String, ApiError> {
+    if seconds <= 0 {
+        return Err(ApiError::bad_request(
+            "expires_at: must be a positive unix timestamp",
+        ));
+    }
+    let dt = OffsetDateTime::from_unix_timestamp(seconds)
+        .map_err(|_| ApiError::bad_request("expires_at: timestamp out of range"))?;
+    let year = dt.year();
+    if !(1..=9999).contains(&year) {
+        return Err(ApiError::bad_request("expires_at: timestamp out of range"));
+    }
+    Ok(format!(
+        "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        u8::from(dt.month()),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+    ))
 }
 
 /// A name for a new snapshot.
@@ -118,7 +180,7 @@ pub async fn list(
     Ok(Json(all))
 }
 
-/// `POST .../{name}/snapshots {name?}` → `202 {job_id}`. Never stateful.
+/// `POST .../{name}/snapshots {name?, expires_at?}` → `202 {job_id}`. Never stateful.
 #[utoipa::path(
     post,
     path = "/api/v1/hosts/{host}/instances/{name}/snapshots",
@@ -134,7 +196,7 @@ pub async fn list(
     request_body = CreateSnapshotRequest,
     responses(
         (status = 202, description = "Started", body = ActionResponse),
-        (status = 400, description = "Bad name or body", body = ErrorResponse),
+        (status = 400, description = "Bad name, expiry or body", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host", body = ErrorResponse),
@@ -149,14 +211,20 @@ pub async fn create(
     body: Result<Json<CreateSnapshotRequest>, JsonRejection>,
 ) -> Result<Accepted, ApiError> {
     let Ok(Json(req)) = body else {
-        return Err(ApiError::BAD_SNAPSHOT_NAME);
+        return Err(ApiError::bad_request(
+            "body: expected {\"name\"?, \"expires_at\"?}",
+        ));
     };
     if req.name.as_deref().is_some_and(|n| !valid_new_name(n)) {
         return Err(ApiError::BAD_SNAPSHOT_NAME);
     }
+    let expires_at = req.expires_at.map(format_expiry).transpose()?;
     target::check(&state, &host, &project, &name).await?;
     // Incus picks the next free name for an empty one.
-    let body = json!({"name": req.name.unwrap_or_default(), "stateful": false});
+    let mut payload = json!({"name": req.name.unwrap_or_default(), "stateful": false});
+    if let Some(expires_at) = expires_at {
+        payload["expires_at"] = expires_at.into();
+    }
     target::spawn_request(
         &state,
         &caller,
@@ -166,7 +234,7 @@ pub async fn create(
         &name,
         "POST",
         format!("/1.0/instances/{name}/snapshots"),
-        Some(body),
+        Some(payload),
     )
 }
 
@@ -299,6 +367,197 @@ pub async fn remove(
         format!("/1.0/instances/{name}/snapshots/{snap}"),
         None,
     )
+}
+
+/// `PATCH .../{name}/snapshots/{snap} {expires_at}` → `202 {job_id}`.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/hosts/{host}/instances/{name}/snapshots/{snap}",
+    operation_id = "updateSnapshot",
+    summary = "Change or clear a snapshot's expiry",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Instance name"),
+        ("snap" = String, Path, description = "Snapshot name"),
+        ProjectQuery,
+    ),
+    request_body = UpdateSnapshotRequest,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad name, expiry or body", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)", body = ErrorResponse),
+    ),
+)]
+pub async fn update(
+    State(state): State<AppState>,
+    caller: Allow<WriteInstances>,
+    Path((host, name, snap)): Path<(String, String, String)>,
+    InProject(project): InProject,
+    body: Result<Json<UpdateSnapshotRequest>, JsonRejection>,
+) -> Result<Accepted, ApiError> {
+    if !valid_existing_name(&snap) {
+        return Err(ApiError::BAD_SNAPSHOT_NAME);
+    }
+    let Ok(Json(req)) = body else {
+        return Err(ApiError::bad_request(
+            "body: expected {\"expires_at\": <unix seconds or null>}",
+        ));
+    };
+    let Some(expires_at) = req.expires_at else {
+        return Err(ApiError::bad_request(
+            "expires_at: field is required (unix seconds or null)",
+        ));
+    };
+    let expires_at = match expires_at {
+        Some(ts) => format_expiry(ts)?,
+        None => NO_EXPIRY.to_owned(),
+    };
+    target::check(&state, &host, &project, &name).await?;
+    let snap = utf8_percent_encode(&snap, NON_ALPHANUMERIC);
+    target::spawn_request(
+        &state,
+        &caller,
+        "snapshot.update",
+        &host,
+        &project,
+        &name,
+        "PUT",
+        format!("/1.0/instances/{name}/snapshots/{snap}"),
+        Some(json!({"expires_at": expires_at})),
+    )
+}
+
+/// `POST .../{name}/snapshots/{snap}/rename {name}` → `202 {job_id}`.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hosts/{host}/instances/{name}/snapshots/{snap}/rename",
+    operation_id = "renameSnapshot",
+    summary = "Rename a snapshot",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Instance name"),
+        ("snap" = String, Path, description = "Snapshot name"),
+        ProjectQuery,
+    ),
+    request_body = RenameSnapshotRequest,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad snapshot name or body", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)", body = ErrorResponse),
+    ),
+)]
+pub async fn rename(
+    State(state): State<AppState>,
+    caller: Allow<WriteInstances>,
+    Path((host, name, snap)): Path<(String, String, String)>,
+    InProject(project): InProject,
+    body: Result<Json<RenameSnapshotRequest>, JsonRejection>,
+) -> Result<Accepted, ApiError> {
+    if !valid_existing_name(&snap) {
+        return Err(ApiError::BAD_SNAPSHOT_NAME);
+    }
+    let Ok(Json(req)) = body else {
+        return Err(ApiError::BAD_SNAPSHOT_NAME);
+    };
+    if !valid_new_name(&req.name) {
+        return Err(ApiError::BAD_SNAPSHOT_NAME);
+    }
+    target::check(&state, &host, &project, &name).await?;
+    let snap = utf8_percent_encode(&snap, NON_ALPHANUMERIC);
+    target::spawn_request(
+        &state,
+        &caller,
+        "snapshot.rename",
+        &host,
+        &project,
+        &name,
+        "POST",
+        format!("/1.0/instances/{name}/snapshots/{snap}"),
+        Some(json!({"name": req.name})),
+    )
+}
+
+/// `POST .../{name}/snapshots:delete {names}` → `202 {job_id}`.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hosts/{host}/instances/{name}/snapshots:delete",
+    operation_id = "deleteSnapshots",
+    summary = "Delete multiple snapshots",
+    tag = "instances",
+    security(("bearer" = []), ("cookie" = [])),
+    params(
+        ("host" = String, Path, description = "Host id"),
+        ("name" = String, Path, description = "Instance name"),
+        ProjectQuery,
+    ),
+    request_body = DeleteSnapshotsRequest,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Empty list, bad snapshot name or body", body = ErrorResponse),
+        (status = 401, description = "Not signed in", body = ErrorResponse),
+        (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)", body = ErrorResponse),
+    ),
+)]
+pub async fn remove_bulk(
+    State(state): State<AppState>,
+    caller: Allow<Delete>,
+    Path((host, name)): Path<(String, String)>,
+    InProject(project): InProject,
+    body: Result<Json<DeleteSnapshotsRequest>, JsonRejection>,
+) -> Result<Accepted, ApiError> {
+    let Ok(Json(req)) = body else {
+        return Err(ApiError::bad_request(
+            "body: expected {\"names\": [<snapshot>, ...]}",
+        ));
+    };
+    if req.names.is_empty() {
+        return Err(ApiError::bad_request(
+            "names: at least one snapshot is required",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut names = Vec::with_capacity(req.names.len());
+    for snap in req.names {
+        if !valid_existing_name(&snap) {
+            return Err(ApiError::BAD_SNAPSHOT_NAME);
+        }
+        if seen.insert(snap.clone()) {
+            names.push(snap);
+        }
+    }
+    target::check(&state, &host, &project, &name).await?;
+    let registry = state.registry.clone();
+    let host_id = host.clone();
+    let proj = project.clone();
+    let instance = name.clone();
+    let job = NewJob::new("snapshot.delete", &host);
+    target::spawn_write(&state, &caller, job, &host, &project, &name, async move {
+        let mut errors = Vec::new();
+        for snap in names {
+            let encoded = utf8_percent_encode(&snap, NON_ALPHANUMERIC);
+            let path = proj.path(&format!("/1.0/instances/{instance}/snapshots/{encoded}"));
+            if let Err(e) = incus::call(&registry, &host_id, "DELETE", &path, None).await {
+                errors.push(format!("{snap}: {e}"));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    })
 }
 
 /// `DELETE .../{name}` → `202 {job_id}`. Its snapshots go with it. Incus

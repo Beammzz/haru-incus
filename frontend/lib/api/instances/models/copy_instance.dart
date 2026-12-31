@@ -14,8 +14,13 @@ class CopyInstance {
     /// The copy's project; the source's if it isn't given.
     this.project,
 
-    /// Whether the snapshots go along.
-    required this.snapshots,
+    /// Copy from this snapshot of the instance instead of the instance's
+    /// current state.
+    this.snapshot,
+
+    /// Whether the snapshots go along. Must be false when copying from a
+    /// snapshot.
+    this.snapshots,
 
     /// The copy's name: 1 to 59 letters, digits or `-`, starting with a letter
     /// and not ending with `-`.
@@ -29,7 +34,8 @@ class CopyInstance {
         : null,
     pool: json.containsKey("pool") ? json["pool"] as String : null,
     project: json.containsKey("project") ? json["project"] as String : null,
-    snapshots: json["snapshots"] as bool,
+    snapshot: json.containsKey("snapshot") ? json["snapshot"] as String : null,
+    snapshots: json.containsKey("snapshots") ? json["snapshots"] as bool : null,
     to: json["to"] as String,
     additionalProperties: {
       for (final entry in json.entries)
@@ -49,8 +55,13 @@ class CopyInstance {
   /// The copy's project; the source's if it isn't given.
   final String? project;
 
-  /// Whether the snapshots go along.
-  final bool snapshots;
+  /// Copy from this snapshot of the instance instead of the instance's
+  /// current state.
+  final String? snapshot;
+
+  /// Whether the snapshots go along. Must be false when copying from a
+  /// snapshot.
+  final bool? snapshots;
 
   /// The copy's name: 1 to 59 letters, digits or `-`, starting with a letter
   /// and not ending with `-`.
@@ -60,6 +71,7 @@ class CopyInstance {
     "keep",
     "pool",
     "project",
+    "snapshot",
     "snapshots",
     "to",
   };
@@ -72,7 +84,8 @@ class CopyInstance {
     if (this.keep != null) "keep": this.keep?.map((item) => item).toList(),
     if (this.pool != null) "pool": this.pool,
     if (this.project != null) "project": this.project,
-    "snapshots": this.snapshots,
+    if (this.snapshot != null) "snapshot": this.snapshot,
+    if (this.snapshots != null) "snapshots": this.snapshots,
     "to": this.to,
   };
 }

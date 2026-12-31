@@ -286,4 +286,64 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(sub.read().single.name, 'db2');
   });
+
+  testWidgets('migrate_to_host_sends_request', (tester) async {
+    final hub = _hub()
+      ..reply(
+        'GET',
+        '/api/v1/hosts',
+        FakeReply(200, [host('h-a', 'alpha'), host('h-b', 'beta')]),
+      )
+      ..reply(
+        'GET',
+        '/api/v1/hosts/h-b/projects',
+        const FakeReply(200, [
+          {'name': 'default', 'description': '', 'used_by': <Object>[]},
+        ]),
+      )
+      ..reply(
+        'GET',
+        '/api/v1/hosts/h-b/options',
+        const FakeReply(200, {
+          'pools': ['tank'],
+          'volumes': <Object>[],
+          'vms': false,
+          'profiles': ['default'],
+          'networks': ['incusbr0'],
+        }),
+      )
+      ..reply(
+        'GET',
+        '/api/v1/hosts/h-b/instances/db1',
+        FakeReply(
+          200,
+          instanceDetail(
+            instance('h-b', 'beta', 'db1', status: 'Stopped', kind: 'vm'),
+          ),
+        ),
+      )
+      ..reply('POST', '$_db1/migrate', _accepted);
+    final events = await _open(tester, hub, '/hosts/h-a/instances/db1');
+    await _menu(tester, 'db1');
+    await _press(tester, 'migrate:h-a/db1');
+    await tester.pumpAndSettle();
+    expect(find.text('Migrate db1'), findsOneWidget);
+    await _press(tester, 'migrate-snapshots');
+    await _press(tester, 'migrate-delete-source');
+    await _press(tester, 'confirm');
+    expect(hub.sent('POST', '$_db1/migrate').single.json, {
+      'target_host': 'h-b',
+      'pool': 'tank',
+      'snapshots': true,
+      'delete_source': true,
+    });
+    await _jobEnds(tester, events, 'instance.migrate');
+    await tester.pumpAndSettle();
+    expect(find.text('Moved db1 to beta.'), findsOneWidget);
+    final router = GoRouter.of(tester.element(find.byType(Scaffold).first));
+    expect(
+      router.routeInformationProvider.value.uri.path,
+      '/hosts/h-b/instances/db1',
+    );
+  });
 }

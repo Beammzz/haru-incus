@@ -34,6 +34,7 @@ enum _ConfigSection {
   resources('Resources', 'resources'),
   security('Security', 'security'),
   boot('Boot', 'boot'),
+  snapshots('Snapshots', 'snapshots'),
   environment('Environment', 'environment'),
   cloudInit('Cloud-init', 'cloud-init'),
   otherSettings('Other settings', 'other-settings');
@@ -253,6 +254,20 @@ class _EditorSectionsState extends ConsumerState<EditorSections> {
           fact('Autostart', 'boot.autostart', yesNo: true),
           fact('Start order', 'boot.autostart.priority'),
           fact('Delay after it (s)', 'boot.autostart.delay'),
+        ],
+      ),
+      _ConfigSection.snapshots => Section(
+        title: 'Snapshots',
+        action: editButton(SettingsSection.snapshots, 'snapshots'),
+        children: [
+          fact('Schedule', 'snapshots.schedule'),
+          fact(
+            'Snapshot when stopped',
+            'snapshots.schedule.stopped',
+            yesNo: true,
+          ),
+          fact('Expiry', 'snapshots.expiry'),
+          fact('Name pattern', 'snapshots.pattern'),
         ],
       ),
       _ConfigSection.security => Section(
@@ -511,6 +526,7 @@ class _EditorSectionsState extends ConsumerState<EditorSections> {
         item(_ConfigSection.resources),
         item(_ConfigSection.security),
         item(_ConfigSection.boot),
+        item(_ConfigSection.snapshots),
         item(_ConfigSection.environment),
         item(_ConfigSection.cloudInit),
         if (hasOthers) item(_ConfigSection.otherSettings),
@@ -531,6 +547,7 @@ class _EditorSectionsState extends ConsumerState<EditorSections> {
       _ConfigSection.resources,
       _ConfigSection.security,
       _ConfigSection.boot,
+      _ConfigSection.snapshots,
       _ConfigSection.environment,
       _ConfigSection.cloudInit,
       if (hasOthers) _ConfigSection.otherSettings,

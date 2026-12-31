@@ -252,4 +252,155 @@ void main() {
     expect(find.text('new'), findsOneWidget);
     expect(find.textContaining('Out of date'), findsNothing);
   });
+
+  testWidgets('edit_snapshot_renames_and_clears_expiry', (tester) async {
+    final hub = snapshotHub()
+      ..reply('POST', '$odd/rename', const FakeReply(202, {'job_id': 'j'}))
+      ..reply(
+        'PATCH',
+        '$snaps/after-upgrade',
+        const FakeReply(202, {'job_id': 'j'}),
+      );
+    final events = await openSnapshots(tester, hub);
+    await tester.tap(key('edit-snapshot:before upgrade 12:30'));
+    await tester.pumpAndSettle();
+    await tester.enterText(key('edit-snapshot-name'), 'after-upgrade');
+    await tester.tap(key('edit-snapshot-clear-expiry'));
+    await tester.pumpAndSettle();
+    await start(tester, key('save-snapshot-edit'));
+    events.emit(job('success'));
+    await deliver(tester);
+    // Second job (update expiry) starts right after rename finishes.
+    await tester.pump(const Duration(milliseconds: 500));
+    events.emit(job('success'));
+    await deliver(tester);
+    await tester.pumpAndSettle();
+    expect(hub.sent('POST', '$odd/rename').single.json, {
+      'name': 'after-upgrade',
+    });
+    expect(hub.sent('PATCH', '$snaps/after-upgrade').single.json, {
+      'expires_at': null,
+    });
+  });
+
+  testWidgets('bulk_select_and_delete_snapshots', (tester) async {
+    final hub = snapshotHub()
+      ..reply('POST', '$snaps:delete', const FakeReply(202, {'job_id': 'j'}));
+    final events = await openSnapshots(tester, hub);
+    await tester.tap(key('select-all-snapshots'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'), findsOneWidget);
+    await tester.tap(key('bulk-delete-snapshots'));
+    await tester.pumpAndSettle();
+    await start(tester, key('confirm'));
+    events.emit(job('success'));
+    await deliver(tester);
+    await tester.pumpAndSettle();
+    expect(hub.sent('POST', '$snaps:delete').single.json, {
+      'names': ['snap0', 'before upgrade 12:30'],
+    });
+  });
+
+  testWidgets('create_instance_from_snapshot_sends_snapshot_copy', (
+    tester,
+  ) async {
+    final hub = snapshotHub()
+      ..reply(
+        'GET',
+        '$web/editable',
+        const FakeReply(200, {
+          'version': 'v1',
+          'kind': 'container',
+          'running': false,
+          'description': '',
+          'ephemeral': false,
+          'profiles': ['default'],
+          'config': <Object>[],
+          'devices': <Object>[],
+          'inherited': <Object>[],
+          'gpus': <Object>[],
+        }),
+      )
+      ..reply(
+        'GET',
+        '/api/v1/hosts/h-a/networks',
+        const FakeReply(200, <Object>[]),
+      )
+      ..reply(
+        'GET',
+        '/api/v1/hosts/h-a/projects',
+        const FakeReply(200, <Object>[]),
+      )
+      ..reply(
+        'GET',
+        '/api/v1/hosts/h-a/options',
+        const FakeReply(200, {
+          'pools': ['default'],
+          'profiles': ['default'],
+          'networks': ['incusbr0'],
+        }),
+      )
+      ..reply('POST', '$web/copy', const FakeReply(202, {'job_id': 'j'}));
+    final events = await openSnapshots(tester, hub);
+    await tester.tap(key('copy-snapshot:snap0'));
+    await tester.pumpAndSettle();
+    expect(find.text('New instance from web1/snap0'), findsOneWidget);
+    expect(key('copy-snapshots'), findsNothing);
+    await tester.enterText(key('copy-to'), 'web-from-snap');
+    await tester.pumpAndSettle();
+    await start(tester, find.widgetWithText(FilledButton, 'Create'));
+    events.emit(job('success'));
+    await deliver(tester);
+    await tester.pumpAndSettle();
+    expect(hub.sent('POST', '$web/copy').single.json, {
+      'to': 'web-from-snap',
+      'snapshot': 'snap0',
+      'snapshots': false,
+      'keep': <Object>[],
+    });
+  });
+
+  testWidgets('shows_and_edits_snapshot_schedule', (tester) async {
+    final detail = instanceDetail(instance('h-a', 'alpha', 'web1'))
+      ..['config'] = [
+        {'key': 'snapshots.schedule', 'value': '@daily'},
+        {'key': 'snapshots.expiry', 'value': '7d'},
+      ];
+    final hub = snapshotHub()
+      ..reply('GET', web, FakeReply(200, detail))
+      ..reply(
+        'GET',
+        '$web/editable',
+        const FakeReply(200, {
+          'version': 'v1',
+          'kind': 'container',
+          'running': false,
+          'description': '',
+          'ephemeral': false,
+          'profiles': ['default'],
+          'config': [
+            {'key': 'snapshots.schedule', 'value': '@daily'},
+            {'key': 'snapshots.expiry', 'value': '7d'},
+          ],
+          'devices': <Object>[],
+          'inherited': <Object>[],
+          'gpus': <Object>[],
+        }),
+      )
+      ..reply('PATCH', '$web/settings', const FakeReply(202, {'job_id': 'j'}));
+    final events = await openSnapshots(tester, hub);
+    expect(find.text('Schedule: @daily · Expiry: 7d'), findsOneWidget);
+    await tester.tap(key('edit-snapshot-schedule'));
+    await tester.pumpAndSettle();
+    await tester.tap(key('schedule-preset:@weekly'));
+    await tester.pumpAndSettle();
+    await start(tester, find.widgetWithText(FilledButton, 'Save'));
+    events.emit(job('success'));
+    await deliver(tester);
+    await tester.pumpAndSettle();
+    expect(hub.sent('PATCH', '$web/settings').single.json, {
+      'version': 'v1',
+      'set': {'snapshots.schedule': '@weekly'},
+    });
+  });
 }
