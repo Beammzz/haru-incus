@@ -3,7 +3,7 @@ id: spec-api-keys
 type: spec
 status: active
 tags: [backend, frontend, agent, auth, shell, events]
-updated: 2026-12-29
+updated: 2026-12-31
 summary: API keys for scripts and AI agents, with none/read/write per area and per host, changeable while in use.
 ---
 
@@ -25,19 +25,19 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 | Area (`permissions` key) | Levels | Allows |
 |---|---|---|
 | Hosts and status (`hosts`) | none, read | host list, versions, load, last seen |
-| Containers and VMs (`instances`) | none, read, write | read: list, state, snapshots, images, image update check. Write: create (not a VM from an ISO, nor from an image of the host), start, stop, restart, make a snapshot, update an image, roll it back |
+| Containers and VMs (`instances`) | none, read, write | read: list, state, snapshots, images, distro package check (`/packages`), image update check. Write: create (not a VM from an ISO, nor from an image of the host), start, stop, restart, make/edit-expiry/rename a snapshot, update an image, roll it back |
 | Container settings (`settings`) | none, read | `config` and `devices` in the detail. They can hold passwords |
 | Container logs (`logs`) | none, read | the console log |
 | System logs (`system_logs`) | none, read | the journal of the hub and the agents |
 | Cloud-init snippets (`snippets`) | none, read, write | the saved texts |
 | Host updates and power (`updates`) | none, read, write (!) | read: status, runs with their logs, generations, check, preview. Write: update, roll back, reboot, shut down |
-| Delete and restore (`delete`) | off, on (!) | delete an instance or a snapshot, restore a snapshot |
+| Delete and restore (`delete`) | off, on (!) | delete an instance or snapshot(s) (including bulk `snapshots:delete`), restore a snapshot |
 | Container shell and files (`shell`) | off, on (!) | shell, console, screen and files of an instance |
 | Host shell and files (`host_shell`) | off, on (!) for 1 h | root shell on a host, its files, and what is as strong as one (below) |
 
 - Write includes read. `settings` adds to the detail, so it needs `instances` read as well; every other area works on its own. Everything starts at none or off. An area the hub doesn't know, or that is missing in the stored key, is none.
 - A VM from an ISO (`POST /hosts/{host}/instances` with `kind: iso`) is for people only: a key gets `403 key_forbidden`, whatever it has. So does `kind: image` with `local: true`, an image that the host keeps ([spec-images](spec-images.md)). `kind: oci` and `image` without it stay as they are.
-- Never, whatever a key has: sign-in and session endpoints, keys, adding or removing hosts, `/diag`. So `hosts` has no write level.
+- Never, whatever a key has: sign-in and session endpoints, keys, adding or removing hosts, `/diag`, RDP Gateway endpoints, transfers/migrate, config editing, storage/networks/profiles/projects/local-images, `/tasks`, and metrics settings. So `hosts` has no write level.
 - **Hosts:** the key's list, or "all hosts", which includes ones added later. None at first. On any other host, and in every list and event, it is as if the host didn't exist (`404 not_found`).
   Snippets and `/packages` belong to no host. "Update all" (`/updates/rollout`) needs "all hosts".
 - **As strong as a host shell** (`gives_host_access`): what needs a fresh code from a person needs `host_shell` on that host from a key. So a create with a host path or a profile that opens the host;
@@ -69,7 +69,7 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 - Read from the database on each request, never cached: a change counts from the next request.
 - What isn't on a path:
   - `GET /hosts`, `/instances`, `/updates`: only the key's hosts, and only instances of the Incus project `default` (so too `/metrics/instances`); a rollout only with "all hosts". `POST /updates/check` without `host_id`: only the key's hosts.
-  - `GET /updates/runs/{id}` and `/jobs/{id}`: by the host in them, else `404`; so is a job on an instance outside of the project `default`. A `host.reboot` job needs `updates` read, `instance.*` and `snapshot.*` jobs `instances` read, any other kind (volumes, ISOs, buckets, S3, networks) is for people only (`403`). A key can always read a job it started itself, else `delete` alone couldn't follow its own.
+  - `GET /updates/runs/{id}` and `/jobs/{id}`: by the host in them, else `404`; so is a job on an instance outside of the project `default`. `host.reboot` and `host.shutdown` jobs need `updates` read, `instance.*` and `snapshot.*` jobs `instances` read, any other kind (volumes, ISOs, buckets, S3, networks) is for people only (`403`). A key can always read a job it started itself, else `delete` alone couldn't follow its own.
   - The detail without `settings`: `config` and `devices` are empty and `settings_hidden` is `true`.
 - `GET /events`: each event is checked against the key as it is then. `host.*` needs `hosts`; `instance.*` `instances`; `job.updated` as for `GET /jobs/{id}`; `update.*` `updates`. Those about an instance outside of the project `default` never reach a key, and neither do `storage.changed`, `networks.changed`, `projects.changed`, `profiles.changed` and `local_images.changed`. `resync` always passes. With no area at all: `403`.
 - **Open sockets:** a change to a key is announced inside the hub like a logout is (`ended_sessions`), and the check every 5 s is the fallback. An events socket gets a `resync` and goes on with the new rights.

@@ -3,8 +3,8 @@ id: guide-dev-setup
 type: guide
 status: active
 tags: [backend, frontend, flutter, android, apk, nix, build]
-updated: 2026-12-28
-summary: Nix dev shell, backend tests and cross builds, the Flutter app (tests, web build, API client), the Android APK build, and the NixOS modules on a host.
+updated: 2026-12-31
+summary: Nix dev shell, backend tests/cross builds, Flutter web & APK builds, and NixOS module deployment.
 ---
 
 # Dev setup
@@ -125,7 +125,7 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
     systemctl stop incus-ui
     rm -f /var/lib/incus-ui/incus-ui.db* && cp -a /root/incus-ui-before/incus-ui.db* /var/lib/incus-ui/
     ```
-  - Or, to 0.4 only, keep the rest of the newer data and lose the snippets, the API keys and the history of updates and tasks. Then deploy the old version (leave out the lines of SQL for migrations the version you leave didn't have: 5 came with 1.1, 6 and 7 with the redesign, 8 with projects):
+  - Or, to 0.4 only, keep the rest of the newer data and lose the snippets, the API keys, the RD Gateway tokens and the history of updates and tasks. Then deploy the old version (leave out the lines of SQL for migrations the version you leave didn't have: 5 came with 1.1, 6 and 7 with the redesign, 8 with projects, 9 with battery, 10 with RD Gateway):
     ```sh
     systemctl stop incus-ui
     nix shell nixpkgs#sqlite -c sqlite3 /var/lib/incus-ui/incus-ui.db \
@@ -133,7 +133,7 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
        DROP TABLE host_update_runs; DROP TABLE update_rollouts; DELETE FROM _sqlx_migrations WHERE version = 4;
        DROP TABLE api_key_activity; DROP TABLE api_key_hosts; DROP TABLE api_keys; DELETE FROM _sqlx_migrations WHERE version = 5;
        DROP TABLE host_samples; DROP TABLE host_samples_5m; DROP TABLE metrics_settings;
-       DROP TABLE jobs; DELETE FROM _sqlx_migrations WHERE version IN (6, 7, 8, 9);'
+       DROP TABLE jobs; DROP TABLE rdp_tokens; DELETE FROM _sqlx_migrations WHERE version IN (6, 7, 8, 9, 10);'
     chown incus-ui: /var/lib/incus-ui/incus-ui.db*
     ```
 - Hub (one host):

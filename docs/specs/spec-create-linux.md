@@ -3,7 +3,7 @@ id: spec-create-linux
 type: spec
 status: active
 tags: [backend, frontend, incus-api, cloud-init]
-updated: 2026-12-30
+updated: 2026-12-31
 summary: Create normal containers and VMs from the images: server, with limits, profile, network and cloud-init.
 ---
 
@@ -22,7 +22,7 @@ summary: Create normal containers and VMs from the images: server, with limits, 
 - Own image servers, copying an instance. Creating from an image that a host keeps came later ([spec-images](spec-images.md)).
 - Cloud-init for a VM from an ISO: the installer ignores it. The ISOs themselves are in [spec-storage-networks](spec-storage-networks.md).
 - Editing profiles, networks or pools here. They are only picked. Profiles are edited on their own pages ([spec-profiles](spec-profiles.md)).
-- Changing limits or cloud-init of an existing instance. Cloud-init runs on the first start only.
+- Changing limits or cloud-init of an existing instance during create (added later on the instance's Config tab: [spec-projects](spec-projects.md), [spec-instance-editing](spec-instance-editing.md)). Cloud-init runs on the first start only.
 - Update and roll back for these instances. They update themselves with their package manager.
 
 ## Anti-goals (fail even if it works)
@@ -31,15 +31,9 @@ summary: Create normal containers and VMs from the images: server, with limits, 
 - The OCI form gets slower or harder to use.
 
 ## What Harumi sees
+- Since 1.4.8, `/create` is a step-by-step wizard (`Basics` → `Source` → `Resources` → `Profiles & network` → `Storage & devices` → `Cloud-init` / `Environment` → `Advanced` → `Review`; see [spec-frontend](spec-frontend.md#create-page)) supporting ordered multi-profile selection, extra devices (`volume`, `host_path`, `nic`, `port_forward`, `gpu`), boot/security toggles, and raw config keys across all three modes (`App image (OCI)`, `Linux container`, `Virtual machine`).
+- Cloud-init step layout (wide screens show Fields and YAML side by side; phones show two tabs):
 ```
-Create
-[ App image (OCI) | Linux container | Virtual machine ]
-Host     [homelab            v]
-Name     [web1                ]
-Image    [debian 13           ]   search: name, release
-CPU [  ]  Memory [    ] [GiB v]  Disk [    ] GiB      empty = no limit of its own
-Profile  [default             v]
-Network  [As in the profile   v]
 Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   User name  [harumi         ]      | #cloud-config
   SSH keys   [ssh-ed25519 ...] +Add | user:
@@ -48,7 +42,6 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
   Timezone   [Asia/Bangkok   v]  x  | packages: [git, htpo]
   [+ Add setting v]                 | timezone: Asia/Bangkok
   1 more setting is in the YAML: apt| apt: ...
-[Create]
 ```
 - Another host reads its images, profiles and networks again. A picked image or profile that the new host doesn't have is cleared; all else stays.
 - The switch keeps host and name. OCI is first and works as before.
@@ -165,7 +158,7 @@ Cloud-init                 [on]   [Load snippet v] [Save as snippet]
 
 ### From an ISO
 - `POST /hosts/{host}/instances` also takes
-  `{kind: "iso", name, pool, iso, cpus?, memory_mib?, disk_gib, profile, network?, secure_boot, windows}`, a VM that installs from an ISO.
+  `{kind: "iso", name, description?, pool, iso, cpus?, memory_mib?, disk_gib, profile, profiles?, network?, secure_boot, windows, extra_devices?, config?}`, a VM that installs from an ISO.
   - Name, limits, profile, network, job and failures as above. Not for API keys: `403 key_forbidden`, before anything about the host's ISOs is told.
   - The VM is made empty (`source.type: none`): the profile's root disk with `size`, and a disk device `iso` with `boot.priority: 10`. It is started.
   - `secure_boot: false` → `security.secureboot=false`. `windows` → `image.os=Windows`, a device `tpm` and `io.bus: usb` on `iso`, as Windows Setup has no virtio driver.

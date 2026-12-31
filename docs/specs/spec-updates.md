@@ -3,7 +3,7 @@ id: spec-updates
 type: spec
 status: active
 tags: [updates, nix, agent, backend, frontend, rollout]
-updated: 2026-12-25
+updated: 2026-12-31
 summary: Self-contained NixOS updates from the UI: each host checks, builds and switches its own local flake, with rollback.
 ---
 
@@ -159,9 +159,9 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
   - Per-host actions: `Update incus-ui` and `Update all inputs` open a confirmation dialog that automatically runs the dry-build preview for that scope first (reusing a recent preview if already loaded), showing input changes, derivations to build locally, paths to download with sizes, and expandable raw output before the user confirms (and enters a fresh TOTP) to start the rebuild; if preview fails, the dialog shows the error with `Retry` and an option to proceed anyway. A standalone `Preview` button is also available without starting an update. When `reboot_needed`: `Reboot` button (if `allow_reboot`, confirms + asks fresh TOTP) or a notice banner showing `reboot_note` / "Reboot needed: update boot image manually".
   - Live / last-run log viewer (dark monospace box, auto-scrolls unless user scrolled up, Copy button). Reopening the page loads `GET /updates/runs/{id}` and appends live `update.log` events seamlessly.
 
-### Host detail Updates tab (`/hosts/:h?tab=updates`)
-- Third tab on `HostPage` (`Overview`, `Shell`, `Updates`).
-- Shows this host's update status card, Update / Reboot controls, active/last run log viewer, and **Generations** list (generation number, timestamp, NixOS version, `Current` / `Booted` chips, `Roll back` button on non-current generations with confirmation + fresh TOTP). The app can't know which incus-ui a generation holds, so the confirmation always says that going forward again needs SSH if it is from before incus-ui 1.0, and on the hub host also that the other hosts can go offline then.
+### Host detail Overview & Updates tab (`/hosts/:h`)
+- Overview tab (`?tab=overview`): includes a **Power** card with `Reboot` and `Shut down` buttons (confirmation + fresh TOTP; disabled when offline or `allow_reboot` is false, showing `reboot_note` when set).
+- Updates tab (`?tab=updates`): shows this host's update status card, Update / Reboot controls, active/last run log viewer, and **Generations** list (generation number, timestamp, NixOS version, `Current` / `Booted` chips, `Roll back` button on non-current generations with confirmation + fresh TOTP). The app can't know which incus-ui a generation holds, so the confirmation always says that going forward again needs SSH if it is from before incus-ui 1.0, and on the hub host also that the other hosts can go offline then.
 
 ## Left to the builder
 - Exact Dart widget/provider decomposition, icons, spacing, and copy polishing (matching existing `material_ui` style and 840 px `isWide` layout).
