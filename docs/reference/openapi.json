@@ -5539,7 +5539,7 @@
             }
           },
           "403": {
-            "description": "API key or CSRF rejected",
+            "description": "A fresh TOTP is needed first (`reauth_required`), or API key or CSRF rejected",
             "content": {
               "application/json": {
                 "schema": {

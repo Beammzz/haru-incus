@@ -14,6 +14,7 @@ use server::events::AppEvent;
 use server::jobs::NewJob;
 use server::keys::access::{HOST_SHELL_SECS, KeyHosts, Level, Permissions, ReadLevel};
 use server::keys::store::{self, NewKey};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -742,4 +743,116 @@ async fn keys_hear_nothing_of_storage_networks_profiles_and_images() {
     // A person reads it.
     let (status, body) = hub.get(&format!("/api/v1/jobs/{id}")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A new secret is for when the old one is in the wrong hands, so what was
+/// opened with that one ends. What the new one opens stays.
+#[tokio::test]
+async fn a_new_secret_ends_what_the_old_one_opened() {
+    // Default session_check (5 s): only the announcement can end it within 1 s.
+    let (hub, addr, host, mut agent) = open_shell_setup(None).await;
+    let shell_path = format!("/api/v1/hosts/{host}/instances/web/shell?kind=exec");
+    let permissions = || Permissions {
+        hosts: ReadLevel::Read,
+        shell: true,
+        ..Default::default()
+    };
+    let (id, old) = make_key(&hub, "leaked", KeyHosts::All, permissions(), None).await;
+    let (_, other) = make_key(&hub, "other", KeyHosts::All, permissions(), None).await;
+
+    let events = "/api/v1/events";
+    let mut old_events = try_connect_to(addr, events, Auth::Bearer(&old))
+        .await
+        .unwrap();
+    let mut other_events = try_connect_to(addr, events, Auth::Bearer(&other))
+        .await
+        .unwrap();
+    let mut shell = try_connect_to(addr, &shell_path, Auth::Bearer(&old))
+        .await
+        .unwrap();
+    let stream = accept_key_instance_shell(&mut agent, &mut shell, json!({}), json!({})).await;
+
+    let url = format!("/api/v1/keys/{id}/secret");
+    let (status, reply) = hub.post(&url, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let new = reply["token"].as_str().unwrap().to_owned();
+    assert_ne!(new, old);
+
+    expect_access_ended(&mut old_events).await;
+    expect_access_ended(&mut shell).await;
+    let closed = agent.msg().await;
+    assert!(
+        matches!(closed, HubMsg::StreamClose { stream_id, .. } if stream_id == stream),
+        "{closed:?}"
+    );
+
+    let mut new_events = try_connect_to(addr, events, Auth::Bearer(&new))
+        .await
+        .unwrap();
+    let removed = AppEvent::HostRemoved {
+        host_id: "gone".into(),
+    };
+    hub.state.changes.send(removed).unwrap();
+    for ws in [&mut other_events, &mut new_events] {
+        assert_eq!(next_json(ws).await["type"], "host.removed");
+    }
+}
+
+/// A download that the old secret began doesn't go on either.
+#[tokio::test]
+async fn a_new_secret_ends_a_download() {
+    let (hub, addr, host, mut agent) = open_shell_setup(None).await;
+    let permissions = Permissions {
+        shell: true,
+        ..Default::default()
+    };
+    let (id, old) = make_key(&hub, "leaked", KeyHosts::All, permissions, None).await;
+    let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let request = format!(
+        "GET /api/v1/hosts/{host}/instances/web/files/content?path=/a HTTP/1.1\r\n\
+         Host: hub\r\nAuthorization: Bearer {old}\r\n\r\n"
+    );
+    tcp.write_all(request.as_bytes()).await.unwrap();
+    let stream = loop {
+        match agent.msg().await {
+            HubMsg::Req { id, .. } => {
+                let web = json!({"name": "web", "expanded_config": {}, "expanded_devices": {}});
+                let body = json!({"type": "sync", "status_code": 200, "metadata": web});
+                let data = json!({"status": 200, "body": body});
+                agent.send(&res_ok(id, data)).await;
+            }
+            HubMsg::StreamOpen { stream_id, .. } => break stream_id,
+            other => panic!("expected stream_open, got {other:?}"),
+        }
+    };
+    agent
+        .send(&AgentMsg::StreamOpened { stream_id: stream })
+        .await;
+    agent
+        .binary(stream, b"{\"type\":\"file\",\"size\":1000}\npart")
+        .await;
+    let mut got = Vec::new();
+    let part = async {
+        while !got.ends_with(b"part") && !got.windows(4).any(|w| w == b"part") {
+            assert_ne!(tcp.read_buf(&mut got).await.unwrap(), 0, "it ended");
+        }
+    };
+    timeout(Duration::from_secs(5), part)
+        .await
+        .unwrap_or_else(|_| panic!("no download"));
+
+    let url = format!("/api/v1/keys/{id}/secret");
+    assert_eq!(hub.post(&url, json!({})).await.0, StatusCode::OK);
+    let closed = async {
+        loop {
+            match agent.msg().await {
+                HubMsg::StreamClose { stream_id, .. } if stream_id == stream => return,
+                HubMsg::StreamAck { .. } => {}
+                other => panic!("expected stream_close, got {other:?}"),
+            }
+        }
+    };
+    timeout(Duration::from_secs(1), closed)
+        .await
+        .expect("the download goes on");
 }

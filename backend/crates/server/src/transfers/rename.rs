@@ -446,6 +446,14 @@ async fn run(mut target: Target, mut claim: Claim, checked: Rename) -> Result<()
     let rename = check(&mut target, &mut claim, &checked.name, &checked.to)
         .await
         .map_err(|e| e.message.into_owned())?;
+    // First, and not at all without it: a `.rdp` file is for the instance that
+    // had the name when it was made.
+    let names = rename.names();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (state, project) = (&target.state, target.project.name());
+    (state.rdp)
+        .revoke_instances(&state.db, &target.host, project, &names)
+        .await?;
     write(&target, &rename).await
 }
 

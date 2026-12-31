@@ -128,7 +128,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
     An unknown op is `ok: false` with `error.code` `unknown_op`.
   - `host.update.check`, `host.update.preview`, `host.update.start`, `host.update.status`, `host.rollback`, `host.reboot`, `host.shutdown`, `host.generations`: see [spec-updates](spec-updates.md).
   - `host.logs {unit: "hub"|"agent", lines?: u32}` → `{text, truncated}`: runs `journalctl -u <unit> -n <lines> -o short-iso --no-pager` (10 s timeout, killed on drop) for `incus-ui.service` or `incus-ui-agent.service` only, `lines` 1 to 1,000 (default 200), keeping the newest 256 KiB at a line boundary. Errors: `bad_args`, `no_such_unit` (`hub` on a host where `is_hub_host` is false), `logs_failed`.
-  - `tcp.probe_rdp {project?, instance, port}` → `{ok: true}`: verifies a running instance's IPv4 TCP port is reachable and replies to an RDP X.224 Connection Request with an X.224 Connection Confirm (`0xD0`) ([spec-rdp-gateway](spec-rdp-gateway.md)).
+  - `tcp.probe_rdp {project?, instance, port}` → `{ok: true}`: verifies a running instance's IPv4 TCP port is reachable and replies to an RDP X.224 Connection Request with an X.224 Connection Confirm (`0xD0`). Connects as `tcp.forward` does ([spec-rdp-gateway](spec-rdp-gateway.md)).
 - Stream kinds in v1:
   - Those of an instance take `project?`; without it the instance is that of `default`. `hello.projects: true` says that the agent does so: the hub asks an older one
     nothing about an instance of another project (`409 agent_too_old`), as it would use the one of that name in `default`.
@@ -141,7 +141,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   - `image.upload {project?, alias, vm, size, metadata_size?}` and `image.download {project?, fingerprint, part?}`:
     an image for Incus, and the files of one that it keeps (see [Images](#images)).
   - `backup.export {project?, name, snapshots}` and `backup.import {project?, name, pool, size?}`: an instance as one file; omitting `size` reads until an empty binary frame for hub-to-hub migration (see [Backups](#backups)).
-  - `tcp.forward {project?, instance, port}`: raw TCP relay to a running instance's IPv4 address for the hub's RD Gateway ([spec-rdp-gateway](spec-rdp-gateway.md)).
+  - `tcp.forward {project?, instance, port}`: raw TCP relay to a running instance's IPv4 address for the hub's RD Gateway, only over the instance's own network card and MAC, whatever address the guest reports ([spec-rdp-gateway](spec-rdp-gateway.md)).
   - `host.shell {cols, rows}`: `login -f <shell_user>` (default `root`) on a PTY (see [Host shell](#host-shell)).
 - Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation&all-projects=true` and forwards each message as `event`.
   Connecting (socket + WebSocket handshake) times out after 10 s. It resubscribes with the same backoff if Incus restarts or the connect fails. Events only flow while the hub link is up: they are dropped, never buffered.

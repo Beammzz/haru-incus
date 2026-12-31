@@ -39,7 +39,7 @@ summary: Rename, copy, move instances between pools or hosts, export to your dev
 
 ## Rules
 - **Rename:** stopped only. A kept version (`<name>-old`) is renamed with it and its marks follow. A kept or unfinished version
-  can't be renamed itself; an unfinished update has to be rolled back first. Pins follow; usage history starts again.
+  can't be renamed itself; an unfinished update has to be rolled back first. Pins follow; usage history starts again; saved `.rdp` files stop working ([spec-rdp-gateway](spec-rdp-gateway.md)).
   A rename that was cut short is finished by asking for it again ([spec-backend](spec-backend.md#rename)).
 - **Copy:** name, project, pool, with or without snapshots, or from a specific `snapshot` (in which case `snapshots` must be false). It isn't started, gets new MAC addresses and none of incus-ui's marks,
   and no fixed IP address on its own network cards. So a copy of an app container can't be updated.

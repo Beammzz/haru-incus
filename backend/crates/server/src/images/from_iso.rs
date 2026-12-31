@@ -203,6 +203,7 @@ pub async fn create(
         profiles: &profiles,
         config: req.config.as_deref(),
         extra_devices: req.extra_devices.as_deref(),
+        nic: (req.network.as_deref()).map(|net| (create::nic_key(&merged), net)),
         is_vm: true,
     };
     create::spawn(

@@ -7,6 +7,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use protocol::{AgentMsg, HubMsg, RpcError};
 use serde_json::{Value, json};
+use server::rdp::store;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
@@ -27,6 +28,8 @@ struct TwoHosts {
     src_deleted: Arc<Mutex<bool>>,
     dst_imported: Arc<Mutex<Vec<u8>>>,
     dst_patched: Arc<Mutex<Option<Value>>>,
+    /// What the source was asked to export.
+    exported: Arc<Mutex<Option<Value>>>,
 }
 
 impl Drop for TwoHosts {
@@ -41,6 +44,7 @@ fn spawn_src_agent(
     src_status: &'static str,
     export_error: Option<&'static str>,
     src_deleted: Arc<Mutex<bool>>,
+    exported: Arc<Mutex<Option<Value>>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -80,9 +84,12 @@ fn spawn_src_agent(
                         .await;
                 }
                 HubMsg::StreamOpen {
-                    stream_id, kind, ..
+                    stream_id,
+                    kind,
+                    args,
                 } => {
                     assert_eq!(kind, "backup.export");
+                    *exported.lock().unwrap() = Some(args);
                     agent.send(&AgentMsg::StreamOpened { stream_id }).await;
                     agent.binary(stream_id, b"chunk-one-").await;
                     if let Some(msg) = export_error {
@@ -227,12 +234,14 @@ async fn setup(src_status: &'static str, export_error: Option<&'static str>) -> 
     let src_deleted = Arc::new(Mutex::new(false));
     let dst_imported = Arc::new(Mutex::new(Vec::new()));
     let dst_patched = Arc::new(Mutex::new(None));
+    let exported = Arc::new(Mutex::new(None));
 
     let src_task = spawn_src_agent(
         src_agent,
         src_status,
         export_error,
         Arc::clone(&src_deleted),
+        Arc::clone(&exported),
     );
     let dst_task = spawn_dst_agent(
         dst_agent,
@@ -249,7 +258,21 @@ async fn setup(src_status: &'static str, export_error: Option<&'static str>) -> 
         src_deleted,
         dst_imported,
         dst_patched,
+        exported,
     }
+}
+
+/// How many `.rdp` files are saved for `web` on the source.
+async fn rdp_files(t: &TwoHosts) -> usize {
+    let list = store::list_tokens(&t.hub.state.db, &t.src_id, "default", "web");
+    list.await.unwrap().len()
+}
+
+async fn save_rdp_file(t: &TwoHosts) {
+    let db = &t.hub.state.db;
+    store::create_saved_token(db, &t.src_id, "default", "web", 3389, "a", 0, None)
+        .await
+        .unwrap();
 }
 
 async fn post_migrate(t: &TwoHosts, body: Value) -> (StatusCode, Value) {
@@ -278,6 +301,7 @@ async fn wait_job(hub: &Hub, id: &str) -> Value {
 #[tokio::test]
 async fn copy_across_hosts_streams_archive_and_cleans_destination() {
     let t = setup("Running", None).await;
+    save_rdp_file(&t).await;
     let (status, reply) = post_migrate(
         &t,
         json!({
@@ -295,6 +319,10 @@ async fn copy_across_hosts_streams_archive_and_cleans_destination() {
     assert_eq!(job["kind"], "instance.migrate");
     assert_eq!(*t.dst_imported.lock().unwrap(), b"chunk-one-chunk-two");
     assert!(!*t.src_deleted.lock().unwrap());
+    let exported = t.exported.lock().unwrap().clone();
+    assert_eq!(exported, Some(json!({"name": "web", "snapshots": true})));
+    // The source is still there, and so is the way in to it.
+    assert_eq!(rdp_files(&t).await, 1);
     let patched = t.dst_patched.lock().unwrap().clone().expect("cleaned up");
     assert_eq!(patched["config"]["boot.autostart"], "false");
     assert_eq!(patched["config"]["user.incusui.image"], "");
@@ -303,6 +331,8 @@ async fn copy_across_hosts_streams_archive_and_cleans_destination() {
 #[tokio::test]
 async fn move_across_hosts_deletes_stopped_source_after_import() {
     let t = setup("Stopped", None).await;
+    save_rdp_file(&t).await;
+    let mut revoked = t.hub.state.rdp.subscribe_revokes();
     let (status, reply) = post_migrate(
         &t,
         json!({
@@ -317,11 +347,17 @@ async fn move_across_hosts_deletes_stopped_source_after_import() {
     assert_eq!(job["state"], "success", "{job}");
     assert_eq!(*t.dst_imported.lock().unwrap(), b"chunk-one-chunk-two");
     assert!(*t.src_deleted.lock().unwrap());
+    let exported = t.exported.lock().unwrap().clone();
+    assert_eq!(exported, Some(json!({"name": "web", "snapshots": false})));
+    // What gets the name next is another instance.
+    assert_eq!(rdp_files(&t).await, 0);
+    assert!(revoked.try_recv().is_ok(), "nobody connected was told");
 }
 
 #[tokio::test]
 async fn export_failure_aborts_import_and_keeps_source() {
     let t = setup("Stopped", Some("disk read error")).await;
+    save_rdp_file(&t).await;
     let (status, reply) = post_migrate(
         &t,
         json!({
@@ -336,6 +372,7 @@ async fn export_failure_aborts_import_and_keeps_source() {
     assert_eq!(job["state"], "failure", "{job}");
     assert!(job["message"].as_str().unwrap().contains("disk read error"));
     assert!(!*t.src_deleted.lock().unwrap());
+    assert_eq!(rdp_files(&t).await, 1);
 }
 
 #[tokio::test]

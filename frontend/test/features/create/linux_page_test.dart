@@ -1026,7 +1026,10 @@ void main() {
       ..reply(
         'GET',
         '/api/v1/auth/me',
-        const FakeReply(200, {'id': 1, 'username': 'owner'}),
+        const FakeReply(200, {
+          'user': {'id': 1, 'username': 'owner'},
+          'fresh': false,
+        }),
       );
     await signIn(tester);
 

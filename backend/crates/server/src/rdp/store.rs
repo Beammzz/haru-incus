@@ -4,7 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteExecutor, SqlitePool};
 use tokio::sync::broadcast;
 use utoipa::ToSchema;
+
+use crate::auth::session;
 
 /// Quick-connect tokens are valid for 5 minutes to establish a tunnel.
 pub const QUICK_TTL_SECS: i64 = 5 * 60;
@@ -60,6 +62,9 @@ impl RevokeEvent {
 pub struct ResolvedToken {
     /// `Some(id)` for a saved DB token; `None` for a short-lived quick token.
     pub saved_id: Option<i64>,
+    /// The token hash of the session that a quick token was made in, and ends
+    /// with. `None` for a saved one.
+    pub session: Option<String>,
     pub host_id: String,
     pub project: String,
     pub instance: String,
@@ -71,6 +76,47 @@ impl ResolvedToken {
     pub fn target_hostname(&self) -> String {
         format!("{}.incus", self.target_uuid)
     }
+
+    /// Whether a tunnel that this opened may stay: the saved token is there and
+    /// not past its end, or the session of the quick one is. No, if the
+    /// database can't say. The five minutes of a quick token are for opening.
+    ///
+    /// In a task of its own, so dropping this future (the client is gone) never
+    /// cuts a query short: the pool would lose the connection.
+    pub async fn still_valid(&self, db: &SqlitePool, now: SystemTime) -> bool {
+        let (db, saved_id, session) = (db.clone(), self.saved_id, self.session.clone());
+        let live = tokio::spawn(async move { is_live(&db, saved_id, session, now).await });
+        match live.await.map_err(anyhow::Error::from).flatten() {
+            Ok(live) => live,
+            Err(e) => {
+                tracing::warn!("can't check an rdp token: {e:#}");
+                false
+            }
+        }
+    }
+}
+
+async fn is_live(
+    db: &SqlitePool,
+    saved_id: Option<i64>,
+    session: Option<String>,
+    now: SystemTime,
+) -> anyhow::Result<bool> {
+    if let Some(id) = saved_id {
+        let found = sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM rdp_tokens \
+             WHERE id = ? AND (expires_at IS NULL OR expires_at > ?)",
+        )
+        .bind(id)
+        .bind(session::unix(now))
+        .fetch_optional(db)
+        .await?;
+        return Ok(found.is_some());
+    }
+    let Some(hash) = session else {
+        return Ok(false);
+    };
+    Ok(session::peek(db, &hash, now).await?.is_some())
 }
 
 struct QuickEntry {
@@ -125,7 +171,45 @@ impl RdpState {
         let _ = self.revoked.send(event);
     }
 
-    /// Mint a 5-minute in-memory quick-connect token. Returns `(raw_token, target_uuid, expires_at)`.
+    /// End every way in to these instances of a project: the saved tokens, the
+    /// quick ones and the open tunnels. On an error nothing was revoked.
+    pub async fn revoke_instances(
+        &self,
+        db: &SqlitePool,
+        host_id: &str,
+        project: &str,
+        instances: &[&str],
+    ) -> Result<(), String> {
+        let gone = async {
+            let mut tx = db.begin().await?;
+            for instance in instances {
+                sqlx::query(
+                    "DELETE FROM rdp_tokens WHERE host_id = ? AND project = ? AND instance = ?",
+                )
+                .bind(host_id)
+                .bind(project)
+                .bind(instance)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await
+        };
+        gone.await.map_err(|e: sqlx::Error| {
+            tracing::error!("can't revoke rdp tokens: {e}");
+            "its saved .rdp files can't be revoked: the hub's database failed".to_owned()
+        })?;
+        for instance in instances {
+            self.notify_revoke(RevokeEvent::Instance {
+                host_id: host_id.to_owned(),
+                project: project.to_owned(),
+                instance: (*instance).to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Mint a 5-minute in-memory quick-connect token, which ends with the
+    /// session of this token hash. Returns `(raw_token, target_uuid, expires_at)`.
     pub fn mint_quick(
         &self,
         host_id: String,
@@ -133,6 +217,7 @@ impl RdpState {
         instance: String,
         port: u16,
         now: i64,
+        session: String,
     ) -> (String, String, i64) {
         let raw = generate_token("rdp_q_");
         let hash = sha256_hex(&raw);
@@ -154,6 +239,7 @@ impl RdpState {
             QuickEntry {
                 target: ResolvedToken {
                     saved_id: None,
+                    session: Some(session),
                     host_id,
                     project,
                     instance,
@@ -223,12 +309,14 @@ impl RdpState {
         }
         let hash = sha256_hex(raw_token);
 
-        {
+        let quick = {
             let mut map = self.quick.lock().unwrap();
             map.retain(|_, v| v.expires_at > now);
-            if let Some(entry) = map.get(&hash) {
-                return Some(entry.target.clone());
-            }
+            map.get(&hash).map(|entry| entry.target.clone())
+        };
+        if let Some(target) = quick {
+            let now = UNIX_EPOCH + Duration::from_secs(now.max(0) as u64);
+            return target.still_valid(db, now).await.then_some(target);
         }
 
         let row = sqlx::query(
@@ -256,6 +344,7 @@ impl RdpState {
 
         Some(ResolvedToken {
             saved_id: Some(id),
+            session: None,
             host_id: row.get("host_id"),
             project: row.get("project"),
             instance: row.get("instance"),
@@ -361,36 +450,9 @@ pub async fn delete_token(
     Ok(res.rows_affected() > 0)
 }
 
-pub async fn delete_for_instance(
-    db: &SqlitePool,
-    host_id: &str,
-    project: &str,
-    instance: &str,
-) -> anyhow::Result<u64> {
-    let res =
-        sqlx::query("DELETE FROM rdp_tokens WHERE host_id = ? AND project = ? AND instance = ?")
-            .bind(host_id)
-            .bind(project)
-            .bind(instance)
-            .execute(db)
-            .await?;
-    Ok(res.rows_affected())
-}
-
 pub async fn delete_all<'e, E: SqliteExecutor<'e>>(exec: E) -> anyhow::Result<u64> {
     let res = sqlx::query("DELETE FROM rdp_tokens").execute(exec).await?;
     Ok(res.rows_affected())
-}
-
-/// Returns `true` if saved token `id` still exists in `rdp_tokens`.
-pub async fn token_still_valid(db: &SqlitePool, id: i64) -> bool {
-    sqlx::query_scalar::<_, i64>("SELECT 1 FROM rdp_tokens WHERE id = ?")
-        .bind(id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .is_some()
 }
 
 pub fn generate_uuid_v4() -> String {

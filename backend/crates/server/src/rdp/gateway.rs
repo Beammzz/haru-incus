@@ -23,7 +23,7 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use crate::agents::streams::{AgentStream, StreamEvent};
 use crate::app::AppState;
 use crate::client_ip;
-use crate::rdp::store::{self, ResolvedToken, RevokeEvent};
+use crate::rdp::store::{ResolvedToken, RevokeEvent};
 use crate::rdp::tsgu;
 
 /// Maximum bytes wrapped in one `PKT_TYPE_DATA` packet (matches
@@ -393,10 +393,8 @@ async fn relay_channel<W, E>(
                         _ => {}
                     }
                 }
-                _ = db_check.tick(), if resolved.saved_id.is_some() => {
-                    if let Some(id) = resolved.saved_id
-                        && !store::token_still_valid(&state.db, id).await
-                    {
+                _ = db_check.tick() => {
+                    if !resolved.still_valid(&state.db, state.clock.now()).await {
                         return;
                     }
                 }
@@ -742,10 +740,41 @@ mod tests {
                 chunk.as_slice()
             );
         }
+    }
 
-        // Stream closed cleanly so no extra StreamAck is needed after close, or
-        // if acked before close it matches 4 * STREAM_CHUNK.
-        let _ = link.queued();
+    /// The agent sends no more than its window until the hub acks, so what the
+    /// client has taken must be acked, all of it and once.
+    #[tokio::test]
+    async fn acks_what_the_client_took() {
+        let mut link = Link::new();
+        let stream = link.open();
+        link.queued(); // drain StreamOpen
+        for size in [STREAM_CHUNK, STREAM_CHUNK, 5] {
+            link.streams.data(1, &vec![0xAB; size]);
+        }
+        let ws_state = Arc::new(Mutex::new(MockWsState::default()));
+        let ws = MockWs {
+            state: ws_state.clone(),
+        };
+        let task = tokio::spawn(async move {
+            relay_stream(ws, &mut Vec::new(), stream, std::future::pending()).await;
+        });
+        let mut acked = 0;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+            for msg in link.messages() {
+                match msg {
+                    HubMsg::StreamAck {
+                        stream_id: 1,
+                        bytes,
+                    } => acked += bytes as usize,
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        }
+        assert_eq!(acked, 2 * STREAM_CHUNK + 5);
+        assert_eq!(ws_state.lock().unwrap().sent.len(), 3);
+        task.abort();
     }
 
     #[tokio::test]

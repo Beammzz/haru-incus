@@ -272,6 +272,7 @@ async fn container_with_everything() {
         lines(&env),
         [
             "GET /1.0/profiles?recursion=1",
+            "GET /1.0/networks/incusbr1",
             "POST /1.0/instances",
             "GET /1.0/operations/create/wait?timeout=30",
             "PUT /1.0/instances/web/state",
@@ -295,6 +296,7 @@ async fn vm_with_everything() {
         [
             "GET /1.0",
             "GET /1.0/profiles?recursion=1",
+            "GET /1.0/networks/incusbr1",
             "POST /1.0/instances",
             "GET /1.0/operations/create/wait?timeout=30",
             "PUT /1.0/instances/web/state",
@@ -653,6 +655,7 @@ async fn failed(
 async fn a_lost_link_on_create_says_it_may_exist() {
     let fake_down = incus(|call| match (call.method.as_str(), call.path.as_str()) {
         ("GET", PROFILES) => sync(json!([profile("default", json!({}), json!({}))])),
+        ("GET", "/1.0/networks/incusbr0") => sync(json!({"type": "bridge"})),
         ("POST", INSTANCES) => (
             503,
             json!({"type": "error", "error": "shutting down", "error_code": 503}),
@@ -810,6 +813,7 @@ async fn from_a_local_image() {
         [
             format!("GET /1.0/images/{}", &FP[..12]).as_str(),
             "GET /1.0/profiles?recursion=1",
+            "GET /1.0/networks/incusbr1",
             "POST /1.0/instances",
             "GET /1.0/operations/create/wait?timeout=30",
             "PUT /1.0/instances/web/state",
@@ -946,10 +950,11 @@ async fn the_project_of_the_image() {
     let job = env.finished(reply["job_id"].as_str().unwrap()).await;
     assert_eq!(job["state"], "success", "{job}");
     assert_eq!(
-        lines(&env)[..3],
+        lines(&env)[..4],
         [
             format!("GET /1.0/images/{FP}?project=media").as_str(),
             "GET /1.0/profiles?recursion=1&project=media",
+            "GET /1.0/networks/incusbr0?project=media",
             "POST /1.0/instances?project=media",
         ]
     );
@@ -1120,6 +1125,7 @@ async fn extra_options_that_open_host_require_fresh_code() {
         with(
             json!({"extra_devices": [{"name": "nic1", "device": {"kind": "nic", "network": "phys0", "managed": true}}]}),
         ),
+        with(json!({"network": "phys0"})),
     ];
     for body in cases {
         let (status, error) = refused(&env, body.clone()).await;
@@ -1184,4 +1190,79 @@ async fn extra_options_refusals() {
             "expected `{want}` in `{msg}` for {body}"
         );
     }
+}
+
+/// The network that the request names becomes a card of the instance, and one
+/// that hands out a card of the host is as strong as a host shell.
+#[tokio::test]
+async fn a_key_may_not_take_a_card_of_the_host() {
+    let env = setup(Script::default()).await;
+    let key = NewKey {
+        name: "agent".into(),
+        hosts: KeyHosts::All,
+        permissions: Permissions {
+            instances: Level::Write,
+            ..Permissions::default()
+        },
+        host_shell_until: None,
+        expires_at: T as i64 + 3600,
+    };
+    let (_, token) = store::create(&env.hub.state.db, &key, T as i64)
+        .await
+        .unwrap();
+    let send = async |body: Value| {
+        let url = url(&env.host);
+        let hub = &env.hub;
+        hub.request(Method::POST, &url, Some(&token), &[], Some(body))
+            .await
+    };
+    let nic = json!({"kind": "nic", "network": "phys0", "managed": true});
+    for body in [
+        with(json!({"network": "phys0"})),
+        with(json!({"extra_devices": [{"name": "nic1", "device": nic}]})),
+    ] {
+        let (status, reply) = send(body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+        assert_eq!(reply["error"]["code"], "key_forbidden", "{reply}");
+        assert!(lines(&env).iter().all(|l| l.starts_with("GET ")));
+    }
+    // A bridge is no such card.
+    let (status, reply) = send(with(json!({"network": "incusbr1"}))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+}
+
+/// A card that a profile gives counts too, unless the request replaces it.
+#[tokio::test]
+async fn a_profiles_card_of_the_host_needs_a_fresh_code() {
+    let card = json!({"eth0": {"type": "nic", "name": "eth0", "network": "phys0"}});
+    let env = setup(Script {
+        profiles: json!([profile("default", json!({}), card)]),
+        ..Script::default()
+    })
+    .await;
+    env.hub.clock.advance(STALE);
+    for body in [request(), local(json!({}))] {
+        let (status, error) = refused(&env, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{error}");
+        assert_eq!(error["code"], "reauth_required", "{error}");
+    }
+    created(&env, with(json!({"network": "incusbr1"}))).await;
+}
+
+#[tokio::test]
+async fn a_fresh_code_allows_a_card_of_the_host() {
+    let env = setup(Script::default()).await;
+    created(&env, with(json!({"network": "phys0"}))).await;
+}
+
+#[tokio::test]
+async fn a_network_that_is_not_there() {
+    let env = setup(Script {
+        fail: vec![("GET", "/1.0/networks/gone", "Network not found")],
+        ..Script::default()
+    })
+    .await;
+    let (status, error) = refused(&env, with(json!({"network": "gone"}))).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{error}");
+    assert_eq!(error["message"], "Network not found");
 }
