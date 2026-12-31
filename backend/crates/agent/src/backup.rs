@@ -91,13 +91,16 @@ struct ImportArgs {
     /// The name the instance gets.
     name: String,
     pool: String,
-    /// Of all that comes.
-    size: u64,
+    /// Of all that comes; omitted when streaming from another host whose
+    /// compressed archive size is not known upfront (ended by an empty frame).
+    #[serde(default)]
+    size: Option<u64>,
 }
 
-/// Stream kind `backup.import {project?, name, pool, size}`: takes `size`
-/// bytes, which are an exported instance. Answers each piece as `files.write`
-/// does, then with `{"operation": …}`.
+/// Stream kind `backup.import {project?, name, pool, size?}`: takes `size`
+/// bytes (or until an empty frame when `size` is omitted), which are an
+/// exported instance. Answers each piece as `files.write` does, then with
+/// `{"operation": …}`.
 pub async fn import(ctx: &Ctx, args: Value, mut io: StreamIo) -> StreamEnd {
     tokio::select! {
         biased;
@@ -109,20 +112,21 @@ pub async fn import(ctx: &Ctx, args: Value, mut io: StreamIo) -> StreamEnd {
 
 async fn receive(incus: &Incus, args: Value, io: &mut StreamIo) -> Result<()> {
     let args: ImportArgs = parse(args)?;
-    let size = args.size;
-    if size == 0 {
-        return Err(err("bad_args", "size: the file is empty"));
+    if let Some(size) = args.size {
+        if size == 0 {
+            return Err(err("bad_args", "size: the file is empty"));
+        }
+        // Incus writes the file into its folder `backups` first, which with
+        // `storage.backups_volume` is a link to another file system.
+        let dir = incus.socket().parent();
+        let free = dir.and_then(|dir| free_in(&dir.join("backups")).or_else(|| free_in(dir)));
+        check_room(free, size, |free, needed| {
+            format!(
+                "the host has only {free} MiB free where Incus takes in the file, which needs \
+                 {needed} MiB"
+            )
+        })?;
     }
-    // Incus writes the file into its folder `backups` first, which with
-    // `storage.backups_volume` is a link to another file system.
-    let dir = incus.socket().parent();
-    let free = dir.and_then(|dir| free_in(&dir.join("backups")).or_else(|| free_in(dir)));
-    check_room(free, size, |free, needed| {
-        format!(
-            "the host has only {free} MiB free where Incus takes in the file, which needs \
-             {needed} MiB"
-        )
-    })?;
     let mut path = "/1.0/instances".to_owned();
     if let Some(project) = &args.project {
         path = format!("{path}?project={}", segment(project));
@@ -141,20 +145,46 @@ async fn receive(incus: &Incus, args: Value, io: &mut StreamIo) -> Result<()> {
     let mut import = Import::start(incus, request).await?;
     // Nobody to tell if it is closed: `import` ends then.
     let _ = io.output.opened().await;
-    let mut arrived = 0;
-    while arrived < size {
-        let bytes = match io.input.recv().await {
-            Some(Input::Data(bytes)) => Bytes::from(bytes),
-            Some(Input::Resize { .. }) => continue,
-            None => return Err(err("bad_args", "the upload was cut off")),
-        };
-        let len = bytes.len() as u64;
-        if len > size - arrived {
-            return Err(err("bad_args", "more bytes than the size"));
+    let mut arrived = 0u64;
+    match args.size {
+        Some(size) => {
+            while arrived < size {
+                let bytes = match io.input.recv().await {
+                    Some(Input::Data(bytes)) if bytes.is_empty() => {
+                        return Err(err("bad_args", "the upload was cut off"));
+                    }
+                    Some(Input::Data(bytes)) => Bytes::from(bytes),
+                    Some(Input::Resize { .. }) => continue,
+                    None => return Err(err("bad_args", "the upload was cut off")),
+                };
+                let len = bytes.len() as u64;
+                if len > size - arrived {
+                    return Err(err("bad_args", "more bytes than the size"));
+                }
+                import.send(bytes).await?;
+                arrived += len;
+                let _ = io.output.data(&(len as u32).to_be_bytes()).await;
+            }
         }
-        import.send(bytes).await?;
-        arrived += len;
-        let _ = io.output.data(&(len as u32).to_be_bytes()).await;
+        None => loop {
+            match io.input.recv().await {
+                Some(Input::Data(bytes)) if bytes.is_empty() => {
+                    if arrived == 0 {
+                        return Err(err("bad_args", "the archive is empty"));
+                    }
+                    break;
+                }
+                Some(Input::Data(bytes)) => {
+                    let bytes = Bytes::from(bytes);
+                    let len = bytes.len() as u64;
+                    import.send(bytes).await?;
+                    arrived += len;
+                    let _ = io.output.data(&(len as u32).to_be_bytes()).await;
+                }
+                Some(Input::Resize { .. }) => continue,
+                None => return Err(err("bad_args", "the upload was cut off")),
+            }
+        },
     }
     operation_line(&io.output, import.finish().await?).await;
     Ok(())

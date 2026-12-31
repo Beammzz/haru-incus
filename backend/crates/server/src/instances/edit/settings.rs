@@ -15,7 +15,7 @@ const ENVIRONMENT: &str = "environment.";
 
 /// The config keys that have a form, besides `environment.*`. Memory and CPUs
 /// of an instance are changed with the limits.
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 13] = [
     "boot.autostart",
     "boot.autostart.priority",
     "boot.autostart.delay",
@@ -23,6 +23,10 @@ const KEYS: [&str; 9] = [
     "security.privileged",
     "security.protection.delete",
     "security.secureboot",
+    "snapshots.schedule",
+    "snapshots.schedule.stopped",
+    "snapshots.expiry",
+    "snapshots.pattern",
     USER_DATA,
     NETWORK_CONFIG,
 ];
@@ -42,7 +46,8 @@ pub struct Settings {
     pub profiles: Option<Vec<String>>,
     /// Config keys and their new values: `boot.autostart` with its `.priority`
     /// and `.delay`, `security.nesting`, `.privileged`, `.protection.delete`
-    /// and `.secureboot`, `cloud-init.user-data` and `.network-config`, and
+    /// and `.secureboot`, `snapshots.schedule`, `.schedule.stopped`, `.expiry`
+    /// and `.pattern`, `cloud-init.user-data` and `.network-config`, and
     /// `environment.*`.
     #[serde(default)]
     pub set: BTreeMap<String, String>,
@@ -160,6 +165,10 @@ mod tests {
             ("security.privileged", "false"),
             ("security.protection.delete", "true"),
             ("security.secureboot", "false"),
+            ("snapshots.schedule", "@daily"),
+            ("snapshots.schedule.stopped", "false"),
+            ("snapshots.expiry", "7d"),
+            ("snapshots.pattern", "snap%d"),
             ("cloud-init.user-data", "#cloud-config\n"),
             ("cloud-init.network-config", "version: 2\n"),
             ("environment.TZ", "Etc/UTC"),

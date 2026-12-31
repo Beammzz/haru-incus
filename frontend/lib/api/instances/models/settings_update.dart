@@ -10,7 +10,8 @@ class SettingsUpdate {
 
     /// Config keys and their new values: `boot.autostart` with its `.priority`
     /// and `.delay`, `security.nesting`, `.privileged`, `.protection.delete`
-    /// and `.secureboot`, `cloud-init.user-data` and `.network-config`, and
+    /// and `.secureboot`, `snapshots.schedule`, `.schedule.stopped`, `.expiry`
+    /// and `.pattern`, `cloud-init.user-data` and `.network-config`, and
     /// `environment.*`.
     this.set2,
 
@@ -55,7 +56,8 @@ class SettingsUpdate {
 
   /// Config keys and their new values: `boot.autostart` with its `.priority`
   /// and `.delay`, `security.nesting`, `.privileged`, `.protection.delete`
-  /// and `.secureboot`, `cloud-init.user-data` and `.network-config`, and
+  /// and `.secureboot`, `snapshots.schedule`, `.schedule.stopped`, `.expiry`
+  /// and `.pattern`, `cloud-init.user-data` and `.network-config`, and
   /// `environment.*`.
   final Map<String, String>? set2;
 

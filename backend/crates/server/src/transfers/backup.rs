@@ -35,7 +35,7 @@ use crate::projects::{InProject, Project, ProjectQuery, api};
 use crate::storage::pool_path;
 
 /// Incus may convert a disk before the first byte of it, or between two files.
-const QUIET: Duration = Duration::from_secs(10 * 60);
+pub(crate) const QUIET: Duration = Duration::from_secs(10 * 60);
 
 /// `?snapshots=` of an export.
 #[derive(Deserialize, IntoParams)]
@@ -276,7 +276,7 @@ async fn pass_on(
 
 /// Incus's `text` about a file, unless it may quote what the file sets: env
 /// values, cloud-init text and credentials must not reach a job or an error.
-fn without_settings(text: &str) -> String {
+pub(crate) fn without_settings(text: &str) -> String {
     const QUOTES: [&str; 6] = [
         "yaml",
         "environment.",
@@ -294,7 +294,7 @@ fn without_settings(text: &str) -> String {
 
 /// The `instance.import` job: wait for Incus, then clean up what it made. It is
 /// never started, and never deleted here.
-async fn made(there: &Target, name: &str, operation: &str) -> Result<(), String> {
+pub(crate) async fn made(there: &Target, name: &str, operation: &str) -> Result<(), String> {
     let registry = &there.state.registry;
     match incus::follow_end(registry, &there.host, operation).await {
         Ok(()) => {}

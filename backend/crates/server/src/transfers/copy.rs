@@ -44,6 +44,11 @@ pub struct CopyInstance {
     /// The copy's name: 1 to 59 letters, digits or `-`, starting with a letter
     /// and not ending with `-`.
     to: String,
+    /// Copy from this snapshot of the instance instead of the instance's
+    /// current state.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    snapshot: Option<String>,
     /// The copy's project; the source's if it isn't given.
     #[schema(nullable = false)]
     project: Option<String>,
@@ -51,7 +56,9 @@ pub struct CopyInstance {
     /// source's own root disk, else of the profile's.
     #[schema(nullable = false)]
     pool: Option<String>,
-    /// Whether the snapshots go along.
+    /// Whether the snapshots go along. Must be false when copying from a
+    /// snapshot.
+    #[serde(default)]
     snapshots: bool,
     /// Those to keep of the source's own disks with a volume or a host path,
     /// its own proxies, and its own devices that hand over hardware of the
@@ -473,10 +480,10 @@ async fn run(there: &Target, copy: &Copying) -> Result<(), String> {
     request_body = CopyInstance,
     responses(
         (status = 202, description = "Started", body = ActionResponse),
-        (status = 400, description = "Bad instance name, project or new name; `keep` names no device that can be left out, or a volume that the copy's project doesn't see; snapshots hold a device that is left out; or the instance has dependent volumes", body = ErrorResponse),
+        (status = 400, description = "Bad instance name, snapshot, project or new name; `snapshots: true` with a `snapshot`; `keep` names no device that can be left out, or a volume that the copy's project doesn't see; snapshots hold a device that is left out; or the instance has dependent volumes", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "An API key (`key_forbidden`), a copy that reaches the host without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
-        (status = 404, description = "No such host, instance or project, or the copy's project lacks a profile or network that it gets", body = ErrorResponse),
+        (status = 404, description = "No such host, instance, snapshot or project, or the copy's project lacks a profile or network that it gets", body = ErrorResponse),
         (status = 409, description = "The host is not online (`host_offline`), its agent is from before projects (`agent_too_old`), the new name is taken, or something else is running on the instance or on the new name (`conflict`)", body = ErrorResponse),
         (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
@@ -493,6 +500,17 @@ pub async fn copy(
     if !target::valid_new_name(&to) {
         let message = target::BAD_NEW_NAME.replacen("name:", "to:", 1);
         return Err(ApiError::bad_request(message));
+    }
+    let snapshot = request.snapshot;
+    if let Some(snap) = &snapshot {
+        if !crate::instances::snapshots::valid_existing_name(snap) {
+            return Err(ApiError::BAD_SNAPSHOT_NAME);
+        }
+        if request.snapshots {
+            return Err(ApiError::bad_request(
+                "snapshots: a snapshot has no snapshots of its own",
+            ));
+        }
     }
     let into = match &request.project {
         Some(name) => Project::named(name)
@@ -512,8 +530,16 @@ pub async fn copy(
         .claim_copy(&host, &into.key(&to), &project.key(&name))?;
     let from = Target::new(state.clone(), host.clone(), project.clone());
     let mut there = Target::new(state.clone(), host.clone(), into.clone());
-    let source = from.find(&name).await?;
-    let source = source.ok_or(ApiError::INSTANCE_NOT_FOUND)?;
+    let source = match &snapshot {
+        Some(snap) => {
+            let path = format!("/1.0/instances/{name}/snapshots/{}", segment(snap));
+            from.call("GET", &path, None).await?
+        }
+        None => from
+            .find(&name)
+            .await?
+            .ok_or(ApiError::INSTANCE_NOT_FOUND)?,
+    };
     hide_secrets(&mut there, &source);
     if there.find(&to).await?.is_some() {
         return Err(ApiError::conflict(format!(
@@ -589,14 +615,18 @@ pub async fn copy(
         root["pool"] = pool.into();
         (disk, root)
     });
+    let copy_source = match &snapshot {
+        Some(snap) => format!("{name}/{snap}"),
+        None => name.clone(),
+    };
     let mut create = json!({
         "name": to,
         "description": source["description"],
         "source": {
             "type": "copy",
-            "source": name,
+            "source": copy_source,
             "project": project.name(),
-            "instance_only": !request.snapshots,
+            "instance_only": snapshot.is_some() || !request.snapshots,
         },
         "config": {"boot.autostart": "false"},
     });

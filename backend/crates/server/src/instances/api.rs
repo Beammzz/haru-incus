@@ -3,7 +3,7 @@
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -56,8 +56,16 @@ pub fn routes() -> Router<AppState> {
             get(snapshots::list).post(snapshots::create),
         )
         .route(
+            "/api/v1/hosts/{host}/instances/{name}/snapshots:delete",
+            post(snapshots::remove_bulk),
+        )
+        .route(
             "/api/v1/hosts/{host}/instances/{name}/snapshots/{snap}",
-            delete(snapshots::remove),
+            patch(snapshots::update).delete(snapshots::remove),
+        )
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/snapshots/{snap}/rename",
+            post(snapshots::rename),
         )
         .route(
             "/api/v1/hosts/{host}/instances/{name}/snapshots/{snap}/restore",

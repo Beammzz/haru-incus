@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.4.9"
+    "version": "1.5.0"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -2617,7 +2617,7 @@
             }
           },
           "400": {
-            "description": "Bad instance name, project or new name; `keep` names no device that can be left out, or a volume that the copy's project doesn't see; snapshots hold a device that is left out; or the instance has dependent volumes",
+            "description": "Bad instance name, snapshot, project or new name; `snapshots: true` with a `snapshot`; `keep` names no device that can be left out, or a volume that the copy's project doesn't see; snapshots hold a device that is left out; or the instance has dependent volumes",
             "content": {
               "application/json": {
                 "schema": {
@@ -2647,7 +2647,7 @@
             }
           },
           "404": {
-            "description": "No such host, instance or project, or the copy's project lacks a profile or network that it gets",
+            "description": "No such host, instance, snapshot or project, or the copy's project lacks a profile or network that it gets",
             "content": {
               "application/json": {
                 "schema": {
@@ -2992,6 +2992,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "snapshot",
+            "in": "query",
+            "description": "When set, read this snapshot's own settings and devices instead of the\ninstance's current ones.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3006,7 +3015,7 @@
             }
           },
           "400": {
-            "description": "Bad instance name",
+            "description": "Bad instance or snapshot name",
             "content": {
               "application/json": {
                 "schema": {
@@ -3036,7 +3045,7 @@
             }
           },
           "404": {
-            "description": "No such host, instance or profile",
+            "description": "No such host, instance, snapshot or profile",
             "content": {
               "application/json": {
                 "schema": {
@@ -4370,6 +4379,135 @@
           },
           "502": {
             "description": "Incus refused (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/instances/{name}/migrate": {
+      "post": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Copy or move an instance to another host",
+        "description": "Streams an exported archive from the source host straight into the destination host through the hub. The destination instance is left stopped with autostart off, none of incus-ui's marks, and no clashing MAC addresses. Attached volumes aren't included. With `delete_source: true`, deletes the source instance only after the destination succeeds (requires the source to be stopped). Needs a fresh TOTP code.",
+        "operationId": "migrateInstance",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Source host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Source instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrateInstance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, same host, bad project or pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No TOTP code in the last 10 minutes (`reauth_required`), an API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host, instance, project or pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A host is not online (`host_offline`), its agent is too old (`agent_too_old`), the source must be stopped, the destination name is taken, or another operation is running (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6089,7 +6227,7 @@
             }
           },
           "400": {
-            "description": "Bad name or body",
+            "description": "Bad name, expiry or body",
             "content": {
               "application/json": {
                 "schema": {
@@ -6264,6 +6402,258 @@
             "cookie": []
           }
         ]
+      },
+      "patch": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Change or clear a snapshot's expiry",
+        "operationId": "updateSnapshot",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "snap",
+            "in": "path",
+            "description": "Snapshot name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSnapshotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, expiry or body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/instances/{name}/snapshots/{snap}/rename": {
+      "post": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Rename a snapshot",
+        "operationId": "renameSnapshot",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "snap",
+            "in": "path",
+            "description": "Snapshot name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameSnapshotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad snapshot name or body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/api/v1/hosts/{host}/instances/{name}/snapshots/{snap}/restore": {
@@ -6324,6 +6714,124 @@
           },
           "400": {
             "description": "Bad name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/instances/{name}/snapshots:delete": {
+      "post": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Delete multiple snapshots",
+        "operationId": "deleteSnapshots",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteSnapshotsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty list, bad snapshot name or body",
             "content": {
               "application/json": {
                 "schema": {
@@ -14851,8 +15359,7 @@
       "CopyInstance": {
         "type": "object",
         "required": [
-          "to",
-          "snapshots"
+          "to"
         ],
         "properties": {
           "keep": {
@@ -14870,9 +15377,13 @@
             "type": "string",
             "description": "The copy's project; the source's if it isn't given."
           },
+          "snapshot": {
+            "type": "string",
+            "description": "Copy from this snapshot of the instance instead of the instance's\ncurrent state."
+          },
           "snapshots": {
             "type": "boolean",
-            "description": "Whether the snapshots go along."
+            "description": "Whether the snapshots go along. Must be false when copying from a\nsnapshot."
           },
           "to": {
             "type": "string",
@@ -15587,6 +16098,11 @@
       "CreateSnapshotRequest": {
         "type": "object",
         "properties": {
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds when the snapshot expires. Left out, Incus applies\n`snapshots.expiry` (or never expires)."
+          },
           "name": {
             "type": "string",
             "description": "1 to 63 letters, digits, `-`, `_` or `.`. Left out, Incus picks one."
@@ -15655,6 +16171,21 @@
           },
           "token": {
             "type": "string"
+          }
+        }
+      },
+      "DeleteSnapshotsRequest": {
+        "type": "object",
+        "required": [
+          "names"
+        ],
+        "properties": {
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One or more existing snapshot names to delete."
           }
         }
       },
@@ -17681,6 +18212,39 @@
           }
         }
       },
+      "MigrateInstance": {
+        "type": "object",
+        "required": [
+          "target_host",
+          "pool"
+        ],
+        "properties": {
+          "delete_source": {
+            "type": "boolean",
+            "description": "Delete the source instance after the destination is created and cleaned\nup (move). Requires the source instance to be stopped."
+          },
+          "pool": {
+            "type": "string",
+            "description": "Destination storage pool."
+          },
+          "project": {
+            "type": "string",
+            "description": "Destination Incus project; `default` if omitted."
+          },
+          "snapshots": {
+            "type": "boolean",
+            "description": "Whether snapshots go along."
+          },
+          "target_host": {
+            "type": "string",
+            "description": "Destination host id (must be a different online host)."
+          },
+          "to": {
+            "type": "string",
+            "description": "Name of the instance on the destination host; defaults to the source\ninstance's name."
+          }
+        }
+      },
       "MoveRequest": {
         "type": "object",
         "required": [
@@ -18437,6 +19001,18 @@
           }
         }
       },
+      "RenameSnapshotRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 63 letters, digits, `-`, `_` or `.`."
+          }
+        }
+      },
       "RolloutStarted": {
         "type": "object",
         "required": [
@@ -18736,7 +19312,7 @@
           },
           "set": {
             "type": "object",
-            "description": "Config keys and their new values: `boot.autostart` with its `.priority`\nand `.delay`, `security.nesting`, `.privileged`, `.protection.delete`\nand `.secureboot`, `cloud-init.user-data` and `.network-config`, and\n`environment.*`.",
+            "description": "Config keys and their new values: `boot.autostart` with its `.priority`\nand `.delay`, `security.nesting`, `.privileged`, `.protection.delete`\nand `.secureboot`, `snapshots.schedule`, `.schedule.stopped`, `.expiry`\nand `.pattern`, `cloud-init.user-data` and `.network-config`, and\n`environment.*`.",
             "additionalProperties": {
               "type": "string"
             },
@@ -19399,6 +19975,22 @@
         "properties": {
           "scope": {
             "$ref": "#/components/schemas/UpdateScope"
+          }
+        }
+      },
+      "UpdateSnapshotRequest": {
+        "type": "object",
+        "required": [
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds when the snapshot expires; null clears expiry so it is kept\nuntil deleted."
           }
         }
       },

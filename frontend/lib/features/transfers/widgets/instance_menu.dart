@@ -1,11 +1,14 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../api/incus_ui_api.dart' show InstanceSummary;
+import '../../../api/incus_ui_api.dart' show HostSummary, InstanceSummary;
 import '../../create/providers/create_provider.dart' show hostOptionsProvider;
+import '../../hosts/data/host_view.dart';
+import '../../hosts/providers/hosts_provider.dart';
 import '../../instances/data/instance_view.dart';
 import 'copy_dialog.dart';
 import 'export_dialog.dart';
+import 'migrate_dialog.dart';
 import 'pool_dialog.dart';
 import 'rename_dialog.dart';
 
@@ -48,6 +51,10 @@ List<TransferEntry> transferEntries(
                 ?.pools ??
             const <String>[]
       : const <String>[];
+  final hasOtherOnlineHost =
+      (ref.watch(hostsProvider).value ?? const <HostSummary>[]).any(
+        (h) => h.id != instance.hostId && h.isOnline,
+      );
   void open(Widget dialog) =>
       showDialog<void>(context: context, builder: (_) => dialog);
   return [
@@ -67,6 +74,22 @@ List<TransferEntry> transferEntries(
       why: null,
       run: enabled ? () => open(CopyDialog(instance.ref)) : null,
     ),
+    if (hasOtherOnlineHost)
+      (
+        name: 'migrate',
+        icon: Icons.swap_horiz,
+        label: 'Migrate to host',
+        why: null,
+        run: enabled
+            ? () => open(
+                MigrateDialog(
+                  instance.ref,
+                  stopped: instance.isStopped,
+                  isVersion: version,
+                ),
+              )
+            : null,
+      ),
     if (pools.length > 1)
       (
         name: 'pool',
