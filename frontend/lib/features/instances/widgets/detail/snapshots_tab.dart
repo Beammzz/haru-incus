@@ -174,7 +174,7 @@ class _SnapshotsTabState extends ConsumerState<SnapshotsTab> {
                   'Automatic snapshots',
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: Space.xs),
                 Text(
                   parts.isEmpty ? 'No schedule configured.' : parts.join(' · '),
                   style: TextStyle(color: muted),
@@ -319,8 +319,8 @@ class _SnapshotsTabState extends ConsumerState<SnapshotsTab> {
           child: ConstrainedBox(
             constraints: BoxConstraints(minWidth: box.maxWidth),
             child: DataTable(
-              columnSpacing: 16,
-              horizontalMargin: 12,
+              columnSpacing: Space.lg,
+              horizontalMargin: Space.md,
               columns: [
                 DataColumn(
                   label: Checkbox(
