@@ -118,6 +118,24 @@ void main() {
     expect(sticky.alt, StickyState.once);
   });
 
+  test('scrolling in a full-screen program is no key, and uses nothing up', () {
+    final sent = <String>[];
+    final terminal = Terminal(
+      onOutput: sent.add,
+      inputHandler: CascadeInputHandler([sticky, defaultInputHandler]),
+    );
+    sticky
+      ..tapCtrl()
+      ..tapAlt();
+    terminal.keyInput(TerminalKey.arrowUp, simulatedScroll: true);
+    expect(sent, ['\x1b[A']);
+    expect(sticky.ctrl, StickyState.once);
+    expect(sticky.alt, StickyState.once);
+    terminal.keyInput(TerminalKey.arrowUp);
+    expect(sent.last, '\x1b[1;7A');
+    expect(sticky.ctrl, StickyState.off);
+  });
+
   test('tells when it changes', () {
     var changes = 0;
     sticky.addListener(() => changes++);
