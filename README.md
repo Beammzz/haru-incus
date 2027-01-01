@@ -1,4 +1,4 @@
-# incus-ui
+# HaruIncus
 
 One web dashboard for several independent [Incus](https://linuxcontainers.org/incus/) hosts.
 They are shown together like a cluster, but each host keeps its own Incus daemon; Incus clustering isn't used.
@@ -23,20 +23,21 @@ so the hosts need no open port for it. The app (Flutter) runs in the browser, on
 - Manages profiles (list, create, edit, copy, rename, delete), host images (list, edit, delete, publish, upload, download), and Incus projects with memory, CPU and disk limits and moving instances between them.
 - Updates OCI containers when their tag has a newer image: the new version is made beside the old one and swapped in, down for some seconds.
   Volumes, address and settings stay. If the new version doesn't stay up, the old one comes back; a good one can be rolled back later.
-- Updates the hosts themselves, if you turn it on: each NixOS host builds and switches to its own flake, only incus-ui or every input, with a preview
-  first and a live log. One host or all in turn, stopping at the first failure; go back to an earlier generation, reboot or shut down a host.
+- Updates the hosts themselves, if you turn it on: each NixOS host builds and switches to its own flake, only HaruIncus or every input, with a preview
+  first and a live log. One host or all in turn, stopping at the first failure. A host that can't reach the hub after an update goes back by itself; or go back to an earlier generation, reboot or shut down a host.
 - Sign-in with a password and a TOTP code, for one user.
 - API keys for scripts and AI agents, with per-area and per-host permissions changeable while in use, activity log, and hub/agent journal logs ([docs/guides/guide-agent-api.md](docs/guides/guide-agent-api.md)).
 
 What it is for, and what it leaves out: [docs/specs/spec-v1-overview.md](docs/specs/spec-v1-overview.md).
 
-**Status:** version 1.5, made for the author's own hosts (NixOS, Incus 7.0). It's young: expect changes
+**Status:** version 1.6, made for the author's own hosts (NixOS, Incus 7.0). It's young: expect changes
 between versions. The agent runs as root on each host, so read [docs/specs/spec-agent.md](docs/specs/spec-agent.md) before you install it.
 
 ## Install
 
-There are NixOS modules for the hub and the agent. See "Deploy with the NixOS modules" in
-[docs/guides/guide-dev-setup.md](docs/guides/guide-dev-setup.md). Put the hub behind a reverse proxy that does HTTPS.
+There are NixOS modules for the hub and the agent. Step by step, for hosts that run unattended:
+[docs/guides/guide-redeploy.md](docs/guides/guide-redeploy.md). If something breaks later: [docs/guides/guide-recovery.md](docs/guides/guide-recovery.md).
+Every option, and building it yourself: [docs/guides/guide-dev-setup.md](docs/guides/guide-dev-setup.md).
 
 The Android app (arm64) is in each [release](https://github.com/Beammzz/haru-incus/releases) from 1.0.3 on. To build it yourself and sign it with your
 own key, see "Build the Android app" in the same guide.

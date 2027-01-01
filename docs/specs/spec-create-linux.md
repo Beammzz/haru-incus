@@ -3,7 +3,7 @@ id: spec-create-linux
 type: spec
 status: active
 tags: [backend, frontend, incus-api, cloud-init]
-updated: 2026-12-31
+updated: 2027-01-01
 summary: Create normal containers and VMs from the images: server, with limits, profile, network and cloud-init.
 ---
 
@@ -11,7 +11,7 @@ summary: Create normal containers and VMs from the images: server, with limits, 
 
 ## Context
 - Before phase 5, `/create` made only OCI containers. For anything else Harumi needed `incus-ui-canonical` or a shell on the host.
-- With this, incus-ui covers all of Harumi's creating, from the browser and the phone, and the old UI can go.
+- With this, HaruIncus covers all of Harumi's creating, from the browser and the phone, and the old UI can go.
 
 ## Goals
 - A new Debian (or other) container or VM in under a minute on the phone, with nothing to look up.

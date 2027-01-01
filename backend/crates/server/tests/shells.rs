@@ -308,7 +308,7 @@ async fn a_screen_is_a_stream_of_its_own() {
     assert_eq!(
         last,
         json!({"type": "error", "code": "agent_too_old",
-            "message": "update incus-ui on this host first"})
+            "message": "update HaruIncus on this host first"})
     );
 }
 

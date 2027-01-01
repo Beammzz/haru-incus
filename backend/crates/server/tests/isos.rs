@@ -486,7 +486,7 @@ async fn an_old_agent() {
             .await;
         let (status, code, message) = s.refused(answer).await;
         assert_eq!((status, code.as_str()), (409, "agent_too_old"));
-        assert_eq!(message, "update incus-ui on this host first");
+        assert_eq!(message, "update HaruIncus on this host first");
     }
 }
 
@@ -620,6 +620,7 @@ mod vm {
             ("GET", PROFILES) => sync(json!([profile(script)])),
             ("GET", "/1.0/networks/phys0") => sync(json!({"name": "phys0", "type": "physical"})),
             ("GET", net) if net.starts_with("/1.0/networks/") => sync(json!({"type": "bridge"})),
+            ("GET", "/1.0/instances/web") => sync(json!({"name": "web"})),
             ("GET", "/1.0/operations/create/wait?timeout=30") => operation(200, ""),
             ("GET", "/1.0/operations/start/wait?timeout=30") => operation(200, ""),
             ("POST", INSTANCES) => accepted_op("create"),

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'core/app_messenger.dart';
+import 'core/app_name.dart';
 import 'core/theme.dart';
 import 'features/terminal/providers/open_shells.dart';
 import 'features/terminal/providers/shell_notification.dart';
@@ -17,7 +18,7 @@ class IncusUiApp extends ConsumerWidget {
       ..watch(unloadQuestionProvider)
       ..watch(shellNotificationProvider);
     return MaterialApp.router(
-      title: 'incus-ui',
+      title: appName,
       debugShowCheckedModeBanner: false,
       theme: buildTheme(Brightness.light),
       darkTheme: buildTheme(Brightness.dark),

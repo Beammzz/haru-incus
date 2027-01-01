@@ -25,7 +25,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - Require a fresh TOTP for every update, rollout, rollback, and reboot.
 
 ## Non-goals (v1)
-- Binary caches (Attic), central manifest repos, or a laptop `publish` script. (Since 1.0.2, GitHub Actions releases incus-ui itself: [spec-releases](spec-releases.md).)
+- Binary caches (Attic), central manifest repos, or a laptop `publish` script. (Since 1.0.2, GitHub Actions releases HaruIncus itself: [spec-releases](spec-releases.md).)
 - Auto-running `git pull` or `git commit` on host flake directories; hosts manage their local `flake.lock` on disk, and git remains the operator's job.
 - Automatic scheduled installs (updates only run when triggered in the UI).
 - Cancelling an in-flight `switch-to-configuration` or mid-build cancellation.
@@ -60,8 +60,9 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - `allowReboot` (`bool`, default `config.boot.kernel.enable`): enables `host.reboot` when `update.enable` is `true`. Hosts with `boot.kernel.enable = false` (manual boot-image flash) default to `false`; hosts with normal bootloaders or external boot hooks default to `true`.
 - `rebootNote` (`nullOr str`, default `null`): optional instructions shown in the UI when `allowReboot` is `false` and a reboot/reflash is needed.
 - `isHubHost` (`bool`, default `config.services.incus-ui-hub.enable`, or `false` where the hub module isn't imported): automatically flags the host running the hub so rollout ordering needs no manual hub config (our call).
+- `undoIfLost` (`bool`, default `true`) and `undoAfterMinutes` (1 to 25, default 10; the hub gives up on a run after 30): see [below](#a-host-that-loses-the-hub).
 - When `update.enable` is `true`, the agent unit adds `config.nix.package`, `pkgs.git`, `pkgs.coreutils`, and `config.systemd.package` to its `PATH`.
-- On the branch `stable`, both modules install the released files, so an update of incus-ui only downloads them ([spec-releases](spec-releases.md)). Elsewhere the host builds them, without the tests.
+- On the branch `stable`, both modules install the released files, so an update of HaruIncus only downloads them ([spec-releases](spec-releases.md)). Elsewhere the host builds them, without the tests.
 - The agent's unit and the updater's transient unit have `OOMPolicy=continue`: a nix killed for want of memory ends neither the agent, with its open shells, nor the updater, which reports the failure.
 
 ### `Hello` additions (`protocol` crate)
@@ -99,11 +100,18 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
   2. Run `nix-env -p /nix/var/nix/profiles/system --switch-generation <N>` (or `--set <store_path>`).
   3. Run `<store_path>/bin/switch-to-configuration switch`, with the exit codes as above.
   4. Write `succeeded` (with `target_system`) or `failed`.
+
+<a id="a-host-that-loses-the-hub"></a>
+- **A host that loses the hub** (`runner.rs`, `loses_the_hub` and `undo`; since 2027-01-01): a release that breaks the agent, the network or, on its own host, the hub, leaves a host that the app can't mend.
+  1. The module passes the agent `--link-file=/run/incus-ui-agent.linked`. After a switch, of an update or a rollback, the updater looks for that flag in the unit of the *new* system. A system without it (an older release, or `undoIfLost = false`) isn't waited for.
+  2. It deletes the file and waits until the new agent has made it again, which it does when it hears from the hub.
+  3. If it doesn't in time: `flake.lock` gets its content from before back (unless someone has changed it since), the profile and the running system go back, and the run is `failed` with the reason.
+  - Limits: the old agent does the updating, so the first update *to* a release with this isn't covered yet. A kernel that doesn't boot isn't either, as a reboot comes later. If the hub is down for another reason for that long, a good update is undone too: start it again.
 - **RPC ops (`HubMsg::Req`):**
   - `host.update.check {}` → `{configured, flake?, target?, incus_ui_input?, current_system?, booted_kernel?, current_kernel?, reboot_needed, allow_reboot, reboot_note?, inputs: [{name, current_rev, current_date?, latest_rev, latest_date?, update_available}], incus_ui_update, any_update, checked_at}`. Runs `nix flake update --flake <flake> --output-lock-file <tmp>` (5 min timeout, as a phone needs minutes; single-flight per host) and diffs root inputs against `<flake>/flake.lock` without mutating it. An input with the same `narHash` has no update: locking a pinned tarball anew can lose its `rev` and date, but not its content (since 1.0.4; the preview does the same).
   - `host.update.preview {scope: "incus_ui" | "all"}` → `{scope, inputs: [FlakeInputStatus], to_build: [String], to_fetch: [String], download_size?, unpacked_size?, raw_output}`. On-demand only (never on background polls; 10 min timeout, as evaluating its system took a phone 3). Runs `nix flake update [input] --output-lock-file <tmp>` then `nix build ... --reference-lock-file <tmp> --no-write-lock-file --dry-run`, parses derivations to build locally, paths to download, and download/unpacked sizes, and deletes `<tmp>`. Refuses `not_configured`, `busy`.
   - `host.update.start {run_id, scope: "incus_ui" | "all"}` → `{run_id}`. Refuses `not_configured`, `busy`.
-  - `host.rollback {run_id, generation?: u32}` → `{run_id, target_generation, target_system}`. When `generation` is omitted, picks the highest generation number other than the current one. Refuses `not_configured`, `not_found`, `busy`.
+  - `host.rollback {run_id, generation?: u32}` → `{run_id, target_generation, target_system}`. When `generation` is omitted, picks the one before the current one, or the newest if the current one is the oldest. Refuses `not_configured`, `not_found`, `busy`.
   - `host.update.status {run_id?, log_offset?, max_bytes?}` → `{run?: RunStatus, log_chunk, next_offset, truncated, current_system?, booted_kernel?, current_kernel?}`. Always returns live system/kernel symlinks so the hub detects completed switches even when the agent did not restart.
   - `host.generations {}` → `[{number, system, created_at, current, booted, kernel?, nixos_version?}]`, newest first, read-only from `/nix/var/nix/profiles/system-*-link` (works on any NixOS host even if `update.enable` is `false`; returns `[]` on non-NixOS).
   - `host.reboot {}` → `{}`. Refuses `not_configured` if `!update_enabled`, `reboot_disabled` if `!allow_reboot`, `busy` if an update/rollback is running. Schedules `systemctl reboot` after a 1 s delay so the RPC reply returns cleanly.
@@ -114,6 +122,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 ### Persistence (`migrations/0004_updates.sql`)
 - `host_update_runs`: `id`, `host_id`, `rollout_id`, `kind` (`update`|`rollback`), `scope` (`incus_ui`|`all`|null), `state` (`running`|`verifying`|`succeeded`|`failed`), `previous_system`, `target_system`, `message`, `started_at`, `finished_at`, `log` (capped at 512 KiB tail), `log_offset` (where the agent's log goes on after `log`; internal, not in the API).
 - `update_rollouts`: `id`, `scope` (`incus_ui`|`all`), `state` (`running`|`succeeded`|`failed`), `host_ids` (JSON array in execution order), `current_index`, `message`, `started_at`, `finished_at`.
+- The newest 50 ended runs of a host and the newest 50 ended rollouts are kept; one that runs always is.
 - Both have `by_key` (migration 6): an API key started it. The runs of a rollout take it from the rollout. Without it they are also in `GET /tasks` ([spec-backend](spec-backend.md)).
 
 ### Orchestration
@@ -151,12 +160,12 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 
 ### Navigation and `/updates`
 - Add `Updates` (`/updates`) to the sidebar and bottom navigation bar (between `Hosts` and `Settings`) with a badge showing the number of hosts with available updates.
-- Header: `Check now` button and `Update all` button (dialog to pick `Update incus-ui` vs `Update all inputs`, then fresh TOTP once). While open, the dialog follows the checks: the hosts of each scope, their number, and no start when none is left.
+- Header: `Check now` button and `Update all` button (dialog to pick `Update HaruIncus` vs `Update all inputs`, then fresh TOTP once). While open, the dialog follows the checks: the hosts of each scope, their number, and no start when none is left.
 - Active rollout banner showing progress (`Updating 2 of 3: homelab…`, per-host step states, stop/error message on failure).
 - Per-host cards (wide and phone responsive):
   - Host name (links to `/hosts/:h?tab=updates`), status badge, "Hub" tag if `is_hub_host`.
   - Update summary: "Up to date", "`incus-ui` update available" (short rev `old → new` + date), "System updates available (N inputs)" with expandable input diff, "Updates not configured" (with short config hint), "Agent too old for updates", or check error with Retry.
-  - Per-host actions: `Update incus-ui` and `Update all inputs` open a confirmation dialog that automatically runs the dry-build preview for that scope first (reusing a recent preview if already loaded), showing input changes, derivations to build locally, paths to download with sizes, and expandable raw output before the user confirms (and enters a fresh TOTP) to start the rebuild; if preview fails, the dialog shows the error with `Retry` and an option to proceed anyway. A standalone `Preview` button is also available without starting an update. When `reboot_needed`: `Reboot` button (if `allow_reboot`, confirms + asks fresh TOTP) or a notice banner showing `reboot_note` / "Reboot needed: update boot image manually".
+  - Per-host actions: `Update HaruIncus` and `Update all inputs` open a confirmation dialog that automatically runs the dry-build preview for that scope first (reusing a recent preview if already loaded), showing input changes, derivations to build locally, paths to download with sizes, and expandable raw output before the user confirms (and enters a fresh TOTP) to start the rebuild; if preview fails, the dialog shows the error with `Retry` and an option to proceed anyway. A standalone `Preview` button is also available without starting an update. When `reboot_needed`: `Reboot` button (if `allow_reboot`, confirms + asks fresh TOTP) or a notice banner showing `reboot_note` / "Reboot needed: update boot image manually".
   - Live / last-run log viewer (dark monospace box, auto-scrolls unless user scrolled up, Copy button). Reopening the page loads `GET /updates/runs/{id}` and appends live `update.log` events seamlessly.
 
 ### Host detail Overview & Updates tab (`/hosts/:h`)
@@ -168,9 +177,9 @@ A release that can't update its host from the app can't be replaced from the app
 - `backend/crates/agent/tests/ota.rs`: the hub with its database on disk, the enrolled agent without an Incus, and its updater; only NixOS's programs are scripts. An update that restarts both, a failed one and the next, "Update all", a rollback. With Chrome and the built web app, the same by clicks (job `app-web` of `ci.yml`).
 - `backend/crates/server/tests/release_compat.rs`: released migrations never change by a byte; the database of every release opens with data in it; a host with the agent of an older release can be updated. Its data is frozen: add to it, never change it. A new migration gets a line in `RELEASED`, and rows in `IN_USE` if it makes a table.
 - `frontend/test/features/updates/updates_page_test.dart`: an update starts with every other endpoint failing, sending nonsense or hanging.
-- `nix/tests/ota.nix`: on a NixOS machine, an update that restarts hub and agent, then a release whose Incus doesn't start, and back from it, through the API (`release.yml`, on x86_64).
+- `nix/tests/ota.nix`: on a NixOS machine, an update that restarts hub and agent, then a release whose Incus doesn't start, and back from it, then one whose agent can't reach the hub, which the host leaves by itself, all through the API; then a backup of the hub is restored (`release.yml`, on x86_64).
 
-Not covered: a release whose agent or hub doesn't start at all. Nothing undoes that switch ([plan-audit-todos](../plans/plan-audit-todos.md)); it takes the host's console or SSH.
+Not covered: a release that only fails after a reboot. It takes the host's console, where the boot menu has the generations before.
 
 ## Left to the builder
 - Exact Dart widget/provider decomposition, icons, spacing, and copy polishing (matching existing `material_ui` style and 840 px `isWide` layout).

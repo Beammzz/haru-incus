@@ -3,7 +3,7 @@ id: spec-redesign
 type: spec
 status: active
 tags: [frontend, flutter, backend, web, android, overview]
-updated: 2026-12-31
+updated: 2027-01-01
 summary: Redesign of the app in three parts; part 1 is every existing screen, a real sidebar and a Tasks bar with history.
 ---
 
@@ -38,7 +38,7 @@ While part 1 is built, the places of the others are left out: no empty Dashboard
 ## Frame
 Wide (from 840 px): a sidebar of 204 px, also below 1100 px, where it is a rail of icons today.
 
-    incus-ui
+    HaruIncus
     [] Instances      9/12     running / all
     [] Hosts           2/3     online / all
     [] Updates          (2)

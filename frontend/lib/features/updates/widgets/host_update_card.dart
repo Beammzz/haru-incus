@@ -355,7 +355,7 @@ class _Available extends StatelessWidget {
             spacing: Space.sm,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              const NoticeLabel('incus-ui update available'),
+              const NoticeLabel('HaruIncus update available'),
               if (incusUi != null) InputChange(incusUi),
             ],
           ),

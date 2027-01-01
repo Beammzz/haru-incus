@@ -628,6 +628,12 @@ void main() {
         return null;
       },
     );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
     Map<String, Object?> address(String nic, String at, String role) => {
       'nic': nic,
       'family': 'inet',

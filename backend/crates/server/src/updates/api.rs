@@ -47,8 +47,8 @@ pub struct UpdateScopeRequest {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HostRollbackRequest {
-    /// The generation to switch to; without it, the newest one that is not
-    /// current.
+    /// The generation to switch to; without it, the one before the current
+    /// one, or the newest if the current one is the oldest.
     generation: Option<u32>,
 }
 

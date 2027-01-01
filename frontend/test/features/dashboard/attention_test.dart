@@ -64,7 +64,7 @@ void main() {
         ('gamma', 'too old', '/hosts/h-c'),
         (
           'alpha',
-          'Update of incus-ui failed, 5 min ago',
+          'Update of HaruIncus failed, 5 min ago',
           '/hosts/h-a?tab=updates',
         ),
         ('alpha', 'Memory 91%', '/hosts/h-a'),

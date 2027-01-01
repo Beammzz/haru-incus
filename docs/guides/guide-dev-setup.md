@@ -106,6 +106,7 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   set `INCUS_UI_KEY_PROPERTIES` to the absolute path of a `key.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`).
 
 ## Deploy with the NixOS modules
+Step by step, with a check after each: [guide-redeploy](guide-redeploy.md). This is the detail behind it.
 - The flake has `nixosModules.hub` (`services.incus-ui-hub`) and `nixosModules.agent` (`services.incus-ui-agent`); on the branch `stable`
   they download the released files, elsewhere they build from source ([spec-releases](../specs/spec-releases.md)). In the host's flake, add the input:
   ```nix
@@ -185,8 +186,9 @@ services.incus-ui-agent.update = {
   enable = true;
   # flake = "/etc/nixos";                      # default: the directory with flake.nix and flake.lock, on this host
   # target = config.networking.hostName;       # default: nixosConfigurations.<target>
-  # incusUiInput = "incus-ui";                 # default: the input that "Update incus-ui" changes
+  # incusUiInput = "incus-ui";                 # default: the input that "Update HaruIncus" changes
   # allowReboot = false;                       # default true, false with boot.kernel.enable = false
+  # undoIfLost = true;                       # a system that can't reach the hub within undoAfterMinutes (10) is undone
   # rebootNote = "Flash the new boot image.";  # shown when a reboot is needed but not allowed
 };
 ```
@@ -194,12 +196,12 @@ services.incus-ui-agent.update = {
   or it never has an update. Private inputs over SSH don't work: the agent has no `ssh`.
 - It may belong to a normal user, be a git repository or be behind a symlink. An update rewrites `flake.lock` and keeps its owner;
   committing it is up to you. In a git repository nix sees only tracked files.
-- On the branch `stable` a host downloads incus-ui ([spec-releases](../specs/spec-releases.md)); on `main` it compiles it. It builds whatever else its caches lack: the preview says what. Check it before the first update on a slow host.
+- On the branch `stable` a host downloads HaruIncus ([spec-releases](../specs/spec-releases.md)); on `main` it compiles it. It builds whatever else its caches lack: the preview says what. Check it before the first update on a slow host.
 - Deploying the same host from another machine too? Its copy of `flake.lock` is then older, and would undo the updates: copy it back first.
 - "Roll back" doesn't touch `flake.lock`, so the host then counts as "Up to date" on the older version. To go forward again, "Roll back" to the newer generation.
-- "Roll back" to a generation from before incus-ui 1.0 can't be undone from the app: its agent has no updates. Go forward again over SSH.
+- "Roll back" to a generation from before HaruIncus 1.0 can't be undone from the app: its agent has no updates. Go forward again over SSH.
   On the hub's host, roll the other hosts back first: an older hub refuses newer agents.
-- If an update breaks the agent or the network, the app can't help either. On the host, as root: `nixos-rebuild switch --rollback`.
+- If an update breaks the agent or the network, the host goes back by itself after 10 min ([spec-updates](../specs/spec-updates.md#a-host-that-loses-the-hub)). By hand, on the host as root: `nixos-rebuild switch --rollback`.
 
 ## Decisions
 - 2026-12-20: `result*` symlinks and `/backend/target/` are gitignored.

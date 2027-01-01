@@ -55,7 +55,14 @@ pub fn routes() -> Router<AppState> {
 )]
 async fn page(_user: AuthUser) -> Response {
     (
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            // Its script and style are in the page.
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+            ),
+        ],
         Html(DIAG_PAGE),
     )
         .into_response()

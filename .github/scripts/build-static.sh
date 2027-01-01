@@ -16,7 +16,9 @@ for bin in incus-ui incus-ui-agent; do
   file="dist/$bin-$system"
   cp "backend/target/release/$bin" "$file"
   # A binary that needs a loader or a library doesn't start on NixOS.
-  if readelf -ld "$file" | grep -E 'INTERP|NEEDED'; then
+  # In two steps: of a pipeline, `sh` would miss that readelf failed.
+  headers=$(readelf -ld "$file")
+  if echo "$headers" | grep -E 'INTERP|NEEDED'; then
     echo "$file isn't static" >&2
     exit 1
   fi

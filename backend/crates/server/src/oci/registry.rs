@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use reqwest::{Client, Response, header, redirect};
 use serde::Deserialize;
-use url::Url;
+use url::{Host, Url};
 
 use crate::error::ApiError;
 use crate::oci::image::ImageRef;
@@ -166,7 +166,8 @@ fn check(status: StatusCode) -> Result<(), RegistryError> {
 }
 
 /// The token request for `Bearer realm="..",service="..",scope=".."`. `None`
-/// if the realm is neither `https` nor on the registry's own origin.
+/// if the realm is neither on the registry's own origin nor a public `https`
+/// server: the hub must not be sent to one that only it can reach.
 fn token_url(base: &Url, challenge: &str) -> Option<Url> {
     let mut rest = challenge.strip_prefix("Bearer ")?;
     let (mut realm, mut query) = (None, Vec::new());
@@ -181,11 +182,35 @@ fn token_url(base: &Url, challenge: &str) -> Option<Url> {
         rest = tail;
     }
     let mut url = realm?;
-    if url.scheme() != "https" && url.origin() != base.origin() {
+    if url.origin() != base.origin() && !is_public(&url) {
         return None;
     }
     url.query_pairs_mut().extend_pairs(query);
     Some(url)
+}
+
+/// Whether it is `https` on the usual port of a name that could be anyone's: no
+/// address, and no name of a local network.
+fn is_public(url: &Url) -> bool {
+    const LOCAL: [&str; 7] = [
+        "localhost",
+        "local",
+        "internal",
+        "lan",
+        "home",
+        "arpa",
+        "localdomain",
+    ];
+    let Some(Host::Domain(name)) = url.host() else {
+        return false;
+    };
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let last = name.rsplit_once('.').map(|(_, last)| last);
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && last.is_some_and(|last| !LOCAL.contains(&last))
 }
 
 fn is_digest(digest: &str) -> bool {
@@ -224,9 +249,19 @@ mod tests {
             r#"Bearer service="ghcr.io""#,
             r#"Bearer realm="http://ghcr.io/token""#,
             r#"Bearer realm="/token""#,
+            r#"Bearer realm="https://192.0.2.1/token""#,
+            r#"Bearer realm="https://[::1]/token""#,
+            r#"Bearer realm="https://localhost/token""#,
+            r#"Bearer realm="https://router.lan/token""#,
+            r#"Bearer realm="https://metadata.internal./token""#,
+            r#"Bearer realm="https://auth.example.com:8443/token""#,
+            r#"Bearer realm="https://user@auth.example.com/token""#,
         ] {
             assert_eq!(token_url(&base, refused), None, "{refused}");
         }
+        let hub = Url::parse("https://registry-1.docker.io").unwrap();
+        let elsewhere = r#"Bearer realm="https://auth.docker.io/token""#;
+        assert!(token_url(&hub, elsewhere).is_some());
     }
 
     #[test]

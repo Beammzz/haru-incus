@@ -52,6 +52,17 @@ async fn healthz_ok() {
 }
 
 #[tokio::test]
+async fn healthz_says_when_the_database_is_gone() {
+    let state = common::state().await;
+    state.db.close().await;
+    let res = router(state)
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
 async fn diag_routes_do_not_exist_by_default() {
     let peer: SocketAddr = "198.51.100.9:4242".parse().unwrap();
     let app = router(common::state().await).layer(MockConnectInfo(peer));

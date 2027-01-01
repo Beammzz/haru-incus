@@ -4,8 +4,8 @@
 /// rollback to the default one.
 class HostRollbackRequest {
   const HostRollbackRequest({
-    /// The generation to switch to; without it, the newest one that is not
-    /// current.
+    /// The generation to switch to; without it, the one before the current
+    /// one, or the newest if the current one is the oldest.
     this.generation,
   });
 
@@ -22,8 +22,8 @@ class HostRollbackRequest {
     );
   }
 
-  /// The generation to switch to; without it, the newest one that is not
-  /// current.
+  /// The generation to switch to; without it, the one before the current
+  /// one, or the newest if the current one is the oldest.
   final int? generation;
 
   static const _knownKeys = <String>{"generation"};

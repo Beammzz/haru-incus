@@ -16,6 +16,7 @@ use crate::events::{self, AppEvent};
 use crate::hosts::status::HostStatus;
 use crate::instances::model::{InstanceSummary, summaries};
 use crate::instances::read;
+use crate::rdp::store;
 
 /// How often every online host is refreshed.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(30);
@@ -297,6 +298,8 @@ async fn refresh(state: &AppState, host_id: &str) {
             state
                 .instances
                 .set(host_id, summaries(host_id, &name, &metadata));
+            let records = metadata.as_array().map_or(&[][..], Vec::as_slice);
+            store::revoke_gone(state, host_id, records).await;
         }
         // Deleted meanwhile: nothing to keep.
         (_, Ok(None)) => {}

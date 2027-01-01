@@ -13,6 +13,8 @@ use crate::fetch::{Fetch, FetchError};
 
 const MAX_REPLY: usize = 1024 * 1024;
 const KEPT: Duration = Duration::from_secs(60 * 60);
+/// How many answers are kept: names come from the client, so they could be any.
+const MAX_KEPT: usize = 10_000;
 /// In every release, and asked along: a release the lookup doesn't know looks
 /// just like one without the packages.
 const ALWAYS_THERE: &str = "apt";
@@ -80,6 +82,9 @@ impl Apt {
                 let mut kept = self.kept.lock().unwrap();
                 let now = Instant::now();
                 kept.retain(|_, (_, until)| now < *until);
+                if kept.len() + ask.len() > MAX_KEPT {
+                    kept.clear();
+                }
                 for name in ask {
                     let version = versions.remove(name);
                     if version.is_none() && !known {

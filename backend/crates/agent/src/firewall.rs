@@ -50,35 +50,49 @@ pub enum Bind {
     V6(Ipv6Addr),
 }
 
-/// One host-side port forward to accept in the firewall.
+/// One host-side port forward, or one range of them, to accept in the firewall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PortRule {
     pub proto: Proto,
     pub bind: Bind,
-    pub port: u16,
+    pub first: u16,
+    /// The same as `first` for one port.
+    pub last: u16,
+}
+
+impl PortRule {
+    /// Its ports, with `to` between the ends of a range.
+    fn ports(&self, to: char) -> String {
+        if self.first == self.last {
+            self.first.to_string()
+        } else {
+            format!("{}{to}{}", self.first, self.last)
+        }
+    }
 }
 
 /// Parse an Incus proxy `listen` address (e.g. `tcp:0.0.0.0:8080`,
-/// `udp:[::]:5353`) into a [`PortRule`]. Returns `None` for non-TCP/UDP,
-/// port `0`, malformed values, or loopback addresses (`127.0.0.0/8`, `::1`).
-pub fn parse_listen(listen: &str) -> Option<PortRule> {
+/// `udp:[::]:5353`, `tcp:0.0.0.0:80,443,8000-8010`) into a [`PortRule`] for
+/// each port or range. Nothing for non-TCP/UDP, port `0`, malformed values, or
+/// loopback addresses (`127.0.0.0/8`, `::1`, and the first as IPv6).
+pub fn parse_listen(listen: &str) -> Vec<PortRule> {
+    parse(listen).unwrap_or_default()
+}
+
+fn parse(listen: &str) -> Option<Vec<PortRule>> {
     let (proto, rest) = listen.split_once(':')?;
     let proto = match proto.to_ascii_lowercase().as_str() {
         "tcp" => Proto::Tcp,
         "udp" => Proto::Udp,
         _ => return None,
     };
-    let (addr_str, port_str) = rest.rsplit_once(':')?;
-    let port: u16 = port_str.parse().ok()?;
-    if port == 0 {
-        return None;
-    }
+    let (addr_str, ports) = rest.rsplit_once(':')?;
     let addr_str = addr_str
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(addr_str);
     let ip: IpAddr = addr_str.parse().ok()?;
-    if ip.is_loopback() {
+    if ip.to_canonical().is_loopback() {
         return None;
     }
     let bind = match ip {
@@ -87,7 +101,17 @@ pub fn parse_listen(listen: &str) -> Option<PortRule> {
         IpAddr::V6(v6) if v6.is_unspecified() => Bind::AnyV6,
         IpAddr::V6(v6) => Bind::V6(v6),
     };
-    Some(PortRule { proto, bind, port })
+    let rule = |part: &str| {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        let (first, last) = (first.parse().ok()?, last.parse().ok()?);
+        (0 < first && first <= last).then_some(PortRule {
+            proto,
+            bind,
+            first,
+            last,
+        })
+    };
+    ports.split(',').map(rule).collect()
 }
 
 /// Extract all firewall rules needed for running instances in `instances` (the
@@ -118,9 +142,7 @@ pub fn extract_ports(instances: &Value) -> BTreeSet<PortRule> {
             let Some(listen) = device["listen"].as_str() else {
                 continue;
             };
-            if let Some(rule) = parse_listen(listen) {
-                rules.insert(rule);
-            }
+            rules.extend(parse_listen(listen));
         }
     }
     rules
@@ -176,22 +198,19 @@ pub fn nft_script(rules: &BTreeSet<PortRule>) -> String {
     s.push_str(&format!("flush chain inet {NFT_TABLE} {NFT_CHAIN}\n"));
     for rule in rules {
         let proto = rule.proto.as_str();
+        let ports = rule.ports('-');
         let line = match rule.bind {
             Bind::AnyV4 => format!(
-                "add rule inet {NFT_TABLE} {NFT_CHAIN} meta nfproto ipv4 {proto} dport {} accept\n",
-                rule.port
+                "add rule inet {NFT_TABLE} {NFT_CHAIN} meta nfproto ipv4 {proto} dport {ports} accept\n"
             ),
             Bind::AnyV6 => format!(
-                "add rule inet {NFT_TABLE} {NFT_CHAIN} meta nfproto ipv6 {proto} dport {} accept\n",
-                rule.port
+                "add rule inet {NFT_TABLE} {NFT_CHAIN} meta nfproto ipv6 {proto} dport {ports} accept\n"
             ),
             Bind::V4(ip) => format!(
-                "add rule inet {NFT_TABLE} {NFT_CHAIN} ip daddr {ip} {proto} dport {} accept\n",
-                rule.port
+                "add rule inet {NFT_TABLE} {NFT_CHAIN} ip daddr {ip} {proto} dport {ports} accept\n"
             ),
             Bind::V6(ip) => format!(
-                "add rule inet {NFT_TABLE} {NFT_CHAIN} ip6 daddr {ip} {proto} dport {} accept\n",
-                rule.port
+                "add rule inet {NFT_TABLE} {NFT_CHAIN} ip6 daddr {ip} {proto} dport {ports} accept\n"
             ),
         };
         s.push_str(&line);
@@ -268,13 +287,13 @@ async fn apply_iptables_family(
         if !matches_family {
             continue;
         }
-        let port = rule.port.to_string();
+        let ports = rule.ports(':');
         let mut args = vec!["-w", "-A", IPT_CHAIN, "-p", rule.proto.as_str()];
         if let Some(ref addr) = daddr {
             args.push("-d");
             args.push(addr.as_str());
         }
-        args.extend(["--dport", port.as_str(), "-j", "ACCEPT"]);
+        args.extend(["--dport", ports.as_str(), "-j", "ACCEPT"]);
         cmd_output(bin, &args).await?;
     }
     // Ensure jump from `parent` to our chain is present.
@@ -284,20 +303,37 @@ async fn apply_iptables_family(
     Ok(())
 }
 
-async fn apply_iptables(parent: &str, rules: &BTreeSet<PortRule>) -> anyhow::Result<()> {
+/// Whether the rules for IPv6 are in place too.
+async fn apply_iptables(parent: &str, rules: &BTreeSet<PortRule>) -> anyhow::Result<bool> {
     apply_iptables_family("iptables", parent, false, rules).await?;
     // IPv6 may be disabled on some hosts; log and continue if ip6tables fails.
-    if cmd_ok("ip6tables", &["-w", "-nL", parent]).await
-        && let Err(e) = apply_iptables_family("ip6tables", parent, true, rules).await
-    {
+    if !cmd_ok("ip6tables", &["-w", "-nL", parent]).await {
+        return Ok(false);
+    }
+    let v6 = apply_iptables_family("ip6tables", parent, true, rules).await;
+    if let Err(e) = &v6 {
         tracing::debug!("ip6tables firewall sync skipped: {e:#}");
     }
-    Ok(())
+    Ok(v6.is_ok())
+}
+
+/// Whether the chain is still used: a firewall that is set up again forgets it.
+/// That of IPv6 only if it was there.
+async fn has_iptables_jump(parent: &str, v6: bool) -> bool {
+    let jump = ["-w", "-C", parent, "-j", IPT_CHAIN];
+    cmd_ok("iptables", &jump).await && (!v6 || cmd_ok("ip6tables", &jump).await)
+}
+
+/// What was written last.
+#[derive(PartialEq)]
+struct Synced {
+    backend: Backend,
+    rules: BTreeSet<PortRule>,
 }
 
 async fn sync_once(
     incus: &Incus,
-    last: &mut Option<(Backend, BTreeSet<PortRule>)>,
+    last: &mut Option<(Synced, bool)>,
     warned_no_fw: &mut bool,
 ) -> anyhow::Result<()> {
     let Some(backend) = detect_backend().await else {
@@ -321,30 +357,33 @@ async fn sync_once(
         anyhow::bail!("Incus returned HTTP {status} reading instances");
     }
     let metadata = &reply["body"]["metadata"];
-    let desired = extract_ports(metadata);
+    let desired = Synced {
+        backend,
+        rules: extract_ports(metadata),
+    };
+    let had_v6 = last.as_ref().is_some_and(|(_, v6)| *v6);
 
     let jump_ok = match backend {
         Backend::NftablesNixos => has_nft_jump().await,
-        Backend::IptablesNixos => {
-            cmd_ok("iptables", &["-w", "-C", NFT_TABLE, "-j", IPT_CHAIN]).await
-        }
-        Backend::IptablesInput => cmd_ok("iptables", &["-w", "-C", "INPUT", "-j", IPT_CHAIN]).await,
+        Backend::IptablesNixos => has_iptables_jump(NFT_TABLE, had_v6).await,
+        Backend::IptablesInput => has_iptables_jump("INPUT", had_v6).await,
     };
 
-    if jump_ok && last.as_ref() == Some(&(backend, desired.clone())) {
+    if jump_ok && last.as_ref().is_some_and(|(last, _)| *last == desired) {
         return Ok(());
     }
 
-    match backend {
-        Backend::NftablesNixos => apply_nft(&desired).await?,
-        Backend::IptablesNixos => apply_iptables(NFT_TABLE, &desired).await?,
-        Backend::IptablesInput => apply_iptables("INPUT", &desired).await?,
-    }
+    let rules = &desired.rules;
+    let v6 = match backend {
+        Backend::NftablesNixos => apply_nft(rules).await.map(|()| true)?,
+        Backend::IptablesNixos => apply_iptables(NFT_TABLE, rules).await?,
+        Backend::IptablesInput => apply_iptables("INPUT", rules).await?,
+    };
     tracing::info!(
         "auto-firewall ({backend:?}): synced {} port rule(s)",
-        desired.len()
+        rules.len()
     );
-    *last = Some((backend, desired));
+    *last = Some((desired, v6));
     Ok(())
 }
 
@@ -378,35 +417,39 @@ mod tests {
     fn parses_listen_addresses_and_skips_loopback_and_unix() {
         assert_eq!(
             parse_listen("tcp:0.0.0.0:8080"),
-            Some(PortRule {
+            [PortRule {
                 proto: Proto::Tcp,
                 bind: Bind::AnyV4,
-                port: 8080,
-            })
+                first: 8080,
+                last: 8080,
+            }]
         );
         assert_eq!(
             parse_listen("UDP:[::]:5353"),
-            Some(PortRule {
+            [PortRule {
                 proto: Proto::Udp,
                 bind: Bind::AnyV6,
-                port: 5353,
-            })
+                first: 5353,
+                last: 5353,
+            }]
         );
         assert_eq!(
             parse_listen("tcp:192.0.2.10:443"),
-            Some(PortRule {
+            [PortRule {
                 proto: Proto::Tcp,
                 bind: Bind::V4("192.0.2.10".parse().unwrap()),
-                port: 443,
-            })
+                first: 443,
+                last: 443,
+            }]
         );
         assert_eq!(
             parse_listen("tcp:[2001:db8::1]:8443"),
-            Some(PortRule {
+            [PortRule {
                 proto: Proto::Tcp,
                 bind: Bind::V6("2001:db8::1".parse().unwrap()),
-                port: 8443,
-            })
+                first: 8443,
+                last: 8443,
+            }]
         );
         for skipped in [
             "tcp:127.0.0.1:8080",
@@ -415,10 +458,25 @@ mod tests {
             "unix:/run/app.sock",
             "tcp:0.0.0.0:0",
             "icmp:0.0.0.0:80",
+            "tcp:[::ffff:127.0.0.1]:8080",
+            "tcp:0.0.0.0:80,0",
+            "tcp:0.0.0.0:90-80",
+            "tcp:0.0.0.0:80-",
             "bad",
         ] {
-            assert_eq!(parse_listen(skipped), None, "{skipped}");
+            assert_eq!(parse_listen(skipped), [], "{skipped}");
         }
+    }
+
+    #[test]
+    fn lists_and_ranges_of_ports() {
+        let rules = parse_listen("tcp:0.0.0.0:80,443,8000-8010");
+        let ports: Vec<_> = rules.iter().map(|r| (r.first, r.last)).collect();
+        assert_eq!(ports, [(80, 80), (443, 443), (8000, 8010)]);
+        let script = nft_script(&rules.iter().copied().collect());
+        assert!(script.contains("tcp dport 80 accept"), "{script}");
+        assert!(script.contains("tcp dport 8000-8010 accept"), "{script}");
+        assert_eq!(rules[2].ports(':'), "8000:8010");
     }
 
     #[test]
@@ -447,7 +505,8 @@ mod tests {
         assert!(rules.contains(&PortRule {
             proto: Proto::Tcp,
             bind: Bind::AnyV4,
-            port: 8080,
+            first: 8080,
+            last: 8080,
         }));
     }
 
@@ -457,12 +516,14 @@ mod tests {
         rules.insert(PortRule {
             proto: Proto::Tcp,
             bind: Bind::AnyV4,
-            port: 8080,
+            first: 8080,
+            last: 8080,
         });
         rules.insert(PortRule {
             proto: Proto::Udp,
             bind: Bind::V6("2001:db8::1".parse().unwrap()),
-            port: 5353,
+            first: 5353,
+            last: 5353,
         });
         let script = nft_script(&rules);
         assert!(script.contains("add chain inet nixos-fw incus-ui-proxy"));

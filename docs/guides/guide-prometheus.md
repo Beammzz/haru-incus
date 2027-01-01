@@ -3,7 +3,7 @@ id: guide-prometheus
 type: guide
 status: active
 tags: [backend, deploy]
-updated: 2026-12-26
+updated: 2027-01-01
 summary: How to let Prometheus read the use of every host and instance from the hub, and what each metric means.
 ---
 
@@ -35,6 +35,7 @@ The Dashboard keeps its own history and needs none of this. Prometheus is for lo
 | `incusui_host_cpu_ratio` | `host` | 0 to 1 of all cores, over the last 15 s |
 | `incusui_host_memory_bytes`, `…_memory_total_bytes` | `host` | used, and all |
 | `incusui_host_disk_bytes`, `…_disk_total_bytes` | `host` | used, and all |
+| `incusui_host_battery_ratio` | `host` | charge, 0 to 1; only of a host that has a battery |
 | `incusui_host_network_receive_bytes_total`, `…_transmit_bytes_total` | `host` | since boot, hardware interfaces only |
 | `incusui_instance_cpu_seconds_total` | `host`, `instance` | since it started |
 | `incusui_instance_memory_bytes` | `host`, `instance` | used |
@@ -43,7 +44,7 @@ The Dashboard keeps its own history and needs none of this. Prometheus is for lo
 - An instance outside of the Incus project `default` also has the label `project`.
 - An offline host has only `incusui_host_up 0`; its other numbers and its instances are missing, not old.
 - Queries: `rate(incusui_instance_cpu_seconds_total[5m])` is cores in use; `incusui_host_memory_bytes / incusui_host_memory_total_bytes` the part of memory.
-- Alert for a host that is gone: `incusui_host_up == 0`, with `for: 5m`.
+- Alert for a host that is gone: `incusui_host_up == 0`, with `for: 5m`. For a phone whose charger has failed: `incusui_host_battery_ratio < 0.5`. For a disk that fills up: `incusui_host_disk_bytes / incusui_host_disk_total_bytes > 0.9`.
 
 ## If it doesn't work
 - `404`: the export is off. `incus-ui admin sign-out-all` and `admin reset-login` turn it off too.

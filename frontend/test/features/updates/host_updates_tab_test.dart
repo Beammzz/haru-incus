@@ -171,13 +171,13 @@ void main() {
     (
       'a_host',
       false,
-      'If this generation is from before incus-ui 1.0, going forward again '
+      'If this generation is from before HaruIncus 1.0, going forward again '
           'needs SSH.',
     ),
     (
       'the_hub_host',
       true,
-      'This host runs the hub. If this generation is from before incus-ui 1.0, '
+      'This host runs the hub. If this generation is from before HaruIncus 1.0, '
           'the other hosts can go offline too, and going forward again needs '
           'SSH.',
     ),
@@ -189,7 +189,7 @@ void main() {
       await _open(tester, _hub(update: update), size: narrow);
       await _tap(tester, _key('rollback:41'));
       expect(find.text(warning), findsOneWidget);
-      expect(find.textContaining('incus-ui 1.0'), findsOneWidget);
+      expect(find.textContaining('HaruIncus 1.0'), findsOneWidget);
       expect(_enabled(tester, 'confirm-rollback'), isTrue);
       expect(tester.takeException(), isNull);
     });

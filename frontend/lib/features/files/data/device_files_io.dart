@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
@@ -22,6 +23,23 @@ class _Document implements DeviceFile {
   final String name;
   @override
   final int size;
+}
+
+/// Asks where to, and writes [content] there. False if no place was picked.
+Future<bool> saveDocument(String name, String content) async {
+  const channel = AndroidFiles._channel;
+  final uri = await channel.invokeMethod<String>('create', name);
+  if (uri == null) return false;
+  final id = await channel.invokeMethod<int>('openWrite', uri);
+  try {
+    await channel.invokeMethod<void>('write', {
+      'id': id,
+      'bytes': utf8.encode(content),
+    });
+  } finally {
+    await channel.invokeMethod<void>('close', id);
+  }
+  return true;
 }
 
 /// Android's documents. `DocumentsChannel.kt` has the other end. Files go

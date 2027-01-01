@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use futures_util::StreamExt;
 use protocol::{AgentMsg, HubMsg, RpcError};
 use serde_json::{Value, json};
+use server::clock::Clock;
 use server::hosts::status::HostStatus;
 use server::instances::cache;
 use tokio::sync::mpsc;
@@ -205,6 +206,18 @@ impl Env {
         wait_until(|| self.is_offline()).await;
         let agent = self.hub.agent(&self.host, &self.cert).await;
         self.fake = Fake::with_calls(agent, handler, self.fake.calls.clone());
+    }
+
+    /// Make the session fresh again.
+    pub async fn reauth(&self) {
+        let secret = totp_rs::Secret::try_from_base32("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
+        let totp = totp_rs::Builder::new().with_secret(secret).build().unwrap();
+        let now = self.hub.clock.now();
+        let now = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+        let code = totp.generate(now.as_secs()).to_string();
+        let body = json!({"totp": code});
+        let (status, reply) = self.hub.post("/api/v1/auth/reauth", body).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
     }
 
     pub fn is_offline(&self) -> bool {
@@ -1132,6 +1145,17 @@ impl World {
                     json!({"name": snap, "devices": devices})
                 });
                 sync(records.collect())
+            }
+            ("GET", ["instances", name, "snapshots", snap]) => {
+                let uuid = self.instances[*name]["config"]["volatile.uuid"]
+                    .as_str()
+                    .unwrap_or_default();
+                let kept = self.snapshots.get(&(uuid.to_owned(), snap.to_string()));
+                let kept = kept.cloned().unwrap_or_else(|| json!({}));
+                sync(json!({
+                    "name": snap, "expanded_config": kept["config"],
+                    "expanded_devices": kept["devices"],
+                }))
             }
             ("POST", ["instances", name, "snapshots"]) => {
                 let snap = match body["name"].as_str().unwrap() {

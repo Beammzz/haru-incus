@@ -25,6 +25,7 @@ use crate::app::AppState;
 use crate::client_ip;
 use crate::rdp::store::{ResolvedToken, RevokeEvent};
 use crate::rdp::tsgu;
+use crate::waiting::Place;
 
 /// Maximum bytes wrapped in one `PKT_TYPE_DATA` packet (matches
 /// `protocol::STREAM_CHUNK`, so each 16 KiB agent frame maps 1:1 to a single
@@ -39,6 +40,8 @@ const MAX_BUFFER_SIZE: usize = 2 * tsgu::MAX_PACKET_SIZE;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time allowed for the agent to open the TCP connection to the instance.
 const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+/// Time allowed for saying goodbye to a client that was refused.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -86,6 +89,14 @@ async fn handle(State(state): State<AppState>, req: Request) -> Response<Body> {
             .expect("valid response");
     }
 
+    let Some(place) = state.rdp.waiting.enter(client) else {
+        return Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .header(header::RETRY_AFTER, "30")
+            .body(Body::empty())
+            .expect("valid response");
+    };
+
     let subprotocol = req
         .headers()
         .get(header::SEC_WEBSOCKET_PROTOCOL)
@@ -99,7 +110,11 @@ async fn handle(State(state): State<AppState>, req: Request) -> Response<Body> {
     let on_upgrade = hyper::upgrade::on(req);
 
     tokio::spawn(async move {
-        match on_upgrade.await {
+        let upgraded = tokio::time::timeout(HANDSHAKE_TIMEOUT, on_upgrade).await;
+        let Ok(upgraded) = upgraded else {
+            return;
+        };
+        match upgraded {
             Ok(upgraded) => {
                 let mut cfg = WebSocketConfig::default();
                 cfg.max_message_size = Some(tsgu::MAX_PACKET_SIZE);
@@ -110,7 +125,7 @@ async fn handle(State(state): State<AppState>, req: Request) -> Response<Body> {
                     Some(cfg),
                 )
                 .await;
-                run_session(state, client, ws).await;
+                run_session(state, client, ws, place).await;
             }
             Err(e) => {
                 tracing::debug!("rdp gateway upgrade failed for {client}: {e}");
@@ -137,7 +152,7 @@ enum Stage {
     TunnelAuthed,
 }
 
-async fn run_session<S>(state: AppState, client: IpAddr, mut ws: WebSocketStream<S>)
+async fn run_session<S>(state: AppState, client: IpAddr, mut ws: WebSocketStream<S>, place: Place)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -150,9 +165,12 @@ where
     )
     .await
     else {
-        let _ = ws.close(None).await;
+        // A peer that doesn't read isn't waited for.
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, ws.close(None)).await;
         return;
     };
+    // It has shown its token.
+    drop(place);
 
     tracing::info!(
         client = %client,

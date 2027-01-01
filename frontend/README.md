@@ -1,6 +1,6 @@
 # frontend (Flutter: web + Android)
 
-The incus-ui app. It talks only to the hub's typed API. Design: `docs/specs/spec-frontend.md`.
+The HaruIncus app. It talks only to the hub's typed API. Design: `docs/specs/spec-frontend.md`.
 
 Run everything inside the repo's dev shell: `nix develop`, then `cd frontend`.
 

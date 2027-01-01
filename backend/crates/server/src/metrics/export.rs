@@ -105,6 +105,10 @@ async fn text(state: &AppState) -> Result<String, ApiError> {
             "Bytes sent on the network hardware.",
         ),
     ];
+    let mut battery = gauge(
+        "incusui_host_battery_ratio",
+        "Charge of the battery, of a host that has one.",
+    );
     let mut instance = [
         counter("incusui_instance_cpu_seconds_total", "CPU time used."),
         gauge("incusui_instance_memory_bytes", "Memory in use."),
@@ -134,6 +138,7 @@ async fn text(state: &AppState) -> Result<String, ApiError> {
                 now.net.map(|n| n.1),
             ];
             host[0].add(&labels, now.cpu);
+            battery.add(&labels, now.battery);
             for (family, value) in host[1..].iter_mut().zip(whole) {
                 family.add(&labels, value);
             }
@@ -151,7 +156,7 @@ async fn text(state: &AppState) -> Result<String, ApiError> {
         }
     }
     let mut out = String::new();
-    for f in std::iter::once(&up).chain(&host).chain(&instance) {
+    for f in [&up, &battery].into_iter().chain(&host).chain(&instance) {
         if !f.lines.is_empty() {
             let _ = write!(
                 out,

@@ -19,6 +19,12 @@ env:
   # Where tools/apk/setup.sh installs the Android SDK.
   DEBIAN_IMAGE: debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
+# GitHub's own default for `run` misses a failure in all but the last command of
+# a pipeline.
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
 jobs:
   # On a pull request, ci.yml runs by itself.
   ci:
@@ -41,6 +47,7 @@ jobs:
       build: ${{ steps.version.outputs.build }}
       # The run that already built and tested this tree. Empty if there is none.
       tested: ${{ steps.tested.outputs.tested }}
+      attempt: ${{ steps.tested.outputs.attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,8 +83,9 @@ jobs:
         run: |
           tree=$(git rev-parse 'HEAD^{tree}')
           # If GitHub doesn't answer, build everything instead of failing.
-          tested=$(timeout 120 .github/scripts/find-tested.sh "$GITHUB_SHA" "$tree" || true)
-          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          found=$(timeout 120 .github/scripts/find-tested.sh "$GITHUB_SHA" "$tree" || true)
+          read -r tested attempt <<<"$found" || true
+          printf 'tested=%s\nattempt=%s\n' "$tested" "$attempt" >> "$GITHUB_OUTPUT"
       - name: Mark the tree as tested
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -110,6 +118,8 @@ jobs:
           name: release-static-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
+          # So that a job can be run again.
+          overwrite: true
 
   # Beside `static`, so that the VM test doesn't wait for the tests.
   static-tests:
@@ -154,6 +164,8 @@ jobs:
           name: release-web
           path: dist/*
           if-no-files-found: error
+          # So that a job can be run again.
+          overwrite: true
 
   vm-tests:
     name: VM test ${{ matrix.check }} (${{ matrix.arch }})
@@ -254,6 +266,8 @@ jobs:
           name: android-not-for-release
           path: dist/*
           if-no-files-found: error
+          # So that a job can be run again.
+          overwrite: true
 
   # The one job that gets the release key, from the environment `release`, which
   # only `main` may use. It runs nothing but GitHub's own actions and tools/apk.
@@ -300,6 +314,8 @@ jobs:
           name: release-android
           path: dist/*
           if-no-files-found: error
+          # So that a job can be run again.
+          overwrite: true
 
   publish:
     name: Publish
@@ -337,6 +353,13 @@ jobs:
         with:
           name: release-android
           path: ${{ runner.temp }}/dist
+      # After the downloads, here and in `sign`.
+      - name: Check that the run wasn't run again meanwhile
+        if: needs.version.outputs.tested != ''
+        env:
+          TESTED: ${{ needs.version.outputs.tested }}
+          ATTEMPT: ${{ needs.version.outputs.attempt }}
+        run: .github/scripts/find-tested.sh --unchanged "$TESTED" "$ATTEMPT"
       # A pattern may match too little without an error. publish.sh would notice
       # only after the release is out, and never that the Android app is missing.
       - name: Check that exactly the expected files are there

@@ -55,9 +55,9 @@ class _RollbackDialogState extends ConsumerState<RollbackDialog>
               Text(
                 widget.host.isHubHost
                     ? 'This host runs the hub. If this generation is from '
-                          'before incus-ui 1.0, the other hosts can go offline '
+                          'before HaruIncus 1.0, the other hosts can go offline '
                           'too, and going forward again needs SSH.'
-                    : 'If this generation is from before incus-ui 1.0, going '
+                    : 'If this generation is from before HaruIncus 1.0, going '
                           'forward again needs SSH.',
               ),
               if (startError case final error?) Problem(error),

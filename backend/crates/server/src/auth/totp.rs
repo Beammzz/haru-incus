@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use totp_rs::{Builder, Secret, Totp};
 
-const ISSUER: &str = "incus-ui";
+const ISSUER: &str = "HaruIncus";
 const DIGITS: usize = 6;
 
 /// A new random base32 secret (160 bits).
@@ -30,7 +30,7 @@ pub fn verify(secret: &str, code: &str, now: SystemTime) -> Option<u64> {
     totp.check(code, since_epoch.as_secs())
 }
 
-/// The `otpauth://` URI authenticator apps scan, with issuer `incus-ui`.
+/// The `otpauth://` URI authenticator apps scan, with issuer `HaruIncus`.
 pub fn otpauth_uri(secret: &str, username: &str) -> anyhow::Result<String> {
     let totp: Totp = builder(secret)?
         .with_issuer(Some(ISSUER))
@@ -107,9 +107,9 @@ mod tests {
     fn otpauth_uri_has_issuer_and_secret() {
         let uri = otpauth_uri(RFC_SECRET, "alice").unwrap();
         assert!(uri.starts_with("otpauth://totp/"), "{uri}");
-        assert!(uri.contains("incus-ui"), "{uri}");
+        assert!(uri.contains("HaruIncus"), "{uri}");
         assert!(uri.contains("alice"), "{uri}");
         assert!(uri.contains(&format!("secret={RFC_SECRET}")), "{uri}");
-        assert!(uri.contains("issuer=incus-ui"), "{uri}");
+        assert!(uri.contains("issuer=HaruIncus"), "{uri}");
     }
 }

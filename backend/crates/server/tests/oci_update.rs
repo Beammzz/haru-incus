@@ -153,7 +153,7 @@ async fn check_of_a_plain_container_is_409() {
                 body["error"],
                 json!({
                     "code": "not_updatable",
-                    "message": "only containers made by incus-ui can be updated",
+                    "message": "only containers made by HaruIncus can be updated",
                 })
             );
         }

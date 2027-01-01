@@ -295,7 +295,7 @@ void main() {
       await _open(tester, hub);
 
       expect(
-        find.textContaining('Update incus-ui on the hub first'),
+        find.textContaining('Update HaruIncus on the hub first'),
         findsOneWidget,
       );
       expect(_key('upload-image'), findsNothing);

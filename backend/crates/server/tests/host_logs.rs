@@ -183,7 +183,7 @@ async fn maps_no_such_unit_to_404_and_unknown_op_to_409() {
     assert_eq!(body["error"]["code"], "conflict");
     assert_eq!(
         body["error"]["message"],
-        "update incus-ui on this host first"
+        "update HaruIncus on this host first"
     );
 
     agent_task.await.unwrap();

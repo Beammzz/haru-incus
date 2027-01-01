@@ -129,7 +129,7 @@ pub struct Import {
     path = "/api/v1/hosts/{host}/instance-imports/{name}",
     operation_id = "importInstance",
     summary = "Import an instance from a file",
-    description = "The body is an exported instance. The answer comes once Incus has all of it; the job is what Incus then does with it. The instance isn't started, has its autostart off, none of incus-ui's marks and no MAC address that another instance of the host has. Needs a fresh TOTP code.",
+    description = "The body is an exported instance. The answer comes once Incus has all of it; the job is what Incus then does with it. The instance isn't started, has its autostart off, none of HaruIncus's marks and no MAC address that another instance of the host has. Needs a fresh TOTP code.",
     tag = "instances",
     security(("bearer" = []), ("cookie" = [])),
     params(
@@ -325,7 +325,7 @@ pub(crate) async fn made(there: &Target, name: &str, operation: &str) -> Result<
     })
 }
 
-/// Take incus-ui's marks off the instance `name`, and each MAC address that
+/// Take HaruIncus's marks off the instance `name`, and each MAC address that
 /// another instance of the host has, and keep it from starting by itself.
 ///
 /// Snapshot configs keep their marks, MACs and `boot.autostart` (restoring

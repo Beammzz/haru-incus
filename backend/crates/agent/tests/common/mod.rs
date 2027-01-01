@@ -568,6 +568,7 @@ pub fn ctx(socket: &Path, root: &Path) -> Arc<Ctx> {
         update: None,
         is_hub_host: false,
         updates: agent::updates::Updates::new(),
+        pulse: agent::pulse::Pulse::default(),
     })
 }
 
@@ -583,6 +584,7 @@ pub fn shell_ctx(host_shell: HostShell) -> Arc<Ctx> {
         update: None,
         is_hub_host: false,
         updates: agent::updates::Updates::new(),
+        pulse: agent::pulse::Pulse::default(),
     })
 }
 
