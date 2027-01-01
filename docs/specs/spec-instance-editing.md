@@ -3,7 +3,7 @@ id: spec-instance-editing
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, network, storage, auth]
-updated: 2026-12-31
+updated: 2027-01-01
 summary: Change an instance after it is made: settings and devices through forms, anything else through YAML.
 ---
 
@@ -115,7 +115,7 @@ Each Edit opens a dialog, on a phone too.
 
 ## Rules
 - Every save is a job `instance.config`, sent with the version that was read. The hub reads it again and compares that version itself:
-  if it changed in between, the save is refused and read again. An agent without `etag` is `409`, "update incus-ui on this host first".
+  if it changed in between, the save is refused and read again. An agent without `etag` is `409`, "update HaruIncus on this host first".
 - The version the app holds is a digest of what can be edited: description, ephemeral, profiles, own devices and own config without
   the keys that aren't shown. It isn't Incus's ETag (7.0.2, `ETag()` in `driver_common.go`): that also covers `volatile.*`, so a start,
   a stop or a VM agent coming up would refuse a save, and it leaves out the description, so another's would be overwritten.

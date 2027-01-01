@@ -3,7 +3,7 @@ id: spec-storage-networks
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, network, storage]
-updated: 2026-12-26
+updated: 2027-01-01
 summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app, and install a VM from an ISO.
 ---
 
@@ -105,7 +105,7 @@ summary: Manage volumes, S3 buckets, ISOs and networks of every host in the app,
 - All endpoints are per host, under `/hosts/{host}`; the exact ones are in the plan. The app asks each online host by itself, so a slow one holds up only its own rows. Names are checked before they go into a path.
 - Kept live: `storage-volume-*`, `storage-bucket-*` and `network-*` events of Incus make the app read the list again.
 - Editing sends only what changed (`PATCH`). Detach and Eject need a full `PUT`, sent with the version that was read (`If-Match`), so a change in between is refused, not lost.
-- The agent gets two streams, for an upload and for a download, that pass the ISO to Incus without keeping it, and `If-Match` for its requests. An older agent: `409`, "update incus-ui on this host first".
+- The agent gets two streams, for an upload and for a download, that pass the ISO to Incus without keeping it, and `If-Match` for its requests. An older agent: `409`, "update HaruIncus on this host first".
 - An ISO reaches Incus with an open end: only after the last byte and the right sum is it closed, so a broken one is never taken for whole.
 - A transfer takes one of the host's 16 streams, as files do. A download of the agent stops when its link to the hub is lost; the job then fails.
 

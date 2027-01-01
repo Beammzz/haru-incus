@@ -35,6 +35,8 @@ struct Script {
     profiles: Value,
     /// `config` of the record read after the create.
     config: Value,
+    /// What that record gets of its profiles besides.
+    gained: Value,
     /// The record of [`FP`], in the project it says.
     image: Value,
     /// `(method, path, text)`.
@@ -50,6 +52,7 @@ impl Default for Script {
                 profile("lan", json!({}), json!({})),
             ]),
             config: json!({}),
+            gained: json!({}),
             image: kept(json!({})),
             fail: Vec::new(),
         }
@@ -135,9 +138,15 @@ fn answer(script: &Script, call: &Call) -> (u16, Value) {
             sync(json!({"name": name, "type": kind, "managed": true}))
         }
         ("GET", CREATE_WAIT | START_WAIT) => operation(200, ""),
-        ("GET", INSTANCE) => sync(json!({
-            "name": "web", "config": script.config, "expanded_config": script.config,
-        })),
+        ("GET", INSTANCE) => {
+            let mut expanded = script.config.clone();
+            for (key, value) in script.gained.as_object().unwrap() {
+                expanded[key] = value.clone();
+            }
+            sync(json!({
+                "name": "web", "config": script.config, "expanded_config": expanded,
+            }))
+        }
         ("POST", INSTANCES) => accepted("create"),
         ("PUT", STATE) => accepted("start"),
         ("PATCH" | "DELETE", INSTANCE) => sync(json!({})),
@@ -275,6 +284,7 @@ async fn container_with_everything() {
             "GET /1.0/networks/incusbr1",
             "POST /1.0/instances",
             "GET /1.0/operations/create/wait?timeout=30",
+            "GET /1.0/instances/web",
             "PUT /1.0/instances/web/state",
             "GET /1.0/operations/start/wait?timeout=30",
         ]
@@ -282,6 +292,30 @@ async fn container_with_everything() {
     assert_eq!(body_of(&env, "POST", INSTANCES), [full("container")]);
     let start = json!({"action": "start", "timeout": 30});
     assert_eq!(body_of(&env, "PUT", STATE), [start]);
+}
+
+/// Incus looks a profile up by its name, after the hub did.
+#[tokio::test]
+async fn a_profile_that_opens_the_host_meanwhile_keeps_it_stopped() {
+    for (config, starts) in [
+        (json!({"security.nesting": "true"}), true),
+        (json!({"security.privileged": "true"}), false),
+    ] {
+        let env = setup(Script {
+            gained: config.clone(),
+            ..Script::default()
+        })
+        .await;
+        let job = create(&env, request()).await;
+        let started = lines(&env).contains(&format!("PUT {STATE}"));
+        assert_eq!(started, starts, "{config}: {job}");
+        if !starts {
+            assert_eq!(job["state"], "failure");
+            let message = job["message"].as_str().unwrap();
+            let why = "created, but it didn't start: a profile was changed meanwhile";
+            assert!(message.starts_with(why), "{message}");
+        }
+    }
 }
 
 /// An image that needs both: sent in the create body, no PATCH needed.
@@ -299,6 +333,7 @@ async fn vm_with_everything() {
             "GET /1.0/networks/incusbr1",
             "POST /1.0/instances",
             "GET /1.0/operations/create/wait?timeout=30",
+            "GET /1.0/instances/web",
             "PUT /1.0/instances/web/state",
             "GET /1.0/operations/start/wait?timeout=30",
         ]
@@ -816,6 +851,7 @@ async fn from_a_local_image() {
             "GET /1.0/networks/incusbr1",
             "POST /1.0/instances",
             "GET /1.0/operations/create/wait?timeout=30",
+            "GET /1.0/instances/web",
             "PUT /1.0/instances/web/state",
             "GET /1.0/operations/start/wait?timeout=30",
         ]

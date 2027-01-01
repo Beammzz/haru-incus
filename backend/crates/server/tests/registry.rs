@@ -699,35 +699,67 @@ async fn delete_host_needs_the_csrf_header_with_a_cookie_session() {
 }
 
 #[tokio::test]
-async fn upgraded_agent_link_keeps_its_connection_slot() {
+async fn an_agents_link_takes_no_connection_slot() {
     let limits = Limits {
         max_connections: 1,
         ..Limits::default()
     };
     let hub = Hub::with(LinkTiming::default(), limits).await;
-    let cert = AgentCert::new();
-    let id = hub.host("web-1", Some(&cert)).await;
-    // The one slot is now an upgraded link, no longer a hyper connection.
-    let agent = hub.agent(&id, &cert).await;
-
-    let addr = hub.addr;
-    let fp = hub.state.identity.fingerprint.clone();
-    let second = tokio::spawn(async move {
+    // Each has the one slot only until it is known.
+    let mut agents = Vec::new();
+    for name in ["web-1", "web-2", "web-3"] {
         let cert = AgentCert::new();
-        tls::connect(addr, &fp, &cert).await.map(|_| ())
-    });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        !second.is_finished(),
-        "a second connection got in beside the upgraded link"
-    );
-    // The slot frees when the link ends.
-    drop(agent);
-    tokio::time::timeout(Duration::from_secs(5), second)
-        .await
-        .expect("the slot should free when the link ends")
-        .unwrap()
-        .unwrap();
+        let id = hub.host(name, Some(&cert)).await;
+        let agent = tokio::time::timeout(Duration::from_secs(5), hub.agent(&id, &cert));
+        agents.push(agent.await.expect("the slot should be free again"));
+    }
+}
+
+#[tokio::test]
+async fn a_connection_that_says_nothing_is_ended() {
+    let limits = Limits {
+        max_connections: 1,
+        connection_timeout: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let hub = Hub::with(LinkTiming::default(), limits).await;
+    let mut silent = hub.tls(&AgentCert::new()).await.unwrap();
+    let mut buf = [0u8; 16];
+    let end = tokio::time::timeout(Duration::from_secs(5), silent.read(&mut buf)).await;
+    // Closed, with or without TLS's goodbye.
+    assert!(matches!(end.expect("still open"), Ok(0) | Err(_)));
+}
+
+#[tokio::test]
+async fn a_connection_is_for_one_request() {
+    let hub = Hub::new().await;
+    let mut stream = hub.tls(&AgentCert::new()).await.unwrap();
+    let get = b"GET /nothing HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    stream.write_all(get).await.unwrap();
+    let mut answer = Vec::new();
+    let end = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
+    let _ = end.expect("kept for another request");
+    assert!(answer.starts_with(b"HTTP/1.1 404"));
+}
+
+#[tokio::test]
+async fn one_address_cant_take_every_slot() {
+    let limits = Limits {
+        max_per_address: 2,
+        ..Limits::default()
+    };
+    let hub = Hub::with(LinkTiming::default(), limits).await;
+    let first = hub.tls(&AgentCert::new()).await.unwrap();
+    let _second = hub.tls(&AgentCert::new()).await.unwrap();
+    assert!(hub.tls(&AgentCert::new()).await.is_err());
+    drop(first);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hub.tls(&AgentCert::new()).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a slot should be free again");
 }
 
 #[tokio::test]

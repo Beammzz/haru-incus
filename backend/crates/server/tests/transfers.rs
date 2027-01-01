@@ -1392,7 +1392,7 @@ async fn a_dependent_volume_is_refused() {
         let error = copy_refused(&t, "web", body, StatusCode::BAD_REQUEST).await;
         assert_eq!(
             error["message"],
-            "web has volumes that are part of it (scratch), which incus-ui can't copy"
+            "web has volumes that are part of it (scratch), which HaruIncus can't copy"
         );
     }
 }

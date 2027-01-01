@@ -51,6 +51,7 @@ case $path in
       case $param in
         "head_sha=$HEAD_SHA") seen+=h ;;
         event=pull_request) seen+=e ;;
+        per_page=100) ;;
         status=success) filter='map(select(.conclusion == "success"))' ;;
         *) unexpected "$2" ;;
       esac
@@ -71,6 +72,9 @@ case $path in
     done
     jq --arg name "$name" '{artifacts: map(select($name == "" or .name == $name))}' "$file"
     ;;
+  "$prefix"/actions/runs/*)
+    cat "$CASE/run-${path##*/}.json"
+    ;;
   *) unexpected "$2" ;;
 esac
 FAKE
@@ -81,11 +85,11 @@ marker() { # run id, tree, expired
     "$2" "${3:-false}" > "$CASE/artifacts-$1.json"
 }
 
-runs() { # workflow file, then id:conclusion for each run
+runs() { # workflow file, then id:conclusion for each run, all a second attempt
   local file=$1
   shift
   printf '%s\n' "$@" |
-    jq -R 'split(":") | {id: (.[0] | tonumber? // .), conclusion: .[1]}' |
+    jq -R 'split(":") | {id: (.[0] | tonumber? // .), conclusion: .[1], run_attempt: 2}' |
     jq -s . > "$CASE/runs-$file.json"
 }
 
@@ -129,7 +133,7 @@ check() { # expected stdout, expected tries at finding the pull request
 }
 
 new_case reuses_the_run_with_the_same_tree
-check 22 1
+check '22 2' 1
 
 new_case another_tree
 marker 11 2222222222222222222222222222222222222222
@@ -179,7 +183,7 @@ check '' 3
 new_case pull_request_known_on_the_third_try
 echo '[]' > "$CASE/pulls.1.json"
 echo 'Server Error' > "$CASE/pulls.2.json"
-check 22 3
+check '22 2' 3
 
 new_case api_fails
 rm "$CASE/pulls.json" # the fake's `cat` then fails
@@ -200,21 +204,48 @@ check '' 1
 new_case two_runs_the_newer_failed
 runs release.yml 33:failure 22:success
 marker 33 "$tree"
-check 22 1
+check '22 2' 1
 
 new_case two_runs_the_newer_without_the_marker
 runs release.yml 33:success 22:success
 echo '[]' > "$CASE/artifacts-33.json"
-check 22 1
+check '22 2' 1
 
 new_case two_runs_with_the_marker
 runs release.yml 22:success 33:success
 marker 33 "$tree"
-check 33 1
+check '33 2' 1
 
 # A failure that nothing handles: `sleep` rejects this.
 new_case something_unforeseen_fails
 echo '[]' > "$CASE/pulls.json"
 FIND_RETRY_SECONDS=soon check '' 1
+
+new_case attempt_is_not_a_number
+edit runs-release.yml.json '.[0].run_attempt = null'
+check '' 1
+
+unchanged() { # status, conclusion, attempt now, expected exit code
+  local status=0
+  jq -n --arg s "$1" --arg c "$2" --argjson a "$3" \
+    '{status: $s, conclusion: $c, run_attempt: $a}' > "$CASE/run-22.json"
+  COMMIT=$commit HEAD_SHA=$head PATH="$tmp/bin:$PATH" \
+    "$script" --unchanged 22 2 2>> "$CASE/stderr" || status=$?
+  if [ "$status" = "$4" ]; then
+    echo "ok   ${CASE##*/}"
+  else
+    echo "FAIL ${CASE##*/}: exit code $status, not $4"
+    failed=1
+  fi
+}
+
+new_case the_run_is_as_it_was
+unchanged completed success 2 0
+
+new_case the_run_is_running_again
+unchanged in_progress null 3 1
+
+new_case the_run_was_run_again
+unchanged completed success 3 1
 
 exit "$failed"

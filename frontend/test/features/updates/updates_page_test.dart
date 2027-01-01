@@ -229,7 +229,7 @@ void main() {
       await _openPage(tester, hub);
 
       expect(_inCard('h-a', 'Hub'), findsOneWidget);
-      expect(_inCard('h-a', 'incus-ui update available'), findsOneWidget);
+      expect(_inCard('h-a', 'HaruIncus update available'), findsOneWidget);
       expect(
         find.descendant(
           of: _key('updates:h-a'),
@@ -262,7 +262,7 @@ void main() {
       }
 
       expect(_inCard('h-e', 'Offline'), findsOneWidget);
-      expect(_inCard('h-e', 'incus-ui update available'), findsOneWidget);
+      expect(_inCard('h-e', 'HaruIncus update available'), findsOneWidget);
       expect(_enabled(tester, 'update-incus_ui:h-e'), isFalse);
       expect(_enabled(tester, 'preview:h-e'), isFalse);
       expect(_inCard('h-f', 'Updates not configured'), findsNothing);
@@ -561,6 +561,12 @@ void main() {
           return null;
         },
       );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
       await _tap(tester, _key('log-copy'));
       expect(copied, 'building\ngreen\nswitching');
 
@@ -579,7 +585,7 @@ void main() {
       await _frames(tester);
       expect(_log(tester), 'all of it');
       expect(hub.sent('GET', _run), hasLength(2));
-      expect(find.textContaining('Update of incus-ui done'), findsOneWidget);
+      expect(find.textContaining('Update of HaruIncus done'), findsOneWidget);
     });
 
     testWidgets('chunks_around_the_load_are_neither_lost_nor_doubled', (

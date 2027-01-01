@@ -10,7 +10,7 @@ use server::agents::{identity, listener};
 use server::app::{AppState, router};
 use server::clock::SystemClock;
 use server::config::Config;
-use server::{cli, db, instances, listen, metrics};
+use server::{cli, db, instances, listen, metrics, watchdog};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::layer::{Filter, Layer as _, SubscriberExt as _};
@@ -54,6 +54,18 @@ enum AdminCommand {
         /// Path to the TOML config file.
         #[arg(long)]
         config: PathBuf,
+    },
+    /// Copy the database and the hub's certificate while the hub runs.
+    Backup {
+        /// Path to the TOML config file.
+        #[arg(long)]
+        config: PathBuf,
+        /// An existing directory; each backup gets its own in it.
+        #[arg(long)]
+        to: PathBuf,
+        /// How many of the newest backups to keep there.
+        #[arg(long, default_value_t = 14)]
+        keep: usize,
     },
     /// End every session, such as one on a lost phone.
     SignOutAll {
@@ -108,6 +120,9 @@ async fn main() -> anyhow::Result<()> {
             AdminCommand::ResetLogin { config } => {
                 cli::admin_reset_login(&Config::load(&config)?).await
             }
+            AdminCommand::Backup { config, to, keep } => {
+                cli::admin_backup(&Config::load(&config)?, &to, keep).await
+            }
             AdminCommand::SignOutAll { config } => {
                 cli::admin_sign_out_all(&Config::load(&config)?).await
             }
@@ -117,12 +132,14 @@ async fn main() -> anyhow::Result<()> {
 
 async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
     let config = Config::load(path)?;
+    // From the start: an address can take minutes to be there.
+    let starting = watchdog::spawn(None);
     let db = db::open(&config.data_dir).await?;
     let identity = identity::load_or_create(&config.data_dir, &config.agent_urls)?;
     let listener = listen::bind(config.bind).await?;
     let agent_listener = listen::bind(config.agent_bind).await?;
     tracing::info!(
-        "incus-ui {} listening on {} (agents on {}, hub fingerprint {})",
+        "HaruIncus hub {} listening on {} (agents on {}, hub fingerprint {})",
         env!("CARGO_PKG_VERSION"),
         config.bind,
         config.agent_bind,
@@ -132,6 +149,8 @@ async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
     instances::cache::spawn(state.clone());
     state.updates.spawn();
     metrics::spawn(state.clone());
+    starting.abort();
+    watchdog::spawn(Some(state.db.clone()));
     let web = axum::serve(
         // A key pressed in a shell, and its echo, shouldn't wait for more.
         listener.tap_io(|tcp| {

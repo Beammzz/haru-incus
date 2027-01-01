@@ -4,12 +4,12 @@ import '../../../core/format.dart';
 extension UpdateScopeView on UpdateScope {
   /// The button that starts it.
   String get action => switch (this) {
-    UpdateScope.incusUi => 'Update incus-ui',
+    UpdateScope.incusUi => 'Update HaruIncus',
     UpdateScope.all => 'Update all inputs',
   };
 
   String get what => switch (this) {
-    UpdateScope.incusUi => 'incus-ui',
+    UpdateScope.incusUi => 'HaruIncus',
     UpdateScope.all => 'all inputs',
   };
 }
@@ -32,7 +32,7 @@ extension HostUpdateView on HostUpdateSummary {
   bool _isIncusUi(FlakeInputStatus input) =>
       input.name == (incusUiInput ?? 'incus-ui');
 
-  /// The incus-ui input, if it has an update.
+  /// The HaruIncus input, if it has an update.
   FlakeInputStatus? get incusUiChange => inputs
       .where((input) => input.updateAvailable && _isIncusUi(input))
       .firstOrNull;

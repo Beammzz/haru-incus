@@ -604,7 +604,7 @@ async fn an_agent_without_etag() {
         editable(&env).await,
         settings(&env, json!({"description": "new"})).await,
     ] {
-        let why = "update incus-ui on this host first";
+        let why = "update HaruIncus on this host first";
         refused(reply, StatusCode::CONFLICT, "agent_too_old", why);
     }
     assert!(writes(&env).is_empty());

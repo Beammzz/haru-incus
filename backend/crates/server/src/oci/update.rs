@@ -83,7 +83,7 @@ async fn read(
         (status = 400, description = "Bad instance name", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 404, description = "No such host or instance, or the registry has no such image (`image_not_found`)", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), or incus-ui didn't make the container (`not_updatable`)", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), or HaruIncus didn't make the container (`not_updatable`)", body = ErrorResponse),
         (status = 429, description = "The registry's rate limit is reached (`rate_limited`)", body = ErrorResponse),
         (status = 502, description = "No good answer from the registry (`registry_error`) or Incus (`incus_error`)", body = ErrorResponse),
     ),
@@ -328,7 +328,7 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
         (status = 401, description = "Not signed in", body = ErrorResponse),
         (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
         (status = 404, description = "No such host or instance", body = ErrorResponse),
-        (status = 409, description = "The host is not online (`host_offline`), incus-ui didn't make the container (`not_updatable`), or an update or rollback of it, or another write on its kept or unfinished version, is running (`conflict`)", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), HaruIncus didn't make the container (`not_updatable`), or an update or rollback of it, or another write on its kept or unfinished version, is running (`conflict`)", body = ErrorResponse),
         (status = 502, description = "Incus refused (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]

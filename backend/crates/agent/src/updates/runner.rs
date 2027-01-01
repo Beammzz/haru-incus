@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use protocol::RpcError;
@@ -23,6 +23,7 @@ use super::{
 };
 use crate::info;
 use crate::link::UpdateConfig;
+use crate::pulse;
 
 /// Number of newest runs retained under `<state_dir>/updates/`.
 pub const MAX_KEPT_RUNS: usize = 10;
@@ -32,6 +33,10 @@ pub const DEFAULT_LOG_BYTES: u64 = 65_536;
 pub const MAX_LOG_BYTES: u64 = 262_144;
 /// Delay before `systemctl reboot` runs so the RPC reply returns cleanly.
 pub const REBOOT_DELAY: Duration = Duration::from_secs(1);
+
+/// How long a new system has to reach the hub before the one before is put
+/// back. Less than the hub waits for a host that is gone (30 min).
+pub const LINK_WAIT: Duration = Duration::from_secs(10 * 60);
 
 const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(5);
 const SYSTEMD_RUN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -116,6 +121,8 @@ pub struct ApplyArgs {
     pub incus_ui_input: String,
     pub generation: Option<u32>,
     pub root: PathBuf,
+    /// How long the new system has to reach the hub.
+    pub link_wait: Duration,
 }
 
 /// Validate a run ID matches `^[A-Za-z0-9_-]{1,64}$`.
@@ -529,6 +536,7 @@ pub(crate) async fn launch_update(
         flag_arg("--target", &cfg.target),
         flag_arg("--incus-ui-input", &cfg.incus_ui_input),
         flag_arg("--root", root),
+        flag_arg("--link-wait", cfg.link_wait.as_secs().to_string()),
     ];
     launch_detached(
         state_dir,
@@ -541,9 +549,11 @@ pub(crate) async fn launch_update(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn launch_rollback(
     state_dir: &Path,
     root: &Path,
+    cfg: &UpdateConfig,
     tools: &ToolBins,
     self_exe: Option<&Path>,
     run_id: &str,
@@ -570,6 +580,7 @@ pub(crate) async fn launch_rollback(
         flag_arg("--kind", "rollback"),
         flag_arg("--generation", generation.to_string()),
         flag_arg("--root", root),
+        flag_arg("--link-wait", cfg.link_wait.as_secs().to_string()),
     ];
     launch_detached(
         state_dir,
@@ -728,9 +739,18 @@ pub async fn apply(args: ApplyArgs, tools: &ToolBins) -> anyhow::Result<()> {
     let _ = write_status(&dir, &status);
     let _ = write_atomic(&active_path(&dir), args.run_id.as_bytes(), 0o600, None);
 
+    let mut old_lock = None;
     let outcome = match args.kind {
-        RunKind::Update => run_update(&args, tools, &mut status, &mut log_file).await,
+        RunKind::Update => {
+            run_update(&args, tools, &mut status, &mut log_file, &mut old_lock).await
+        }
         RunKind::Rollback => run_rollback(&args, tools, &mut status, &mut log_file).await,
+    };
+    let lost = loses_the_hub(&args, &status, &mut log_file).await;
+    let outcome = if lost {
+        Err(undo(&args, tools, &status, old_lock, &mut log_file).await)
+    } else {
+        outcome
     };
 
     match outcome {
@@ -766,6 +786,7 @@ async fn run_update(
     tools: &ToolBins,
     status: &mut RunStatus,
     log: &mut std::fs::File,
+    replaced_lock: &mut Option<OldLock>,
 ) -> Result<String, RunFailure> {
     let scope = args
         .scope
@@ -868,6 +889,13 @@ async fn run_update(
         write_line(log, "==> Updating flake.lock");
         write_atomic(&lock_path, new_lock.as_bytes(), lock_mode, Some(lock_owner))
             .map_err(|e| RunFailure::msg(format!("replacing {}: {e}", lock_path.display())))?;
+        *replaced_lock = Some(OldLock {
+            path: lock_path.clone(),
+            old: old_lock,
+            new: new_lock,
+            mode: lock_mode,
+            owner: lock_owner,
+        });
     } else {
         write_line(log, "==> flake.lock unchanged");
     }
@@ -971,6 +999,86 @@ async fn switch(
         },
         exit_code: exit.code(),
     })
+}
+
+/// The `flake.lock` that an update has replaced.
+struct OldLock {
+    path: PathBuf,
+    old: String,
+    new: String,
+    mode: u32,
+    owner: (u32, u32),
+}
+
+/// Whether the host went live on another system whose agent doesn't reach the
+/// hub within `link_wait`. Nobody could mend that from the app.
+async fn loses_the_hub(args: &ApplyArgs, status: &RunStatus, log: &mut std::fs::File) -> bool {
+    let live = info::link_target(&args.root, "run/current-system");
+    let (Some(live), Some(target)) = (live, &status.target_system) else {
+        return false;
+    };
+    if live != *target || status.previous_system.as_ref() == Some(target) {
+        return false;
+    }
+    // One that doesn't write it can't be told from one that is lost.
+    let Some(file) = pulse::link_file_of(Path::new(target)) else {
+        return false;
+    };
+    write_line(log, "==> Waiting for the agent to reach the hub");
+    // What is there can be from the agent before. This one writes it again.
+    let _ = std::fs::remove_file(&file);
+    let deadline = Instant::now() + args.link_wait;
+    while !file.exists() {
+        if Instant::now() >= deadline {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_secs(1).min(args.link_wait)).await;
+    }
+    false
+}
+
+/// Go back to the system before. The result is why, for the run.
+async fn undo(
+    args: &ApplyArgs,
+    tools: &ToolBins,
+    status: &RunStatus,
+    lock: Option<OldLock>,
+    log: &mut std::fs::File,
+) -> RunFailure {
+    let mins = args.link_wait.as_secs() / 60;
+    let why = format!("the agent of the new system didn't reach the hub in {mins} min");
+    let Some(previous) = &status.previous_system else {
+        return RunFailure::msg(format!("{why}, and the system before isn't known"));
+    };
+    write_line(log, &format!("==> No link. Going back to {previous}"));
+    if let Some(lock) = lock
+        // Not one that somebody has changed since.
+        && std::fs::read_to_string(&lock.path).is_ok_and(|now| now == lock.new)
+        && let Err(e) = write_atomic(&lock.path, lock.old.as_bytes(), lock.mode, Some(lock.owner))
+    {
+        write_line(
+            log,
+            &format!("warning: restoring {}: {e}", lock.path.display()),
+        );
+    }
+    let profile = args.root.join("nix/var/nix/profiles/system");
+    let set = [
+        OsString::from("-p"),
+        profile.into_os_string(),
+        OsString::from("--set"),
+        OsString::from(previous),
+    ];
+    let set = run_logged_cmd(Command::new(&tools.nix_env), &set, log, None).await;
+    let bin = Path::new(previous).join("bin/switch-to-configuration");
+    // Also if the profile couldn't be set: what runs now is what counts.
+    let switched = run_logged_cmd(Command::new(&bin), &["switch".into()], log, None).await;
+    let problem = match (set, switched) {
+        (Ok(set), _) if !set.success() => format!("nix-env --set exited with {set}"),
+        (Err(e), _) | (_, Err(e)) => e.message,
+        (_, Ok(exit)) if !exit.success() => format!("its switch exited with {exit}"),
+        _ => return RunFailure::msg(format!("{why}, so the system before is back")),
+    };
+    RunFailure::msg(format!("{why}; going back to the system before: {problem}"))
 }
 
 /// The mode and the owner (uid and gid) for the new `flake.lock`: those of the
@@ -1090,7 +1198,14 @@ pub(crate) fn select_rollback_generation(
         .map_err(|e| rpc_err("rollback_failed", format!("listing generations: {e:#}")))?;
     let chosen = match requested {
         Some(num) => gens.into_iter().find(|g| g.number == num),
-        None => gens.into_iter().find(|g| !g.current),
+        // Newest first: the one before the current one, which needn't be the
+        // newest. After a way back to the oldest, the newest.
+        None => {
+            let current = gens.iter().find(|g| g.current).map(|g| g.number);
+            let before = gens.iter().position(|g| Some(g.number) < current);
+            let other = || gens.iter().position(|g| !g.current);
+            before.or_else(other).and_then(|i| gens.into_iter().nth(i))
+        }
     };
     let Some(selected) = chosen else {
         let msg = match requested {
@@ -1144,6 +1259,26 @@ mod tests {
     use super::*;
 
     /// They go into the installable that nix evaluates.
+    #[test]
+    fn a_rollback_goes_to_the_generation_before() {
+        let root = std::env::temp_dir().join(format!("haru-generations-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profiles = root.join("nix/var/nix/profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        for n in [1, 2, 3] {
+            let link = profiles.join(format!("system-{n}-link"));
+            std::os::unix::fs::symlink(format!("/nix/store/{n}"), link).unwrap();
+        }
+        let current = profiles.join("system");
+        for (now, before) in [(3, 2), (2, 1), (1, 3)] {
+            let _ = std::fs::remove_file(&current);
+            std::os::unix::fs::symlink(format!("system-{now}-link"), &current).unwrap();
+            let (chosen, _) = select_rollback_generation(&root, None).unwrap();
+            assert_eq!(chosen, before, "from {now}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_nix_ident_has_nothing_that_nix_or_a_path_reads() {
         for good in ["homelab", "phone-1", "a.b_C", "x"] {

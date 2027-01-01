@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/api.dart';
+import '../../../core/app_name.dart';
 import '../../../core/session.dart';
 import '../../../core/tokens.dart';
 import '../providers/auth_controller.dart';
@@ -94,7 +95,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('incus-ui', style: theme.textTheme.headlineSmall),
+                AppName(size: Sizes.logo, style: theme.textTheme.headlineSmall),
                 const SizedBox(height: Space.xs),
                 Text(
                   'Sign in to manage your hosts.',

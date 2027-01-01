@@ -17,6 +17,7 @@ pub mod journal;
 pub mod link;
 pub mod process;
 pub mod pty;
+pub mod pulse;
 pub mod screen;
 pub mod sftp;
 pub mod spice;

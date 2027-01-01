@@ -159,7 +159,7 @@ async fn index_has_security_headers() {
             "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
              style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
              font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; \
-             object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+             object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
             "{uri}"
         );
         assert_eq!(
@@ -347,16 +347,29 @@ async fn without_web_dir_nothing_is_served() {
 }
 
 #[tokio::test]
-async fn hsts_is_on_every_response() {
-    // Connection-level, so it must ride on every response: the app, static
-    // files, the liveness check and API refusals alike.
+async fn every_response_has_the_safe_headers() {
+    // The app, static files, the health check and API refusals alike.
     let app = app().await;
     for uri in ["/", "/main.dart.js", "/healthz", "/api/v1/hosts"] {
         let res = get(&app, uri).await;
-        assert_eq!(
-            header_of(&res, "strict-transport-security"),
-            "max-age=63072000; includeSubDomains",
-            "{uri}"
-        );
+        for (name, value) in [
+            (
+                "strict-transport-security",
+                "max-age=63072000; includeSubDomains",
+            ),
+            ("x-content-type-options", "nosniff"),
+            ("referrer-policy", "no-referrer"),
+            ("x-frame-options", "DENY"),
+            ("cross-origin-opener-policy", "same-origin"),
+            ("cross-origin-resource-policy", "same-origin"),
+        ] {
+            assert_eq!(header_of(&res, name), value, "{uri}");
+        }
+        let policy = header_of(&res, "content-security-policy");
+        assert!(policy.contains("frame-ancestors 'none'"), "{uri}: {policy}");
     }
+    let api = get(&app, "/api/v1/hosts").await;
+    assert_eq!(header_of(&api, "cache-control"), "no-store");
+    let policy = header_of(&api, "content-security-policy");
+    assert!(policy.starts_with("default-src 'none'"), "{policy}");
 }

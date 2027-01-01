@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/app_name.dart';
 import '../../../core/section.dart';
 import '../../../core/session.dart';
 import '../../../core/theme.dart';
@@ -95,7 +96,7 @@ class SettingsPage extends ConsumerWidget {
           children: [
             ListTile(
               leading: Icon(Icons.info_outline),
-              title: Text('incus-ui $appVersion'),
+              title: Text('$appName $appVersion'),
               subtitle: Text('API ${IncusUiApi.apiVersion}'),
             ),
           ],

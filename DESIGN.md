@@ -1,6 +1,6 @@
 ---
 version: alpha
-name: incus-ui
+name: HaruIncus
 description: One calm, dense control panel for several Incus hosts, on the web and on Android.
 omitted:
   - section: motion
@@ -251,7 +251,7 @@ components:
     padding: "{spacing.md}"
 ---
 
-# incus-ui
+# HaruIncus
 
 The tokens above are the source. `frontend/lib/core/tokens.dart` follows them
 value for value, and a test compares the two.

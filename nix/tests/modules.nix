@@ -373,6 +373,22 @@ let
           # The running container takes it at once.
           serves("one")
 
+      with subtest("the firewall opens for a port forward, and closes after it"):
+          chain = "nft list chain inet nixos-fw incus-ui-proxy"
+          succeeds("PUT", "/instances/app/devices/open", {
+              "version": read("editable")["version"],
+              "device": {
+                  "kind": "port_forward", "protocol": "tcp", "listen_address": "0.0.0.0",
+                  "listen_port": 8099, "connect_port": 80,
+              },
+          })
+          machine.wait_until_succeeds(f"{chain} | grep 'dport 8099 accept'", timeout=60)
+          # That one listens on the loopback address only.
+          machine.fail(f"{chain} | grep 8080")
+          version = read("editable")["version"]
+          succeeds("DELETE", f"/instances/app/devices/open?version={version}")
+          machine.wait_until_fails(f"{chain} | grep 8099", timeout=60)
+
       with subtest("a change by YAML"):
           document = read("yaml")
           text = document["yaml"]

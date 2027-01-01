@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # check.sh APK CERT: fails unless APK is signed by the certificate with the SHA-256 CERT alone, holds
-# only arm64 libraries and has the version code of pubspec.yaml. ANDROID_HOME has build-tools 36.0.0.
+# only arm64 libraries and has the version of pubspec.yaml. ANDROID_HOME has build-tools.
 set -euo pipefail
 
 die() {
@@ -9,7 +9,8 @@ die() {
 }
 
 [[ $# -eq 2 ]] || die "usage: check.sh <apk> <certificate's SHA-256>"
-readonly apk=$1 cert=$2 tools=$ANDROID_HOME/build-tools/36.0.0
+readonly apk=$1 cert=$2
+tools=$("$(dirname "$0")/build-tools.sh")
 
 certs=$("$tools/apksigner" verify --print-certs "$apk")
 echo "$certs"
@@ -22,8 +23,10 @@ if grep '^lib/' <<<"$entries" | grep -v '^lib/arm64-v8a/' >&2; then
   die "the APK holds native libraries for other ABIs than arm64-v8a"
 fi
 
-version_code=$(sed -n 's/^version:[^+]*+\([0-9][0-9]*\).*/\1/p' "$(dirname "$0")/../../frontend/pubspec.yaml")
-[[ -n $version_code ]] || die "no version code in pubspec.yaml"
+version=$(sed -n 's/^version: *//p' "$(dirname "$0")/../../frontend/pubspec.yaml")
+[[ $version =~ ^([0-9.]+)\+([0-9]+)$ ]] || die "no version with a version code in pubspec.yaml"
+version_name=${BASH_REMATCH[1]} version_code=${BASH_REMATCH[2]}
 badging=$("$tools/aapt2" dump badging "$apk")
 [[ $badging == *" versionCode='$version_code' "* ]] || die "the APK's version code is not $version_code"
-echo "CHECK_OK version code $version_code"
+[[ $badging == *" versionName='$version_name'"* ]] || die "the APK's version is not $version_name"
+echo "CHECK_OK version $version_name, version code $version_code"

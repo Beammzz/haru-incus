@@ -400,7 +400,7 @@ async fn run(
         }
         return Err(e);
     }
-    target.first_start(&req.name).await
+    target.first_start(&req.name, &profiles).await
 }
 
 /// `POST /api/v1/hosts/{host}/instances` → `202 {job_id}`. A mounted host path

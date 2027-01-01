@@ -371,9 +371,11 @@ esac
                 incus_ui_input: "incus-ui".into(),
                 allow_reboot: true,
                 reboot_note: None,
+                link_wait: agent::updates::runner::LINK_WAIT,
             }),
             is_hub_host: true,
             updates: Updates::with_tools(tools).with_self_exe(env!("CARGO_BIN_EXE_incus-ui-agent")),
+            pulse: agent::pulse::Pulse::default(),
         });
         let enrolled = state::load(&self.state_dir()).unwrap().expect("enrolled");
         tokio::spawn(link::run(enrolled, ctx))
@@ -548,10 +550,10 @@ async fn the_web_app_in_a_browser_updates_the_host() {
         .await;
     page.click("Sign in").await;
     page.click("Updates").await;
-    page.click("Update incus-ui").await;
+    page.click("Update HaruIncus").await;
     // The dialog, whose button has the same name.
     page.see("Nothing to build on the host").await;
-    page.click("Update incus-ui").await;
+    page.click("Update HaruIncus").await;
 
     let ended = |host: &Value| {
         let state = &host["last_run"]["state"];

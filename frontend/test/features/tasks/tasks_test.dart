@@ -242,7 +242,7 @@ void main() {
     expect(find.text('No tasks yet.'), findsOne);
     events.emit({'type': 'update.run', 'run': updateRun('r', 'h-a')});
     await tester.pumpAndSettle();
-    expect(_in('r', 'Update incus-ui'), findsOne);
+    expect(_in('r', 'Update HaruIncus'), findsOne);
     expect(_in('r', 'alpha'), findsWidgets);
     events.emit({
       'type': 'update.run',

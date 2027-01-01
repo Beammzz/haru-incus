@@ -140,6 +140,12 @@ void main() {
         return null;
       },
     );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
     await pumpApp(tester, hub: hubWithLog('\x1B[1ma\x1B[0m\r\nb'));
     await openTab(tester, 'log');
     await tester.tap(key('log-copy'));

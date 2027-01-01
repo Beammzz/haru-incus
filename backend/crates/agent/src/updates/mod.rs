@@ -353,12 +353,12 @@ impl Updates {
         update: Option<&UpdateConfig>,
         args: Value,
     ) -> Result<Value, RpcError> {
-        if update.is_none() {
+        let Some(cfg) = update else {
             return Err(rpc_err(
                 "not_configured",
                 "updates are not configured on this host",
             ));
-        }
+        };
         let RollbackArgs { run_id, generation } =
             serde_json::from_value(args).map_err(|e| rpc_err("bad_args", e.to_string()))?;
         if !runner::is_valid_run_id(&run_id) {
@@ -383,6 +383,7 @@ impl Updates {
         runner::launch_rollback(
             state_dir,
             root,
+            cfg,
             &self.tools,
             self.self_exe.as_deref(),
             &run_id,

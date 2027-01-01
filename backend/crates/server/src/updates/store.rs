@@ -145,7 +145,13 @@ fn map_rollout(row: RolloutRow) -> anyhow::Result<RolloutSummary> {
     })
 }
 
+/// How many ended runs are kept for a host, and how many ended rollouts. A log
+/// can have half a megabyte.
+const KEPT: i64 = 50;
+
+/// Also forgets the host's oldest runs that have ended.
 pub async fn insert_run(pool: &SqlitePool, run: &UpdateRunSummary) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO host_update_runs \
          (id, host_id, rollout_id, kind, scope, state, previous_system, target_system, message, started_at, finished_at, by_key, log) \
@@ -163,8 +169,19 @@ pub async fn insert_run(pool: &SqlitePool, run: &UpdateRunSummary) -> anyhow::Re
     .bind(run.started_at)
     .bind(run.finished_at)
     .bind(run.by_key)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query(
+        "DELETE FROM host_update_runs WHERE rowid IN \
+         (SELECT rowid FROM host_update_runs \
+          WHERE host_id = ? AND state NOT IN ('running', 'verifying') \
+          ORDER BY started_at DESC, rowid DESC LIMIT -1 OFFSET ?)",
+    )
+    .bind(&run.host_id)
+    .bind(KEPT)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -350,7 +367,9 @@ pub async fn append_log(
     Ok(())
 }
 
+/// Also forgets the oldest rollouts that have ended.
 pub async fn insert_rollout(pool: &SqlitePool, rollout: &RolloutSummary) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
     let host_ids = serde_json::to_string(&rollout.host_ids)?;
     sqlx::query(
         "INSERT INTO update_rollouts \
@@ -366,8 +385,17 @@ pub async fn insert_rollout(pool: &SqlitePool, rollout: &RolloutSummary) -> anyh
     .bind(rollout.started_at)
     .bind(rollout.finished_at)
     .bind(rollout.by_key)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query(
+        "DELETE FROM update_rollouts WHERE rowid IN \
+         (SELECT rowid FROM update_rollouts WHERE finished_at IS NOT NULL \
+          ORDER BY started_at DESC, rowid DESC LIMIT -1 OFFSET ?)",
+    )
+    .bind(KEPT)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 

@@ -1,9 +1,10 @@
-//! The incus-ui hub. The binary in `main.rs` is a thin wrapper around this library.
+//! The HaruIncus hub. The binary in `main.rs` is a thin wrapper around this library.
 
 pub mod access_log;
 pub mod agents;
 pub mod app;
 pub mod auth;
+pub mod backup;
 pub mod cli;
 pub mod client_ip;
 pub mod clock;
@@ -37,3 +38,5 @@ pub mod storage;
 pub mod tasks;
 pub mod transfers;
 pub mod updates;
+pub mod waiting;
+pub mod watchdog;

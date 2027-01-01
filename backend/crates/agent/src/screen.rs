@@ -64,21 +64,26 @@ pub struct Picture {
     resized: bool,
 }
 
-/// The pixels of a picture at one time.
+/// The pixels of a part of a picture at one time.
 pub struct Pixels {
-    width: usize,
-    height: usize,
+    area: Rect,
     pixels: Vec<u8>,
 }
 
 impl Pixels {
-    /// `None` outside the picture.
+    /// `None` outside the part.
     pub fn get(&self, x: i32, y: i32) -> Option<[u8; 3]> {
-        let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
-        if x >= self.width || y >= self.height {
+        let Rect {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.area;
+        if x < left || y < top || x >= right || y >= bottom {
             return None;
         }
-        let at = (y * self.width + x) * 3;
+        let width = (right - left) as usize;
+        let at = ((y - top) as usize * width + (x - left) as usize) * 3;
         Some([self.pixels[at], self.pixels[at + 1], self.pixels[at + 2]])
     }
 }
@@ -108,22 +113,32 @@ impl Picture {
         self.width.div_ceil(TILE)
     }
 
-    pub fn clone_pixels(&self) -> Pixels {
-        Pixels {
-            width: self.width,
-            height: self.height,
-            pixels: self.pixels.clone(),
-        }
-    }
-
-    /// Set the pixels in `area` that are on the screen. `None` leaves one as it is.
-    pub fn paint(&mut self, area: Rect, pixel: impl Fn(i32, i32) -> Option<[u8; 3]>) {
-        let area = area.and(Rect {
+    fn screen(&self) -> Rect {
+        Rect {
             left: 0,
             top: 0,
             right: self.width as i32,
             bottom: self.height as i32,
-        });
+        }
+    }
+
+    /// The pixels of `area` that are on the screen.
+    pub fn clone_pixels(&self, area: Rect) -> Pixels {
+        let area = area.and(self.screen());
+        let mut pixels = Vec::new();
+        if !area.is_empty() {
+            for y in area.top as usize..area.bottom as usize {
+                let row = y * self.width;
+                let (from, to) = (row + area.left as usize, row + area.right as usize);
+                pixels.extend_from_slice(&self.pixels[from * 3..to * 3]);
+            }
+        }
+        Pixels { area, pixels }
+    }
+
+    /// Set the pixels in `area` that are on the screen. `None` leaves one as it is.
+    pub fn paint(&mut self, area: Rect, pixel: impl Fn(i32, i32) -> Option<[u8; 3]>) {
+        let area = area.and(self.screen());
         if area.is_empty() {
             return;
         }

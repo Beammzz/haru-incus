@@ -58,8 +58,9 @@ Read them, then run: setup.sh --accept-licenses"
     file=$HOME/dl/${1##*/}
     mkdir -p "$HOME/dl"
     if ! echo "$3  $file" | "$2" -c --status 2>/dev/null; then
-      curl -fL -sS "$1" -o "$file"
-      echo "$3  $file" | "$2" -c --quiet || die "wrong checksum: $file"
+      curl -fL -sS --retry 3 "$1" -o "$file.part"
+      echo "$3  $file.part" | "$2" -c --quiet || die "wrong checksum: $file.part"
+      mv "$file.part" "$file"
     fi
   }
 
@@ -79,10 +80,11 @@ Read them, then run: setup.sh --accept-licenses"
 
   if [[ ! -x $sdkmanager ]]; then
     fetch "$cmdline_url" sha1sum "$cmdline_sha1"
-    rm -rf "$ANDROID_HOME/cmdline-tools"
-    mkdir -p "$ANDROID_HOME/cmdline-tools"
-    unzip -q "$HOME/dl/$cmdline_archive" -d "$ANDROID_HOME/cmdline-tools"
-    mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/$cmdline_version"
+    rm -rf "$ANDROID_HOME/cmdline-tools" "$ANDROID_HOME/new"
+    mkdir -p "$ANDROID_HOME/cmdline-tools" "$ANDROID_HOME/new"
+    unzip -q "$HOME/dl/$cmdline_archive" -d "$ANDROID_HOME/new"
+    mv "$ANDROID_HOME/new/cmdline-tools" "$ANDROID_HOME/cmdline-tools/$cmdline_version"
+    rmdir "$ANDROID_HOME/new"
   fi
 
   # sdkmanager writes package.xml last. A directory without it is half installed, and would make

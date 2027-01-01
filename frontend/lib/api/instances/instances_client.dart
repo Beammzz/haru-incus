@@ -42,7 +42,7 @@ class InstancesClient {
 
   /// Import an instance from a file
   ///
-  /// The body is an exported instance. The answer comes once Incus has all of it; the job is what Incus then does with it. The instance isn't started, has its autostart off, none of incus-ui's marks and no MAC address that another instance of the host has. Needs a fresh TOTP code.
+  /// The body is an exported instance. The answer comes once Incus has all of it; the job is what Incus then does with it. The instance isn't started, has its autostart off, none of HaruIncus's marks and no MAC address that another instance of the host has. Needs a fresh TOTP code.
   Future<models.ActionResponse> importInstance({
     Map<String, Object?> extra = const {
       "openapi.security": [
@@ -329,7 +329,7 @@ class InstancesClient {
 
   /// Copy an instance
   ///
-  /// The copy isn't started, gets new MAC addresses and none of incus-ui's marks. Own disks with a volume or a host path, own proxies and own devices that hand over hardware of the host are left out unless `keep` names them. What a profile gives comes along.
+  /// The copy isn't started, gets new MAC addresses and none of HaruIncus's marks. Own disks with a volume or a host path, own proxies and own devices that hand over hardware of the host are left out unless `keep` names them. What a profile gives comes along.
   Future<models.ActionResponse> copyInstance({
     Map<String, Object?> extra = const {
       "openapi.security": [
@@ -696,7 +696,7 @@ class InstancesClient {
 
   /// Copy or move an instance to another host
   ///
-  /// Streams an exported archive from the source host straight into the destination host through the hub. The destination instance is left stopped with autostart off, none of incus-ui's marks, and no clashing MAC addresses. Attached volumes aren't included. With `delete_source: true`, deletes the source instance only after the destination succeeds (requires the source to be stopped). Needs a fresh TOTP code.
+  /// Streams an exported archive from the source host straight into the destination host through the hub. The destination instance is left stopped with autostart off, none of HaruIncus's marks, and no clashing MAC addresses. Attached volumes aren't included. With `delete_source: true`, deletes the source instance only after the destination succeeds (requires the source to be stopped). Needs a fresh TOTP code.
   Future<models.ActionResponse> migrateInstance({
     Map<String, Object?> extra = const {
       "openapi.security": [

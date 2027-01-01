@@ -172,6 +172,9 @@ abstract final class Sizes {
   static const icon = 20.0;
   static const iconSmall = 16.0;
 
+  /// The app's icon on the sign-in page.
+  static const logo = 40.0;
+
   /// A usage bar.
   static const bar = 6.0;
 }

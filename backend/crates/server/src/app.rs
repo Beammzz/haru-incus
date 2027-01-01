@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Request;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{Request, State};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -41,7 +41,7 @@ use crate::packages::{self, Packages};
 use crate::updates::{self, Updates};
 use crate::{
     access_log, diag, files, host_logs, hosts, instances, jobs, keys, local_images, metrics,
-    networks, oci, profiles, projects, rdp, shells, storage, tasks, transfers,
+    networks, oci, profiles, projects, rdp, shells, storage, tasks, transfers, watchdog,
 };
 
 /// State shared by all handlers.
@@ -170,6 +170,7 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
     worker-src 'self' blob:; \
     object-src 'none'; \
     base-uri 'self'; \
+    form-action 'self'; \
     frame-ancestors 'none'";
 
 /// `Strict-Transport-Security` for every response. TLS is terminated at the
@@ -225,8 +226,8 @@ pub fn router(state: AppState) -> Router {
         .layer(from_fn_with_state(state.clone(), keys::activity::record))
         // Last, so it sees every request, unmatched ones included.
         .layer(from_fn_with_state(state.clone(), access_log::log))
-        // HSTS on every response; outermost so none can skip it.
-        .layer(map_response(hsts))
+        // On every response; outermost so none can skip them.
+        .layer(map_response(safe_headers))
         .with_state(state)
 }
 
@@ -397,26 +398,61 @@ async fn static_headers(mut res: Response) -> Response {
     res
 }
 
-/// Adds `Strict-Transport-Security` to a response. Applied to the whole
-/// router (see [`STRICT_TRANSPORT_SECURITY`]), so it covers API, static files
-/// and errors alike.
-async fn hsts(mut res: Response) -> Response {
-    res.headers_mut().insert(
-        header::STRICT_TRANSPORT_SECURITY,
-        HeaderValue::from_static(STRICT_TRANSPORT_SECURITY),
-    );
+/// The headers of every response: API, static files and errors alike. One that
+/// its handler has set stays.
+async fn safe_headers(mut res: Response) -> Response {
+    let headers = res.headers_mut();
+    for (name, value) in [
+        (header::STRICT_TRANSPORT_SECURITY, STRICT_TRANSPORT_SECURITY),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        // For what has no policy of its own, such as JSON opened as a page.
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; frame-ancestors 'none'",
+        ),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        // What the API says is for the one who asked, now.
+        (header::CACHE_CONTROL, "no-store"),
+        (
+            HeaderName::from_static("cross-origin-opener-policy"),
+            "same-origin",
+        ),
+        (
+            HeaderName::from_static("cross-origin-resource-policy"),
+            "same-origin",
+        ),
+        (
+            HeaderName::from_static("permissions-policy"),
+            "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+        ),
+    ] {
+        headers
+            .entry(name)
+            .or_insert_with(|| HeaderValue::from_static(value));
+    }
     res
 }
 
-/// Liveness check.
+/// Whether the hub works: it answers, and so does its database.
 #[utoipa::path(
     get,
     path = "/healthz",
     operation_id = "healthz",
-    summary = "Liveness check",
+    summary = "Health check",
     tag = "diag",
-    responses((status = 200, description = "`ok`", content_type = "text/plain", body = String)),
+    responses(
+        (status = 200, description = "`ok`", content_type = "text/plain", body = String),
+        (status = 503, description = "The database doesn't answer", content_type = "text/plain", body = String),
+    ),
 )]
-pub async fn healthz() -> &'static str {
-    "ok"
+pub async fn healthz(State(state): State<AppState>) -> (StatusCode, &'static str) {
+    if watchdog::is_well(&state.db).await {
+        (StatusCode::OK, "ok")
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the database doesn't answer",
+        )
+    }
 }

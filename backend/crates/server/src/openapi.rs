@@ -26,7 +26,7 @@ impl Modify for Security {
 #[derive(OpenApi)]
 #[openapi(
     info(
-        title = "incus-ui hub API",
+        title = "HaruIncus hub API",
         description = "The API the app talks to. Cookie requests that write need the \
             `X-Incus-UI: 1` header. Errors are `{\"error\": {\"code\", \"message\"}}`. Event \
             messages on `/api/v1/events` are the `AppEvent` schema.",

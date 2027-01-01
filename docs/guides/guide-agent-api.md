@@ -3,8 +3,8 @@ id: guide-agent-api
 type: guide
 status: active
 tags: [auth, backend, shell, events, agent]
-updated: 2026-12-31
-summary: How a script or AI agent uses an incus-ui API key: environment, curl examples, jobs, shells and refusals.
+updated: 2027-01-01
+summary: How a script or AI agent uses a HaruIncus API key: environment, curl examples, jobs, shells and refusals.
 ---
 
 # Using the hub API with an API key
@@ -127,7 +127,7 @@ Every HTTP error returns `{"error":{"code":"...","message":"..."}}`.
 | `401` | `unauthorized` | Unknown key, key is turned off, or key has expired. |
 | `403` | `key_forbidden` | Missing area/level (message names which one), person-only endpoint (auth, keys, hosts write, `/diag`, RDP, transfers/migrate, instance config edit, storage/networks/profiles/projects/local-images, `/tasks`, metrics settings), non-`default` project, missing `host_shell` (host shell, privileged container, host path), or `/updates/rollout` without `all_hosts`. |
 | `404` | `not_found` | Resource does not exist, host is not granted to this key (same body as an unknown host), or `unit=hub` on a host without the hub. |
-| `409` | `conflict` / `host_offline` | Host agent is offline, another operation is running, or the agent is too old (`update incus-ui on this host first`). |
+| `409` | `conflict` / `host_offline` | Host agent is offline, another operation is running, or the agent is too old (`update HaruIncus on this host first`). |
 | `429` | `rate_limited` | Over 120 requests/minute or 4 open WebSockets for this key; back off and retry. |
 | WS `1008` | `access ended` | Key was turned off, deleted, expired, or lost the area, host or 1 h `host_shell` window while connected. |
 

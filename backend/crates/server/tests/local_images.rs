@@ -1909,7 +1909,7 @@ mod upload {
                 "unknown stream kind",
                 409,
                 "agent_too_old",
-                "update incus-ui on this host first",
+                "update HaruIncus on this host first",
             ),
             ("busy", "", 503, "busy", ""),
         ] {

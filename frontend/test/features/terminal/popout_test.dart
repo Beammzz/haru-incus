@@ -34,6 +34,7 @@ void main() {
     tester,
   ) async {
     final opened = <(String, String)>[];
+    var blocked = false;
     final shells = FakeShells();
     final summary = InstanceSummary.fromJson(instance('h-a', 'alpha', 'web1'));
     await tester.pumpWidget(
@@ -43,9 +44,10 @@ void main() {
           webOriginProvider.overrideWithValue(webOrigin),
           hubSocketConnectorProvider.overrideWithValue(shells.connect),
           keepScreenOnProvider.overrideWithValue((_) async {}),
-          openPopoutProvider.overrideWithValue(
-            (path, name) => opened.add((path, name)),
-          ),
+          openPopoutProvider.overrideWithValue((path, name) {
+            opened.add((path, name));
+            return !blocked;
+          }),
         ],
         child: MaterialApp(
           home: Scaffold(
@@ -67,6 +69,11 @@ void main() {
     await tester.pump();
     expect(opened, hasLength(1));
     expect(opened.single.$1, '/popout/hosts/h-a/instances/web1?view=console');
+    expect(find.byType(SnackBar), findsNothing);
+    blocked = true;
+    await tester.tap(find.byKey(const ValueKey('pop-out')));
+    await tester.pump();
+    expect(find.textContaining('blocked the window'), findsOneWidget);
     await shells.last.exit(0);
     await tester.pumpAndSettle();
   });

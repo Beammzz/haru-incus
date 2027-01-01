@@ -111,7 +111,7 @@ async fn check_sibling_versions(from: &Target, name: &str) -> Result<(), ApiErro
     path = "/api/v1/hosts/{host}/instances/{name}/migrate",
     operation_id = "migrateInstance",
     summary = "Copy or move an instance to another host",
-    description = "Streams an exported archive from the source host straight into the destination host through the hub. The destination instance is left stopped with autostart off, none of incus-ui's marks, and no clashing MAC addresses. Attached volumes aren't included. With `delete_source: true`, deletes the source instance only after the destination succeeds (requires the source to be stopped). Needs a fresh TOTP code.",
+    description = "Streams an exported archive from the source host straight into the destination host through the hub. The destination instance is left stopped with autostart off, none of HaruIncus's marks, and no clashing MAC addresses. Attached volumes aren't included. With `delete_source: true`, deletes the source instance only after the destination succeeds (requires the source to be stopped). Needs a fresh TOTP code.",
     tag = "instances",
     security(("bearer" = []), ("cookie" = [])),
     params(
@@ -266,7 +266,7 @@ async fn run(
         .map_err(|e| {
             let msg = e.message.into_owned();
             if msg.contains("missing field `size`") {
-                "update incus-ui on the destination host first".to_owned()
+                "update HaruIncus on the destination host first".to_owned()
             } else {
                 without_settings(&msg)
             }

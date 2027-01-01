@@ -1,6 +1,6 @@
-import 'package:flutter/services.dart';
+import '../../files/data/device_files_io.dart';
 
-Future<bool> saveRdpFile(String filename, String content) async {
-  await Clipboard.setData(ClipboardData(text: content));
-  return false;
-}
+/// Not to the clipboard: the file signs in by itself, and other apps can read
+/// what is there.
+Future<bool> saveRdpFile(String filename, String content) =>
+    saveDocument(filename, content);

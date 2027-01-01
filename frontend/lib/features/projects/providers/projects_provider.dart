@@ -25,7 +25,7 @@ class ProjectsController extends HostReadController<List<ProjectInfo>> {
       if (error.response?.statusCode != 404) rethrow;
       throw const HubError(
         'hub_too_old',
-        'Update incus-ui on the hub first: it is from before projects.',
+        'Update HaruIncus on the hub first: it is from before projects.',
       );
     }
   }

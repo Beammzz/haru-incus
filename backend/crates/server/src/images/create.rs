@@ -814,7 +814,12 @@ fn is_harmless(device: &Value) -> bool {
 }
 
 /// The `instance.create` job.
-async fn run(target: Target, name: String, body: Value) -> Result<(), String> {
+async fn run(
+    target: Target,
+    name: String,
+    profiles: Vec<Value>,
+    body: Value,
+) -> Result<(), String> {
     // Not cleaned up if this fails: the name may be someone else's.
     target
         .call("POST", "/1.0/instances", Some(body))
@@ -826,7 +831,7 @@ async fn run(target: Target, name: String, body: Value) -> Result<(), String> {
                 e.to_string()
             }
         })?;
-    target.first_start(&name).await
+    target.first_start(&name, &profiles).await
 }
 
 /// Start the `instance.create` job that sends `body`. Anything that gives
@@ -851,7 +856,7 @@ pub(super) async fn spawn(
     if let Some(config) = body["config"].as_object() {
         target.hide_secrets(config);
     }
-    let job = run(target, name.clone(), body);
+    let job = run(target, name.clone(), access.profiles.to_vec(), body);
     let new = NewJob::new("instance.create", host);
     target::spawn_write(state, caller, new, host, project, &name, job)
 }

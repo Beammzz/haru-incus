@@ -42,7 +42,7 @@ pub struct InstanceDetail {
     /// Global addresses of every interface but `lo`.
     pub addresses: Vec<Address>,
     pub disks: Vec<DiskUsage>,
-    /// The image an OCI container made by incus-ui follows, such as
+    /// The image an OCI container made by HaruIncus follows, such as
     /// `docker.io/library/redis:7`.
     #[schema(required = true)]
     pub oci_image: Option<String>,

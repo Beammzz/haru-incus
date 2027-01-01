@@ -192,6 +192,8 @@ class _MigrateDialogState extends ConsumerState<MigrateDialog> {
                 : widget.stopped
                 ? 'Deletes ${instance.name} on the source host only after the '
                       'transfer succeeds.'
+                      '${_snapshots ? '' : ' Its snapshots, if any, are deleted '
+                                'with it: they are not copied.'}'
                 : 'Stop ${instance.name} first to move it.',
           ),
           value: deleteSource,

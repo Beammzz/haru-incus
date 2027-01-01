@@ -14,15 +14,19 @@ use time::OffsetDateTime;
 use utoipa::ToSchema;
 
 use crate::app::AppState;
+use crate::auth::session::unix;
 use crate::error::{ApiError, ErrorResponse};
-use crate::incus;
+use crate::images::create::host_openings;
+use crate::incus::{self, segment};
 use crate::instances::detail::unix_seconds;
+use crate::instances::edit::api::takes_a_host_card;
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, Delete, ReadInstances, WriteInstances};
 use crate::oci::steps::{NEW_FOR, PREVIOUS_OF, Target, config_value, is_version};
 use crate::oci::update::hide_secrets;
-use crate::projects::{InProject, ProjectQuery};
+use crate::projects::{InProject, Project, ProjectQuery};
+use crate::storage::missing;
 
 /// Zero time in RFC 3339: tells Incus a snapshot never expires.
 const NO_EXPIRY: &str = "0001-01-01T00:00:00Z";
@@ -275,6 +279,32 @@ async fn run_restore(mut target: Target, name: String, snap: String) -> Result<(
         .map_err(|e| e.to_string())
 }
 
+/// Whether the instance reaches more of the host as it is in the snapshot: a
+/// restore brings back the settings that it had.
+async fn opens_more(
+    state: &AppState,
+    host: &str,
+    project: &Project,
+    name: &str,
+    snap: &str,
+) -> Result<bool, ApiError> {
+    let path = format!("/1.0/instances/{name}");
+    let now = incus::get(&state.registry, host, &project.path(&path))
+        .await
+        .map_err(missing("no such instance"))?;
+    let path = format!("{path}/snapshots/{}", segment(snap));
+    let then = incus::get(&state.registry, host, &project.path(&path))
+        .await
+        .map_err(missing("no such snapshot"))?;
+    let openings =
+        |record: &Value| host_openings(&record["expanded_config"], &record["expanded_devices"]);
+    if !openings(&then).is_subset(&openings(&now)) {
+        return Ok(true);
+    }
+    let cards = [(project, &now["expanded_devices"], &then["expanded_devices"])];
+    takes_a_host_card(&state.registry, host, cards).await
+}
+
 /// `POST .../{name}/snapshots/{snap}/restore` → `202 {job_id}`. Incus restarts
 /// a running instance around it.
 #[utoipa::path(
@@ -294,9 +324,10 @@ async fn run_restore(mut target: Target, name: String, snap: String) -> Result<(
         (status = 202, description = "Started", body = ActionResponse),
         (status = 400, description = "Bad name", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
-        (status = 403, description = "Cookie request without the CSRF header or the right Origin", body = ErrorResponse),
-        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 403, description = "A snapshot that gives the instance more access to the host than it has now, without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host, instance or snapshot", body = ErrorResponse),
         (status = 409, description = "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)", body = ErrorResponse),
+        (status = 502, description = "Incus refused a read (`incus_error`, with its message)", body = ErrorResponse),
     ),
 )]
 pub async fn restore(
@@ -309,6 +340,13 @@ pub async fn restore(
         return Err(ApiError::BAD_SNAPSHOT_NAME);
     }
     target::check(&state, &host, &project, &name).await?;
+    // Before it is read: in a swap the name is another's for a moment.
+    let _held = state.locks.write(&host, &project.key(&name))?;
+    let access = caller.host_access(&host, unix(state.clock.now()));
+    let may_open = access.is_ok();
+    if opens_more(&state, &host, &project, &name, &snap).await? {
+        access?;
+    }
     let target = Target::new(state.clone(), host.clone(), project.clone());
     let turn = state.locks.host_wide(&host);
     let instance = name.clone();
@@ -316,6 +354,19 @@ pub async fn restore(
         // It brings back the snapshot's profiles and settings, which a change
         // of a profile goes by.
         let _turn = turn.lock().await;
+        // The instance can have lost some access while this waited.
+        if !may_open {
+            let more = opens_more(
+                &target.state,
+                &target.host,
+                &target.project,
+                &instance,
+                &snap,
+            );
+            if more.await.map_err(|e| e.message.into_owned())? {
+                return Err("the snapshot gives it more access to the host than it has now".into());
+            }
+        }
         run_restore(target, instance, snap).await
     };
     let new = NewJob::new("snapshot.restore", &host);

@@ -24,6 +24,7 @@ use url::Url;
 use crate::files::{self, SftpServer};
 use crate::host_shell::HostShell;
 use crate::incus::Incus;
+use crate::pulse::Pulse;
 use crate::state::State;
 use crate::streams::{STREAM_OUTBOX, Streams};
 use crate::updates::Updates;
@@ -50,6 +51,8 @@ pub struct UpdateConfig {
     pub incus_ui_input: String,
     pub allow_reboot: bool,
     pub reboot_note: Option<String>,
+    /// How long a new system has to reach the hub before it is taken back.
+    pub link_wait: Duration,
 }
 
 /// What a link needs from the host.
@@ -63,6 +66,7 @@ pub struct Ctx {
     pub update: Option<UpdateConfig>,
     pub is_hub_host: bool,
     pub updates: Updates,
+    pub pulse: Pulse,
 }
 
 pub type HubSocket = WebSocketStream<TlsStream<TcpStream>>;
@@ -72,6 +76,7 @@ pub type HubSocket = WebSocketStream<TlsStream<TcpStream>>;
 pub async fn run(state: State, ctx: Arc<Ctx>) {
     let mut attempt = 0u32;
     loop {
+        ctx.pulse.moves();
         let hello = hello(&ctx).await;
         let mut up = None;
         match connect(&state).await {
@@ -293,6 +298,9 @@ where
                     Some(Err(e)) => return Err(e).context("reading from the hub"),
                 };
                 last_heard = Instant::now();
+                if !matches!(frame, Message::Close(_)) {
+                    ctx.pulse.heard();
+                }
                 match frame {
                     Message::Text(t) => dispatch(&t, ctx, tx, &inflight, &mut tasks, streams),
                     Message::Binary(b) => match protocol::frame::decode(&b) {

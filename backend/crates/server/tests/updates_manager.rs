@@ -2301,3 +2301,66 @@ async fn a_host_that_cannot_be_updated_is_not_checked() {
         assert!(quiet.is_err(), "asked for a check");
     }
 }
+
+#[tokio::test]
+async fn old_runs_and_rollouts_are_forgotten() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    let host_id = hub.host("homelab", None).await;
+    let other = hub.host("phone", None).await;
+    let run = |i: i64, host_id: &str, state| UpdateRunSummary {
+        id: format!("{host_id}-{i}"),
+        host_id: host_id.into(),
+        rollout_id: None,
+        kind: UpdateRunKind::Update,
+        scope: Some(UpdateScope::IncusUi),
+        state,
+        previous_system: None,
+        target_system: None,
+        message: None,
+        started_at: i,
+        finished_at: None,
+        by_key: false,
+    };
+    let rollout = |i: i64, state| RolloutSummary {
+        id: format!("rollout-{i}"),
+        scope: UpdateScope::IncusUi,
+        state,
+        host_ids: vec![],
+        current_index: 0,
+        message: None,
+        started_at: i,
+        finished_at: (state != RolloutState::Running).then_some(i),
+        by_key: false,
+    };
+    let db = &hub.state.db;
+    let old = run(0, &other, UpdateRunState::Succeeded);
+    store::insert_run(db, &old).await.unwrap();
+    for i in 0..60 {
+        // One that runs is kept, however old.
+        let (ran, rolled) = match i {
+            0 => (UpdateRunState::Verifying, RolloutState::Running),
+            _ => (UpdateRunState::Failed, RolloutState::Failed),
+        };
+        store::insert_run(db, &run(i, &host_id, ran)).await.unwrap();
+        store::insert_rollout(db, &rollout(i, rolled))
+            .await
+            .unwrap();
+    }
+    for (query, kept) in [
+        (
+            "SELECT started_at FROM host_update_runs WHERE host_id = ?",
+            51,
+        ),
+        ("SELECT started_at FROM update_rollouts WHERE id != ?", 51),
+    ] {
+        let mut left: Vec<i64> = sqlx::query_scalar(query)
+            .bind(&host_id)
+            .fetch_all(db)
+            .await
+            .unwrap();
+        left.sort_unstable();
+        assert_eq!(left.len(), kept);
+        assert_eq!((left[0], left[1], left[50]), (0, 10, 59));
+    }
+    assert!(store::get_run(db, &old.id).await.unwrap().is_some());
+}

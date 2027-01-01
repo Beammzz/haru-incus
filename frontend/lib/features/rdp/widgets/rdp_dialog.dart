@@ -6,7 +6,10 @@ import '../../../core/api.dart';
 import '../../../core/confirm.dart';
 import '../../../core/reauth.dart';
 import '../../../core/tokens.dart';
+import '../../hosts/providers/hosts_provider.dart';
+import '../../instances/data/instance_availability.dart';
 import '../../instances/data/instance_view.dart';
+import '../../instances/providers/instances_provider.dart';
 import '../../tasks/providers/local_tasks_provider.dart';
 import '../data/rdp_api.dart';
 import '../data/rdp_download.dart';
@@ -110,7 +113,8 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
             port: port,
             username: _userCtrl.text.trim(),
           );
-      final downloaded = await saveRdpFile(res.filename, res.rdpFile);
+      final saved = await saveRdpFile(res.filename, res.rdpFile);
+      if (!saved) return;
       tasks.record(
         kind: 'session.rdp_short',
         hostId: widget.instance.hostId,
@@ -121,11 +125,7 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            downloaded
-                ? 'Downloaded ${res.filename} (valid 5 min to connect).'
-                : 'Copied ${res.filename} to clipboard (valid 5 min to connect).',
-          ),
+          content: Text('Downloaded ${res.filename} (valid 5 min to connect).'),
         ),
       );
     } on Object catch (e) {
@@ -184,7 +184,7 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
       );
       final res = made;
       if (res == null) return;
-      final downloaded = await saveRdpFile(res.filename, res.rdpFile);
+      // It works from now on, whether its file is saved or not.
       tasks.record(
         kind: 'session.rdp_long',
         hostId: widget.instance.hostId,
@@ -192,18 +192,27 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
         target: widget.instance.name,
         message: '${res.token.label} (port $port)',
       );
+      if (mounted) {
+        _labelCtrl.clear();
+        _daysCtrl.clear();
+        setState(() {
+          _tokens = [res.token, ...?_tokens];
+        });
+      }
+      final saved = await saveRdpFile(res.filename, res.rdpFile);
       if (!mounted) return;
-      _labelCtrl.clear();
-      _daysCtrl.clear();
-      setState(() {
-        _tokens = [res.token, ...?_tokens];
-      });
+      if (!saved) {
+        setState(
+          () => _actionError =
+              'The file of "${res.token.label}" was not saved, and it is shown '
+              'only once. Revoke it, and create another.',
+        );
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            downloaded
-                ? 'Saved "${res.token.label}" and downloaded ${res.filename}.'
-                : 'Saved "${res.token.label}" and copied ${res.filename} to clipboard.',
+            'Saved "${res.token.label}" and downloaded ${res.filename}.',
           ),
         ),
       );
@@ -262,7 +271,19 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final canCreate = widget.hostOnline && widget.instance.isRunning;
+    // As they are now, not as they were when the dialog was opened.
+    final instance =
+        ref
+            .watch(instancesProvider)
+            .value
+            ?.where((i) => i.ref == widget.instance.ref)
+            .firstOrNull ??
+        widget.instance;
+    final hosts = ref.watch(hostsByIdProvider);
+    final hostOnline = hosts.isEmpty
+        ? widget.hostOnline
+        : availabilityOf(instance, hosts).online;
+    final canCreate = hostOnline && instance.isRunning;
     final canQuick = canCreate && !_busyQuick;
     return AlertDialog(
       title: Text('RDP · ${widget.instance.name}'),
@@ -317,7 +338,7 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
               ),
               if (!canCreate)
                 Text(
-                  !widget.hostOnline
+                  !hostOnline
                       ? 'Host is offline — creating new .rdp files requires the host '
                             'online to verify RDP on the guest, but you can still revoke '
                             'saved tokens below.'

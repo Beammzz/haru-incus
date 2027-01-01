@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../support/fake_events.dart';
 import '../../support/fake_hub.dart';
 import '../../support/harness.dart';
 
@@ -51,21 +54,39 @@ Future<void> _pump(WidgetTester tester) async {
   }
 }
 
-/// Opens the dialog and asks for a saved file; gives what the clipboard gets,
-/// which is where a file goes in tests.
-Future<List<String>> _save(WidgetTester tester, FakeHub hub) async {
-  final copied = <String>[];
+/// Opens the dialog and asks for a saved file; gives what is written to the
+/// place that was picked. Without a [place], none is.
+Future<List<String>> _save(
+  WidgetTester tester,
+  FakeHub hub, {
+  String? place = 'content://picked',
+  FakeEvents? events,
+}) async {
+  final saved = <String>[];
   final messenger = tester.binding.defaultBinaryMessenger;
-  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-    if (call.method == 'Clipboard.setData') {
-      copied.add((call.arguments as Map)['text'] as String);
+  const channel = MethodChannel('dev.harumi.haruincus/documents');
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    switch (call.method) {
+      case 'create':
+        expect(call.arguments, 'web1.rdp');
+        return place;
+      case 'openWrite':
+        return 1;
+      case 'write':
+        saved.add(utf8.decode((call.arguments as Map)['bytes'] as List<int>));
     }
+    return null;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  // It would be there for other apps to read.
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    expect(call.method, isNot('Clipboard.setData'));
     return null;
   });
   addTearDown(
     () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
   );
-  await pumpApp(tester, hub: hub);
+  await pumpApp(tester, hub: hub, events: events);
   await tester.tap(_key('open:h-a/web1'));
   await tester.pumpAndSettle();
   await tester.tap(_key('rdp:h-a/web1').last);
@@ -73,7 +94,7 @@ Future<List<String>> _save(WidgetTester tester, FakeHub hub) async {
   await tester.enterText(_key('rdp-label'), 'Laptop');
   await tester.tap(_key('rdp-create-saved'));
   await _pump(tester);
-  return copied;
+  return saved;
 }
 
 bool _canSave(WidgetTester tester) =>
@@ -85,9 +106,9 @@ void main() {
     tester,
   ) async {
     final hub = _hub();
-    final copied = await _save(tester, hub);
+    final saved = await _save(tester, hub);
     expect(_key('code'), findsOneWidget);
-    expect(copied, isEmpty);
+    expect(saved, isEmpty);
 
     await tester.enterText(_key('code'), '123456');
     await tester.tap(_key('confirm-code'));
@@ -100,7 +121,7 @@ void main() {
       'label': 'Laptop',
       'port': 3389,
     });
-    expect(copied, [_file]);
+    expect(saved, [_file]);
     expect(find.text('Laptop (port 3389)'), findsOneWidget);
     expect(_canSave(tester), isTrue);
   });
@@ -109,12 +130,12 @@ void main() {
     tester,
   ) async {
     final hub = _hub();
-    final copied = await _save(tester, hub);
+    final saved = await _save(tester, hub);
     await tester.tap(_key('cancel-code'));
     await _pump(tester);
 
     expect(hub.sent('POST', _tokens), hasLength(1));
-    expect(copied, isEmpty);
+    expect(saved, isEmpty);
     expect(find.text('a fresh code is needed'), findsNothing);
     expect(find.text('No saved .rdp files for this instance.'), findsOneWidget);
     // It can be asked for again, with what was typed.
@@ -124,9 +145,9 @@ void main() {
 
   testWidgets('a session that is fresh is not asked', (tester) async {
     final hub = _hub()..reply('POST', _tokens, _created);
-    final copied = await _save(tester, hub);
+    final saved = await _save(tester, hub);
     expect(_key('code'), findsNothing);
-    expect(copied, [_file]);
+    expect(saved, [_file]);
   });
 
   testWidgets('what else the hub refuses is said', (tester) async {
@@ -136,8 +157,34 @@ void main() {
         _tokens,
         FakeReply.error(409, 'conflict', 'port 3389 is not reachable'),
       );
-    final copied = await _save(tester, hub);
+    final saved = await _save(tester, hub);
     expect(find.text('port 3389 is not reachable'), findsOneWidget);
-    expect(copied, isEmpty);
+    expect(saved, isEmpty);
+  });
+
+  testWidgets('a file that is saved nowhere is said to be lost', (
+    tester,
+  ) async {
+    final hub = _hub()..reply('POST', _tokens, _created);
+    final saved = await _save(tester, hub, place: null);
+    expect(saved, isEmpty);
+    expect(find.text('Laptop (port 3389)'), findsOneWidget);
+    expect(find.textContaining('was not saved'), findsOneWidget);
+  });
+
+  testWidgets('an instance that stops meanwhile gets no more files', (
+    tester,
+  ) async {
+    final events = FakeEvents();
+    final hub = _hub()..reply('POST', _tokens, _created);
+    await _save(tester, hub, events: events);
+    expect(_canSave(tester), isTrue);
+    events.emit({
+      'type': 'instance.updated',
+      'instance': instance('h-a', 'alpha', 'web1', status: 'Stopped'),
+    });
+    await _pump(tester);
+    expect(_canSave(tester), isFalse);
+    expect(find.textContaining('Instance is not running'), findsOneWidget);
   });
 }

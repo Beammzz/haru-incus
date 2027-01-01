@@ -1,1 +1,1 @@
-const void Function(String path, String name)? openPopoutWindow = null;
+const bool Function(String path, String name)? openPopoutWindow = null;
