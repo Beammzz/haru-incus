@@ -34,7 +34,7 @@ GitHub Actions builds them once per version; a host downloads the files and chec
 ## Security
 - What `stable` points at runs as root on every host. Whoever can push to `main` or `stable`, or change a workflow there, can change it: protect the account and both branches.
 - The files are built on `main`, or by the pull request's run that tested the same tree ([spec-ci-speed](spec-ci-speed.md#security)). The release key's signature and the published hashes are made only on `main`.
-- Only the job `publish` may write to the repo, and only on `main`. Only the job `sign` gets the Android key ([spec-apk-signing](spec-apk-signing.md)). Actions and the build image are pinned.
+- Only the job `publish` may write to the repo, and only on `main`. Only the job `sign` gets the Android key ([spec-apk-signing](spec-apk-signing.md)). Actions, the build images and every dependency are pinned ([guide-dependencies](../guides/guide-dependencies.md)).
 - The hashes are in the flake, so replacing a file of a release makes hosts refuse it.
 
 ## Decisions

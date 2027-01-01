@@ -67,6 +67,8 @@ The commands below run where `incus` reaches it, in a checkout of this repo (fro
 
 - A new Flutter version: change the version and checksum in `setup.sh`, and take the SDK versions from
   `packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt` in that Flutter. Gradle's SDK auto-download is off, so a missing package fails the build.
+- Gradle refuses any library or plugin whose SHA-256 isn't in `frontend/android/gradle/verification-metadata.xml`. After a change of Flutter, a plugin,
+  the Android Gradle Plugin or Kotlin, write it again: see [guide-dependencies](guide-dependencies.md#update-one).
 - A new Gradle version: change `distributionSha256Sum` in `frontend/android/gradle/wrapper/gradle-wrapper.properties` with `distributionUrl`,
   to the value Gradle publishes at that URL plus `.sha256`.
 
