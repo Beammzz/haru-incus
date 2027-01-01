@@ -482,6 +482,7 @@ pub(crate) mod tests {
             update: None,
             is_hub_host: false,
             updates: crate::updates::Updates::new(),
+            pulse: crate::pulse::Pulse::default(),
         })
     }
 

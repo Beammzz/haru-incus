@@ -107,6 +107,23 @@ in
         '';
       };
 
+      undoIfLost = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Go back to the system before when, after an update or a rollback from
+          the app, the agent doesn't reach the hub within `undoAfterMinutes`.
+          Such a host could only be mended from a shell of its own.
+        '';
+      };
+
+      undoAfterMinutes = lib.mkOption {
+        # The hub gives up on a host after 30.
+        type = lib.types.ints.between 1 25;
+        default = 10;
+        description = "How long a new system has to reach the hub.";
+      };
+
       isHubHost = lib.mkOption {
         type = lib.types.bool;
         # A host with only the agent module doesn't have the hub's options.
@@ -184,6 +201,11 @@ in
               "--update-incus-ui-input=${update.incusUiInput}"
             ]
             ++ lib.optional update.allowReboot "--allow-reboot"
+            # An update looks for this name in the unit of the new system.
+            ++ lib.optionals update.undoIfLost [
+              "--link-file=/run/incus-ui-agent.linked"
+              "--undo-after=${toString update.undoAfterMinutes}"
+            ]
             ++ lib.optional (update.rebootNote != null) "--reboot-note=${update.rebootNote}"
           )
           ++ lib.optional update.isHubHost "--is-hub-host"
@@ -192,6 +214,13 @@ in
         StateDirectoryMode = "0700";
         Restart = "always";
         RestartSec = 5;
+        # It ends by itself only when it isn't enrolled: nothing to try again.
+        RestartPreventExitStatus = 0;
+        # Also when its link to the hub hangs, rather than is down.
+        WatchdogSec = 180;
+        # A dump would have the key. Only the soft limit, as the host's shells
+        # get it too.
+        LimitCORE = "0:infinity";
         # Else a nix that is killed for want of memory (a check or a preview)
         # ends the agent, and with it the open shells.
         OOMPolicy = "continue";

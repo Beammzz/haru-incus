@@ -1,7 +1,8 @@
 # NixOS VM test: the way out of a bad release. On a real machine, the hub updates
 # its own host to a system in which the hub and the agent are restarted, then to
-# a release whose Incus doesn't start, and back from there; all of it through the
-# hub's API, as the app does. Don't release what fails this.
+# a release whose Incus doesn't start, and back from there, then to one whose agent
+# can't reach the hub, which the host has to leave by itself; all of it through
+# the hub's API, as the app does. Don't release what fails this.
 self:
 { ... }:
 let
@@ -48,6 +49,7 @@ in
         update = {
           enable = true;
           flake = flakeDir;
+          undoAfterMinutes = 5;
         };
       };
 
@@ -60,6 +62,11 @@ in
             serviceConfig.ExecStartPost = lib.mkForce "";
           };
         }
+      ];
+
+      specialisation.lost.configuration = lib.mkMerge [
+        (release "lost")
+        { systemd.services.incus-ui-agent.serviceConfig.IPAddressDeny = "any"; }
       ];
 
       environment.systemPackages = [
@@ -83,7 +90,7 @@ in
     machine.succeed(f"nix-env -p {profile} --set {first}")
     system = {
         name: machine.succeed(f"readlink -f {first}/specialisation/{name}").strip()
-        for name in ["good", "bad"]
+        for name in ["good", "bad", "lost"]
     }
 
     machine.succeed("admin-init ${username} '${password}' /root/totp-secret")
@@ -142,7 +149,7 @@ in
             run = get(f"/updates/runs/{run_id}")
             return run is not None and run["state"] not in ["running", "verifying"]
 
-        retry(over, timeout_seconds=600)
+        retry(over, timeout_seconds=1200)
         run = get(f"/updates/runs/{run_id}")
         print(run["log"])
         return run
@@ -190,5 +197,40 @@ in
         machine.succeed("systemctl restart incus.service")
         machine.wait_for_unit("incus.service")
         retry(can_update, timeout_seconds=120)
+
+    with subtest("a release whose agent can't reach the hub is taken back"):
+        release("lost")
+        before = machine.succeed("cat ${flakeDir}/flake.lock")
+        fresh_code()
+        run = finished(post(f"{host}/update", {"scope": "all"})["run_id"])
+        assert run["state"] == "failed", run
+        assert "so the system before is back" in run["message"], run
+        assert live() == system["good"]
+        assert machine.succeed(f"readlink -f {profile}").strip() == system["good"]
+        assert machine.succeed("cat ${flakeDir}/flake.lock") == before
+        retry(can_update, timeout_seconds=120)
+
+    with subtest("systemd watches both"):
+        for unit in ["incus-ui", "incus-ui-agent"]:
+            assert machine.succeed(f"systemctl show -p WatchdogUSec --value {unit}").strip() != "0"
+            # It would have been killed by now if it didn't say that it is well.
+            assert machine.succeed(f"systemctl show -p NRestarts --value {unit}").strip() == "0"
+            pinged = f"systemctl show -p WatchdogTimestampMonotonic --value {unit}"
+            earlier = int(machine.succeed(pinged))
+            retry(lambda _: int(machine.succeed(pinged)) > earlier, timeout_seconds=150)
+
+    with subtest("the hub is backed up, and a backup brings it back"):
+        machine.succeed("systemctl start incus-ui-backup.service")
+        backup = machine.succeed("ls -d /var/lib/incus-ui-backup/incus-ui-*").strip()
+        assert sorted(machine.succeed(f"ls {backup}").split()) == [
+            "hub.crt", "hub.key", "incus-ui.db",
+        ]
+        machine.succeed("systemctl stop incus-ui && rm -rf /var/lib/incus-ui/*")
+        machine.succeed(
+            f"install -o incus-ui -g incus-ui -m 0600 {backup}/* /var/lib/incus-ui/"
+        )
+        machine.succeed("systemctl start incus-ui")
+        # The same sign-in, and the agent knows the hub again.
+        retry(can_update, timeout_seconds=300)
   '';
 }

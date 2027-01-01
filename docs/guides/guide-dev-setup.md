@@ -106,6 +106,7 @@ Why: [spec-apk-signing](../specs/spec-apk-signing.md).
   set `INCUS_UI_KEY_PROPERTIES` to the absolute path of a `key.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`).
 
 ## Deploy with the NixOS modules
+Step by step, with a check after each: [guide-redeploy](guide-redeploy.md). This is the detail behind it.
 - The flake has `nixosModules.hub` (`services.incus-ui-hub`) and `nixosModules.agent` (`services.incus-ui-agent`); on the branch `stable`
   they download the released files, elsewhere they build from source ([spec-releases](../specs/spec-releases.md)). In the host's flake, add the input:
   ```nix
@@ -187,6 +188,7 @@ services.incus-ui-agent.update = {
   # target = config.networking.hostName;       # default: nixosConfigurations.<target>
   # incusUiInput = "incus-ui";                 # default: the input that "Update HaruIncus" changes
   # allowReboot = false;                       # default true, false with boot.kernel.enable = false
+  # undoIfLost = true;                       # a system that can't reach the hub within undoAfterMinutes (10) is undone
   # rebootNote = "Flash the new boot image.";  # shown when a reboot is needed but not allowed
 };
 ```
@@ -199,7 +201,7 @@ services.incus-ui-agent.update = {
 - "Roll back" doesn't touch `flake.lock`, so the host then counts as "Up to date" on the older version. To go forward again, "Roll back" to the newer generation.
 - "Roll back" to a generation from before HaruIncus 1.0 can't be undone from the app: its agent has no updates. Go forward again over SSH.
   On the hub's host, roll the other hosts back first: an older hub refuses newer agents.
-- If an update breaks the agent or the network, the app can't help either. On the host, as root: `nixos-rebuild switch --rollback`.
+- If an update breaks the agent or the network, the host goes back by itself after 10 min ([spec-updates](../specs/spec-updates.md#a-host-that-loses-the-hub)). By hand, on the host as root: `nixos-rebuild switch --rollback`.
 
 ## Decisions
 - 2026-12-20: `result*` symlinks and `/backend/target/` are gitignored.

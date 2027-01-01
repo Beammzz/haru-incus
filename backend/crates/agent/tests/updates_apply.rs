@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use agent::host_shell::HostShell;
 use agent::incus::Incus;
 use agent::link::{self, Ctx, UpdateConfig};
-use agent::updates::{RunKind, RunState, RunStatus, StatusReply, ToolBins, UpdateScope, Updates};
+use agent::updates::{
+    ApplyArgs, RunKind, RunState, RunStatus, StatusReply, ToolBins, UpdateScope, Updates, runner,
+};
 use protocol::AgentMsg;
 use serde_json::{Value, json};
 
@@ -110,6 +112,7 @@ fn apply_ctx(
         update,
         is_hub_host: false,
         updates: Updates::with_tools(tools).with_self_exe(agent_exe()),
+        pulse: agent::pulse::Pulse::default(),
     })
 }
 
@@ -240,6 +243,7 @@ exit 1
         incus_ui_input: "incus-ui".into(),
         allow_reboot: false,
         reboot_note: None,
+        link_wait: agent::updates::runner::LINK_WAIT,
     };
     let ctx = apply_ctx(root.clone(), state_dir.clone(), Some(cfg), &bin_dir);
 
@@ -386,6 +390,7 @@ exit 1
         incus_ui_input: "incus-ui".into(),
         allow_reboot: false,
         reboot_note: None,
+        link_wait: agent::updates::runner::LINK_WAIT,
     };
     let ctx = apply_ctx(root.clone(), state_dir.clone(), Some(cfg.clone()), &bin_dir);
 
@@ -596,6 +601,7 @@ async fn rollback_switches_to_chosen_or_previous_generation() {
         incus_ui_input: "incus-ui".into(),
         allow_reboot: false,
         reboot_note: None,
+        link_wait: agent::updates::runner::LINK_WAIT,
     };
     let ctx = apply_ctx(root.clone(), state_dir.clone(), Some(cfg), &bin_dir);
 
@@ -846,6 +852,7 @@ async fn concurrent_start_returns_busy_and_stale_active_reconciles_to_failed() {
         incus_ui_input: "incus-ui".into(),
         allow_reboot: true,
         reboot_note: None,
+        link_wait: agent::updates::runner::LINK_WAIT,
     };
     let ctx = apply_ctx(root.clone(), state_dir.clone(), Some(cfg), &bin_dir);
 
@@ -980,6 +987,7 @@ async fn reboot_refuses_not_configured_reboot_disabled_and_busy_and_schedules_wh
         incus_ui_input: "incus-ui".into(),
         allow_reboot: false,
         reboot_note: Some("reflash boot image".into()),
+        link_wait: agent::updates::runner::LINK_WAIT,
     };
     let ctx_no_reboot = apply_ctx(
         root.clone(),
@@ -999,6 +1007,7 @@ async fn reboot_refuses_not_configured_reboot_disabled_and_busy_and_schedules_wh
         incus_ui_input: "incus-ui".into(),
         allow_reboot: true,
         reboot_note: None,
+        link_wait: agent::updates::runner::LINK_WAIT,
     };
     let updates_dir = state_dir.join("updates");
     std::fs::create_dir_all(&updates_dir).unwrap();
@@ -1066,6 +1075,7 @@ async fn host_shutdown_gates_and_delays_systemctl() {
         incus_ui_input: "incus-ui".into(),
         allow_reboot: false,
         reboot_note: Some("reflash boot image".into()),
+        link_wait: agent::updates::runner::LINK_WAIT,
     };
     let ctx_no_reboot = apply_ctx(
         root.clone(),
@@ -1085,6 +1095,7 @@ async fn host_shutdown_gates_and_delays_systemctl() {
         incus_ui_input: "incus-ui".into(),
         allow_reboot: true,
         reboot_note: None,
+        link_wait: agent::updates::runner::LINK_WAIT,
     };
     let ctx_shutdown = apply_ctx(
         root.clone(),
@@ -1183,6 +1194,7 @@ exit 1
         incus_ui_input: "-incus-ui".into(),
         allow_reboot: false,
         reboot_note: None,
+        link_wait: agent::updates::runner::LINK_WAIT,
     };
     let ctx = apply_ctx(root.clone(), state_dir.clone(), Some(cfg), &bin_dir);
 
@@ -1328,6 +1340,7 @@ esac
             incus_ui_input: "incus-ui".into(),
             allow_reboot: false,
             reboot_note: None,
+            link_wait: agent::updates::runner::LINK_WAIT,
         };
         apply_ctx(
             self.root.clone(),
@@ -1710,4 +1723,142 @@ async fn a_start_that_systemd_refuses_fails_and_leaves_nothing_active() {
     host.fake_nix(&host.store.join("none"), "exit 1");
     unwrap_ok(start_all(&ctx, "run-next").await);
     wait_for_finish(&ctx, "run-next").await;
+}
+
+impl FakeHost {
+    /// Say where the agent of `system` writes that the hub answers.
+    fn has_link_file(&self, system: &Path) -> PathBuf {
+        let file = self.bin.join("linked");
+        let units = system.join("etc/systemd/system");
+        std::fs::create_dir_all(&units).unwrap();
+        let unit = format!(
+            "[Service]\nExecStart=\"/a\" \"--link-file={}\"\n",
+            file.display()
+        );
+        std::fs::write(units.join("incus-ui-agent.service"), unit).unwrap();
+        file
+    }
+
+    /// What the detached updater does, from a live system `old` to `new`.
+    async fn applies(&self, old: &Path, new: &Path, kind: RunKind, wait: Duration) -> RunStatus {
+        let live = self.root.join("run/current-system");
+        let _ = std::fs::remove_file(&live);
+        symlink(old, &live).unwrap();
+        self.fake_nix(new, "");
+        let profiles = self.root.join("nix/var/nix/profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        let _ = symlink(new, profiles.join("system-1-link"));
+        let ctx = self.ctx();
+        let args = ApplyArgs {
+            state_dir: self.state_dir.clone(),
+            run_id: "r1".into(),
+            kind,
+            scope: (kind == RunKind::Update).then_some(UpdateScope::All),
+            flake: Some(self.flake.clone()),
+            target: Some("homelab".into()),
+            incus_ui_input: "incus-ui".into(),
+            generation: Some(1),
+            root: self.root.clone(),
+            link_wait: wait,
+        };
+        let tools = ToolBins {
+            nix: self.bin.join("nix"),
+            nix_env: self.bin.join("nix-env"),
+            systemd_run: self.bin.join("systemd-run"),
+            systemctl: self.bin.join("systemctl"),
+        };
+        let _ = runner::apply(args, &tools).await;
+        status_of(&ctx, "r1").await
+    }
+
+    fn live(&self) -> PathBuf {
+        std::fs::read_link(self.root.join("run/current-system")).unwrap()
+    }
+
+    fn lock(&self) -> String {
+        std::fs::read_to_string(self.flake.join("flake.lock")).unwrap()
+    }
+}
+
+/// Nobody can reach such a host from the app.
+#[tokio::test]
+async fn a_system_that_loses_the_hub_is_taken_back() {
+    for (kind, code) in [
+        (RunKind::Update, 0),
+        // As when it is the agent that didn't start.
+        (RunKind::Update, 4),
+        (RunKind::Rollback, 0),
+    ] {
+        let host = FakeHost::new("lost");
+        let calls = host.bin.join("nix-env.log");
+        write_executable(
+            &host.bin.join("nix-env"),
+            &format!("#!/bin/sh\necho \"$*\" >> \"{}\"\n", calls.display()),
+        );
+        let old = host.system("old", true, 0);
+        let new = host.system("new", true, code);
+        // That of the agent before.
+        let file = host.has_link_file(&new);
+        std::fs::write(&file, "").unwrap();
+        let run = host.applies(&old, &new, kind, Duration::ZERO).await;
+        assert_eq!(run.state, RunState::Failed, "{run:?}");
+        let why = "the agent of the new system didn't reach the hub in 0 min, \
+                   so the system before is back";
+        assert_eq!(run.error.as_deref(), Some(why));
+        assert_eq!(host.live(), old);
+        assert_eq!(host.lock(), old_lock_json());
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        let last = calls.lines().last().unwrap();
+        assert!(
+            last.ends_with(&format!("--set {}", old.display())),
+            "{last}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_system_that_reaches_the_hub_stays() {
+    let host = FakeHost::new("linked");
+    let old = host.system("old", true, 0);
+    let new = host.system("new", true, 0);
+    let file = host.has_link_file(&new);
+    let agent = tokio::spawn(async move {
+        loop {
+            std::fs::write(&file, "").unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let wait = Duration::from_secs(20);
+    let run = host.applies(&old, &new, RunKind::Update, wait).await;
+    agent.abort();
+    assert_eq!(run.state, RunState::Succeeded, "{run:?}");
+    assert_eq!(host.live(), new);
+    assert_ne!(host.lock(), old_lock_json());
+}
+
+/// A system before this one, or a host without the hub's agent: nothing to go by.
+#[tokio::test]
+async fn a_system_without_a_link_file_isnt_waited_for() {
+    let host = FakeHost::new("unknown");
+    let old = host.system("old", true, 0);
+    let new = host.system("new", true, 0);
+    let run = host
+        .applies(&old, &new, RunKind::Update, Duration::ZERO)
+        .await;
+    assert_eq!(run.state, RunState::Succeeded, "{run:?}");
+    assert_eq!(host.live(), new);
+}
+
+#[tokio::test]
+async fn a_way_back_that_fails_says_so() {
+    let host = FakeHost::new("stuck");
+    let old = host.system("old", true, 1);
+    let new = host.system("new", true, 0);
+    host.has_link_file(&new);
+    let run = host
+        .applies(&old, &new, RunKind::Update, Duration::ZERO)
+        .await;
+    let error = run.error.unwrap();
+    let why = "going back to the system before: its switch exited with exit status: 1";
+    assert!(error.ends_with(why), "{error}");
 }

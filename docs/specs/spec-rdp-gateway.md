@@ -54,7 +54,7 @@ summary: Native RDP over HTTPS via Microsoft RD Gateway (MS-TSGU WebSocket), UUI
 
 ## App
 - **RDP** button on a running instance's detail page opens an RDP dialog:
-  - Quick connect: optional port (default `3389`) and optional username, downloads `<instance>.rdp` (web download; copy/share on Android).
+  - Quick connect: optional port (default `3389`) and optional username, downloads `<instance>.rdp` (Android asks where to; never to the clipboard, where other apps could read it).
   - Saved `.rdp` files: create a named reusable `.rdp` file (optional expiry in days; asks for a new code), view existing tokens with last-used / expiry timestamps, and revoke them.
 
 ## Decisions

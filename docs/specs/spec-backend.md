@@ -29,10 +29,14 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - On NixOS: `services.incus-ui-hub` (`nixosModules.hub` in the flake). Its `settings` (TOML) become `/etc/incus-ui/config.toml`;
   `data_dir` is `/var/lib/incus-ui` and `web_dir` defaults to the flake's `web-release` package (downloads the tagged web build on `stable`, builds `web` elsewhere). Unit `incus-ui` runs as the static system user/group
   `incus-ui`, `StateDirectory=incus-ui` (0700), `Restart=always` (5 s), hardened (`ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`,
-  `NoNewPrivileges`, no capabilities, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `MemoryDenyWriteExecute`, `@system-service` syscalls).
+  `NoNewPrivileges`, no capabilities, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `MemoryDenyWriteExecute`, `@system-service` syscalls, no core dumps, as they would have its keys).
   `openFirewallOn` (default none) opens the `bind` port and `openAgentFirewallOn` (default none) the `agent_bind` port on the listed interfaces only
   (per-interface rules, for example `[ "wt0" ]`); they are separate because agents may reach the hub through a LAN interface that browsers do not use.
-  The user is made with `sudo -u incus-ui incus-ui admin init --config /etc/incus-ui/config.toml`.
+  The user is made with `sudo -u incus-ui incus-ui admin init --config /etc/incus-ui/config.toml`, also before the first start (`data_dir` is made by tmpfiles).
+- Watchdog (`watchdog.rs`, `WatchdogSec=120`): the hub pings systemd only while its database answers a query within some seconds; else, or when it hangs, systemd starts it again.
+- Backup (`backup.rs`): `incus-ui admin backup --config FILE --to DIR [--keep 14]` copies the database (`VACUUM INTO`, then `quick_check`), `hub.crt` and `hub.key` into `DIR/incus-ui-<UTC time>/`, while the hub runs, and removes all but the newest `--keep`.
+  Only a finished one gets that name. On NixOS `services.incus-ui-hub.backup = { enable ? true; dir ? "/var/lib/incus-ui-backup"; keep ? 14; startAt ? "*-*-* 03:40:00"; }` runs it daily as `incus-ui-backup.service`.
+  A backup holds the password hash, the TOTP secret and the hub's key. How to restore one: [guide-recovery](../guides/guide-recovery.md).
 - `/etc/incus-ui/config.toml`: `bind` (NetBird IP:`8484`, app API + web), `agent_bind` (`0.0.0.0:8485`, agents; mTLS only),
   `agent_urls` (list put in enrollment tokens, LAN first; at least one, each a plain `https://host[:port]/`: no user, path, query or fragment, else the hub refuses to start), `public_origin` (`https://incus.example.com`),
   `trusted_proxies` (IPs allowed to set `X-Forwarded-For`), `data_dir`, `web_dir` (optional), `diag` (bool, default `false`, see Diagnostics).
@@ -684,11 +688,13 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
   the JSON `404 not_found`, never `index.html`. Paths that climb out of `web_dir` (`..`, also percent-encoded) never serve a file outside it
   (`tower-http` `ServeDir`; test `traversal_stays_in_web_dir`).
 - Every static response (files, the index fallback, 304s and static 404s; not API or `/diag` responses) carries
-  `Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
+  `Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `Cache-Control: no-cache`.
   `no-cache` means "revalidate": the browser keeps its copy and asks with `If-None-Match`, which costs a 304.
   It is on every file, not just `index.html`: a build in the Nix store has a 1970 mtime, so without it browsers would treat `main.dart.js` as fresh for years.
-- `Strict-Transport-Security: max-age=63072000; includeSubDomains` rides on *every* response (API, static, errors — not only static), set by a router-wide layer.
+- `Strict-Transport-Security: max-age=63072000; includeSubDomains` rides on *every* response (API, static, errors — not only static), set by a router-wide layer (`safe_headers` in `app.rs`).
+  That layer also gives every response that has none of its own: `nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `Cache-Control: no-store`,
+  `Cross-Origin-Opener-Policy` and `-Resource-Policy: same-origin`, and a `Permissions-Policy` without camera, microphone and the like.
   TLS is terminated at the reverse proxy, but the header reaches the browser over the proxied HTTPS connection, so the browser pins HTTPS and skips the cleartext
   first hop sslstrip needs. No `preload` (that needs a separate submission to the browser preload list). Reducing the first-ever-visit window further is an edge concern
   (HSTS preload, and a canonical HTTP→HTTPS redirect at the proxy that does not echo the request `Host`).
@@ -702,6 +708,9 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
 - The app calls the API from the same origin (`connect-src 'self'`, which covers the event WebSocket). Android builds are not subject to this CSP.
 - Known gap: Flutter's engine would fetch Noto fallback fonts (for glyphs Roboto lacks, such as CJK or emoji) from `fonts.gstatic.com`;
   the CSP blocks that, so such glyphs show as empty boxes.
+
+## Health
+- `GET /healthz` needs no sign-in: `200 ok`, or `503` when the database doesn't answer. For a monitor outside ([guide-redeploy](../guides/guide-redeploy.md#watch-it-from-outside)). A hub that hangs doesn't answer at all.
 
 ## Diagnostics
 - For testing a reverse proxy, not for normal use. Config `diag = true` adds `GET /diag` (an HTML page), `GET /api/v1/diag/headers` (the TCP peer and

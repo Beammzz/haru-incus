@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.5.2"
+    "version": "1.6.0"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -14601,11 +14601,21 @@
         "tags": [
           "diag"
         ],
-        "summary": "Liveness check",
+        "summary": "Health check",
         "operationId": "healthz",
         "responses": {
           "200": {
             "description": "`ok`",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database doesn't answer",
             "content": {
               "text/plain": {
                 "schema": {
@@ -17068,7 +17078,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The generation to switch to; without it, the newest one that is not\ncurrent.",
+            "description": "The generation to switch to; without it, the one before the current\none, or the newest if the current one is the oldest.",
             "minimum": 0
           }
         },

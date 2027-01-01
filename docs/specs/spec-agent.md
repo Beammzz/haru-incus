@@ -19,21 +19,24 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 ## Runtime
 - Rust, same Cargo workspace as the backend (`backend/crates/agent`), sharing `backend/crates/protocol`.
 - systemd service as root: it needs `/var/lib/incus/unix.socket` and must open root shells. It must build for `x86_64` and `aarch64`.
-- On NixOS it's a module (`services.incus-ui-agent = { enable; shellUser ? "root"; firewall.enable ? true; update = { enable; flake; target; incusUiInput; allowReboot; rebootNote; isHubHost; }; }`, `nixosModules.agent` in the flake; update options in [spec-updates](spec-updates.md)): unit `incus-ui-agent`,
+- On NixOS it's a module (`services.incus-ui-agent = { enable; shellUser ? "root"; firewall.enable ? true; update = { enable; flake; target; incusUiInput; allowReboot; rebootNote; isHubHost; undoIfLost; undoAfterMinutes; }; }`, `nixosModules.agent` in the flake; update options in [spec-updates](spec-updates.md)): unit `incus-ui-agent`,
   `run --state-dir /var/lib/incus-ui-agent`, `StateDirectory` 0700, `Wants=`/`After=incus.service` (not `Requires=`: without Incus the host must still be updatable and rolled back from the app), `Restart=always`, `RestartSec=5`,
   and `ConditionPathExists=/var/lib/incus-ui-agent/hub.toml`, so it is skipped until enrolled. Enrolling is manual:
   `incus-ui-agent enroll - --state-dir /var/lib/incus-ui-agent` (token on stdin), then `systemctl start incus-ui-agent`
   ([guide-dev-setup](../guides/guide-dev-setup.md)). Tested by the flake's `checks.<system>.modules` VM test.
 - State in `/var/lib/incus-ui-agent/` (0700, `--state-dir`): `agent.crt`, `agent.key` (0600), `hub.toml` (`hub_urls`, `hub_fingerprint`, `host_id`).
 - CLI: `incus-ui-agent enroll <token|-> [--state-dir DIR] [--force]` and
-  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root] [--login-program login] [--sftp-server PATH] [--disable-auto-firewall] [--update-flake DIR] [--update-target HOST] [--update-incus-ui-input NAME] [--allow-reboot] [--reboot-note TEXT] [--is-hub-host]`.
+  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root] [--login-program login] [--sftp-server PATH] [--disable-auto-firewall] [--update-flake DIR] [--update-target HOST] [--update-incus-ui-input NAME] [--allow-reboot] [--reboot-note TEXT] [--is-hub-host] [--link-file PATH] [--undo-after MIN]`.
   `enroll -` reads the token from stdin (whitespace trimmed) and is the preferred form, since an argument shows in `/proc/<pid>/cmdline`;
-  the token as an argument still works. `run` without a `hub.toml` logs "not enrolled; run `incus-ui-agent enroll <token>`" and exits 0, so systemd doesn't restart-loop on it.
+  the token as an argument still works. `run` without a `hub.toml` logs "not enrolled; run `incus-ui-agent enroll <token>`" and exits 0, so systemd doesn't restart-loop on it (`RestartPreventExitStatus=0`).
   `--sftp-server` is OpenSSH's, for the files of the host itself; without it they are `unsupported`. The module passes it.
   `--shell-user` must match `[a-z_][a-z0-9_-]*` as a whole, else `run` exits 1 (enrolled or not): `login` could take it for an option. The module's `shellUser` has the same rule.
 - Logs go to stderr (journald); `RUST_LOG` sets the level (default `info`). The token secret and keys are never logged.
   `tungstenite` never logs at `trace`, whatever `RUST_LOG` says: there it prints every frame (what is typed and shown in a shell) and the socket URLs with their secrets.
 - Small: target < 20 MB RAM when idle.
+- Watchdog (`pulse.rs`, `WatchdogSec=180`): the agent pings systemd only while the loop of its link moves. Waiting for a hub that is down counts as moving; 5 min without a step means that it hangs, and systemd starts it again.
+- `--link-file`: a file that the agent touches (at most every 10 s) when it hears from the hub. An update uses it to find out whether the new system can still be reached ([spec-updates](spec-updates.md#a-host-that-loses-the-hub)).
+- No core dumps of the agent itself (soft `LimitCORE=0`): they would have its key.
 
 ## Enrollment
 1. In the UI: Hosts → Add host → name. The hub makes a one-time token (valid 1 h on the hub's clock), shown with an install command
@@ -264,8 +267,8 @@ What Incus does was read in its 7.0.2 source, not tried on a host. Code: `image.
 
 ## Automatic firewall
 - On by default (`services.incus-ui-agent.firewall.enable = true`; opt out with `false` or `--disable-auto-firewall`). Code: `firewall.rs`.
-- Every 10 s the agent reads `GET /1.0/instances?recursion=1&all-projects=true` and collects `tcp`/`udp` host-bound `proxy` devices of `Running` instances (`bind` not `instance`/`guest`/`container`, non-loopback `listen` IP, port != 0).
-- At runtime it picks `nftables` (`inet nixos-fw`, dedicated chain `incus-ui-proxy` jumped from `input-allow` or `input`) or `iptables`/`ip6tables` (`nixos-fw` or `INPUT`, dedicated chain `INCUS_UI_PROXY`). Only rewrites rules when the port set changes or the jump rule is missing (e.g. after a firewall reload).
+- Every 10 s the agent reads `GET /1.0/instances?recursion=1&all-projects=true` and collects `tcp`/`udp` host-bound `proxy` devices of `Running` instances (`bind` not `instance`/`guest`/`container`, non-loopback `listen` IP, port != 0). Lists and ranges of ports (`80,443,8000-8010`) too.
+- At runtime it picks `nftables` (`inet nixos-fw`, dedicated chain `incus-ui-proxy` jumped from `input-allow` or `input`) or `iptables`/`ip6tables` (`nixos-fw` or `INPUT`, dedicated chain `INCUS_UI_PROXY`). Only rewrites rules when the port set changes or a jump rule is missing (e.g. after a firewall reload), that of `ip6tables` too where it was there.
 - Rules are left in place if the agent restarts, and reconciled again on start.
 
 ## Security

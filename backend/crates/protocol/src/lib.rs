@@ -2,6 +2,7 @@
 
 pub mod frame;
 pub mod msg;
+pub mod systemd;
 pub mod token;
 
 pub use msg::{AgentMsg, Hello, HubMsg, RpcError};

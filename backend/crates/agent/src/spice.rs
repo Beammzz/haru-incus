@@ -281,8 +281,14 @@ pub fn draw(picture: &mut Picture, kind: u16, body: &[u8]) -> anyhow::Result<boo
                     x.wrapping_sub(base.area.left),
                     y.wrapping_sub(base.area.top),
                 );
-                // Each part from the picture as it was before.
-                let before = picture.clone_pixels();
+                // Each part from the picture as it was before. Only where it
+                // comes from: a window that is moved does this many times a second.
+                let before = picture.clone_pixels(Rect {
+                    left: x,
+                    top: y,
+                    right: base.area.right.saturating_add(dx),
+                    bottom: base.area.bottom.saturating_add(dy),
+                });
                 for part in base.clip {
                     picture.paint(part, |x, y| {
                         before.get(x.wrapping_add(dx), y.wrapping_add(dy))
@@ -429,7 +435,15 @@ pub(crate) mod tests {
     }
 
     fn at(picture: &Picture, x: i32, y: i32) -> [u8; 3] {
-        picture.clone_pixels().get(x, y).unwrap()
+        picture
+            .clone_pixels(Rect {
+                left: x,
+                top: y,
+                right: x + 1,
+                bottom: y + 1,
+            })
+            .get(x, y)
+            .unwrap()
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! token), so it must never change once agents are enrolled: it is created
 //! once and then only loaded, even if `agent_urls` changes later.
 
-use std::fs::{OpenOptions, Permissions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
@@ -106,6 +106,10 @@ pub fn load_or_create(data_dir: &Path, agent_urls: &[Url]) -> anyhow::Result<Ide
             let (cert, key) = new_cert(agent_urls)?;
             write_new(&key_path, key.serialize_pem().as_bytes(), 0o600)?;
             write_new(&cert_path, cert.pem().as_bytes(), 0o644)?;
+            // Else one of the names can be lost with the power.
+            File::open(data_dir)
+                .and_then(|dir| dir.sync_all())
+                .with_context(|| format!("writing {}", data_dir.display()))?;
             Ok(Identity::from_der(cert.der().to_vec(), key.serialize_der()))
         }
         _ => anyhow::bail!(

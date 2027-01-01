@@ -2,6 +2,7 @@
 //! asks questions and prints.
 
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::time::SystemTime;
 
 use anyhow::{Context, bail};
@@ -10,7 +11,7 @@ use qrcode::render::unicode::Dense1x2;
 
 use crate::auth::{self, MIN_PASSWORD_LEN, session, totp};
 use crate::config::Config;
-use crate::db;
+use crate::{backup, db};
 
 const ATTEMPTS: usize = 3;
 
@@ -49,6 +50,14 @@ pub async fn admin_sign_out_all(config: &Config) -> anyhow::Result<()> {
     let pool = db::open(&config.data_dir).await?;
     let count = session::delete_all(&pool).await?;
     println!("Signed out everywhere ({count} sessions).");
+    Ok(())
+}
+
+/// `incus-ui admin backup`: copy the database and the hub's identity into a new
+/// directory in `to`, and keep the newest `keep`.
+pub async fn admin_backup(config: &Config, to: &Path, keep: usize) -> anyhow::Result<()> {
+    let made = backup::create(&config.data_dir, to, keep, SystemTime::now()).await?;
+    println!("Backed up to {}.", made.display());
     Ok(())
 }
 

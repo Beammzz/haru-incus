@@ -9,7 +9,7 @@ use anyhow::Context;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
-const FILE_NAME: &str = "incus-ui.db";
+pub const FILE_NAME: &str = "incus-ui.db";
 
 /// Open (creating if needed) the database in `data_dir`, running migrations.
 /// The directory is made mode 0700 and the database file 0600, whether or not

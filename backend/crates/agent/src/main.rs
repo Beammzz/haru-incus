@@ -2,9 +2,11 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use agent::host_shell::HostShell;
 use agent::link::{self, Ctx, UpdateConfig};
+use agent::pulse::Pulse;
 use agent::updates::runner::{self, ApplyArgs, is_valid_nix_ident};
 use agent::updates::{RunKind, ToolBins, UpdateScope};
 use agent::{enroll, incus, state};
@@ -69,6 +71,14 @@ enum Command {
         /// Disable automatically opening firewall ports for running instances' proxy devices.
         #[arg(long)]
         disable_auto_firewall: bool,
+        /// A file to write while the hub answers. An update that leaves the
+        /// host without it is taken back.
+        #[arg(long)]
+        link_file: Option<PathBuf>,
+        /// How long it has for that, in minutes. The hub gives up on a host
+        /// after 30.
+        #[arg(long, default_value_t = runner::LINK_WAIT.as_secs() / 60, value_parser = clap::value_parser!(u64).range(1..=25))]
+        undo_after: u64,
     },
     /// Internal detached runner invoked via `systemd-run`.
     #[command(hide = true)]
@@ -91,6 +101,9 @@ enum Command {
         generation: Option<u32>,
         #[arg(long, default_value = "/")]
         root: PathBuf,
+        /// How long the new system has to reach the hub, in seconds.
+        #[arg(long, default_value_t = runner::LINK_WAIT.as_secs())]
+        link_wait: u64,
     },
 }
 
@@ -141,6 +154,7 @@ fn validate_update_flags(
         incus_ui_input,
         allow_reboot,
         reboot_note: reboot_note.filter(|s| !s.trim().is_empty()),
+        link_wait: runner::LINK_WAIT,
     }))
 }
 
@@ -204,6 +218,8 @@ async fn main() -> ExitCode {
             reboot_note,
             is_hub_host,
             disable_auto_firewall,
+            link_file,
+            undo_after,
         } => {
             let update = match validate_update_flags(
                 update_flake,
@@ -212,7 +228,10 @@ async fn main() -> ExitCode {
                 allow_reboot,
                 reboot_note,
             ) {
-                Ok(u) => u,
+                Ok(config) => config.map(|config| UpdateConfig {
+                    link_wait: Duration::from_secs(undo_after * 60),
+                    ..config
+                }),
                 Err(e) => {
                     tracing::error!("{e:#}");
                     return ExitCode::FAILURE;
@@ -256,8 +275,9 @@ async fn main() -> ExitCode {
                 update,
                 is_hub_host,
                 updates: agent::updates::Updates::new(),
+                pulse: Pulse::new(link_file),
             });
-            link::run(state, ctx).await;
+            tokio::join!(ctx.pulse.watch(), link::run(state, ctx.clone()));
             ExitCode::SUCCESS
         }
         Command::ApplyUpdate {
@@ -270,6 +290,7 @@ async fn main() -> ExitCode {
             incus_ui_input,
             generation,
             root,
+            link_wait,
         } => {
             let args = ApplyArgs {
                 state_dir,
@@ -281,6 +302,7 @@ async fn main() -> ExitCode {
                 incus_ui_input,
                 generation,
                 root,
+                link_wait: Duration::from_secs(link_wait),
             };
             match runner::apply(args, &ToolBins::default()).await {
                 Ok(()) => ExitCode::SUCCESS,
@@ -360,6 +382,7 @@ mod tests {
                 incus_ui_input: "incus-ui".into(),
                 allow_reboot: true,
                 reboot_note: Some("flash boot image".into()),
+                link_wait: runner::LINK_WAIT,
             })
         );
     }

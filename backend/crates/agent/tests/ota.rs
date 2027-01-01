@@ -371,9 +371,11 @@ esac
                 incus_ui_input: "incus-ui".into(),
                 allow_reboot: true,
                 reboot_note: None,
+                link_wait: agent::updates::runner::LINK_WAIT,
             }),
             is_hub_host: true,
             updates: Updates::with_tools(tools).with_self_exe(env!("CARGO_BIN_EXE_incus-ui-agent")),
+            pulse: agent::pulse::Pulse::default(),
         });
         let enrolled = state::load(&self.state_dir()).unwrap().expect("enrolled");
         tokio::spawn(link::run(enrolled, ctx))
