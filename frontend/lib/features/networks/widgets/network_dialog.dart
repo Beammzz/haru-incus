@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/format.dart';
 import '../../../core/tokens.dart';
@@ -142,17 +143,13 @@ class _NetworkDialogState extends ConsumerState<NetworkDialog> {
             style: const TextStyle(fontWeight: Weights.strong),
           ),
         if (was == null) ...[
-          DropdownButtonFormField<String>(
+          Dropdown<String>(
             key: const ValueKey('network-host'),
-            initialValue: _host,
-            isExpanded: true,
+            value: _host,
             decoration: fieldDecoration('Host', null),
             items: [
               for (final host in widget.hosts)
-                DropdownMenuItem(
-                  value: host.id,
-                  child: Text(host.name, overflow: TextOverflow.ellipsis),
-                ),
+                DropdownMenuItem(value: host.id, child: Text(host.name)),
             ],
             onChanged: enabled ? (id) => setState(() => _host = id!) : null,
           ),
@@ -226,10 +223,9 @@ class _NetworkDialogState extends ConsumerState<NetworkDialog> {
   List<Widget> _fields(_Family f, bool enabled) {
     void changed([VoidCallback? change]) => setState(() => change?.call());
     return [
-      DropdownButtonFormField<_Mode>(
+      Dropdown<_Mode>(
         key: ValueKey('${f.key}-mode'),
-        initialValue: f.mode,
-        isExpanded: true,
+        value: f.mode,
         decoration: fieldDecoration(f.label, null),
         items: const [
           DropdownMenuItem(

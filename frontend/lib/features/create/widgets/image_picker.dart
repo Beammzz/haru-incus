@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/choice.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/format.dart';
 import '../../../core/tag.dart';
@@ -370,46 +371,14 @@ class _ImageDialogState extends State<_ImageDialog> {
                   constraints: const BoxConstraints(
                     maxWidth: Widths.dialog / 2,
                   ),
-                  child: DropdownButtonHideUnderline(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border.all(color: scheme.outlineVariant),
-                        borderRadius: BorderRadius.circular(Corner.md),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: Space.sm,
-                        ),
-                        child: DropdownButton<String?>(
-                          key: const ValueKey('image-filter-os'),
-                          value: _os,
-                          isDense: true,
-                          isExpanded: true,
-                          hint: const Text(
-                            'All distributions',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          items: [
-                            const DropdownMenuItem<String?>(
-                              value: null,
-                              child: Text(
-                                'All distributions',
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            for (final os in _distributions)
-                              DropdownMenuItem<String?>(
-                                value: os,
-                                child: Text(
-                                  os,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                          ],
-                          onChanged: (value) => setState(() => _os = value),
-                        ),
-                      ),
-                    ),
+                  child: Choice<String?>(
+                    key: const ValueKey('image-filter-os'),
+                    value: _os,
+                    items: {
+                      null: 'All distributions',
+                      for (final os in _distributions) os: os,
+                    },
+                    onChanged: (value) => setState(() => _os = value),
                   ),
                 ),
               if (_hasCloudInit)

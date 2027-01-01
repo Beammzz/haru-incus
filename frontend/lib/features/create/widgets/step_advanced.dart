@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/section.dart';
 import '../../../core/tokens.dart';
@@ -40,10 +41,9 @@ class StepAdvanced extends StatelessWidget {
         Section(
           title: 'Boot',
           children: [
-            DropdownButtonFormField<String?>(
+            Dropdown<String?>(
               key: const ValueKey('boot-autostart'),
-              initialValue: extras.autostart,
-              isExpanded: true,
+              value: extras.autostart,
               decoration: fieldDecoration('Autostart', null),
               items: const [
                 DropdownMenuItem(child: Text('As in profile')),
@@ -231,10 +231,9 @@ class StepAdvanced extends StatelessWidget {
     required String helper,
     required bool? value,
     required ValueChanged<bool?> onChanged,
-  }) => DropdownButtonFormField<bool?>(
+  }) => Dropdown<bool?>(
     key: ValueKey(fieldKey),
-    initialValue: value,
-    isExpanded: true,
+    value: value,
     decoration: fieldDecoration(
       label,
       null,

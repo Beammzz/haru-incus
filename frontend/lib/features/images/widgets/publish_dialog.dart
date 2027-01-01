@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../../instances/data/instance_view.dart';
@@ -92,11 +93,10 @@ class _PublishDialogState extends ConsumerState<PublishDialog> {
         if (sources.isNotEmpty)
           KeyedSubtree(
             key: const ValueKey('publish-from'),
-            child: DropdownButtonFormField<String>(
+            child: Dropdown<String>(
               // Snapshots come and go, and the instance stops and starts.
               key: ValueKey((sources.join('/'), from)),
-              initialValue: from,
-              isExpanded: true,
+              value: from,
               decoration: fieldDecoration('From', null),
               items: [
                 for (final source in sources)
@@ -104,7 +104,6 @@ class _PublishDialogState extends ConsumerState<PublishDialog> {
                     value: source,
                     child: Text(
                       source == _asItIs ? 'As it is now' : 'Snapshot $source',
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
               ],

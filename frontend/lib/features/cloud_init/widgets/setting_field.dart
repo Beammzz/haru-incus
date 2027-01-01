@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../data/settings.dart';
@@ -79,7 +80,7 @@ class OnOffField extends StatelessWidget {
 }
 
 /// A setting that is one of a few values.
-class ChoiceField extends StatefulWidget {
+class ChoiceField extends StatelessWidget {
   const ChoiceField({
     super.key,
     required this.name,
@@ -105,43 +106,22 @@ class ChoiceField extends StatefulWidget {
   final bool Function(Object value) onChanged;
 
   @override
-  State<ChoiceField> createState() => _ChoiceFieldState();
-}
-
-class _ChoiceFieldState extends State<ChoiceField> {
-  /// The dropdown keeps what was picked. A new one shows again what the text
-  /// has.
-  Key _shown = UniqueKey();
-
-  @override
   Widget build(BuildContext context) {
-    final ChoiceField(:choices, :value) = widget;
     final picked = choices
         .where((choice) => Setting.valueOf(choice) == value)
         .firstOrNull;
     final isKnown = value == null || picked != null;
-    return KeyedSubtree(
-      key: _shown,
-      child: DropdownButtonFormField<String>(
-        key: ValueKey(widget.name),
-        initialValue: picked,
-        isExpanded: true,
-        decoration: _decoration(
-          context,
-          widget.label,
-          isKnown ? widget.help : otherForm,
-        ),
-        items: [
-          for (final choice in choices)
-            DropdownMenuItem(value: choice, child: Text(choice)),
-        ],
-        onChanged: isKnown && !widget.locked
-            ? (choice) {
-                if (widget.onChanged(Setting.valueOf(choice!))) return;
-                setState(() => _shown = UniqueKey());
-              }
-            : null,
-      ),
+    return Dropdown<String>(
+      key: ValueKey(name),
+      value: picked,
+      decoration: _decoration(context, label, isKnown ? help : otherForm),
+      items: [
+        for (final choice in choices)
+          DropdownMenuItem(value: choice, child: Text(choice)),
+      ],
+      onChanged: isKnown && !locked
+          ? (choice) => onChanged(Setting.valueOf(choice!))
+          : null,
     );
   }
 }

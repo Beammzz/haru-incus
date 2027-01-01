@@ -1,9 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'dropdown.dart';
 import 'theme.dart';
 import 'tokens.dart';
 
-/// A compact outlined dropdown.
+/// A compact [Dropdown] without a label, as high as a button.
 class Choice<T> extends StatelessWidget {
   const Choice({
     super.key,
@@ -17,41 +18,20 @@ class Choice<T> extends StatelessWidget {
   final ValueChanged<T> onChanged;
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainer,
-        border: Border.all(color: scheme.outline),
-        borderRadius: BorderRadius.circular(Corner.md),
+  Widget build(BuildContext context) => Dropdown<T>(
+    value: value,
+    style: Theme.of(context).textTheme.bodyMedium,
+    iconSize: Sizes.icon,
+    decoration: InputDecoration(
+      contentPadding: const EdgeInsets.symmetric(horizontal: Space.sm),
+      constraints: BoxConstraints.tightFor(
+        height: isDense(context) ? Sizes.controlDense : Sizes.control,
       ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: Space.sm),
-        child: SizedBox(
-          height: isDense(context) ? Sizes.controlDense : Sizes.control,
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<T>(
-              value: value,
-              isExpanded: true,
-              isDense: true,
-              iconSize: Sizes.icon,
-              style: Theme.of(context).textTheme.bodyMedium,
-              items: [
-                for (final entry in items.entries)
-                  DropdownMenuItem<T>(
-                    value: entry.key,
-                    child: Text(
-                      entry.value,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-              ],
-              onChanged: (v) => onChanged(v as T),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+    ),
+    items: [
+      for (final MapEntry(:key, :value) in items.entries)
+        DropdownMenuItem<T>(value: key, child: Text(value)),
+    ],
+    onChanged: (v) => onChanged(v as T),
+  );
 }

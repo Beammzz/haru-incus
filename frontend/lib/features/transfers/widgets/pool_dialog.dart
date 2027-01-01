@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../instances/data/instance_view.dart';
 import '../../storage/widgets/job_dialog.dart';
@@ -41,10 +42,9 @@ class _PoolDialogState extends ConsumerState<PoolDialog> {
         );
       },
       children: (enabled) => [
-        DropdownButtonFormField<String>(
+        Dropdown<String>(
           key: const ValueKey('move-pool'),
-          initialValue: pool,
-          isExpanded: true,
+          value: pool,
           decoration: fieldDecoration('Pool', null),
           items: [
             for (final name in widget.pools)

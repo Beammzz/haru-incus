@@ -6,6 +6,7 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/app_messenger.dart';
 import '../../../core/confirm.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/section.dart';
 import '../../../core/status_label.dart';
@@ -360,10 +361,9 @@ class _S3DialogState extends ConsumerState<S3Dialog> {
           ),
         ),
         if (mode == NewS3Mode.bridge && bridges != null && bridges.length > 1)
-          DropdownButtonFormField<String>(
+          Dropdown<String>(
             key: const ValueKey('s3-network'),
-            initialValue: network,
-            isExpanded: true,
+            value: network,
             decoration: fieldDecoration(
               'Bridge',
               _tried && network == null ? 'Pick a bridge.' : null,

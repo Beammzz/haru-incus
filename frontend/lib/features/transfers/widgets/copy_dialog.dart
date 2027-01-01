@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../create/providers/create_provider.dart' show hostOptionsProvider;
 import '../../editor/data/edit_form.dart' show entryMap;
@@ -113,10 +114,9 @@ class _CopyDialogState extends ConsumerState<CopyDialog> {
           onChanged: (text) => setState(() => _to = text),
         ),
         if (projects.length > 1)
-          DropdownButtonFormField<String>(
+          Dropdown<String>(
             key: const ValueKey('copy-project'),
-            initialValue: _project,
-            isExpanded: true,
+            value: _project,
             decoration: fieldDecoration('Project', null),
             items: [
               for (final name in projects)
@@ -126,10 +126,9 @@ class _CopyDialogState extends ConsumerState<CopyDialog> {
                 ? (name) => setState(() => _project = name!)
                 : null,
           ),
-        DropdownButtonFormField<String?>(
+        Dropdown<String?>(
           key: ValueKey('copy-pool:$_project:${pools.length}'),
-          initialValue: pools.contains(_pool) ? _pool : null,
-          isExpanded: true,
+          value: pools.contains(_pool) ? _pool : null,
           decoration: fieldDecoration('Pool', null),
           items: [
             const DropdownMenuItem(child: Text('As the original')),

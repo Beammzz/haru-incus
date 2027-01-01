@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../create/providers/create_provider.dart' show hostOptionsProvider;
 import '../../hosts/data/host_view.dart';
@@ -113,12 +114,11 @@ class _MigrateDialogState extends ConsumerState<MigrateDialog> {
         if (hosts.isEmpty)
           const Text('No other online host is available.')
         else
-          DropdownButtonFormField<String>(
+          Dropdown<String>(
             key: ValueKey(
               'migrate-host:$targetId:${hosts.map((h) => h.id).join(',')}',
             ),
-            initialValue: targetId,
-            isExpanded: true,
+            value: targetId,
             decoration: fieldDecoration('Destination host', null),
             items: [
               for (final h in hosts)
@@ -147,12 +147,11 @@ class _MigrateDialogState extends ConsumerState<MigrateDialog> {
           onChanged: (text) => setState(() => _to = text),
         ),
         if (projects.length > 1)
-          DropdownButtonFormField<String>(
+          Dropdown<String>(
             key: ValueKey(
               'migrate-project:$targetId:$project:${projects.join(',')}',
             ),
-            initialValue: project,
-            isExpanded: true,
+            value: project,
             decoration: fieldDecoration('Destination project', null),
             items: [
               for (final name in projects)
@@ -165,10 +164,9 @@ class _MigrateDialogState extends ConsumerState<MigrateDialog> {
                   })
                 : null,
           ),
-        DropdownButtonFormField<String>(
+        Dropdown<String>(
           key: ValueKey('migrate-pool:$targetId:$project:${pools.join(',')}'),
-          initialValue: pool,
-          isExpanded: true,
+          value: pool,
           decoration: fieldDecoration('Destination pool', null),
           items: [
             for (final p in pools) DropdownMenuItem(value: p, child: Text(p)),

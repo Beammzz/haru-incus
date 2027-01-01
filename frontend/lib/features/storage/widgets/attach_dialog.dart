@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../create/data/create_form.dart' show mountPathError;
 import '../../instances/data/instance_view.dart';
@@ -65,10 +66,9 @@ class _AttachDialogState extends State<AttachDialog> {
       );
     },
     children: (enabled) => [
-      DropdownButtonFormField<InstanceRef>(
+      Dropdown<InstanceRef>(
         key: const ValueKey('attach-instance'),
-        initialValue: _instance,
-        isExpanded: true,
+        value: _instance,
         decoration: fieldDecoration(
           'Instance',
           _tried && _instance == null ? 'Pick an instance.' : null,
@@ -77,10 +77,7 @@ class _AttachDialogState extends State<AttachDialog> {
           for (final i in widget.instances)
             DropdownMenuItem(
               value: i.ref,
-              child: NameWithProject(
-                name: Text(i.name, overflow: TextOverflow.ellipsis),
-                project: i.project,
-              ),
+              child: NameWithProject(name: Text(i.name), project: i.project),
             ),
         ],
         onChanged: enabled

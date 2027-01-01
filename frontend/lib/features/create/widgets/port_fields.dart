@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../data/create_form.dart';
@@ -81,10 +82,9 @@ class PortFields extends StatelessWidget {
     },
   );
 
-  Widget _protocol(int i, PortRow row) => DropdownButtonFormField<PortProtocol>(
+  Widget _protocol(int i, PortRow row) => Dropdown<PortProtocol>(
     key: ValueKey('ports.$i.protocol'),
-    initialValue: row.protocol,
-    isExpanded: true,
+    value: row.protocol,
     decoration: fieldDecoration('Protocol', null),
     items: const [
       DropdownMenuItem(value: PortProtocol.tcp, child: Text('TCP')),

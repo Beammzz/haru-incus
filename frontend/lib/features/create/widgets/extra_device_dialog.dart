@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../data/create_extras.dart';
@@ -151,10 +152,9 @@ class _ExtraDeviceDialogState extends State<ExtraDeviceDialog> {
     final picked = volumes[id(_row.pool ?? '', _row.source)];
     final usedBy = picked?.usedBy;
     return [
-      DropdownButtonFormField<String>(
+      Dropdown<String>(
         key: const ValueKey('device-volume'),
-        initialValue: picked == null ? null : id(picked.pool, picked.name),
-        isExpanded: true,
+        value: picked == null ? null : id(picked.pool, picked.name),
         decoration: fieldDecoration('Volume', errors['source']).copyWith(
           helperText: volumes.isEmpty
               ? 'No custom filesystem volumes on this host.'
@@ -167,13 +167,7 @@ class _ExtraDeviceDialogState extends State<ExtraDeviceDialog> {
         ),
         items: [
           for (final MapEntry(:key, value: v) in volumes.entries)
-            DropdownMenuItem(
-              value: key,
-              child: Text(
-                '${v.name} (${v.pool})',
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
+            DropdownMenuItem(value: key, child: Text('${v.name} (${v.pool})')),
         ],
         onChanged: volumes.isEmpty
             ? null
@@ -255,10 +249,9 @@ class _ExtraDeviceDialogState extends State<ExtraDeviceDialog> {
         }),
       ),
       if (_row.managed)
-        DropdownButtonFormField<String>(
+        Dropdown<String>(
           key: const ValueKey('device-network'),
-          initialValue: networks.contains(_row.network) ? _row.network : null,
-          isExpanded: true,
+          value: networks.contains(_row.network) ? _row.network : null,
           decoration: fieldDecoration('Network', errors['network']).copyWith(
             helperText: networks.isEmpty
                 ? 'No managed networks on this host.'
@@ -299,10 +292,9 @@ class _ExtraDeviceDialogState extends State<ExtraDeviceDialog> {
   }
 
   List<Widget> _portFields(Map<String, String> errors) => [
-    DropdownButtonFormField<PortProtocol>(
+    Dropdown<PortProtocol>(
       key: const ValueKey('device-protocol'),
-      initialValue: _row.protocol,
-      isExpanded: true,
+      value: _row.protocol,
       decoration: fieldDecoration('Protocol', null),
       items: const [
         DropdownMenuItem(value: PortProtocol.tcp, child: Text('TCP')),
@@ -359,20 +351,16 @@ class _ExtraDeviceDialogState extends State<ExtraDeviceDialog> {
         : null;
     return [
       if (gpus.isNotEmpty)
-        DropdownButtonFormField<String?>(
+        Dropdown<String?>(
           key: const ValueKey('device-gpu'),
-          initialValue: initial,
-          isExpanded: true,
+          value: initial,
           decoration: fieldDecoration('Graphics card', errors['pci']),
           items: [
             const DropdownMenuItem(child: Text('All GPUs')),
             for (final g in gpus)
               DropdownMenuItem(
                 value: g.pci,
-                child: Text(
-                  '${g.name} (${g.pci})',
-                  overflow: TextOverflow.ellipsis,
-                ),
+                child: Text('${g.name} (${g.pci})'),
               ),
           ],
           onChanged: (pci) => setState(() => _row.pci = pci),
