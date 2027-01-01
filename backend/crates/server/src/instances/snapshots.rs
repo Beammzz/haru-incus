@@ -602,14 +602,9 @@ pub async fn remove_instance(
         crate::incus::call(&registry, &host_id, "DELETE", &path, None)
             .await
             .map_err(|e| e.to_string())?;
-        let _ =
-            crate::rdp::store::delete_for_instance(&db, &host_id, &project_name, &instance_name)
-                .await;
-        rdp.notify_revoke(crate::rdp::store::RevokeEvent::Instance {
-            host_id,
-            project: project_name,
-            instance: instance_name,
-        });
-        Ok(())
+        // One that is left would open the next instance of this name.
+        rdp.revoke_instances(&db, &host_id, &project_name, &[instance_name.as_str()])
+            .await
+            .map_err(|e| format!("deleted, but {e}"))
     })
 }

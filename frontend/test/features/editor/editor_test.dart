@@ -242,6 +242,34 @@ void main() {
       await _end(tester, events);
     });
 
+    testWidgets('sets a schedule of snapshots, and takes it away', (
+      tester,
+    ) async {
+      final hub = _hub();
+      final events = await _open(tester, hub, section: 'snapshots');
+      await _tap(tester, 'edit-snapshots');
+      await _tap(tester, 'schedule-preset:@daily');
+      await _type(tester, 'set:snapshots.expiry', '7d');
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PATCH', _settings), {
+        'set': {'snapshots.schedule': '@daily', 'snapshots.expiry': '7d'},
+        'version': 'v1',
+      });
+      final set = {'snapshots.schedule': '@daily', 'snapshots.expiry': '7d'};
+      hub.reply('GET', _editable, FakeReply(200, _one(config: set)));
+      await _end(tester, events);
+      expect(find.text('@daily'), findsOneWidget);
+
+      await _tap(tester, 'edit-snapshots');
+      await _type(tester, 'set:snapshots.schedule', '');
+      await _press(tester, 'confirm');
+      expect(hub.sent('PATCH', _settings).last.json, {
+        'unset': ['snapshots.schedule'],
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+
     testWidgets('shows a switch that is neither on nor off as it is', (
       tester,
     ) async {

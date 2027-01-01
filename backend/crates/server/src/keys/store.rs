@@ -477,13 +477,17 @@ pub async fn rotate_secret(pool: &SqlitePool, id: i64) -> Result<String, StoreEr
 
 /// Look up a key by its raw token (hashed with SHA-256).
 pub async fn find(pool: &SqlitePool, token: &str) -> anyhow::Result<Option<KeyGrant>> {
-    let hash = token_hash(token);
+    by_hash(pool, &token_hash(token)).await
+}
+
+/// Look up a key by the [`token_hash`] of its current secret.
+pub async fn by_hash(pool: &SqlitePool, hash: &str) -> anyhow::Result<Option<KeyGrant>> {
     let mut tx = pool.begin().await?;
     let row: Option<GrantRow> = sqlx::query_as(
         "SELECT id, name, enabled, all_hosts, permissions, host_shell_until, expires_at \
          FROM api_keys WHERE token_hash = ?",
     )
-    .bind(&hash)
+    .bind(hash)
     .fetch_optional(&mut *tx)
     .await?;
     match row {

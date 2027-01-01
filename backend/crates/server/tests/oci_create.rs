@@ -78,6 +78,8 @@ fn answer(script: &Script, call: &Call) -> (u16, Value) {
             {"name": "default", "config": {"environment.SHARED": "from-the-profile"}, "devices": script.devices},
             {"name": "lan", "config": {}, "devices": {}},
         ])),
+        ("GET", "/1.0/networks/phys0") => sync(json!({"name": "phys0", "type": "physical"})),
+        ("GET", net) if net.starts_with("/1.0/networks/") => sync(json!({"type": "bridge"})),
         ("GET", IMAGES) => sync(script.images.clone()),
         ("GET", INSTANCE) => sync(json!({"name": "web", "config": script.config})),
         ("POST", "/1.0/instances") => accepted("create"),
@@ -578,6 +580,24 @@ async fn a_default_profile_with_host_access_needs_a_fresh_code() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
     assert_eq!(reply["error"]["code"], "reauth_required");
     assert_eq!(lines(&env), ["GET /1.0/profiles/default"]);
+
+    reauth(&env).await;
+    assert_eq!(create(&env, request()).await["state"], "success");
+}
+
+/// A network of the profile can hand out a card of the host.
+#[tokio::test]
+async fn a_default_profile_with_a_card_of_the_host_needs_a_fresh_code() {
+    let (env, _registry) = setup(Script {
+        devices: json!({"eth0": {"type": "nic", "name": "eth0", "network": "phys0"}}),
+        ..Script::default()
+    })
+    .await;
+    env.hub.clock.advance(Duration::from_secs(11 * 60));
+    let (status, reply) = env.hub.post(&url(&env.host), request()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+    assert_eq!(reply["error"]["code"], "reauth_required");
+    assert!(lines(&env).iter().all(|l| l.starts_with("GET ")));
 
     reauth(&env).await;
     assert_eq!(create(&env, request()).await["state"], "success");

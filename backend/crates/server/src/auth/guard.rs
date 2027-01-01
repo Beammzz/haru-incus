@@ -120,20 +120,23 @@ impl SessionGuard {
     }
 }
 
-/// Asks the database about one API key by id, without writing.
+/// Asks the database about one API key, without writing. By the hash of its
+/// secret, so a key that got a new one is gone for who came with the old one.
 #[derive(Clone)]
 pub struct KeyCheck {
     key_id: i64,
+    token_hash: String,
     db: SqlitePool,
     clock: Arc<dyn Clock>,
 }
 
 impl KeyCheck {
-    /// The key as it is now, or `None` if it was deleted. Runs in a task of
-    /// its own so dropping this future never cuts a SQLite query short.
+    /// The key as it is now, or `None` if it was deleted or has a new secret.
+    /// Runs in a task of its own so dropping this future never cuts a SQLite
+    /// query short.
     pub async fn peek(&self) -> anyhow::Result<Option<KeyGrant>> {
-        let (db, id) = (self.db.clone(), self.key_id);
-        tokio::spawn(async move { key_store::by_id(&db, id).await }).await?
+        let (db, hash) = (self.db.clone(), self.token_hash.clone());
+        tokio::spawn(async move { key_store::by_hash(&db, &hash).await }).await?
     }
 
     /// Current unix seconds on the hub's clock.
@@ -157,12 +160,18 @@ impl KeyGuard {
     /// Watch the API key of this request. Subscribes to `key_changes` right
     /// away and schedules an immediate first DB check, so no change falls
     /// between authentication and the upgrade completing.
-    pub fn new(state: &AppState, grant: KeyGrant, needs: Option<(Area, String)>) -> Self {
+    pub fn new(
+        state: &AppState,
+        headers: &HeaderMap,
+        grant: KeyGrant,
+        needs: Option<(Area, String)>,
+    ) -> Result<Self, ApiError> {
         let key_id = grant.id;
         let (tx, _) = watch::channel(grant);
-        Self {
+        Ok(Self {
             check: KeyCheck {
                 key_id,
+                token_hash: session::token_hash(extract::token(headers)?.0),
                 db: state.db.clone(),
                 clock: state.clock.clone(),
             },
@@ -172,7 +181,7 @@ impl KeyGuard {
             needs,
             needs_host_shell: Arc::new(AtomicBool::new(false)),
             grant: tx,
-        }
+        })
     }
 
     /// Live view of the key's current grant, updated whenever a DB check sees

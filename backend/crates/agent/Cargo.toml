@@ -47,6 +47,7 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
+totp-rs = { version = "6.0.0", features = ["otpauth", "gen_secret"] }
 server = { path = "../server" }
 axum = { version = "0.8.9", features = ["ws"] }
 tower = { version = "0.5.3", features = ["util"] }

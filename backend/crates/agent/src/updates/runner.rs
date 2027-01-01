@@ -1138,3 +1138,50 @@ fn schedule_power_action(systemctl: PathBuf, action: &'static str) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// They go into the installable that nix evaluates.
+    #[test]
+    fn a_nix_ident_has_nothing_that_nix_or_a_path_reads() {
+        for good in ["homelab", "phone-1", "a.b_C", "x"] {
+            assert!(is_valid_nix_ident(good), "{good}");
+        }
+        for bad in ["", "a b", "a\"b", "a/b", "a#b", "${x}", "a;b", "é"] {
+            assert!(!is_valid_nix_ident(bad), "{bad}");
+        }
+        assert!(is_valid_nix_ident(&"a".repeat(128)));
+        assert!(!is_valid_nix_ident(&"a".repeat(129)));
+    }
+
+    /// Read in pieces of any size, a log is whole, and no character is broken.
+    #[test]
+    fn a_log_in_pieces_is_the_log() {
+        let state = std::env::temp_dir().join(format!("incus-ui-tail-{}", std::process::id()));
+        let dir = updates_dir(&state);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = "==> Building\n‘incus-ui’ → done ✓\n";
+        std::fs::write(log_path(&dir, "r"), log).unwrap();
+        for max in [4, 5, 7, 100] {
+            let (mut read, mut offset) = (String::new(), 0);
+            loop {
+                let (chunk, next, more) = tail_log(&state, "r", offset, max);
+                assert!(chunk.len() as u64 <= max, "{max}: {chunk:?}");
+                assert!(next > offset, "{max}: stuck at {offset}");
+                read.push_str(&chunk);
+                offset = next;
+                if !more {
+                    break;
+                }
+            }
+            assert_eq!((read.as_str(), offset), (log, log.len() as u64), "{max}");
+        }
+        let end = log.len() as u64;
+        assert_eq!(tail_log(&state, "r", end, 9), (String::new(), end, false));
+        // A log that isn't there is read from its start once it is.
+        assert_eq!(tail_log(&state, "no", 5, 9), (String::new(), 0, false));
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+}

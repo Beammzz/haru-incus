@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
+use server::auth::session::{self, unix};
+use server::clock::Clock;
 use server::incus;
+use server::rdp::store::{self, RevokeEvent};
 
 mod common;
 
@@ -2650,4 +2653,90 @@ mod file {
             .expect("export did not end after logout");
         assert!(body.is_err());
     }
+}
+
+/// The saved `.rdp` files for `name` in `project`, and what was announced.
+async fn rdp_files(t: &Test, project: &str, name: &str) -> usize {
+    let list = server::rdp::store::list_tokens(&t.env.hub.state.db, &t.env.host, project, name);
+    list.await.unwrap().len()
+}
+
+/// A `.rdp` file is for one instance, not for what gets its name later, nor
+/// may it follow the instance unseen.
+#[tokio::test]
+async fn a_rename_revokes_the_rdp_files_of_its_names() {
+    let mut t = with_kept().await;
+    let state = t.env.hub.state.clone();
+    for name in ["web", "web-old", "app", "db"] {
+        let host = &t.env.host;
+        let saved = store::create_saved_token(&state.db, host, "default", name, 3389, "a", 0, None);
+        saved.await.unwrap();
+    }
+    let host = t.env.host.clone();
+    let quick = |name: &str| {
+        let (host, name) = (host.clone(), name.to_owned());
+        let hash = session::token_hash(&t.env.hub.session);
+        let now = unix(t.env.hub.clock.now());
+        state
+            .rdp
+            .mint_quick(host, "default".into(), name, 3389, now, hash)
+            .0
+    };
+    let (web, db) = (quick("web"), quick("db"));
+    let mut revoked = state.rdp.subscribe_revokes();
+
+    succeeds(&mut t, "web", "app").await;
+
+    for (name, left) in [("web", 0), ("web-old", 0), ("app", 0), ("db", 1)] {
+        assert_eq!(rdp_files(&t, "default", name).await, left, "{name}");
+    }
+    let now = unix(t.env.hub.clock.now());
+    assert!(
+        state
+            .rdp
+            .resolve_token(&state.db, now, &web)
+            .await
+            .is_none()
+    );
+    assert!(state.rdp.resolve_token(&state.db, now, &db).await.is_some());
+    // Who is connected hears of it.
+    let mut heard = Vec::new();
+    while let Ok(event) = revoked.try_recv() {
+        match event {
+            RevokeEvent::Instance { instance, .. } => heard.push(instance),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    for name in ["web", "web-old"] {
+        assert!(heard.iter().any(|h| h == name), "{heard:?}");
+    }
+    assert!(!heard.iter().any(|h| h == "db"), "{heard:?}");
+}
+
+/// Refused or not, a rename that can't revoke them changes nothing.
+#[tokio::test]
+async fn a_rename_that_cannot_revoke_does_nothing() {
+    let mut t = with_kept().await;
+    let db = t.env.hub.state.db.clone();
+    sqlx::query("ALTER TABLE rdp_tokens RENAME TO elsewhere")
+        .execute(&db)
+        .await
+        .unwrap();
+    let before = t.incus.instances();
+    let message = fails(&mut t, "web", "app").await;
+    assert!(message.contains(".rdp"), "{message}");
+    assert_eq!(t.incus.instances(), before);
+    assert_eq!(t.writes(), [] as [&str; 0]);
+}
+
+/// Refused before it starts, it takes nobody's access.
+#[tokio::test]
+async fn a_refused_rename_keeps_the_rdp_files() {
+    let t = setup().await;
+    let db = &t.env.hub.state.db;
+    let saved = store::create_saved_token(db, &t.env.host, "default", "web", 3389, "a", 0, None);
+    saved.await.unwrap();
+    // It runs.
+    refused(&t, "web", "app", StatusCode::CONFLICT).await;
+    assert_eq!(rdp_files(&t, "default", "web").await, 1);
 }

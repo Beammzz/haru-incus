@@ -37,7 +37,7 @@ Checks that cannot be verified by unit tests alone and should be run by hand on 
 - [ ] **Host power controls:** trigger Reboot and Shut down from a host's Overview Power card (with fresh TOTP).
 - [ ] **VM agent drive button:** on a VM's Screen view, toggle `Add agent drive` / `Remove agent drive` (`agent:config`).
 - [ ] **Pop-out terminals & web clipboard:** pop out an instance Shell/Console/Screen and a host shell on web, confirm `Ctrl+V` paste works without a browser prompt, and confirm session entries appear in the Tasks bar.
-- [ ] **RD Gateway:** download a 5-minute quick-connect `.rdp` and a saved revocable `.rdp`, connect via `mstsc` / Windows App / FreeRDP over HTTPS, then revoke the saved token while connected and confirm the tunnel closes immediately.
+- [ ] **RD Gateway:** download a 5-minute quick-connect `.rdp` and a saved revocable `.rdp`, connect via `mstsc` / Windows App / FreeRDP over HTTPS, then revoke the saved token while connected and confirm the tunnel closes immediately. The saved one asks for a new code. Log out while on a quick-connect: it closes within about 5 s.
 
 ## Auto-firewall & Dashboard battery
 - [ ] **Auto-firewall (host-bound proxy):** add a non-loopback `proxy` device on a running instance and confirm it is reachable from the LAN without editing the host's NixOS firewall config.

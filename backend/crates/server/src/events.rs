@@ -345,7 +345,7 @@ async fn events(
         ),
         Caller::Key(grant) => {
             let slot = state.key_limits.socket(grant.id)?;
-            let key_guard = KeyGuard::new(&state, grant, None);
+            let key_guard = KeyGuard::new(&state, &headers, grant, None)?;
             let rx = key_guard.grant();
             (Guard::Key(key_guard), Some(rx), Some(slot))
         }

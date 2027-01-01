@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::auth::extract::AuthUser;
+use crate::auth::extract::{self, AuthUser, FreshAuthUser};
+use crate::auth::session;
 use crate::error::{ApiError, ErrorResponse};
 use crate::instances::target;
 use crate::projects::{InProject, ProjectQuery};
@@ -198,19 +199,28 @@ pub async fn quick_connect(
     State(state): State<AppState>,
     Path((host, name)): Path<(String, String)>,
     InProject(project): InProject,
+    headers: HeaderMap,
     Json(req): Json<QuickConnectRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let session = session::token_hash(extract::token(&headers)?.0);
     let port = validate_port(req.port)?;
     validate_username(&req.username)?;
     target::check(&state, &host, &project, &name).await?;
+    // Until the token is there, so that a rename or a move that revokes those of
+    // this name doesn't miss it.
+    let _guard = state.locks.write(&host, &project.key(&name))?;
     probe_guest_rdp(&state, &host, &project, &name, port).await?;
 
     let gw = gateway_host(&state)?;
     let now = unix_now(&state);
-    let (raw_token, target_uuid, expires_at) =
-        state
-            .rdp
-            .mint_quick(host, project.name().to_owned(), name.clone(), port, now);
+    let (raw_token, target_uuid, expires_at) = state.rdp.mint_quick(
+        host,
+        project.name().to_owned(),
+        name.clone(),
+        port,
+        now,
+        session,
+    );
     let rdp_file =
         store::render_rdp_file(&gw, &target_uuid, port, &raw_token, req.username.as_deref());
     let filename = format!("{name}.rdp");
@@ -268,14 +278,14 @@ pub async fn list_tokens(
         (status = 201, description = "Saved RD Gateway token created with its .rdp file", body = CreateRdpTokenResponse),
         (status = 400, description = "Invalid label, port, username, or expiry", body = ErrorResponse),
         (status = 401, description = "Not signed in", body = ErrorResponse),
-        (status = 403, description = "API key or CSRF rejected", body = ErrorResponse),
+        (status = 403, description = "A fresh TOTP is needed first (`reauth_required`), or API key or CSRF rejected", body = ErrorResponse),
         (status = 404, description = "Unknown host or instance", body = ErrorResponse),
         (status = 409, description = "Host offline, instance not running, port unreachable, or not speaking RDP", body = ErrorResponse),
     ),
     security(("cookie" = []), ("bearer" = []))
 )]
 pub async fn create_token(
-    _user: AuthUser,
+    _user: FreshAuthUser,
     State(state): State<AppState>,
     Path((host, name)): Path<(String, String)>,
     InProject(project): InProject,
@@ -304,6 +314,9 @@ pub async fn create_token(
     };
 
     target::check(&state, &host, &project, &name).await?;
+    // Until the token is there, so that a rename or a move that revokes those of
+    // this name doesn't miss it.
+    let _guard = state.locks.write(&host, &project.key(&name))?;
     probe_guest_rdp(&state, &host, &project, &name, port).await?;
     let gw = gateway_host(&state)?;
 

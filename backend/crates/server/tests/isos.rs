@@ -618,6 +618,8 @@ mod vm {
                 None => missing(),
             },
             ("GET", PROFILES) => sync(json!([profile(script)])),
+            ("GET", "/1.0/networks/phys0") => sync(json!({"name": "phys0", "type": "physical"})),
+            ("GET", net) if net.starts_with("/1.0/networks/") => sync(json!({"type": "bridge"})),
             ("GET", "/1.0/operations/create/wait?timeout=30") => operation(200, ""),
             ("GET", "/1.0/operations/start/wait?timeout=30") => operation(200, ""),
             ("POST", INSTANCES) => accepted_op("create"),
@@ -874,6 +876,32 @@ mod vm {
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
         created(&env, request()).await;
+    }
+
+    /// A network can hand a card of the host to the VM, whether the request
+    /// names it or the profile.
+    #[tokio::test]
+    async fn a_card_of_the_host_needs_a_code() {
+        let card = json!({"eth0": {"type": "nic", "name": "eth0", "network": "phys0"}});
+        let by_profile = Script {
+            devices: card,
+            ..Script::default()
+        };
+        for (script, body) in [
+            (Script::default(), with(json!({"network": "phys0"}))),
+            (by_profile.clone(), request()),
+        ] {
+            let env = host(script).await;
+            env.hub.clock.advance(STALE);
+            let (status, reply) = env.hub.post(&url(&env), body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+            assert_eq!(reply["error"]["code"], "reauth_required");
+            assert!(writes(&env).is_empty());
+        }
+        // The request's network takes the place of the profile's.
+        let env = host(by_profile).await;
+        env.hub.clock.advance(STALE);
+        created(&env, with(json!({"network": "incusbr1"}))).await;
     }
 
     /// Whatever it may do, and before anything about the ISOs is told.

@@ -179,6 +179,20 @@ async fn park(from: &Target, to: &Target, names: &[String]) -> Result<(), String
 
 /// The `instance.move` job. If one can't be moved, those before it go back.
 async fn run(from: &Target, to: &Target, names: &[String]) -> Result<(), String> {
+    // First, and not at all without it: a `.rdp` file is for the instance that
+    // had the name in the project when it was made.
+    let revoked: Vec<&str> = names.iter().map(String::as_str).collect();
+    for Target {
+        state,
+        host,
+        project,
+        ..
+    } in [from, to]
+    {
+        (state.rdp)
+            .revoke_instances(&state.db, host, project.name(), &revoked)
+            .await?;
+    }
     park(from, to, names).await?;
     for (i, name) in names.iter().enumerate() {
         let Err(why) = move_one(from, to, name).await else {

@@ -359,12 +359,11 @@ async fn a_file_without_a_length_is_refused() {
 
 /// What a folder's owner puts in the place of an upload isn't given to them.
 #[tokio::test]
+#[ignore = "needs root, to have a file of another user"]
 async fn an_upload_changes_no_file_but_its_own() {
     let mut s = setup().await;
     // SAFETY: always succeeds.
-    if unsafe { libc::geteuid() } != 0 {
-        return;
-    }
+    assert_eq!(unsafe { libc::geteuid() }, 0, "run it as root");
     let secret = s.dir.join("secret");
     fs::write(&secret, b"secret").unwrap();
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();

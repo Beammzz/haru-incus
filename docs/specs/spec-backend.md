@@ -626,7 +626,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
 | PATCH | `.../{name}/settings` | description, profiles and settings. Not for API keys |
 | PUT, DELETE | `.../{name}/devices/{device}` | set / remove a device. Not for API keys |
 | GET, PUT | `.../{name}/yaml` | read / write the same as YAML. Not for API keys |
-| POST | `.../{name}/rdp/connect` | issue a short-lived one-time RD Gateway `.rdp` file (fresh TOTP, [spec-rdp-gateway](spec-rdp-gateway.md)). Not for API keys |
+| POST | `.../{name}/rdp/connect` | issue a short-lived RD Gateway `.rdp` file, for as long as the session is signed in ([spec-rdp-gateway](spec-rdp-gateway.md)). Not for API keys |
 | GET, POST | `.../{name}/rdp/tokens` | list saved RD Gateway tokens / create a long-lived saved `.rdp` token (fresh TOTP). Not for API keys |
 | DELETE | `.../{name}/rdp/tokens/{id}` | revoke a saved RD Gateway token and close its active tunnels. Not for API keys |
 | GET | `.../{name}/oci/update-check` | `{image, running_digest, latest_digest, update_available}` |

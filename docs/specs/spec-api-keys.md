@@ -42,7 +42,7 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
   Snippets and `/packages` belong to no host. "Update all" (`/updates/rollout`) needs "all hosts".
 - **As strong as a host shell** (`gives_host_access`): what needs a fresh code from a person needs `host_shell` on that host from a key. So a create with a host path or a profile that opens the host;
   and, for keys only, a shell in an instance whose expanded config or devices do. Else `shell` on a privileged container would be root on the host.
-  Physical and SR-IOV network cards (`nictype` `physical`, `sriov`) and proxies with `bind=instance` count too
+  Physical and SR-IOV network cards (`nictype` `physical`, `sriov`, or a managed network of such a type, also as a create's `network` or from a profile) and proxies with `bind=instance` count too
   ([spec-instance-editing](spec-instance-editing.md#access-to-the-host)).
 - `host_shell` stores an end time, 1 h after it was turned on. Turning it on again starts a new hour.
 
@@ -74,6 +74,7 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 - `GET /events`: each event is checked against the key as it is then. `host.*` needs `hosts`; `instance.*` `instances`; `job.updated` as for `GET /jobs/{id}`; `update.*` `updates`. Those about an instance outside of the project `default` never reach a key, and neither do `storage.changed`, `networks.changed`, `projects.changed`, `profiles.changed` and `local_images.changed`. `resync` always passes. With no area at all: `403`.
 - **Open sockets:** a change to a key is announced inside the hub like a logout is (`ended_sessions`), and the check every 5 s is the fallback. An events socket gets a `resync` and goes on with the new rights.
   A shell ends at once (`1008`, `access ended`) if its area, host or hour is gone.
+  "New secret" ends all that the old secret opened, events sockets, shells and file transfers: they are checked against the secret they came with, not only the key.
 - **Limits:** 120 requests a minute per key, then `429 rate_limited`; 4 open sockets per key.
 - **System logs:** `GET /hosts/{host}/logs?unit=hub|agent&lines=` → `{text, truncated}`, newest lines last, 200 by default, at most 1,000 and 256 KiB. `Cache-Control: no-store`. For people too.
   - New agent op `host.logs {unit, lines}`: `journalctl -u <unit> -n <lines> -o short-iso --no-pager` for `incus-ui.service` or `incus-ui-agent.service`, chosen by the two names, never by a unit from outside.

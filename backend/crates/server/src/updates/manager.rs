@@ -1563,6 +1563,25 @@ mod tests {
     use crate::agents::rpc::LinkTiming;
     use crate::clock::SystemClock;
 
+    /// The app shows what to do by the code: a host that is away isn't a broken one.
+    #[test]
+    fn an_agents_refusal_keeps_its_meaning() {
+        for (from_agent, to_app) in [
+            ("host_offline", ApiError::HOST_OFFLINE),
+            ("timeout", ApiError::HOST_TIMEOUT),
+            ("not_configured", ApiError::NOT_CONFIGURED),
+            ("reboot_disabled", ApiError::REBOOT_DISABLED),
+            ("agent_too_old", ApiError::AGENT_TOO_OLD),
+            ("start_failed", ApiError::agent_error("")),
+        ] {
+            let got = map_rpc_error(RpcError {
+                code: from_agent.into(),
+                message: "why".into(),
+            });
+            assert_eq!((got.status, got.code), (to_app.status, to_app.code));
+        }
+    }
+
     /// The lock alone decides, before either side has a row in the database.
     #[tokio::test]
     async fn a_rollout_and_a_manual_start_exclude_each_other() {

@@ -109,6 +109,36 @@ void main() {
     );
   });
 
+  testWidgets('a_battery_is_shown_for_the_hosts_that_have_one', (tester) async {
+    final phone = host(
+      'h-b',
+      'beta',
+      info: {
+        ...hostInfo(cpu: .3),
+        'battery_percent': 81.6,
+        'battery_status': 'Discharging',
+      },
+    );
+    final history = [
+      hostHistory('h-a', 2, cpu: [.1, .1]),
+      hostHistory('h-b', 2, battery: [.9, .8]),
+    ];
+    await _open(tester, _hub([_two.first, phone], history: history));
+    expect(_chart('battery', 'h-b'), findsOneWidget);
+    expect(_chart('battery', 'h-a'), findsNothing);
+    expect(find.text('82% · Discharging'), findsWidgets);
+  });
+
+  testWidgets('without_a_battery_there_is_no_graph_of_one', (tester) async {
+    final history = [
+      hostHistory('h-a', 2, cpu: [.1, .1]),
+      hostHistory('h-b', 2),
+    ];
+    await _open(tester, _hub(_two, history: history));
+    expect(_chart('cpu', 'h-a'), findsOneWidget);
+    expect(find.text('Battery'), findsNothing);
+  });
+
   testWidgets('pointing_shows_one_time_in_every_graph', (tester) async {
     final hub = _hub(
       _two,

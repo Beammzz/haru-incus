@@ -336,6 +336,8 @@ void main() {
         '/api/v1/hosts/h-a/options',
         const FakeReply(200, {
           'pools': ['default'],
+          'volumes': <Object>[],
+          'vms': false,
           'profiles': ['default'],
           'networks': ['incusbr0'],
         }),

@@ -297,9 +297,7 @@ void main() {
       ..reply(
         'GET',
         '/api/v1/hosts/h-b/projects',
-        const FakeReply(200, [
-          {'name': 'default', 'description': '', 'used_by': <Object>[]},
-        ]),
+        FakeReply(200, [hostProject('default')]),
       )
       ..reply(
         'GET',

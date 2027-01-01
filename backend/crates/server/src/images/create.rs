@@ -705,6 +705,9 @@ pub(crate) struct CreateAccess<'a> {
     pub profiles: &'a [Value],
     pub config: Option<&'a [ConfigEntry]>,
     pub extra_devices: Option<&'a [CreateDevice]>,
+    /// The device key and the network of the NIC that the request sets, which
+    /// takes the place of a profile's.
+    pub nic: Option<(&'a str, &'a str)>,
     pub is_vm: bool,
 }
 
@@ -723,11 +726,12 @@ pub(crate) async fn check_create_host_access(
         .flatten()
         .map(|e| (e.key.clone(), e.value.clone()))
         .collect();
-    let extra_json = Value::Object(extra_devices_json(access.extra_devices, access.is_vm));
-    let devices_map: BTreeMap<String, BTreeMap<String, String>> = extra_json
-        .as_object()
-        .into_iter()
-        .flatten()
+    let mut own = extra_devices_json(access.extra_devices, access.is_vm);
+    if let Some((key, network)) = access.nic {
+        own.insert(key.to_owned(), eth0(network));
+    }
+    let devices_map: BTreeMap<String, BTreeMap<String, String>> = own
+        .iter()
         .map(|(name, dev)| {
             let props = dev
                 .as_object()
@@ -739,17 +743,11 @@ pub(crate) async fn check_create_host_access(
         })
         .collect();
     let (all_config, all_devices) = merge_records(access.profiles, &config_map, &devices_map);
-    let mut needs = gives_host_access(&all_config, &all_devices);
-    if !needs
-        && access
-            .extra_devices
-            .into_iter()
-            .flatten()
-            .any(|d| matches!(d.device, CreateDeviceSpec::Nic { managed: true, .. }))
-    {
-        let empty = json!({});
-        needs = takes_a_host_card(&state.registry, host, [(project, &empty, &extra_json)]).await?;
-    }
+    // A NIC doesn't say that its network hands out a card of the host, so the
+    // network of each is asked about, also of those that the profiles give.
+    let none = json!({});
+    let needs = gives_host_access(&all_config, &all_devices)
+        || takes_a_host_card(&state.registry, host, [(project, &none, &all_devices)]).await?;
     if needs {
         caller.host_access(host, unix(state.clock.now()))?;
     }
@@ -901,6 +899,7 @@ pub async fn create(
         profiles: &profiles,
         config: req.config.as_deref(),
         extra_devices: req.extra_devices.as_deref(),
+        nic: req.network.as_deref().map(|net| (nic_key(&merged), net)),
         is_vm,
     };
     spawn(
