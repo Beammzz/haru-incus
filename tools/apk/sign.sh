@@ -20,7 +20,8 @@ trap 'rm -rf "$tmp"' EXIT
 printf %s "$KEYSTORE_BASE64" | base64 --decode >"$tmp/release.p12" || die "KEYSTORE_BASE64 is not base64"
 
 # The password goes through the environment, never into an argument. No v4 signature: it is a file of its own.
-"$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$tmp/release.p12" --ks-type PKCS12 --ks-key-alias incus-ui \
+tools=$("$(dirname "$0")/build-tools.sh")
+"$tools/apksigner" sign --ks "$tmp/release.p12" --ks-type PKCS12 --ks-key-alias incus-ui \
   --ks-pass env:STORE_PASSWORD --v4-signing-enabled false --out "$2" "$1"
 chmod 644 "$2"
 "$(dirname "$0")/check.sh" "$2" "$3"

@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
-# find-tested.sh COMMIT TREE: print the id of the release.yml run whose files can
-# be released for COMMIT, or nothing. Run by release.yml on `main`.
+# find-tested.sh COMMIT TREE: print "ID ATTEMPT" of the release.yml run whose
+# files can be released for COMMIT, or nothing. Run by release.yml on `main`.
+# find-tested.sh --unchanged ID ATTEMPT: fail unless that is still so. Running it
+# again by hand would replace its files, before that attempt has tested them.
 #
 # That is a run of the pull request that COMMIT merged, which built and tested
 # TREE (docs/specs/spec-ci-speed.md). Why there is none goes to stderr, and the
 # exit code is always 0: any doubt means a full build, never a failed release.
 set -euo pipefail
+
+if [ "${1:-}" = --unchanged ]; then
+  [ $# = 3 ] || { echo "usage: find-tested.sh --unchanged ID ATTEMPT" >&2; exit 1; }
+  now=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$2" |
+    jq -r '"\(.status) \(.conclusion) \(.run_attempt)"')
+  [ "$now" = "completed success $3" ] && exit 0
+  echo "run $2 was run again since its files were chosen: '$now', not attempt $3" >&2
+  exit 1
+fi
+
 trap 'exit 0' EXIT
 
 give_up() {
@@ -43,15 +55,16 @@ for try in 1 2 3; do
   sleep "${FIND_RETRY_SECONDS:-5}"
 done
 
-# Set `run` to the newest run of workflow $1 that succeeded for `head` and marked
-# TREE as tested.
+# Set `run` and `attempt` to the newest run of workflow $1 that succeeded for
+# `head` and marked TREE as tested.
 find_run() {
-  local ids id marked
-  ids=$(gh api "repos/$repo/actions/workflows/$1/runs?head_sha=$head&event=pull_request&status=success" |
-    jq -r '.workflow_runs | sort_by(.id) | reverse | .[].id') ||
+  local found id marked
+  found=$(gh api "repos/$repo/actions/workflows/$1/runs?head_sha=$head&event=pull_request&status=success&per_page=100" |
+    jq -r '.workflow_runs | sort_by(.id) | reverse | .[] | "\(.id) \(.run_attempt)"') ||
     give_up "API error listing the runs of $1"
-  for id in $ids; do
-    [[ $id =~ ^[0-9]+$ ]] || give_up "a run of $1 has no usable id"
+  [ -n "$found" ] || give_up "no run of $1 for $head succeeded"
+  while read -r id attempt; do
+    [[ $id =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || give_up "a run of $1 has no usable id"
     marked=$(gh api "repos/$repo/actions/runs/$id/artifacts?name=tested-tree-$tree" |
       jq '[.artifacts[] | select(.expired == false)] | length') ||
       give_up "API error listing the artifacts of run $id"
@@ -59,7 +72,7 @@ find_run() {
       run=$id
       return
     fi
-  done
+  done <<<"$found"
   give_up "no successful run of $1 for $head has tested the tree $tree"
 }
 
@@ -68,4 +81,4 @@ find_run ci.yml
 find_run release.yml
 
 echo "reusing run $run: it tested the tree $tree" >&2
-echo "$run"
+echo "$run $attempt"

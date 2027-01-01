@@ -10,6 +10,15 @@ set -euo pipefail
 version=$1
 dir=$2
 tag="v$version"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+shopt -s nullglob
+files=("$dir"/*)
+if [ "${#files[@]}" = 0 ]; then
+  echo "no files in $dir" >&2
+  exit 1
+fi
 base="${RELEASE_BASE_URL:-https://github.com/$GITHUB_REPOSITORY/releases/download}"
 
 git fetch --quiet --tags origin
@@ -29,17 +38,24 @@ fi
 
 # A release that is out is never changed: its files may be in use. A draft is
 # what an earlier run left.
-draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+if ! draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>"$tmp/error"); then
+  if ! grep -qi "release not found" "$tmp/error"; then
+    cat "$tmp/error" >&2
+    exit 1
+  fi
+  draft=none
+fi
 if [ "$draft" != false ]; then
   [ "$draft" = none ] || gh release delete "$tag" --yes
-  gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" --generate-notes "$dir"/*
+  gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" --generate-notes "${files[@]}"
   gh release edit "$tag" --draft=false
   git fetch --quiet --tags origin
 fi
 
 # Hash what a host will download.
-got=$(mktemp -d)
-for file in "$dir"/*; do
+got=$tmp/got
+mkdir "$got"
+for file in "${files[@]}"; do
   name=$(basename "$file")
   curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
     --output "$got/$name" "$base/$tag/$name"
@@ -48,7 +64,7 @@ done
 # From the tag, not from what is checked out: the files belong to that commit.
 source=$(git rev-parse "$tag^{commit}")
 json=$("$(dirname "$0")/release-json.sh" "$version" "$got" | git hash-object -w --stdin)
-GIT_INDEX_FILE=$(mktemp -u)
+GIT_INDEX_FILE=$tmp/index
 export GIT_INDEX_FILE
 git read-tree "$source"
 git update-index --add --cacheinfo "100644,$json,nix/release.json"

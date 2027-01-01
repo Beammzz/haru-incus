@@ -47,6 +47,7 @@ One run each; the runners' speed varies. The published binaries and web app had 
   - for that pull request's last commit, both workflows have a run that succeeded as a whole;
   - both of those runs have the marker of this commit's tree, not expired.
 - **Found:** `ci`, `static`, `static-tests`, `web`, `nixos` and `android` are skipped. With a new version, `sign` and `publish` take the files of that run; the signed Android app is made on `main`, as always.
+- **Run again meanwhile:** the lookup also gives the run's attempt. After the downloads `publish` checks that the run is still completed, successful and at that attempt (`find-tested.sh --unchanged`), else nothing is released.
 - **Not found, or the lookup fails or hangs:** everything is built and tested on `main`, as before. So a direct push, a fork, a base that has moved or a merge before the checks are done is only slower.
 - **Split.** The musl tests move to a job of their own, `Static tests (<arch>)`, beside the build. The VM test waits for the build only; signing waits for both.
 - **Jobs side by side** (2027-01-01; Harumi: about 10 of the account's 40 at once, and 10 to 20 min for a pull request). Before, the last two green pull requests took 23 and 34 min: the static build of 9, then the VM test on ARM of 13 and 24. ARM has no KVM: of the 24 min, 4 are the start and the sign-in, and 20 are parts that don't need each other.
@@ -66,7 +67,6 @@ One run each; the runners' speed varies. The published binaries and web app had 
 
 ## Open
 - `Static tests (aarch64)` and `Static tests (x86_64)` have to be added to the required checks of `main` by hand. Until then a pull request can be merged while they fail, but nothing is released then.
-- Known, accepted limit: running the tested run again by hand, between the merge and the release, could swap in files of an attempt that isn't finished (same tree).
 
 ## See also
 - [spec-releases](spec-releases.md), [plan-ci-speed](../plans/plan-ci-speed.md)

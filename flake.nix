@@ -37,6 +37,9 @@
           inherit doCheck;
           # The registry client needs TLS roots, even for the tests' plain HTTP.
           nativeCheckInputs = [ p.cacert ];
+          # For AWS-LC, where its build doesn't come with the files for the target.
+          nativeBuildInputs = [ p.buildPackages.cmake ];
+          dontUseCmakeConfigure = true;
           preCheck = "export SFTP_SERVER=${p.buildPackages.openssh}/libexec/sftp-server";
           # nixpkgs' cargo hook points libsqlite3-sys at the system sqlite. We use
           # the bundled copy instead (one static binary, no host/target sqlite
@@ -171,7 +174,11 @@
             flutter
             sqlite
             pkg-config
+            cmake
           ];
+          # As `mkPackage` does: the copies in the crates, not those of the system.
+          LIBSQLITE3_SYS_USE_PKG_CONFIG = "0";
+          AWS_LC_SYS_USE_SYSTEM = "0";
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           # For the agent's tests: it isn't on the PATH.
           SFTP_SERVER = "${pkgs.openssh}/libexec/sftp-server";
