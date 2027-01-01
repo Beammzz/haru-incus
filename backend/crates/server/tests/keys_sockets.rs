@@ -856,3 +856,79 @@ async fn a_new_secret_ends_a_download() {
         .await
         .expect("the download goes on");
 }
+
+/// A change that isn't about it doesn't end it: not each socket of a changed key.
+#[tokio::test]
+async fn a_shell_ends_only_as_the_key_loses_its_own_host() {
+    let (hub, addr, host, mut agent) = open_shell_setup(None).await;
+    let other = hub.host("phone-2", None).await;
+    let (key_id, token) = make_key(
+        &hub,
+        "two-hosts",
+        KeyHosts::Only(BTreeSet::from([host.clone(), other.clone()])),
+        Permissions {
+            shell: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let path = format!("/api/v1/hosts/{host}/instances/web/shell?kind=exec");
+    let mut ws = try_connect_to(addr, &path, Auth::Bearer(&token))
+        .await
+        .unwrap();
+    accept_key_instance_shell(&mut agent, &mut ws, json!({}), json!({})).await;
+
+    let hosts = async |ids: &[&String]| {
+        let (status, reply) = hub
+            .request(
+                Method::PATCH,
+                &format!("/api/v1/keys/{key_id}"),
+                Some(&hub.session),
+                &[],
+                Some(json!({"all_hosts": false, "host_ids": ids})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    };
+    // Losing the other one changes nothing here.
+    hosts(&[&host]).await;
+    let quiet = timeout(Duration::from_millis(300), ws.next()).await;
+    assert!(quiet.is_err(), "{quiet:?}");
+    hosts(&[&other]).await;
+    expect_access_ended(&mut ws).await;
+}
+
+/// It is as good as a shell on the host, so it ends with that permission too,
+/// although the key may still open shells in other containers.
+#[tokio::test]
+async fn a_privileged_containers_shell_ends_with_host_shell() {
+    let (hub, addr, host, mut agent) = open_shell_setup(Some(Duration::from_millis(50))).await;
+    let now = unix(hub.clock.now());
+    let permissions = Permissions {
+        shell: true,
+        ..Default::default()
+    };
+    let until = Some(now + HOST_SHELL_SECS);
+    let (_, token) = make_key(&hub, "both", KeyHosts::All, permissions, until).await;
+    let path = format!("/api/v1/hosts/{host}/instances/web/shell?kind=exec");
+    let mut shells = Vec::new();
+    for privileged in ["true", "false"] {
+        let mut ws = try_connect_to(addr, &path, Auth::Bearer(&token))
+            .await
+            .unwrap();
+        let config = json!({"security.privileged": privileged});
+        accept_key_instance_shell(&mut agent, &mut ws, config, json!({})).await;
+        shells.push(ws);
+    }
+    let [privileged, plain] = &mut shells[..] else {
+        unreachable!()
+    };
+    let quiet = timeout(Duration::from_millis(300), privileged.next()).await;
+    assert!(quiet.is_err(), "closed too early: {quiet:?}");
+    hub.clock
+        .advance(Duration::from_secs(HOST_SHELL_SECS as u64));
+    expect_access_ended(privileged).await;
+    let quiet = timeout(Duration::from_millis(300), plain.next()).await;
+    assert!(quiet.is_err(), "the other one closed too: {quiet:?}");
+}

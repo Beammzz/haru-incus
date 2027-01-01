@@ -2028,31 +2028,63 @@ async fn a_host_that_does_not_come_back_fails_its_run() {
         let run = ended_run(&hub, &run_id).await;
         assert_eq!(run.state, UpdateRunState::Failed);
         assert!(gone.elapsed() < Duration::from_secs(3), "{state}");
+        let message = run.message.unwrap();
+        let said = match state {
+            "running" => "host did not reconnect within timeout",
+            _ => "host did not report target system within timeout",
+        };
+        assert!(message.starts_with(said), "{state}: {message}");
     }
 }
 
 /// Else the app shows no update until someone asks for a check.
 #[tokio::test]
 async fn hosts_are_checked_without_being_asked_to() {
-    let hub = setup_hub_with(UpdateTiming {
-        check_interval: Duration::from_millis(300),
-        ..fast_timing(Duration::from_secs(5))
-    })
-    .await;
     let found = check_reply(OLD, KERNEL, true, false);
     // One that is there as the hub starts, and one that connects later.
+    let hub = setup_hub(Duration::from_secs(5)).await;
     let (_, _cert, mut first) = online_host(&hub, "homelab").await;
     hub.state.updates.spawn();
     let (id, _) = expect_op(&mut first, "host.update.check").await;
     first.send(&res_ok(id, found.clone())).await;
     let (_, _cert, mut second) = online_host(&hub, "phone-1").await;
-    let (id, _) = expect_op(&mut second, "host.update.check").await;
-    second.send(&res_ok(id, found.clone())).await;
+    expect_op(&mut second, "host.update.check").await;
+
     // And again, as time goes on.
-    for agent in [&mut first, &mut second] {
-        let (id, _) = expect_op(agent, "host.update.check").await;
+    let hub = setup_hub_with(UpdateTiming {
+        check_interval: Duration::from_millis(300),
+        ..fast_timing(Duration::from_secs(5))
+    })
+    .await;
+    let (_, _cert, mut agent) = online_host(&hub, "homelab").await;
+    hub.state.updates.spawn();
+    for _ in 0..3 {
+        let (id, _) = expect_op(&mut agent, "host.update.check").await;
         agent.send(&res_ok(id, found.clone())).await;
     }
+}
+
+/// The new system's agent is one that was restarted.
+#[tokio::test]
+async fn an_agent_that_restarts_while_its_system_is_verified_keeps_the_run() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    let (host_id, cert, mut agent) = online_host(&hub, "homelab").await;
+    let run_id = started_run(&hub, &host_id, &mut agent).await;
+    let (id, _) = expect_op(&mut agent, "host.update.status").await;
+    let switching = status_reply("succeeded", Some(NEW), OLD);
+    agent.send(&res_ok(id, switching)).await;
+    expect_op(&mut agent, "host.update.status").await;
+    drop_link(&hub, &host_id, agent).await;
+    a_while().await;
+    let run = hub.state.updates.get_run(&run_id).await.unwrap().unwrap();
+    assert_eq!(run.state, UpdateRunState::Verifying, "{:?}", run.message);
+
+    let mut agent = connect_host(&hub, &host_id, &cert, "homelab", false, NEW, KERNEL).await;
+    let (id, _) = expect_op(&mut agent, "host.update.status").await;
+    let done = status_reply("succeeded", Some(NEW), NEW);
+    agent.send(&res_ok(id, done)).await;
+    let run = ended_run(&hub, &run_id).await;
+    assert_eq!((run.state, run.message), (UpdateRunState::Succeeded, None));
 }
 
 /// A slip here would stop the checks, or a rollout would wait for ever.
@@ -2203,8 +2235,12 @@ async fn a_run_that_the_agent_forgot_is_judged_by_its_system() {
         let (id, _) = expect_op(&mut agent, "host.update.status").await;
         let verifying = status_reply("succeeded", Some(NEW), OLD);
         agent.send(&res_ok(id, verifying)).await;
-        let mut forgotten = status_reply("running", None, current);
+        let mut forgotten = status_reply("running", None, OLD);
         forgotten["run"] = Value::Null;
+        // It may still be switching.
+        let (id, _) = expect_op(&mut agent, "host.update.status").await;
+        agent.send(&res_ok(id, forgotten.clone())).await;
+        forgotten["current_system"] = json!(current);
         let agent = tokio::spawn(async move {
             loop {
                 let (id, _) = expect_op(&mut agent, "host.update.status").await;
