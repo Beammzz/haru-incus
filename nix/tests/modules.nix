@@ -16,8 +16,9 @@ self:
 {
   name ? "modules",
   parts ? [
-    "shells"
+    # Before `shells`, which stops the container that it needs.
     "host"
+    "shells"
     "projects"
     "apps"
     "images"
