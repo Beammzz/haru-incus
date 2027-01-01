@@ -497,8 +497,7 @@ async fn the_export_has_only_what_is_known_now() {
     hub.host("gone", Some(&gone)).await;
     let token = open(hub).await;
     env.wait_instances(listed).await;
-    let stats =
-        json!({"cpu_used": 0.25, "mem_used": 40, "mem_total": 100, "net_rx": 7, "net_tx": 8});
+    let stats = json!({"cpu_used": 0.25, "mem_used": 40, "mem_total": 100, "net_rx": 7, "net_tx": 8, "battery_percent": 50});
     hub.state
         .metrics
         .host_stats(&env.host, &stats, hub.clock.now());
@@ -510,6 +509,7 @@ async fn the_export_has_only_what_is_known_now() {
         "incusui_host_up{host=\"gone\"} 0",
         "incusui_host_up{host=\"web-1\"} 1",
         "incusui_host_cpu_ratio{host=\"web-1\"} 0.25",
+        "incusui_host_battery_ratio{host=\"web-1\"} 0.5",
         "incusui_host_memory_total_bytes{host=\"web-1\"} 100",
         "# TYPE incusui_host_network_transmit_bytes_total counter",
         "incusui_host_network_transmit_bytes_total{host=\"web-1\"} 8",

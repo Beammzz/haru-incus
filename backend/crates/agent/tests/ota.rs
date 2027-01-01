@@ -550,10 +550,10 @@ async fn the_web_app_in_a_browser_updates_the_host() {
         .await;
     page.click("Sign in").await;
     page.click("Updates").await;
-    page.click("Update incus-ui").await;
+    page.click("Update HaruIncus").await;
     // The dialog, whose button has the same name.
     page.see("Nothing to build on the host").await;
-    page.click("Update incus-ui").await;
+    page.click("Update HaruIncus").await;
 
     let ended = |host: &Value| {
         let state = &host["last_run"]["state"];

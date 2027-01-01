@@ -139,7 +139,7 @@ services.restic.backups.incus-ui = {
 ## 7. Watch it from outside
 <a id="watch-it-from-outside"></a>
 - A monitor that isn't on the hub's host asks for `https://incus.example.com/healthz` every minute. Anything but `200` for 5 min is an alarm.
-- With Prometheus ([guide-prometheus](guide-prometheus.md)), alert on `incusui_host_up == 0` for 5 min, and on disks above 90 %. Full disks are what most often stops a host that nobody looks at.
+- With Prometheus ([guide-prometheus](guide-prometheus.md)), alert on `incusui_host_up == 0` for 5 min, on disks above 90 %, and on the battery of a phone below 50 %: its charger has failed. Full disks are what most often stops a host that nobody looks at.
 
 ## 8. The Android app
 - Install `incus-ui-android-arm64.apk` from the [newest release](https://github.com/Beammzz/haru-incus/releases), enter `https://incus.example.com` and sign in.
