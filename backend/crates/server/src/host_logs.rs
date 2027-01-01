@@ -122,7 +122,7 @@ fn map_rpc_error(err: RpcError) -> ApiError {
         "timeout" => ApiError::HOST_TIMEOUT,
         "busy" => ApiError::HOST_BUSY,
         "no_such_unit" => ApiError::not_found(err.message),
-        "unknown_op" => ApiError::conflict("update incus-ui on this host first"),
+        "unknown_op" => ApiError::conflict("update HaruIncus on this host first"),
         "bad_args" => ApiError::bad_request(err.message),
         _ => ApiError::agent_error(err.message),
     }

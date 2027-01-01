@@ -3,14 +3,14 @@ id: spec-images
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, storage]
-updated: 2026-12-28
+updated: 2027-01-01
 summary: The images kept on every host: list, delete, create from, publish from an instance, upload and download.
 ---
 
 # Images
 
 ## Context
-- incus-ui only reads the list of the public image server for Create. What a host keeps is invisible.
+- HaruIncus only reads the list of the public image server for Create. What a host keeps is invisible.
 - Facts about Incus here were read in its 7.0.2 source. The VM test (`nix/tests/modules.nix`) tries on a real Incus
   publishing, names and descriptions, delete, download and upload of one and two files, and create from them; a
   virtual machine's image is only stored and given back, and no VM is made of it.

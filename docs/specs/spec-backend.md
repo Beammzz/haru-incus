@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2026-12-31
+updated: 2027-01-01
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -335,6 +335,8 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - A restore puts back the whole config, so a version of an updated container (see OCI) would lose its marks and get back the MAC the container has now. The job reads the instance
   first and refuses: marked as `previous_of` another, "it is the kept version of `<x>`; restore it as `<x>` first"; as `new_for` another, "it is the unfinished new version of `<x>`";
   marked for its own name, "its last update was cut short; roll back first".
+- A restore needs a fresh TOTP (a key: `host_shell` `write`) if the snapshot gives the instance access to the host that it doesn't have now: an old snapshot must not
+  bring back what was taken away. The job looks again, without the code, before it writes.
 
 ## Events
 - Agents push Incus events up their link. The hub turns them into its own events and sends them
@@ -568,7 +570,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
     The size is known only then, so too little room in the pool fails the job right after the download has begun. The URL is in no job, log or error.
   - `PUT /hosts/{host}/pools/{pool}/isos/{name}` with the file as the body and a `Content-Length` (else `411`) → `202` once Incus has all of it, job `iso.import` for the move into the pool. It ends with the session, like an upload of [spec-files](spec-files.md), and shares its code.
   - An upload whose client goes away after the agent has the last byte can still become a whole ISO, without a job.
-  - An agent that doesn't know the streams is `409 agent_too_old`, "update incus-ui on this host first".
+  - An agent that doesn't know the streams is `409 agent_too_old`, "update HaruIncus on this host first".
 
 ## REST API (`/api/v1`, JSON)
 | Method | Path | Does |
@@ -749,15 +751,15 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
 - The flake's VM test opens these shells with the real `login` and Incus (`nix/tests/shells.py`): host shell, and exec and console of a container. Instances that are VMs aren't in it.
 
 ## OCI
-- Only containers made by incus-ui can be updated: they carry `user.incusui.image` (`docker.io/library/redis:7`), `user.incusui.digest` and
+- Only containers made by HaruIncus can be updated: they carry `user.incusui.image` (`docker.io/library/redis:7`), `user.incusui.digest` and
   `user.incusui.defaults` (JSON: the `oci.*` values Incus copied from the image, so a later update knows which ones were changed by hand).
 - Registries: `docker.io` and `ghcr.io`, anonymous. `docker.io` is asked at `registry-1.docker.io`; a one-part name gets `library/`.
 - Digest: `HEAD /v2/<repo>/manifests/<tag>` (index and manifest Accept types) → `Docker-Content-Digest`, with an anonymous token from the
   `WWW-Authenticate` realm. The hub asks, not the host. Images are always created from `repo:tag@digest`, so a tag push in between can't mix versions.
 - References: `registry/repo:tag`. Repo: lowercase parts (`a-z0-9`, joined inside by `.`, `_`, `__` or dashes) joined by `/`, at most 255 characters.
   Tag: `[A-Za-z0-9_][A-Za-z0-9._-]{0,127}`.
-- Registry calls: 10 s per request, a new connection each, no redirects, token reply at most 64 KiB, TLS roots from the system. The token realm must be `https` or on the
-  registry's own origin. The digest must be `sha256:` and 64 lowercase hex digits.
+- Registry calls: 10 s per request, a new connection each, no redirects, token reply at most 64 KiB, TLS roots from the system. The token realm must be on the
+  registry's own origin, or `https` on port 443 of a public-looking name: no address, no `localhost`, `.local`, `.lan`, `.internal` and the like, so a registry can't send the hub into the network. The digest must be `sha256:` and 64 lowercase hex digits.
 - Registry errors: `404 image_not_found` (`404`, or any `401`/`403` refusal: missing or private), `429 rate_limited`,
   `502 registry_error` (unreachable, or an unexpected reply).
 - `GET /api/v1/registries` (signed in) → `[{name}]`, by name.
@@ -780,7 +782,8 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
   `{type: image, mode: pull, protocol: oci, server: <registries.url>, alias}` → write `defaults` → new volumes, owned by the image's `oci.uid`/`oci.gid`
   (`initial.uid`, `initial.gid`) → `PATCH` the volume devices in → start (`timeout: 30`, its own request). A failure before the start deletes the
   instance, then the volumes made here, and reports the first error; a failed create itself deletes nothing (the name may be taken by another).
-  A failed start keeps everything: "created, but it didn't start: …".
+  A failed start keeps everything: "created, but it didn't start: …". Every create reads the instance before its first start, and leaves it stopped if it reaches more of
+  the host than the profiles that the request was checked against: Incus looks them up by name, later.
   A create cut off by a lost link can leave a stopped container of that name; the user deletes it.
   - Ports: proxy devices `port-<proto>-<host port>`, `tcp:0.0.0.0:H` → `tcp:127.0.0.1:C`. Volumes: disk devices `vol-<n>`; a host path gets `shift: "true"`.
   - Mounting a host path is as strong as a host shell, so it needs a fresh TOTP. So does a `default` profile that opens the host. The hub reads that profile before the job, once for this and for its env values.

@@ -3,7 +3,7 @@ id: spec-projects
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, oci, storage]
-updated: 2026-12-31
+updated: 2027-01-01
 summary: Incus projects: instances of every project in the app, a Projects page, moving, and limits per project and instance.
 ---
 
@@ -37,7 +37,7 @@ summary: Incus projects: instances of every project in the app, a Projects page,
 - `?project=` on every endpoint of an instance, on create and options. A name with `/` or control characters, empty or over 63 characters is `400`; Incus says whether it exists.
 - Locks, metrics and the Prometheus label `project` keep them apart too. The label is only on instances outside of `default`, so that the series of today go on.
 - **API keys see and use only `default`:** any other `?project=` is `403 key_forbidden`, for every key and endpoint; lists and events leave the others out.
-- **Agent:** shells, screen and files get the project from the hub. An older agent would ignore it and open the instance of `default`, so an agent says `projects: true` in its hello, and without it everything on an instance outside of `default` is `409`, "update incus-ui on this host first".
+- **Agent:** shells, screen and files get the project from the hub. An older agent would ignore it and open the instance of `default`, so an agent says `projects: true` in its hello, and without it everything on an instance outside of `default` is `409`, "update HaruIncus on this host first".
 
 ## Projects
 - **New:** name (letters, digits, `.` and `-`, a letter or digit at both ends, at most 40), description, "Keep separate".

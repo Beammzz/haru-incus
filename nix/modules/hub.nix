@@ -19,7 +19,7 @@ let
 in
 {
   options.services.incus-ui-hub = {
-    enable = lib.mkEnableOption "the incus-ui hub";
+    enable = lib.mkEnableOption "the HaruIncus hub";
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -121,7 +121,7 @@ in
     ];
 
     systemd.services.incus-ui = {
-      description = "incus-ui hub";
+      description = "HaruIncus hub";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];

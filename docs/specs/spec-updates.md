@@ -25,7 +25,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - Require a fresh TOTP for every update, rollout, rollback, and reboot.
 
 ## Non-goals (v1)
-- Binary caches (Attic), central manifest repos, or a laptop `publish` script. (Since 1.0.2, GitHub Actions releases incus-ui itself: [spec-releases](spec-releases.md).)
+- Binary caches (Attic), central manifest repos, or a laptop `publish` script. (Since 1.0.2, GitHub Actions releases HaruIncus itself: [spec-releases](spec-releases.md).)
 - Auto-running `git pull` or `git commit` on host flake directories; hosts manage their local `flake.lock` on disk, and git remains the operator's job.
 - Automatic scheduled installs (updates only run when triggered in the UI).
 - Cancelling an in-flight `switch-to-configuration` or mid-build cancellation.
@@ -61,7 +61,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - `rebootNote` (`nullOr str`, default `null`): optional instructions shown in the UI when `allowReboot` is `false` and a reboot/reflash is needed.
 - `isHubHost` (`bool`, default `config.services.incus-ui-hub.enable`, or `false` where the hub module isn't imported): automatically flags the host running the hub so rollout ordering needs no manual hub config (our call).
 - When `update.enable` is `true`, the agent unit adds `config.nix.package`, `pkgs.git`, `pkgs.coreutils`, and `config.systemd.package` to its `PATH`.
-- On the branch `stable`, both modules install the released files, so an update of incus-ui only downloads them ([spec-releases](spec-releases.md)). Elsewhere the host builds them, without the tests.
+- On the branch `stable`, both modules install the released files, so an update of HaruIncus only downloads them ([spec-releases](spec-releases.md)). Elsewhere the host builds them, without the tests.
 - The agent's unit and the updater's transient unit have `OOMPolicy=continue`: a nix killed for want of memory ends neither the agent, with its open shells, nor the updater, which reports the failure.
 
 ### `Hello` additions (`protocol` crate)
@@ -114,6 +114,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 ### Persistence (`migrations/0004_updates.sql`)
 - `host_update_runs`: `id`, `host_id`, `rollout_id`, `kind` (`update`|`rollback`), `scope` (`incus_ui`|`all`|null), `state` (`running`|`verifying`|`succeeded`|`failed`), `previous_system`, `target_system`, `message`, `started_at`, `finished_at`, `log` (capped at 512 KiB tail), `log_offset` (where the agent's log goes on after `log`; internal, not in the API).
 - `update_rollouts`: `id`, `scope` (`incus_ui`|`all`), `state` (`running`|`succeeded`|`failed`), `host_ids` (JSON array in execution order), `current_index`, `message`, `started_at`, `finished_at`.
+- The newest 50 ended runs of a host and the newest 50 ended rollouts are kept; one that runs always is.
 - Both have `by_key` (migration 6): an API key started it. The runs of a rollout take it from the rollout. Without it they are also in `GET /tasks` ([spec-backend](spec-backend.md)).
 
 ### Orchestration
@@ -151,12 +152,12 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 
 ### Navigation and `/updates`
 - Add `Updates` (`/updates`) to the sidebar and bottom navigation bar (between `Hosts` and `Settings`) with a badge showing the number of hosts with available updates.
-- Header: `Check now` button and `Update all` button (dialog to pick `Update incus-ui` vs `Update all inputs`, then fresh TOTP once). While open, the dialog follows the checks: the hosts of each scope, their number, and no start when none is left.
+- Header: `Check now` button and `Update all` button (dialog to pick `Update HaruIncus` vs `Update all inputs`, then fresh TOTP once). While open, the dialog follows the checks: the hosts of each scope, their number, and no start when none is left.
 - Active rollout banner showing progress (`Updating 2 of 3: homelab…`, per-host step states, stop/error message on failure).
 - Per-host cards (wide and phone responsive):
   - Host name (links to `/hosts/:h?tab=updates`), status badge, "Hub" tag if `is_hub_host`.
   - Update summary: "Up to date", "`incus-ui` update available" (short rev `old → new` + date), "System updates available (N inputs)" with expandable input diff, "Updates not configured" (with short config hint), "Agent too old for updates", or check error with Retry.
-  - Per-host actions: `Update incus-ui` and `Update all inputs` open a confirmation dialog that automatically runs the dry-build preview for that scope first (reusing a recent preview if already loaded), showing input changes, derivations to build locally, paths to download with sizes, and expandable raw output before the user confirms (and enters a fresh TOTP) to start the rebuild; if preview fails, the dialog shows the error with `Retry` and an option to proceed anyway. A standalone `Preview` button is also available without starting an update. When `reboot_needed`: `Reboot` button (if `allow_reboot`, confirms + asks fresh TOTP) or a notice banner showing `reboot_note` / "Reboot needed: update boot image manually".
+  - Per-host actions: `Update HaruIncus` and `Update all inputs` open a confirmation dialog that automatically runs the dry-build preview for that scope first (reusing a recent preview if already loaded), showing input changes, derivations to build locally, paths to download with sizes, and expandable raw output before the user confirms (and enters a fresh TOTP) to start the rebuild; if preview fails, the dialog shows the error with `Retry` and an option to proceed anyway. A standalone `Preview` button is also available without starting an update. When `reboot_needed`: `Reboot` button (if `allow_reboot`, confirms + asks fresh TOTP) or a notice banner showing `reboot_note` / "Reboot needed: update boot image manually".
   - Live / last-run log viewer (dark monospace box, auto-scrolls unless user scrolled up, Copy button). Reopening the page loads `GET /updates/runs/{id}` and appends live `update.log` events seamlessly.
 
 ### Host detail Overview & Updates tab (`/hosts/:h`)

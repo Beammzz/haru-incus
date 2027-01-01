@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/app_name.dart';
 import '../../../core/device_store.dart';
 import '../../../core/events.dart';
 import '../../../core/format.dart';
@@ -85,7 +86,7 @@ class Sidebar extends ConsumerWidget {
     final pages = [
       Padding(
         padding: const EdgeInsets.fromLTRB(Space.sm, 0, Space.sm, Space.md),
-        child: Text('incus-ui', style: theme.textTheme.titleMedium),
+        child: AppName(size: Sizes.icon, style: theme.textTheme.titleMedium),
       ),
       page(
         Destination.instances,

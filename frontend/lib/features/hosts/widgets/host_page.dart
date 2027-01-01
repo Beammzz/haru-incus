@@ -174,7 +174,7 @@ class HostPage extends ConsumerWidget {
         name: host.name,
         action: 'Remove',
         text: [
-          'This removes ${host.name} from incus-ui, and its agent can no '
+          'This removes ${host.name} from HaruIncus, and its agent can no '
               'longer connect.',
           'Its instances stay as they are. To have it here again, add it as '
               'a new host.',

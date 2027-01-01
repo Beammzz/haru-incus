@@ -1,5 +1,5 @@
 name: incusui
-description: "incus-ui app: one dashboard over several Incus hosts (web and Android)."
+description: "HaruIncus app: one dashboard over several Incus hosts (web and Android)."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -78,6 +78,7 @@ flutter:
   # blocks Google's. The web's fonts for Thai and Japanese are in web/fonts/
   # (tool/fallback_fonts.dart), and only their licences are here.
   assets:
+    - assets/logo.png
     - assets/fonts/OFL.txt
     - assets/fonts/OFL-NotoSansJP.txt
     - assets/fonts/OFL-NotoSansThai.txt

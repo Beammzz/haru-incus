@@ -122,7 +122,7 @@ async fn serve(path: &std::path::Path) -> anyhow::Result<()> {
     let listener = listen::bind(config.bind).await?;
     let agent_listener = listen::bind(config.agent_bind).await?;
     tracing::info!(
-        "incus-ui {} listening on {} (agents on {}, hub fingerprint {})",
+        "HaruIncus hub {} listening on {} (agents on {}, hub fingerprint {})",
         env!("CARGO_PKG_VERSION"),
         config.bind,
         config.agent_bind,

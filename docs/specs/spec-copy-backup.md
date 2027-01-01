@@ -3,14 +3,14 @@ id: spec-copy-backup
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, storage, oci]
-updated: 2026-12-31
+updated: 2027-01-01
 summary: Rename, copy, move instances between pools or hosts, export to your device, and import again.
 ---
 
 # Copy and backup
 
 ## Context
-- None of this can be done in incus-ui. Without it an instance can't be saved off its host.
+- None of this can be done in HaruIncus. Without it an instance can't be saved off its host.
 - Facts about Incus here were read in its 7.0.2 source, not tried on a host.
 
 ## Goals
@@ -58,7 +58,7 @@ summary: Rename, copy, move instances between pools or hosts, export to your dev
 - **Import:** a file, a name, a pool. It always needs a fresh code: the file can carry any setting, one that opens the host too,
   and the hub can't check before Incus has made it. The instance is left stopped, with its autostart off so that it doesn't start at the host's next boot. Incus needs the space twice for a moment.
 - The imported instance gets a new `volatile.uuid`, not the file's, so it can't be taken for the instance it came from.
-  The hub takes incus-ui's marks off, and a MAC that another instance of the host has.
+  The hub takes HaruIncus's marks off, and a MAC that another instance of the host has.
   Its snapshots keep their marks, MACs and `boot.autostart` (restoring one brings them back), and fixed `ipv4.address` / `ipv6.address`
   values on its network cards stay (so the original and the import may not run together).
   A name that is taken, or a volume that the host lacks, is refused with Incus's text.

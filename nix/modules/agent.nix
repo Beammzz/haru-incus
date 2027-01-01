@@ -20,7 +20,7 @@ let
 in
 {
   options.services.incus-ui-agent = {
-    enable = lib.mkEnableOption "the incus-ui agent";
+    enable = lib.mkEnableOption "the HaruIncus agent";
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -81,8 +81,8 @@ in
         type = nixName;
         default = "incus-ui";
         description = ''
-          Name of the incus-ui input in `flake.nix`: the one input that an
-          update of only incus-ui changes.
+          Name of the HaruIncus input in `flake.nix`: the one input that an
+          update of only HaruIncus changes.
         '';
       };
 
@@ -132,7 +132,7 @@ in
     environment.systemPackages = [ cfg.package ];
 
     systemd.services.incus-ui-agent = {
-      description = "incus-ui agent";
+      description = "HaruIncus agent";
       wantedBy = [ "multi-user.target" ];
       # Not `requires`: a host whose Incus doesn't start must still be there to
       # update, or to go back to the system before, from the app.

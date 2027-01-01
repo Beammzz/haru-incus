@@ -3,8 +3,8 @@ id: reference-hosts
 type: reference
 status: active
 tags: [hosts, incus-api, network]
-updated: 2026-12-25
-summary: The Incus hosts incus-ui is built for: names, hardware, architecture and Incus version.
+updated: 2027-01-01
+summary: The Incus hosts HaruIncus is built for: names, hardware, architecture and Incus version.
 ---
 
 # Hosts

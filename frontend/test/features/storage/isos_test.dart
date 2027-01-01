@@ -410,8 +410,8 @@ void main() {
     ),
     (
       'an_old_agent',
-      _refused(409, 'agent_too_old', 'update incus-ui on this host first'),
-      'update incus-ui on this host first',
+      _refused(409, 'agent_too_old', 'update HaruIncus on this host first'),
+      'update HaruIncus on this host first',
     ),
   ]) {
     testWidgets('$what says why', (tester) async {

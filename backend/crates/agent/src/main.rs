@@ -15,7 +15,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::{EnvFilter, filter, registry::LookupSpan};
 
 #[derive(Parser)]
-#[command(name = "incus-ui-agent", version, about = "incus-ui per-host agent")]
+#[command(name = "incus-ui-agent", version, about = "HaruIncus per-host agent")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -238,7 +238,7 @@ async fn main() -> ExitCode {
                 }
             };
             tracing::info!(
-                "incus-ui-agent {} (protocol {}), host {}, shell user {shell_user}",
+                "HaruIncus agent {} (protocol {}), host {}, shell user {shell_user}",
                 env!("CARGO_PKG_VERSION"),
                 protocol::PROTOCOL_VERSION,
                 state.hub.host_id

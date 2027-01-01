@@ -159,7 +159,7 @@ where
                 let ended = error.map(|e| match e.code.as_str() {
                     // An agent from before the VM screen.
                     "unknown_kind" => {
-                        rpc::error(AGENT_TOO_OLD, "update incus-ui on this host first")
+                        rpc::error(AGENT_TOO_OLD, "update HaruIncus on this host first")
                     }
                     _ => e,
                 });

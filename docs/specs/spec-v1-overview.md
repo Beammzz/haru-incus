@@ -3,18 +3,18 @@ id: spec-v1-overview
 type: spec
 status: active
 tags: [overview, scope, roadmap, oci, auth, agent]
-updated: 2026-12-31
-summary: v1 design: what incus-ui is for, goals and non-goals, chosen architecture, v1 scope and phases.
+updated: 2027-01-01
+summary: v1 design: what HaruIncus is for, goals and non-goals, chosen architecture, v1 scope and phases.
 ---
 
-# incus-ui v1: overview
+# HaruIncus v1: overview
 
 ## Context
 - Harumi runs several standalone Incus hosts and uses `incus-ui-canonical`.
 - Harumi likes its look, but it has two problems:
   - It can't create or update OCI containers.
   - Every device needs a trusted client certificate.
-- incus-ui replaces it: one login, all hosts in one view, OCI as a first-class feature.
+- HaruIncus replaces it: one login, all hosts in one view, OCI as a first-class feature.
 - One user (Harumi). Reachable from the public internet. Clients: web and Android.
 
 ## Goals
@@ -27,7 +27,7 @@ summary: v1 design: what incus-ui is for, goals and non-goals, chosen architectu
 
 ## Non-goals (v1)
 - Incus clustering, failover or moving instances between hosts. (Cross-host copy/move streamed through the hub was added in 1.5.0: [spec-copy-backup](spec-copy-backup.md); Incus clustering and failover stay out.)
-- Building images. Harumi pushes images to `ghcr.io`; incus-ui only pulls.
+- Building images. Harumi pushes images to `ghcr.io`; HaruIncus only pulls.
 - VGA/SPICE graphical consoles. Only the text console and exec shell. (Added after v1: [spec-screen](spec-screen.md).)
 - Multiple users, roles, Incus projects other than `default`.
 - iOS, desktop apps (Windows desktop maybe later).

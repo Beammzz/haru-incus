@@ -863,7 +863,7 @@ async fn detach_with_an_old_agent() {
     refused(
         reply,
         StatusCode::CONFLICT,
-        "update incus-ui on this host first",
+        "update HaruIncus on this host first",
     );
     assert!(writes(&env).is_empty());
 }

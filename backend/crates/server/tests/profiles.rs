@@ -1039,7 +1039,7 @@ async fn what_cannot_be_edited() {
     })
     .await;
     let body = json!({"version": "v", "description": "new"});
-    let why = "update incus-ui on this host first";
+    let why = "update HaruIncus on this host first";
     let old = settings(&env, "base", body.clone()).await;
     refused(old, StatusCode::CONFLICT, "agent_too_old", why);
     let old = env.hub.get(&part(&env, "base", "yaml")).await;

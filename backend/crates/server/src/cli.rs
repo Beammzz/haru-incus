@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn qr_is_rendered_as_block_characters() {
-        let qr = qr_for_terminal("otpauth://totp/incus-ui:alice?secret=ABC").unwrap();
+        let qr = qr_for_terminal("otpauth://totp/HaruIncus:alice?secret=ABC").unwrap();
         assert!(qr.lines().count() > 10, "{qr}");
         assert!(qr.contains('\u{2588}') || qr.contains('\u{2580}'), "{qr}");
         assert!(

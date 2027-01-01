@@ -30,7 +30,7 @@ class InstanceDetail {
     /// Unix seconds; null if it never ran.
     required this.lastUsedAt,
 
-    /// The image an OCI container made by incus-ui follows, such as
+    /// The image an OCI container made by HaruIncus follows, such as
     /// `docker.io/library/redis:7`.
     required this.ociImage,
     required this.profiles,
@@ -120,7 +120,7 @@ class InstanceDetail {
   /// Unix seconds; null if it never ran.
   final int? lastUsedAt;
 
-  /// The image an OCI container made by incus-ui follows, such as
+  /// The image an OCI container made by HaruIncus follows, such as
   /// `docker.io/library/redis:7`.
   final String? ociImage;
 

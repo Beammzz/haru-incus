@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "incus-ui hub API",
+    "title": "HaruIncus hub API",
     "description": "The API the app talks to. Cookie requests that write need the `X-Incus-UI: 1` header. Errors are `{\"error\": {\"code\", \"message\"}}`. Event messages on `/api/v1/events` are the `AppEvent` schema.",
     "license": {
       "name": "MIT",
@@ -1910,7 +1910,7 @@
           "instances"
         ],
         "summary": "Import an instance from a file",
-        "description": "The body is an exported instance. The answer comes once Incus has all of it; the job is what Incus then does with it. The instance isn't started, has its autostart off, none of incus-ui's marks and no MAC address that another instance of the host has. Needs a fresh TOTP code.",
+        "description": "The body is an exported instance. The answer comes once Incus has all of it; the job is what Incus then does with it. The instance isn't started, has its autostart off, none of HaruIncus's marks and no MAC address that another instance of the host has. Needs a fresh TOTP code.",
         "operationId": "importInstance",
         "parameters": [
           {
@@ -2564,7 +2564,7 @@
           "instances"
         ],
         "summary": "Copy an instance",
-        "description": "The copy isn't started, gets new MAC addresses and none of incus-ui's marks. Own disks with a volume or a host path, own proxies and own devices that hand over hardware of the host are left out unless `keep` names them. What a profile gives comes along.",
+        "description": "The copy isn't started, gets new MAC addresses and none of HaruIncus's marks. Own disks with a volume or a host path, own proxies and own devices that hand over hardware of the host are left out unless `keep` names them. What a profile gives comes along.",
         "operationId": "copyInstance",
         "parameters": [
           {
@@ -4404,7 +4404,7 @@
           "instances"
         ],
         "summary": "Copy or move an instance to another host",
-        "description": "Streams an exported archive from the source host straight into the destination host through the hub. The destination instance is left stopped with autostart off, none of incus-ui's marks, and no clashing MAC addresses. Attached volumes aren't included. With `delete_source: true`, deletes the source instance only after the destination succeeds (requires the source to be stopped). Needs a fresh TOTP code.",
+        "description": "Streams an exported archive from the source host straight into the destination host through the hub. The destination instance is left stopped with autostart off, none of HaruIncus's marks, and no clashing MAC addresses. Attached volumes aren't included. With `delete_source: true`, deletes the source instance only after the destination succeeds (requires the source to be stopped). Needs a fresh TOTP code.",
         "operationId": "migrateInstance",
         "parameters": [
           {
@@ -4852,7 +4852,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), incus-ui didn't make the container (`not_updatable`), or an update or rollback of it, or another write on its kept or unfinished version, is running (`conflict`)",
+            "description": "The host is not online (`host_offline`), HaruIncus didn't make the container (`not_updatable`), or an update or rollback of it, or another write on its kept or unfinished version, is running (`conflict`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4960,7 +4960,7 @@
             }
           },
           "409": {
-            "description": "The host is not online (`host_offline`), or incus-ui didn't make the container (`not_updatable`)",
+            "description": "The host is not online (`host_offline`), or HaruIncus didn't make the container (`not_updatable`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6733,7 +6733,7 @@
             }
           },
           "403": {
-            "description": "Cookie request without the CSRF header or the right Origin",
+            "description": "A snapshot that gives the instance more access to the host than it has now, without a fresh TOTP (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
             "content": {
               "application/json": {
                 "schema": {
@@ -6743,7 +6743,7 @@
             }
           },
           "404": {
-            "description": "No such host",
+            "description": "No such host, instance or snapshot",
             "content": {
               "application/json": {
                 "schema": {
@@ -6754,6 +6754,16 @@
           },
           "409": {
             "description": "The host is not online (`host_offline`), or an update or rollback of it is running (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Incus refused a read (`incus_error`, with its message)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17521,7 +17531,7 @@
               "string",
               "null"
             ],
-            "description": "The image an OCI container made by incus-ui follows, such as\n`docker.io/library/redis:7`."
+            "description": "The image an OCI container made by HaruIncus follows, such as\n`docker.io/library/redis:7`."
           },
           "profiles": {
             "type": "array",

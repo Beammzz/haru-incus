@@ -17,7 +17,7 @@ class ImagesController extends HostReadController<List<LocalImage>> {
       if (error.response?.statusCode != 404) rethrow;
       throw const HubError(
         'hub_too_old',
-        'Update incus-ui on the hub first: it is from before images.',
+        'Update HaruIncus on the hub first: it is from before images.',
       );
     }
   }

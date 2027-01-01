@@ -148,7 +148,7 @@ impl ApiError {
     pub const NOT_UPDATABLE: Self = Self::new(
         StatusCode::CONFLICT,
         "not_updatable",
-        "only containers made by incus-ui can be updated",
+        "only containers made by HaruIncus can be updated",
     );
     /// The name is locked by an update or rollback.
     pub const SWAP_RUNNING: Self = Self::new(
@@ -232,11 +232,11 @@ impl ApiError {
         "agent_too_old",
         "this host's agent is too old for updates; update it",
     );
-    /// `AGENT_TOO_OLD` for what an update of incus-ui on the host brings.
+    /// `AGENT_TOO_OLD` for what an update of HaruIncus on the host brings.
     pub const AGENT_OUTDATED: Self = Self::new(
         StatusCode::CONFLICT,
         "agent_too_old",
-        "update incus-ui on this host first",
+        "update HaruIncus on this host first",
     );
     pub const NOT_CONFIGURED: Self = Self::new(
         StatusCode::CONFLICT,

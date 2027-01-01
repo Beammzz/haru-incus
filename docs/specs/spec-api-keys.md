@@ -3,7 +3,7 @@ id: spec-api-keys
 type: spec
 status: active
 tags: [backend, frontend, agent, auth, shell, events]
-updated: 2026-12-31
+updated: 2027-01-01
 summary: API keys for scripts and AI agents, with none/read/write per area and per host, changeable while in use.
 ---
 
@@ -78,7 +78,7 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 - **Limits:** 120 requests a minute per key, then `429 rate_limited`; 4 open sockets per key.
 - **System logs:** `GET /hosts/{host}/logs?unit=hub|agent&lines=` → `{text, truncated}`, newest lines last, 200 by default, at most 1,000 and 256 KiB. `Cache-Control: no-store`. For people too.
   - New agent op `host.logs {unit, lines}`: `journalctl -u <unit> -n <lines> -o short-iso --no-pager` for `incus-ui.service` or `incus-ui-agent.service`, chosen by the two names, never by a unit from outside.
-  - No new protocol version. An older agent answers `unknown_op`: `409 conflict`, "update incus-ui on this host first". `unit=hub` on a host without the hub: `404`.
+  - No new protocol version. An older agent answers `unknown_op`: `409 conflict`, "update HaruIncus on this host first". `unit=hub` on a host without the hub: `404`.
 - **Activity:** each write, shell (open and close), read of a file or folder, and refusal is an entry, also those of a known key that is off or has expired: time, method, path without query, status, area, IP. Never a body, a query or what is typed. Equal ones in a row become one with a count.
   What a key starts is only here, not in the app's list of tasks (`GET /tasks`, which refuses keys).
   Reads that worked only update `last_used` (at most once a minute). The newest 500 entries per key are kept. The access log gets the key's id as `key`.

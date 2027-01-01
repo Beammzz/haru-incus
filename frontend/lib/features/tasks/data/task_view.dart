@@ -45,7 +45,7 @@ extension TaskView on Task {
     return fingerprint ? about.substring(0, 12) : about;
   }
 
-  /// "Start", "Update incus-ui", …
+  /// "Start", "Update HaruIncus", …
   String get title => switch ((kind, action)) {
     ('instance.action', 'start') => 'Start',
     ('instance.action', 'stop') => 'Stop',

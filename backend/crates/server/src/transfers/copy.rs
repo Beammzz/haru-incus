@@ -469,7 +469,7 @@ async fn run(there: &Target, copy: &Copying) -> Result<(), String> {
     path = "/api/v1/hosts/{host}/instances/{name}/copy",
     operation_id = "copyInstance",
     summary = "Copy an instance",
-    description = "The copy isn't started, gets new MAC addresses and none of incus-ui's marks. Own disks with a volume or a host path, own proxies and own devices that hand over hardware of the host are left out unless `keep` names them. What a profile gives comes along.",
+    description = "The copy isn't started, gets new MAC addresses and none of HaruIncus's marks. Own disks with a volume or a host path, own proxies and own devices that hand over hardware of the host are left out unless `keep` names them. What a profile gives comes along.",
     tag = "instances",
     security(("bearer" = []), ("cookie" = [])),
     params(
@@ -550,7 +550,7 @@ pub async fn copy(
     let part_of_it = dependent(&source);
     if !part_of_it.is_empty() {
         return Err(ApiError::bad_request(format!(
-            "{name} has volumes that are part of it ({}), which incus-ui can't copy",
+            "{name} has volumes that are part of it ({}), which HaruIncus can't copy",
             part_of_it.join(", ")
         )));
     }

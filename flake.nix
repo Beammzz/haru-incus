@@ -1,5 +1,5 @@
 {
-  description = "incus-ui: hub, per-host agent and Flutter app for several Incus hosts";
+  description = "HaruIncus: hub, per-host agent and Flutter app for several Incus hosts";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

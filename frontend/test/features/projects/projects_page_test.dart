@@ -176,7 +176,7 @@ void main() {
     await _open(tester, hub);
     expect(
       find.text(
-        "Couldn't load alpha: Update incus-ui on the hub first: it is from "
+        "Couldn't load alpha: Update HaruIncus on the hub first: it is from "
         'before projects.',
       ),
       findsOne,
