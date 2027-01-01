@@ -49,10 +49,14 @@ One run each; the runners' speed varies. The published binaries and web app had 
 - **Found:** `ci`, `static`, `static-tests`, `web`, `nixos` and `android` are skipped. With a new version, `sign` and `publish` take the files of that run; the signed Android app is made on `main`, as always.
 - **Not found, or the lookup fails or hangs:** everything is built and tested on `main`, as before. So a direct push, a fork, a base that has moved or a merge before the checks are done is only slower.
 - **Split.** The musl tests move to a job of their own, `Static tests (<arch>)`, beside the build. The VM test waits for the build only; signing waits for both.
-- **Jobs side by side** (2027-01-01; Harumi: about 10 of the account's 40 at once). Before: `Hub and agent` 9 to 13 min, `App` 7 to 8, and one job per arch for the VM tests, 8 to 25.
-  - `ci.yml`: the hub's tests; the agent's with the Rust lints; the app's in two shards; the app's lints with the web build and its test in Chrome. `release.yml` starts six more, of which the web app is done in about 2 min: at most 11 at once.
-  - `Hub and agent` and `App` only check those jobs' results. They keep the names that `main` may require.
-  - The two VM tests (`modules`, `ota`) are jobs of their own on each arch, once the binaries are built. `sign` waits for all four.
+- **Jobs side by side** (2027-01-01; Harumi: about 10 of the account's 40 at once, and 10 to 20 min for a pull request). Before, the last two green pull requests took 23 and 34 min: the static build of 9, then the VM test on ARM of 13 and 24. ARM has no KVM: of the 24 min, 4 are the start and the sign-in, and 20 are parts that don't need each other.
+  - `release.yml`: on ARM the VM test runs as five parts (`modules-shells`, `-host`, `-projects`, `-apps`, `-images`), each after the same start. Together they test what `modules` does. On x86_64, with KVM, `modules` runs whole.
+  - The update test (`ota`) runs on x86_64 only. It tests the hub, the agent and NixOS, not the CPU, and would be the slowest job on ARM.
+  - `ci.yml`: the hub's tests; the agent's with the Rust lints; the app's in two shards; the app's lints with the web build and its test in Chrome.
+  - `Hub and agent`, `App` and `NixOS modules (<arch>)` only check those jobs' results. They keep the names that `main` requires.
+  - At most 11 jobs at once. Tests are built with line tables instead of full debug info.
+  - Estimated for a pull request: about 20 min. The slowest paths are the static build (9) with an ARM part (1.5 to install, about 9), and the static tests on x86_64 (11 and 18). To be measured with the next one.
+  - A new part of `modules.nix` has to be added to `flake.nix` and to `vm-tests` too.
 - **Check before a release.** `publish` stops unless exactly the six release files are there ([spec-releases](spec-releases.md)).
 - **Password hashing is optimised in dev builds** (`argon2`, `blake2`): the sign-in tests took 1.6 s instead of 22 s where measured.
 

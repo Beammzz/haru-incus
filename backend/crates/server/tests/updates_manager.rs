@@ -2030,3 +2030,238 @@ async fn a_host_that_does_not_come_back_fails_its_run() {
         assert!(gone.elapsed() < Duration::from_secs(3), "{state}");
     }
 }
+
+/// Else the app shows no update until someone asks for a check.
+#[tokio::test]
+async fn hosts_are_checked_without_being_asked_to() {
+    let hub = setup_hub_with(UpdateTiming {
+        check_interval: Duration::from_millis(300),
+        ..fast_timing(Duration::from_secs(5))
+    })
+    .await;
+    let found = check_reply(OLD, KERNEL, true, false);
+    // One that is there as the hub starts, and one that connects later.
+    let (_, _cert, mut first) = online_host(&hub, "homelab").await;
+    hub.state.updates.spawn();
+    let (id, _) = expect_op(&mut first, "host.update.check").await;
+    first.send(&res_ok(id, found.clone())).await;
+    let (_, _cert, mut second) = online_host(&hub, "phone-1").await;
+    let (id, _) = expect_op(&mut second, "host.update.check").await;
+    second.send(&res_ok(id, found.clone())).await;
+    // And again, as time goes on.
+    for agent in [&mut first, &mut second] {
+        let (id, _) = expect_op(agent, "host.update.check").await;
+        agent.send(&res_ok(id, found.clone())).await;
+    }
+}
+
+/// A slip here would stop the checks, or a rollout would wait for ever.
+#[test]
+fn the_times_are_what_the_documentation_says() {
+    let timing = UpdateTiming::default();
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    assert_eq!(timing.check_interval, minutes(30));
+    assert_eq!(timing.verify_timeout, minutes(3));
+    assert_eq!(timing.unreachable_timeout, minutes(30));
+    assert_eq!(timing.busy_timeout, minutes(11));
+}
+
+#[tokio::test]
+async fn the_overview_says_which_host_needs_a_reboot() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    for (name, booted, current, needed) in [
+        ("same", Some("/k1"), Some("/k1"), false),
+        ("other", Some("/k1"), Some("/k2"), true),
+        ("unknown", None, Some("/k1"), false),
+        ("gone", Some("/k1"), None, false),
+    ] {
+        let cert = AgentCert::new();
+        let host_id = hub.host(name, Some(&cert)).await;
+        let mut hello = update_hello(name, false, OLD, KERNEL);
+        hello.booted_kernel = booted.map(str::to_owned);
+        hello.current_kernel = current.map(str::to_owned);
+        let mut agent = hub.raw_agent(&cert).await;
+        agent.send(&AgentMsg::Hello(hello)).await;
+        hub.wait_status(&host_id, HostStatus::Online).await;
+        let overview = hub.state.updates.summary().await.unwrap();
+        let host = overview.hosts.iter().find(|h| h.host_id == host_id);
+        assert_eq!(host.unwrap().reboot_needed, needed, "{name}");
+    }
+}
+
+/// The hub may be restarted between the end of a run and the next host.
+#[tokio::test]
+async fn a_restarted_hub_goes_on_from_a_run_that_had_ended() {
+    for (state, message) in [("succeeded", None), ("failed", Some("build failed"))] {
+        let hub = setup_hub(Duration::from_secs(5)).await;
+        let (first, _cert, _agent) = online_host(&hub, "phone-1").await;
+        let (second, _cert, mut agent) = online_host(&hub, "homelab").await;
+        sqlx::query(
+            "INSERT INTO update_rollouts (id, scope, state, host_ids, current_index, started_at) \
+             VALUES ('r', 'incus_ui', 'running', ?, 0, 1700000000)",
+        )
+        .bind(serde_json::to_string(&[&first, &second]).unwrap())
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_update_runs \
+             (id, host_id, rollout_id, kind, scope, state, message, started_at, finished_at, log, log_offset) \
+             VALUES ('run', ?, 'r', 'update', 'incus_ui', ?, ?, 1700000000, 1700000005, '', 0)",
+        )
+        .bind(&first)
+        .bind(state)
+        .bind(message)
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
+
+        hub.state.updates.spawn();
+        if state == "succeeded" {
+            loop {
+                let (id, op, _) = agent.req().await;
+                match op.as_str() {
+                    "host.update.check" => {
+                        let reply = check_reply(OLD, KERNEL, true, false);
+                        agent.send(&res_ok(id, reply)).await;
+                    }
+                    "host.update.start" => agent.send(&res_ok(id, json!({}))).await,
+                    _ => {
+                        let reply = status_reply("succeeded", Some(NEW), NEW);
+                        agent.send(&res_ok(id, reply)).await;
+                        break;
+                    }
+                }
+            }
+        }
+        let rollout = ended_rollout(&hub).await;
+        assert_eq!(rollout.message.as_deref(), message);
+        let (ended, runs) = match state {
+            "succeeded" => (RolloutState::Succeeded, 2),
+            _ => (RolloutState::Failed, 1),
+        };
+        assert_eq!((rollout.state, run_count(&hub).await), (ended, runs));
+    }
+}
+
+/// Such as one that restarts just then.
+#[tokio::test]
+async fn a_rollout_waits_for_a_host_that_is_away_but_not_for_ever() {
+    for comes_back in [true, false] {
+        let verify = Duration::from_millis(if comes_back { 5000 } else { 300 });
+        let hub = setup_hub(verify).await;
+        let (first, _cert, mut agent) = online_host(&hub, "a").await;
+        let (second, cert, mut away) = online_host(&hub, "b").await;
+        run_check_for_host(&hub, &first, &mut agent, OLD, KERNEL, true, false).await;
+        started_rollout(&hub, &second, &mut away).await;
+        let (id, _) = expect_op(&mut agent, "host.update.start").await;
+        drop_link(&hub, &second, away).await;
+        agent.send(&res_ok(id, json!({}))).await;
+        let (id, _) = expect_op(&mut agent, "host.update.status").await;
+        let done = status_reply("succeeded", Some(NEW), NEW);
+        agent.send(&res_ok(id, done.clone())).await;
+        ended_run_of(&hub, &first).await;
+        if comes_back {
+            a_while().await;
+            let mut back = connect_host(&hub, &second, &cert, "b", false, OLD, KERNEL).await;
+            let (id, _) = expect_op(&mut back, "host.update.start").await;
+            back.send(&res_ok(id, json!({}))).await;
+            let (id, _) = expect_op(&mut back, "host.update.status").await;
+            back.send(&res_ok(id, done)).await;
+            assert_eq!(ended_rollout(&hub).await.state, RolloutState::Succeeded);
+        } else {
+            assert_eq!(ended_rollout(&hub).await.state, RolloutState::Failed);
+            assert_eq!(run_count(&hub).await, 1);
+        }
+    }
+}
+
+/// Wait until the host's only run has succeeded.
+async fn ended_run_of(hub: &Hub, host_id: &str) {
+    let run_id: String = sqlx::query_scalar("SELECT id FROM host_update_runs WHERE host_id = ?")
+        .bind(host_id)
+        .fetch_one(&hub.state.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        ended_run(hub, &run_id).await.state,
+        UpdateRunState::Succeeded
+    );
+}
+
+/// An agent forgets a run when its state directory is lost, or after a rollback
+/// to one that prunes more. The system it reports still tells how it went.
+#[tokio::test]
+async fn a_run_that_the_agent_forgot_is_judged_by_its_system() {
+    for (current, ended) in [
+        (NEW, UpdateRunState::Succeeded),
+        (OLD, UpdateRunState::Failed),
+    ] {
+        let hub = setup_hub(Duration::from_millis(300)).await;
+        let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
+        let run_id = started_run(&hub, &host_id, &mut agent).await;
+        let (id, _) = expect_op(&mut agent, "host.update.status").await;
+        let verifying = status_reply("succeeded", Some(NEW), OLD);
+        agent.send(&res_ok(id, verifying)).await;
+        let mut forgotten = status_reply("running", None, current);
+        forgotten["run"] = Value::Null;
+        let agent = tokio::spawn(async move {
+            loop {
+                let (id, _) = expect_op(&mut agent, "host.update.status").await;
+                agent.send(&res_ok(id, forgotten.clone())).await;
+            }
+        });
+        let run = ended_run(&hub, &run_id).await;
+        agent.abort();
+        assert_eq!(run.state, ended, "{current}");
+        let message = (ended == UpdateRunState::Failed)
+            .then_some("agent lost track of the active update run");
+        assert_eq!(run.message.as_deref(), message);
+    }
+}
+
+#[tokio::test]
+async fn a_rollout_is_refused_while_a_run_goes_on() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    let (homelab, _cert, mut agent) = online_host(&hub, "homelab").await;
+    run_check_for_host(&hub, &homelab, &mut agent, OLD, KERNEL, true, false).await;
+    started_run(&hub, &homelab, &mut agent).await;
+    let updates = &hub.state.updates;
+    expect_conflict(updates.start_rollout(UpdateScope::IncusUi, false)).await;
+}
+
+/// A restarted hub has the rollout only in its database until it resumes it.
+#[tokio::test]
+async fn a_stored_rollout_keeps_others_from_starting() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    let (homelab, _cert, _agent) = online_host(&hub, "homelab").await;
+    sql(
+        &hub,
+        "INSERT INTO update_rollouts (id, scope, state, host_ids, current_index, started_at) \
+         VALUES ('r', 'incus_ui', 'running', '[]', 0, 1700000000)",
+    )
+    .await;
+    let updates = &hub.state.updates;
+    expect_conflict(updates.start_update(&homelab, UpdateScope::All, None, false)).await;
+    expect_conflict(updates.start_rollout(UpdateScope::IncusUi, false)).await;
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_be_updated_is_not_checked() {
+    let hub = setup_hub(Duration::from_secs(5)).await;
+    hub.state.updates.spawn();
+    let old_cert = AgentCert::new();
+    let old_id = hub.host("old", Some(&old_cert)).await;
+    let old = connect_v2(&hub, &old_id, &old_cert, OLD).await;
+    let cert = AgentCert::new();
+    let host_id = hub.host("off", Some(&cert)).await;
+    let mut hello = update_hello("off", false, OLD, KERNEL);
+    hello.update_enabled = false;
+    let mut off = hub.raw_agent(&cert).await;
+    off.send(&AgentMsg::Hello(hello)).await;
+    hub.wait_status(&host_id, HostStatus::Online).await;
+    for mut agent in [old, off] {
+        let quiet = tokio::time::timeout(Duration::from_millis(200), agent.next()).await;
+        assert!(quiet.is_err(), "asked for a check");
+    }
+}

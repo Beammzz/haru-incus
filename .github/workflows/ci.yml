@@ -12,6 +12,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Enough for a backtrace, and quicker to build and link.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 defaults:
   run:
     # The dev shell, so the tools are the ones pinned in flake.lock.

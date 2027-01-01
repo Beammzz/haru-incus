@@ -138,11 +138,27 @@
 
       # VM test: hub + agent + Incus on one node, enroll, the host goes online,
       # shells on the host and in a container. Only build it for the machine's
-      # own arch. It works without KVM, in emulation (about 5 minutes).
-      checks = forAllSystems (pkgs: {
-        modules = pkgs.testers.runNixOSTest (import ./nix/tests/modules.nix self);
-        ota = pkgs.testers.runNixOSTest (import ./nix/tests/ota.nix self);
-      });
+      # own arch. `modules` is the whole test. Without KVM it takes over 20
+      # minutes, so `modules-<name>` are its parts, to run side by side.
+      checks = forAllSystems (
+        pkgs:
+        let
+          modules =
+            name: args:
+            pkgs.testers.runNixOSTest (import ./nix/tests/modules.nix self ({ inherit name; } // args));
+        in
+        {
+          modules = modules "modules" { };
+          ota = pkgs.testers.runNixOSTest (import ./nix/tests/ota.nix self);
+        }
+        // builtins.mapAttrs (name: parts: modules name { inherit parts; }) {
+          modules-shells = [ "shells" ];
+          modules-host = [ "host" "updates" ];
+          modules-projects = [ "projects" ];
+          modules-apps = [ "apps" ];
+          modules-images = [ "images" ];
+        }
+      );
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
