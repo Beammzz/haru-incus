@@ -52,10 +52,11 @@ class StickyKeys extends ChangeNotifier implements TerminalInputHandler {
   }
 
   /// Null, with nothing used up, for a key that sends nothing by itself: Shift,
-  /// or one whose text comes next and gets them in [applyToText].
+  /// or one whose text comes next and gets them in [applyToText]. Also for an
+  /// arrow that stands for scrolling in a full-screen program: nobody pressed it.
   @override
   String? call(TerminalKeyboardEvent event) {
-    if (!_ctrl.isOn && !_alt.isOn) return null;
+    if (!_ctrl.isOn && !_alt.isOn || event.simulatedScroll) return null;
     final ctrl = event.ctrl || _ctrl.isOn;
     final alt = event.alt || _alt.isOn;
     final isLetter =
