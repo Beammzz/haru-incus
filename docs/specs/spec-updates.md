@@ -165,7 +165,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 
 ## What keeps updates working
 A release that can't update its host from the app can't be replaced from the app. So these tests have the real parts on both sides, and a release must not go out if one fails:
-- `backend/crates/agent/tests/ota.rs`: the hub with its database on disk, the enrolled agent without an Incus, and its updater; only NixOS's programs are scripts. An update that restarts both, a failed one and the next, "Update all", a rollback. With Chrome and the built web app, the same by clicks (`app` job of `ci.yml`).
+- `backend/crates/agent/tests/ota.rs`: the hub with its database on disk, the enrolled agent without an Incus, and its updater; only NixOS's programs are scripts. An update that restarts both, a failed one and the next, "Update all", a rollback. With Chrome and the built web app, the same by clicks (job `app-web` of `ci.yml`).
 - `backend/crates/server/tests/release_compat.rs`: released migrations never change by a byte; the database of every release opens with data in it; a host with the agent of an older release can be updated. Its data is frozen: add to it, never change it. A new migration gets a line in `RELEASED`, and rows in `IN_USE` if it makes a table.
 - `frontend/test/features/updates/updates_page_test.dart`: an update starts with every other endpoint failing, sending nonsense or hanging.
 - `nix/tests/ota.nix`: on a NixOS machine, an update that restarts hub and agent, then a release whose Incus doesn't start, and back from it, through the API (`release.yml`, both arches).

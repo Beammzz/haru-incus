@@ -156,16 +156,18 @@ jobs:
           if-no-files-found: error
 
   nixos:
-    name: NixOS modules (${{ matrix.arch }})
+    name: ${{ matrix.test.name }} (${{ matrix.arch }})
     needs: [version, static, web]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { arch: aarch64, runner: ubuntu-24.04-arm }
-          - { arch: x86_64, runner: ubuntu-24.04 }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 80
+        arch: [aarch64, x86_64]
+        test:
+          - { name: NixOS modules, check: modules }
+          # An update from the app, and back from a bad release.
+          - { name: Updates on NixOS, check: ota }
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}
       SYSTEM: ${{ matrix.arch }}-linux
@@ -191,9 +193,7 @@ jobs:
           nix build --no-link --print-out-paths .#hub-release .#agent-release .#web-release
           for package in hub agent; do nix run ".#$package-release" -- --version | tee /dev/stderr | grep -F "$VERSION"; done
       - name: VM test
-        run: nix build ".#checks.$SYSTEM.modules" -L
-      - name: VM test of updates from the app, and back from a bad one
-        run: nix build ".#checks.$SYSTEM.ota" -L
+        run: nix build ".#checks.$SYSTEM.${{ matrix.test.check }}" -L
 
   # Signed with a throwaway key: this job runs the code of a pull request, of
   # Gradle and of every plugin, so it never sees the release key.

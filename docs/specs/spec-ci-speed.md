@@ -3,7 +3,7 @@ id: spec-ci-speed
 type: spec
 status: active
 tags: [build, updates, nix]
-updated: 2026-12-25
+updated: 2027-01-01
 summary: Faster GitHub Actions: a release reuses what its pull request built and tested, and musl tests run beside the build.
 ---
 
@@ -49,6 +49,10 @@ One run each; the runners' speed varies. The published binaries and web app had 
 - **Found:** `ci`, `static`, `static-tests`, `web`, `nixos` and `android` are skipped. With a new version, `sign` and `publish` take the files of that run; the signed Android app is made on `main`, as always.
 - **Not found, or the lookup fails or hangs:** everything is built and tested on `main`, as before. So a direct push, a fork, a base that has moved or a merge before the checks are done is only slower.
 - **Split.** The musl tests move to a job of their own, `Static tests (<arch>)`, beside the build. The VM test waits for the build only; signing waits for both.
+- **Jobs side by side** (2027-01-01; Harumi: about 10 of the account's 40 at once). Before: `Hub and agent` 9 to 13 min, `App` 7 to 8, and one job per arch for the VM tests, 8 to 25.
+  - `ci.yml`: the hub's tests; the agent's with the Rust lints; the app's in two shards; the app's lints with the web build and its test in Chrome. `release.yml` starts six more, of which the web app is done in about 2 min: at most 11 at once.
+  - `Hub and agent` and `App` only check those jobs' results. They keep the names that `main` may require.
+  - The two VM tests (`modules`, `ota`) are jobs of their own on each arch, once the binaries are built. `sign` waits for all four.
 - **Check before a release.** `publish` stops unless exactly the six release files are there ([spec-releases](spec-releases.md)).
 - **Password hashing is optimised in dev builds** (`argon2`, `blake2`): the sign-in tests took 1.6 s instead of 22 s where measured.
 
