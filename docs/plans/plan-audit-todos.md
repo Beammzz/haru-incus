@@ -26,12 +26,14 @@ Follow-up checklist from the full v1.5.0 audit of commit `19bde5a` across the Ru
 - [ ] **CI error masking** (`.github/workflows/release.yml`): set `defaults.run.shell: bash -euo pipefail {0}`.
 
 ## Medium priority
-- [ ] **Agent mTLS listener slot exhaustion** (`backend/crates/server/src/agents/listener.rs`): disable HTTP/1.1 keep-alive, add a connection-to-upgrade deadline, and separate pre-auth/enrollment slots from authenticated `/agent` links.
-- [ ] **RD Gateway sockets before a token** (`backend/crates/server/src/rdp/gateway.rs`; found 2026-12-31): the WebSocket is accepted before the token is checked, for up to 30 s each, with no cap on how many. No way in, but anyone can hold them open: cap them, per address too.
-- [ ] **`rdp_tokens` of an instance deleted outside the hub** (`backend/crates/server/src/rdp/store.rs`; found 2026-12-31): they stay, and work for a later instance of the same name. Delete them when the hub sees the instance gone.
-- [ ] **Unbounded `Apt::kept` cache** (`backend/crates/server/src/packages/apt.rs`): cap cache size with eviction (especially for negative `None` lookups).
-- [ ] **Missing `Locks::host_wide` during instance create** (`oci/create.rs`, `images/create.rs`, `images/from_iso.rs`): hold `state.locks.host_turn` across profile inspection and `POST /1.0/instances`.
-- [ ] **OCI registry `WWW-Authenticate` realm SSRF** (`backend/crates/server/src/oci/registry.rs`): reject private/loopback/link-local resolved IPs for `realm` unless `realm.origin() == base.origin()`.
+- [x] **Agent mTLS listener slot exhaustion** (`backend/crates/server/src/agents/listener.rs`): disable HTTP/1.1 keep-alive, add a connection-to-upgrade deadline, and separate pre-auth/enrollment slots from authenticated `/agent` links.
+- [x] **RD Gateway sockets before a token** (`backend/crates/server/src/rdp/gateway.rs`; found 2026-12-31): the WebSocket is accepted before the token is checked, for up to 30 s each, with no cap on how many. No way in, but anyone can hold them open: cap them, per address too.
+- [x] **`rdp_tokens` of an instance deleted outside the hub** (`backend/crates/server/src/rdp/store.rs`; found 2026-12-31): they stay, and work for a later instance of the same name. Delete them when the hub sees the instance gone.
+- [x] **Unbounded `Apt::kept` cache** (`backend/crates/server/src/packages/apt.rs`): cap cache size with eviction (especially for negative `None` lookups).
+- [x] **Profiles that change during a create** (`oci/create.rs`, `images/create.rs`, `images/from_iso.rs`): a lock would hold the host for a whole download, so each create compares the instance with what was checked before its first start.
+- [x] **Snapshot restore brings back access to the host** (`instances/snapshots.rs`; found 2027-01-01): needs a fresh code.
+- [x] **Update runs kept for good** (`updates/store.rs`; found 2027-01-01): the newest 50 of a host stay.
+- [x] **OCI registry `WWW-Authenticate` realm SSRF** (`backend/crates/server/src/oci/registry.rs`): reject private/loopback/link-local resolved IPs for `realm` unless `realm.origin() == base.origin()`.
 - [ ] **Non-web secret clipboard** (`frontend/lib/features/rdp/data/rdp_download_io.dart`): avoid silently copying long-lived `.rdp` secrets to the system clipboard on non-web.
 - [ ] **PR workflow-file trust boundary & re-run race** (`.github/workflows/release.yml`, `.github/scripts/find-tested.sh`): disallow `tested-tree` reuse when `.github/workflows/` or `.github/scripts/` changed, and verify `run_attempt` / in-progress status.
 - [ ] **`hub.nix` `admin init` before first start** (`nix/modules/hub.nix`): add `systemd.tmpfiles.rules` for `data_dir` (`0700 incus-ui incus-ui`).

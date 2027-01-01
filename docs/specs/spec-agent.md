@@ -61,6 +61,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 ## Link (agent → hub)
 - The agent dials out, so hosts need no inbound port and can sit behind NAT.
 - `wss://<hub address>:8485/agent`: a separate hub listener, mTLS only, never exposed through the public proxy.
+  - 128 connections at a time that aren't links yet, 16 for an address (IPv6 `/64`); a link takes no slot. Each is for one request (no keep-alive) and ends after 30 s.
 - Agent listener TLS: TLS 1.3 only, `rustls` with the `aws-lc-rs` provider. The hub cert is self-signed EC P-384, valid 10 years,
   with SANs for the hosts in `agent_urls` plus `localhost`; it is made once and then only loaded (changing `agent_urls` later doesn't renew it).
 - The listener requires a client cert but trusts no chain: it checks only that the peer signed the handshake with the cert's key.

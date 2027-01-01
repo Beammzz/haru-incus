@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 mod common;
 
-use common::hub::{Hub, T, at};
+use common::hub::Hub;
 use common::incus::{Call, Env, LIST, env, incus, operation, sync};
 use common::registry::FakeRegistry;
 
@@ -181,6 +181,7 @@ async fn create_sends_the_whole_container() {
             "PATCH /1.0/instances/web",
             "POST /1.0/storage-pools/default/volumes/custom",
             "PATCH /1.0/instances/web",
+            "GET /1.0/instances/web",
             "PUT /1.0/instances/web/state",
             "GET /1.0/operations/start/wait?timeout=30",
         ]
@@ -563,7 +564,7 @@ async fn host_path_needs_a_fresh_code() {
     let (status, _) = env.hub.post(&url("nope"), body.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    reauth(&env).await;
+    env.reauth().await;
     assert_eq!(create(&env, body).await["state"], "success");
 }
 
@@ -581,7 +582,7 @@ async fn a_default_profile_with_host_access_needs_a_fresh_code() {
     assert_eq!(reply["error"]["code"], "reauth_required");
     assert_eq!(lines(&env), ["GET /1.0/profiles/default"]);
 
-    reauth(&env).await;
+    env.reauth().await;
     assert_eq!(create(&env, request()).await["state"], "success");
 }
 
@@ -599,7 +600,7 @@ async fn a_default_profile_with_a_card_of_the_host_needs_a_fresh_code() {
     assert_eq!(reply["error"]["code"], "reauth_required");
     assert!(lines(&env).iter().all(|l| l.starts_with("GET ")));
 
-    reauth(&env).await;
+    env.reauth().await;
     assert_eq!(create(&env, request()).await["state"], "success");
 }
 
@@ -614,21 +615,6 @@ async fn an_unreadable_profile_fails_the_create() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{reply}");
     assert_eq!(reply["error"]["message"], "Database is down");
     assert_eq!(lines(&env), ["GET /1.0/profiles/default"]);
-}
-
-/// Make the session fresh again, 11 minutes after [`T`].
-async fn reauth(env: &Env) {
-    let secret = totp_rs::Secret::try_from_base32("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
-    let totp = totp_rs::Builder::new().with_secret(secret).build().unwrap();
-    let now = at(T + 11 * 60)
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
-    let code = totp.generate(now.as_secs()).to_string();
-    let (status, reply) = env
-        .hub
-        .post("/api/v1/auth/reauth", json!({"totp": code}))
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
 }
 
 #[tokio::test]

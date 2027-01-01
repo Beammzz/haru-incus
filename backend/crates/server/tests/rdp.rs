@@ -10,7 +10,7 @@ use protocol::{AgentMsg, HubMsg};
 use serde_json::{Value, json};
 use server::auth::session;
 use server::clock::Clock;
-use server::rdp::tsgu;
+use server::rdp::{store, tsgu};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -167,6 +167,13 @@ fn utf16(text: &str) -> Vec<u8> {
 
 impl Client {
     async fn new(addr: SocketAddr) -> Client {
+        let (tcp, head) = Client::ask(addr).await;
+        assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+        Client(WebSocketStream::from_raw_socket(tcp, Role::Client, None).await)
+    }
+
+    /// Asks for the upgrade: the socket, and the head of the answer.
+    async fn ask(addr: SocketAddr) -> (TcpStream, String) {
         let mut tcp = TcpStream::connect(addr).await.unwrap();
         let request = "RDG_OUT_DATA /remoteDesktopGateway/ HTTP/1.1\r\nHost: hub\r\n\
             Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
@@ -176,8 +183,7 @@ impl Client {
         while !head.ends_with(b"\r\n\r\n") {
             head.push(tcp.read_u8().await.unwrap());
         }
-        assert!(head.starts_with(b"HTTP/1.1 101 "), "{head:?}");
-        Client(WebSocketStream::from_raw_socket(tcp, Role::Client, None).await)
+        (tcp, String::from_utf8(head).unwrap())
     }
 
     async fn send(&mut self, kind: u16, body: &[u8]) {
@@ -307,6 +313,30 @@ async fn a_wrong_token_opens_nothing_and_is_counted() {
 }
 
 /// Skipping a step gets nobody past the token.
+#[tokio::test]
+async fn sockets_without_a_token_are_few() {
+    let s = setup().await;
+    let good = s.quick().await;
+    // Ones that have shown a token take no place.
+    let mut open = Vec::new();
+    for _ in 0..10 {
+        open.push(s.connected(&good).await);
+    }
+    let mut silent = Vec::new();
+    for _ in 0..8 {
+        silent.push(Client::new(s.addr).await);
+    }
+    let (_, head) = Client::ask(s.addr).await;
+    assert!(head.starts_with("HTTP/1.1 503 "), "{head}");
+    drop(silent);
+    let free = async {
+        while !Client::ask(s.addr).await.1.starts_with("HTTP/1.1 101 ") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), free).await.expect("full");
+}
+
 #[tokio::test]
 async fn no_step_can_be_skipped() {
     let mut s = setup().await;
@@ -477,4 +507,29 @@ async fn no_file_is_made_while_the_name_changes() {
     assert_eq!(s.tokens().await, 0);
     drop(claim);
     s.saved(json!({"label": "a"})).await;
+}
+
+/// An instance that was deleted on the host itself takes its files with it: one
+/// that gets its name later isn't open to who has them.
+#[tokio::test]
+async fn a_file_of_an_instance_that_is_gone_ends() {
+    let s = setup().await;
+    let (_, file) = s.saved(json!({"label": "a"})).await;
+    let open = s.connected(&file).await;
+    let state = &s.hub.state;
+
+    let there = [json!({"name": "win", "project": "default"})];
+    store::revoke_gone(state, "id-homelab", &there).await;
+    assert_eq!(s.tokens().await, 1);
+
+    // In a swap its name has nobody for a moment.
+    let claim = state.locks.claim_rollback("id-homelab", "win").unwrap();
+    store::revoke_gone(state, "id-homelab", &[]).await;
+    assert_eq!(s.tokens().await, 1);
+    drop(claim);
+
+    store::revoke_gone(state, "id-homelab", &[]).await;
+    assert_eq!(s.tokens().await, 0);
+    open.ends().await;
+    s.is_refused(&file).await;
 }

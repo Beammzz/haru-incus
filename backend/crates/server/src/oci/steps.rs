@@ -10,7 +10,10 @@ use tokio::time::{Instant, sleep};
 use crate::agents::rpc;
 use crate::app::AppState;
 use crate::hosts::status::HostStatus;
+use crate::images::create::host_openings;
 use crate::incus::{self, IncusError, NotDone};
+use crate::instances::edit::api::{merged, takes_a_host_card};
+use crate::instances::edit::draft::Draft;
 use crate::oci::image::ImageRef;
 use crate::oci::parking;
 use crate::projects::{Project, project_path};
@@ -618,14 +621,41 @@ impl Target {
         }
     }
 
-    /// Start the instance `name`, just made. It is kept if that fails, which
-    /// the app knows by this text.
-    pub async fn first_start(&self, name: &str) -> Result<(), String> {
+    /// Start the instance `name`, just made with `profiles`, the records that
+    /// its request was checked against. It is kept if that fails, which the app
+    /// knows by this text.
+    pub async fn first_start(&self, name: &str, profiles: &[Value]) -> Result<(), String> {
+        if self.gets_more(name, profiles).await? {
+            return Err(
+                "created, but it didn't start: a profile was changed meanwhile, and now \
+                 gives it access to the host; start it if that is wanted"
+                    .into(),
+            );
+        }
         let start = json!({"action": "start", "timeout": 30});
         self.call("PUT", &format!("/1.0/instances/{name}/state"), Some(start))
             .await
             .map(drop)
             .map_err(|e| format!("created, but it didn't start: {e}"))
+    }
+
+    /// Whether the instance reaches more of the host than it and `profiles` do:
+    /// Incus looked up the profiles by name after they were read.
+    async fn gets_more(&self, name: &str, profiles: &[Value]) -> Result<bool, String> {
+        let unknown = |e: &dyn std::fmt::Display| format!("created, but it didn't start: {e}");
+        let path = format!("/1.0/instances/{name}");
+        let record = self.call("GET", &path, None).await;
+        let record = record.map_err(|e| unknown(&e))?;
+        let own = Draft::from_record(&record);
+        let (config, devices) = merged(profiles, &own.config, &own.devices);
+        let now = (&record["expanded_config"], &record["expanded_devices"]);
+        if !host_openings(now.0, now.1).is_subset(&host_openings(&config, &devices)) {
+            return Ok(true);
+        }
+        let cards = [(&self.project, &devices, now.1)];
+        takes_a_host_card(&self.state.registry, &self.host, cards)
+            .await
+            .map_err(|e| unknown(&e.message))
     }
 
     /// Delete something while cleaning up: a failure is only logged.

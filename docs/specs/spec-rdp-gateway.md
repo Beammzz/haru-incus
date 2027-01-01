@@ -3,7 +3,7 @@ id: spec-rdp-gateway
 type: spec
 status: active
 tags: [agent, backend, frontend, auth, network, websocket, protocol]
-updated: 2026-12-31
+updated: 2027-01-01
 summary: Native RDP over HTTPS via Microsoft RD Gateway (MS-TSGU WebSocket), UUID targets, short-lived and revocable .rdp tokens.
 ---
 
@@ -35,6 +35,7 @@ summary: Native RDP over HTTPS via Microsoft RD Gateway (MS-TSGU WebSocket), UUI
   - `PKT_TYPE_CHANNEL_CREATE` → verifies the requested target equals `<target_uuid>.incus` (case-insensitive) for that token, opens `tcp.forward` on the instance's host agent, and replies `ERROR_SUCCESS` (`channelId = 1`).
   - `PKT_TYPE_DATA` ↔ agent stream bytes over split full-duplex send/receive halves (up to 16 KiB per `PKT_TYPE_DATA` packet, batched flushes up to 64 KiB so outgoing bursts never starve client input/ACKs); `PKT_TYPE_KEEPALIVE` ignored; `PKT_TYPE_CLOSE_CHANNEL` closes cleanly.
 - Open tunnels watch the in-memory revoke channel, and each `session_check` (5 s) reads SQLite again: a saved token must still be there and not expired, a quick one's session must still be signed in. So revoking or expiry of a file, a logout, and `admin sign-out-all` / `admin reset-login` end them. If the database can't be read, the tunnel ends too.
+- Sockets without a checked token: 64 at a time, 8 for an address (IPv6 `/64`), else `503` with `Retry-After`. A tunnel whose token is good takes none of them.
 - Failed token checks are rate-limited per client IP (IPv6 `/64`, 20 failures per 15 min).
 
 ## Hub: Tokens and API
@@ -47,6 +48,7 @@ summary: Native RDP over HTTPS via Microsoft RD Gateway (MS-TSGU WebSocket), UUI
   - `POST /api/v1/hosts/{host}/instances/{name}/rdp/tokens?project=` `{label, port?, username?, expires_in_days?}` → `201` `{token: RdpTokenSummary, rdp_file, filename}` (`Cache-Control: no-store`).
   - `DELETE /api/v1/hosts/{host}/instances/{name}/rdp/tokens/{id}?project=` → `204` (deletes row and closes active tunnels using that token).
 - `admin sign-out-all` and `admin reset-login` delete all `rdp_tokens`. Deleting an instance, or moving it to another host, deletes its `rdp_tokens` once that is done; if the database refuses, the job fails and says so.
+- An instance that was deleted or renamed on the host itself: each read of the host's instances (every lifecycle event, and each minute) ends the files of those that aren't there, once Incus says `404` and no job of the hub has the name.
 - A rename and a move to another project delete them **first**, and do nothing if that fails: else a file would open whatever takes the old name. They are gone also if the rename then fails; save new ones.
 - Generated `.rdp` file sets `gatewayhostname:s:<host of public_origin>`, `full address:s:<target_uuid>.incus:<port>`, `gatewayusagemethod:i:1`, `gatewayprofileusagemethod:i:1`, `gatewaycredentialmethod:i:1`, `gatewaycredentialssource:i:5`, `gatewayaccesstoken:s:<token>`, `prompt for credentials:i:1`, `compression:i:1`, `bitmapcachepersistenable:i:1`, `connection type:i:7`, `networkautodetect:i:1`, `bandwidthautodetect:i:1`, `dynamic resolution:i:1`, and optional `username:s:<username>`.
 

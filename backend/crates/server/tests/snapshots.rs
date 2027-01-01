@@ -27,6 +27,12 @@ fn writes_work(call: &Call) -> (u16, Value) {
     if (call.method.as_str(), call.path.as_str()) == ("GET", "/1.0/instances/web") {
         return sync(json!({"name": "web", "config": {}}));
     }
+    let snapshot = call.path.strip_prefix("/1.0/instances/web/snapshots/");
+    if call.method == "GET"
+        && let Some(name) = snapshot
+    {
+        return sync(json!({"name": name, "config": {}}));
+    }
     assert_ne!(call.method, "GET", "unexpected GET {}", call.path);
     (
         202,
@@ -156,10 +162,53 @@ async fn a_restore_waits_for_the_hosts_turn() {
     assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
     tokio::time::sleep(Duration::from_millis(200)).await;
     let calls = env.fake.calls();
-    assert!(calls.iter().all(|c| c.path != "/1.0/instances/web"));
+    assert!(calls.iter().all(|c| c.method == "GET"));
     drop(held);
     let job = env.finished(reply["job_id"].as_str().unwrap()).await;
     assert_eq!(job["state"], "success", "{job}");
+}
+
+/// The instance, and one snapshot of it with other access to the host.
+fn with_access(now: Value, then: Value) -> impl Fn(&Call) -> (u16, Value) {
+    move |call| match (call.method.as_str(), call.path.as_str()) {
+        ("GET", "/1.0/instances/web") => sync(now.clone()),
+        ("GET", "/1.0/instances/web/snapshots/snap0") => sync(then.clone()),
+        ("GET", "/1.0/networks/phys0") => sync(json!({"name": "phys0", "type": "physical"})),
+        ("GET", "/1.0/networks/br0") => sync(json!({"name": "br0", "type": "bridge"})),
+        _ => writes_work(call),
+    }
+}
+
+/// A snapshot can be from before the instance lost its way into the host.
+#[tokio::test]
+async fn a_restore_that_opens_the_host_needs_a_fresh_code() {
+    let config = |key: &str| json!({"name": "web", "expanded_config": {(key): "true"}});
+    let device = |device: Value| json!({"name": "web", "expanded_devices": {"d": device}});
+    let nic = |net: &str| device(json!({"type": "nic", "network": net}));
+    let plain = json!({"name": "web"});
+    let srv = device(json!({"type": "disk", "source": "/srv", "path": "/srv"}));
+    for (now, then, opens) in [
+        (plain.clone(), config("security.privileged"), true),
+        (plain.clone(), srv.clone(), true),
+        (plain.clone(), nic("phys0"), true),
+        (plain.clone(), nic("br0"), false),
+        (srv.clone(), srv.clone(), false),
+        (srv, plain, false),
+    ] {
+        let what = format!("{now} -> {then}");
+        let env = env(incus(with_access(now, then))).await;
+        env.hub.clock.advance(Duration::from_secs(11 * 60));
+        let restore = "/snapshots/snap0/restore";
+        if opens {
+            let (status, reply) = write(&env, Method::POST, restore, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{what}");
+            assert_eq!(reply["error"]["code"], "reauth_required", "{what}");
+            let calls = env.fake.calls();
+            assert!(calls.iter().all(|c| c.method == "GET"), "{what}");
+            env.reauth().await;
+        }
+        done(&env, Method::POST, restore, None).await;
+    }
 }
 
 #[tokio::test]

@@ -23,7 +23,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixT
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, ServerConfig, SignatureScheme};
 use tokio::net::TcpListener;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
@@ -31,6 +31,7 @@ use crate::agents::identity::Identity;
 use crate::agents::{enroll, rpc};
 use crate::app::AppState;
 use crate::error::ApiError;
+use crate::waiting::Waiting;
 
 /// A TLS handshake must finish within this.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -67,18 +68,18 @@ pub fn tls_config(identity: &Identity) -> anyhow::Result<ServerConfig> {
     Ok(config)
 }
 
-/// A connection's slot under `Limits::max_connections`. The request carries
-/// it (clones share the one permit) so an upgraded `/agent` link keeps the
-/// slot until `rpc::run_link` ends, long after hyper has handed the socket over.
-#[derive(Debug, Clone)]
-struct Slot(#[allow(dead_code)] Arc<OwnedSemaphorePermit>);
-
-/// Limits of the agent listener.
+/// Limits of the agent listener. Any client certificate gets as far as a
+/// request, so they are for what comes before an agent is known: its link, which
+/// needs a pinned certificate, takes no slot, and nobody can keep it out.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Connections served at once, agent links included for as long as they
-    /// last; more wait in the kernel's accept queue.
+    /// Connections served at once that aren't an agent's link yet; more wait in
+    /// the kernel's accept queue.
     pub max_connections: usize,
+    /// How many of those may come from one address; more are closed.
+    pub max_per_address: usize,
+    /// A connection has to end or become a link within this.
+    pub connection_timeout: Duration,
     /// A `POST /enroll` body must arrive within this.
     pub enroll_body_timeout: Duration,
 }
@@ -86,7 +87,9 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_connections: 256,
+            max_connections: 128,
+            max_per_address: 16,
+            connection_timeout: Duration::from_secs(30),
             enroll_body_timeout: Duration::from_secs(10),
         }
     }
@@ -132,6 +135,7 @@ pub async fn serve_with(
     }));
     let app = router_with(state, limits);
     let slots = Arc::new(Semaphore::new(limits.max_connections));
+    let waiting = Waiting::new(limits.max_connections, limits.max_per_address);
     loop {
         let slot = slots.clone().acquire_owned().await?;
         let (tcp, peer) = match listener.accept().await {
@@ -143,24 +147,34 @@ pub async fn serve_with(
                 continue;
             }
         };
+        let Some(place) = waiting.enter(peer.ip()) else {
+            tracing::warn!("agent listener: too many connections from {}", peer.ip());
+            continue;
+        };
         // Shells: a key pressed shouldn't wait for more.
         let _ = tcp.set_nodelay(true);
         let acceptor = acceptor.clone();
         let app = app.clone();
         tokio::spawn(async move {
-            if let Err(e) = connection(acceptor, app, tcp, peer, Slot(Arc::new(slot))).await {
+            let _held = (slot, place);
+            let served = connection(acceptor, app, tcp, peer);
+            let result = tokio::time::timeout(limits.connection_timeout, served)
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long")));
+            if let Err(e) = result {
                 tracing::warn!("agent connection from {peer}: {e:#}");
             }
         });
     }
 }
 
+/// Serve one request. Returns once it is answered, also when that made it a
+/// link, which then goes on by itself.
 async fn connection(
     acceptor: TlsAcceptor,
     app: Router,
     tcp: tokio::net::TcpStream,
     peer: SocketAddr,
-    slot: Slot,
 ) -> anyhow::Result<()> {
     let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp))
         .await
@@ -176,12 +190,13 @@ async fn connection(
     let service = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
         req.extensions_mut().insert(fingerprint.clone());
         req.extensions_mut().insert(ConnectInfo(peer));
-        req.extensions_mut().insert(slot.clone());
         app.clone().oneshot(req)
     });
     hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HANDSHAKE_TIMEOUT)
+        // An agent sends one request for each connection.
+        .keep_alive(false)
         .serve_connection(TokioIo::new(tls), service)
         .with_upgrades()
         .await
@@ -194,7 +209,6 @@ async fn connection(
 async fn agent_ws(
     State(state): State<AppState>,
     Extension(PeerCert(fingerprint)): Extension<PeerCert>,
-    slot: Option<Extension<Slot>>,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
     let host: Option<String> =
@@ -211,10 +225,7 @@ async fn agent_ws(
     Ok(ws
         .max_message_size(rpc::MAX_MESSAGE)
         .max_frame_size(rpc::MAX_MESSAGE)
-        .on_upgrade(move |socket| async move {
-            rpc::run_link(state, host_id, fingerprint, socket).await;
-            drop(slot);
-        })
+        .on_upgrade(move |socket| rpc::run_link(state, host_id, fingerprint, socket))
         .into_response())
 }
 

@@ -3,18 +3,23 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteExecutor, SqlitePool};
 use tokio::sync::broadcast;
 use utoipa::ToSchema;
 
+use crate::app::AppState;
 use crate::auth::session;
+use crate::incus::{self, segment};
+use crate::projects::Project;
+use crate::waiting::Waiting;
 
 /// Quick-connect tokens are valid for 5 minutes to establish a tunnel.
 pub const QUICK_TTL_SECS: i64 = 5 * 60;
@@ -143,6 +148,8 @@ pub struct RdpState {
     quick: Mutex<HashMap<String, QuickEntry>>,
     revoked: broadcast::Sender<RevokeEvent>,
     limiter: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+    /// Gateway connections whose token wasn't checked yet.
+    pub waiting: Arc<Waiting>,
 }
 
 impl Default for RdpState {
@@ -151,6 +158,58 @@ impl Default for RdpState {
             quick: Mutex::default(),
             revoked: broadcast::channel(REVOKE_CHANNEL_CAP).0,
             limiter: Mutex::default(),
+            waiting: Waiting::new(MAX_WAITING, MAX_WAITING_PER_ADDRESS),
+        }
+    }
+}
+
+/// How many gateway connections may be open before their token is checked, in
+/// all and from one address. A client needs one for an instant.
+const MAX_WAITING: usize = 64;
+const MAX_WAITING_PER_ADDRESS: usize = 8;
+
+/// End the saved files of instances that were deleted or renamed on the host
+/// itself. `instances` are the records the host has now. An instance made later
+/// under the name of one would else be open to who has its file.
+pub async fn revoke_gone(state: &AppState, host_id: &str, instances: &[Value]) {
+    let saved: Result<Vec<(String, String)>, _> =
+        sqlx::query_as("SELECT DISTINCT project, instance FROM rdp_tokens WHERE host_id = ?")
+            .bind(host_id)
+            .fetch_all(&state.db)
+            .await;
+    let saved = match saved {
+        Ok(saved) => saved,
+        Err(e) => return tracing::warn!("can't read the rdp tokens of host {host_id}: {e}"),
+    };
+    let is_there = |project: &str, name: &str| {
+        instances
+            .iter()
+            .any(|record| record["name"] == name && Project::of(record).name() == project)
+    };
+    for (project, name) in saved {
+        if is_there(&project, &name) {
+            continue;
+        }
+        let Some(project) = Project::named(&project) else {
+            continue;
+        };
+        // In an update its name is another's for a moment: not while the hub
+        // writes to it, and asked again once it can't.
+        let Ok(_held) = state.locks.write(host_id, &project.key(&name)) else {
+            continue;
+        };
+        let path = project.path(&format!("/1.0/instances/{}", segment(&name)));
+        let record = incus::get(&state.registry, host_id, &path).await;
+        if !record.is_err_and(|e| e.http == Some(404)) {
+            continue;
+        }
+        tracing::info!("host {host_id}: {name} is gone, so its saved .rdp files end");
+        let gone = [name.as_str()];
+        if let Err(e) = (state.rdp)
+            .revoke_instances(&state.db, host_id, project.name(), &gone)
+            .await
+        {
+            tracing::warn!("host {host_id}, {name}: {e}");
         }
     }
 }
