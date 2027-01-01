@@ -38,6 +38,7 @@ Only a version, no checksum of ours:
    - Android: in the build container, in `frontend/android` of a tree that was built once (that makes `gradlew`):
      `./gradlew --no-daemon --write-verification-metadata sha256 -Ptarget-platform=android-arm64 :app:assembleRelease :app:assembleDebug`.
      It adds to the file and removes nothing. Look at each new line in the diff.
+     Ask the same repositories in the same order as the build: the Gradle Plugin Portal writes the small `*.gradle.plugin-*.pom` files itself, so Maven Central's have other checksums.
 4. Run the tests.
 
 ## Check for known holes
@@ -47,7 +48,7 @@ Locked versions don't get security fixes either, so look now and then:
 
 ## Check of 2027-01-01
 Checked: 346 crates, 97 Dart packages, 505 Gradle libraries, 5 Actions, 2 Docker images, Gradle, Flutter and the command-line tools.
-- Every checksum is the one the publisher gives, for all but the Gradle libraries. Theirs are of what was downloaded that day, from Google and its mirror of Maven Central; the first CI run compares them with Maven Central itself.
+- Every checksum is the one the publisher gives, for all but the Gradle libraries. Theirs are of what was downloaded that day, from Google and its mirror of Maven Central; CI compares them with Maven Central itself. All were also compared with the Gradle Plugin Portal.
 - No crate, Dart package or Action has a known hole or malware (OSV). None is yanked, retracted or discontinued.
 - The crates' build scripts and macros were searched for downloads, and for reading secrets: nothing found. The code of all packages was not read, only `xterm_plus` 4.1.0 to 4.2.0.
 - Known holes in the Android Gradle Plugin's and Kotlin's own libraries (netty, Bouncy Castle, Guava, commons-compress and others). They run only while building and aren't in the app. They go away with a newer plugin, not by themselves.
