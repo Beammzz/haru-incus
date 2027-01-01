@@ -131,7 +131,11 @@ in
             "{ outputs = _: { nixosConfigurations.machine.config.system.build.toplevel = "
             f'builtins.appendContext "{path}" {{ "{path}".path = true; }}; }}; }}'
         )
-        machine.succeed(f"mkdir -p ${flakeDir} && printf %s '{flake}' > ${flakeDir}/flake.nix")
+        lock = json.dumps({"nodes": {"root": {}}, "root": "root", "version": 7})
+        machine.succeed(
+            f"mkdir -p ${flakeDir} && printf %s '{flake}' > ${flakeDir}/flake.nix"
+            f" && printf %s '{lock}' > ${flakeDir}/flake.lock"
+        )
 
     def finished(run_id):
         def over(_):

@@ -134,8 +134,12 @@ in
     systemd.services.incus-ui-agent = {
       description = "incus-ui agent";
       wantedBy = [ "multi-user.target" ];
-      requires = [ "incus.service" ];
-      wants = [ "network-online.target" ];
+      # Not `requires`: a host whose Incus doesn't start must still be there to
+      # update, or to go back to the system before, from the app.
+      wants = [
+        "incus.service"
+        "network-online.target"
+      ];
       after = [
         "incus.service"
         "network-online.target"
