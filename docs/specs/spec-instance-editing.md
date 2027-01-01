@@ -3,7 +3,7 @@ id: spec-instance-editing
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, network, storage, auth]
-updated: 2026-12-27
+updated: 2026-12-31
 summary: Change an instance after it is made: settings and devices through forms, anything else through YAML.
 ---
 
@@ -24,7 +24,7 @@ summary: Change an instance after it is made: settings and devices through forms
 
 ## Non-goals
 - Rename, copy, move to a pool ([spec-copy-backup](spec-copy-backup.md)). The pages of profiles ([spec-profiles](spec-profiles.md)).
-- Extra devices while creating. Bulk edits. API keys: every new endpoint refuses them (`403 key_forbidden`).
+- Bulk edits. API keys: every new endpoint refuses them (`403 key_forbidden`). (Extra devices while creating were added in 1.4.8 in the Create wizard.)
 
 ## Anti-goals (fail even if it works)
 - A save drops a setting that the form doesn't show, or overwrites a change made in between.
@@ -43,17 +43,17 @@ summary: Change an instance after it is made: settings and devices through forms
   it carries Incus's own key names. The hub still parses, checks and writes it; the app never talks to Incus.
 
 ## What Harumi sees
-```
-web1 › Config
-  General      description, profiles                     [Edit]
-  Resources    CPU 2 · Memory 2 GiB · Root disk 20 GiB   [Edit]
-  Boot         autostart on                              [Edit]
-  Security     nesting off                               [Edit]
-  Environment  TZ, PUID, …                               [Edit]
-  Cloud-init   set                                       [Edit]
-  Devices      eth0 (from default) · port 80→8080        [+ Add]
-  [Edit as YAML]
-```
+Since 1.4.7, the Config tab uses a sectioned layout (left section rail on wide screens, dropdown picker on phones) with one active section at a time and an `Edit as YAML` button:
+- `General` (description, profiles)
+- `Devices` (with collapsible sub-filters: `Disk`, `Network`, `GPU`, `Proxy`, `Other`)
+- `Resources` (CPU, memory, root disk size)
+- `Security` (nesting, privileged, delete protection, Secure Boot)
+- `Boot` (autostart, priority, delay)
+- `Snapshots` (`snapshots.schedule`, `snapshots.schedule.stopped`, `snapshots.expiry`, `snapshots.pattern`; added in 1.5.0)
+- `Environment` (`environment.*`, values masked until revealed)
+- `Cloud-init` (`cloud-init.user-data`, `cloud-init.network-config`)
+- `Other settings` (shown when other non-hidden config keys exist)
+
 Each Edit opens a dialog, on a phone too.
 
 ## Settings
@@ -61,13 +61,14 @@ Each Edit opens a dialog, on a phone too.
 - Resources: memory and CPUs (as the limits form of [spec-projects](spec-projects.md)), root disk size (a VM's only grows).
 - Boot: autostart (on, off or Incus's `last-state`, which starts an instance that was running), its order and delay.
   Security: nesting, privileged, delete protection; Secure Boot for a VM.
+- Snapshots (`1.5.0`): `snapshots.schedule` (cron expression or `@hourly`/`@daily`/`@weekly`/`@monthly`), `snapshots.schedule.stopped`, `snapshots.expiry` (duration such as `7d`, `1M`), and `snapshots.pattern` (naming template). Also reachable from the `Automatic snapshots` card on the Snapshots tab.
 - A switch with a value that is neither on nor off, set outside the app, is shown as it is and can be turned on or off.
 - Environment: `environment.*`, hidden until shown. Cloud-init: user data and network config, checked as on create (network config is YAML without the `#cloud-config` line); it says that cloud-init acts on the first start.
 
 ## Devices
 | Device | The form has |
 |---|---|
-| Disk | root disk size; a volume (today's attach); a folder of the host at a path; a VM's agent config drive (`source: agent:config`, toggled from the Screen tab) |
+| Disk | root disk size; a volume (today's attach); a folder of the host at a path; a VM's agent config drive (`agent_disk` / `source: agent:config`, toggled from the Screen tab) |
 | Network card | network of the instance's project or host bridge, fixed IPv4 on a managed bridge, MAC |
 | Port forward | TCP or UDP, host address and port, port inside (the shape the OCI form makes) |
 | GPU | all, or one by its PCI address |

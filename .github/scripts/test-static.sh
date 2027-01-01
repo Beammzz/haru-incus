@@ -9,4 +9,6 @@ apk add --no-cache bash binutils cmake coreutils git linux-headers make musl-dev
 # For the agent's file tests.
 export SFTP_SERVER=/usr/lib/ssh/sftp-server
 cd backend
+# Enough for a backtrace, and quicker to build and link.
+export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 cargo test --locked --workspace --no-fail-fast

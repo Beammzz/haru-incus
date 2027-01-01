@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/incus_ui_api.dart' show InstanceSummary;
 import '../../../core/api.dart';
 import '../../../core/confirm.dart';
+import '../../../core/reauth.dart';
 import '../../../core/tokens.dart';
 import '../../instances/data/instance_view.dart';
 import '../../tasks/providers/local_tasks_provider.dart';
@@ -97,6 +98,8 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
       _busyQuick = true;
       _actionError = null;
     });
+    // The dialog may be closed before the hub answers.
+    final tasks = ref.read(localTasksProvider.notifier);
     try {
       final res = await ref
           .read(rdpApiProvider)
@@ -108,15 +111,13 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
             username: _userCtrl.text.trim(),
           );
       final downloaded = await saveRdpFile(res.filename, res.rdpFile);
-      ref
-          .read(localTasksProvider.notifier)
-          .record(
-            kind: 'session.rdp_short',
-            hostId: widget.instance.hostId,
-            project: widget.instance.inProject,
-            target: widget.instance.name,
-            message: 'Port $port (5 min)',
-          );
+      tasks.record(
+        kind: 'session.rdp_short',
+        hostId: widget.instance.hostId,
+        project: widget.instance.inProject,
+        target: widget.instance.name,
+        message: 'Port $port (5 min)',
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -161,28 +162,36 @@ class _RdpDialogState extends ConsumerState<_RdpDialog> {
       _busyCreate = true;
       _actionError = null;
     });
+    // The dialog may be closed before the hub answers.
+    final tasks = ref.read(localTasksProvider.notifier);
+    final api = ref.read(rdpApiProvider);
+    final username = _userCtrl.text.trim();
     try {
-      final res = await ref
-          .read(rdpApiProvider)
-          .createToken(
-            hostId: widget.instance.hostId,
-            project: widget.instance.inProject,
-            instance: widget.instance.name,
-            label: label,
-            port: port,
-            username: _userCtrl.text.trim(),
-            expiresInDays: days,
-          );
+      CreateRdpTokenResult? made;
+      await withFreshCode(
+        context,
+        ref,
+        () async => made = await api.createToken(
+          hostId: widget.instance.hostId,
+          project: widget.instance.inProject,
+          instance: widget.instance.name,
+          label: label,
+          port: port,
+          username: username,
+          expiresInDays: days,
+        ),
+        reason: 'A saved .rdp file works without signing in: enter a new code.',
+      );
+      final res = made;
+      if (res == null) return;
       final downloaded = await saveRdpFile(res.filename, res.rdpFile);
-      ref
-          .read(localTasksProvider.notifier)
-          .record(
-            kind: 'session.rdp_long',
-            hostId: widget.instance.hostId,
-            project: widget.instance.inProject,
-            target: widget.instance.name,
-            message: '${res.token.label} (port $port)',
-          );
+      tasks.record(
+        kind: 'session.rdp_long',
+        hostId: widget.instance.hostId,
+        project: widget.instance.inProject,
+        target: widget.instance.name,
+        message: '${res.token.label} (port $port)',
+      );
       if (!mounted) return;
       _labelCtrl.clear();
       _daysCtrl.clear();

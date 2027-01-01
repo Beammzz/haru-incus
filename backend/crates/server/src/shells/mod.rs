@@ -261,7 +261,7 @@ fn upgrade(
                 Of::Instance { .. } => Area::Shell,
                 Of::Host { .. } => Area::HostShell,
             };
-            let guard = KeyGuard::new(&state, grant, Some((area, host.clone())));
+            let guard = KeyGuard::new(&state, headers, grant, Some((area, host.clone())))?;
             let who = Who::Key {
                 check: guard.check(),
                 key_id,

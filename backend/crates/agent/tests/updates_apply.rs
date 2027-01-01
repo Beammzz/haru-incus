@@ -15,7 +15,10 @@ use protocol::AgentMsg;
 use serde_json::{Value, json};
 
 mod common;
-use common::{fixture_root, temp_dir, write_executable, write_fake_nix};
+use common::{
+    fixture_root, temp_dir, write_executable, write_fake_nix, write_fake_systemctl,
+    write_fake_systemd_run,
+};
 
 fn agent_exe() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_incus-ui-agent"))
@@ -108,87 +111,6 @@ fn apply_ctx(
         is_hub_host: false,
         updates: Updates::with_tools(tools).with_self_exe(agent_exe()),
     })
-}
-
-/// Like the real one, it gives the unit none of its own environment, only the
-/// `PATH` set with `--setenv` (here behind the fake tools).
-fn write_fake_systemd_run(bin_dir: &Path, args_log: &Path) {
-    let script = bin_dir.join("systemd-run");
-    write_executable(
-        &script,
-        &format!(
-            r#"#!/bin/sh
-set -eu
-printf '%s\n---\n' "$*" >> "{args_log}"
-unit=""
-unit_path="{bin_dir}"
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        --unit=*) unit="${{1#--unit=}}" ;;
-        --setenv=PATH=*) unit_path="$unit_path:${{1#--setenv=PATH=}}" ;;
-        --)
-            shift
-            break
-            ;;
-    esac
-    shift
-done
-if [ -n "$unit" ]; then
-    runfile="{bin_dir}/${{unit}}.running"
-    : > "$runfile"
-    (
-        trap 'rm -f "$runfile"' EXIT
-        env -i PATH="$unit_path" "$@"
-    ) </dev/null >/dev/null 2>&1 &
-else
-    nohup env -i PATH="$unit_path" "$@" </dev/null >/dev/null 2>&1 &
-fi
-exit 0
-"#,
-            args_log = args_log.display(),
-            bin_dir = bin_dir.display(),
-        ),
-    );
-}
-
-fn write_fake_systemctl(bin_dir: &Path, state_file: &Path, reboot_log: &Path) {
-    let script = bin_dir.join("systemctl");
-    write_executable(
-        &script,
-        &format!(
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "is-active" ]; then
-    shift
-    if [ "${{1:-}}" = "--" ]; then
-        shift
-    fi
-    unit="${{1:-}}"
-    if [ -f "{state_file}" ]; then
-        state="$(cat "{state_file}")"
-    elif [ -n "$unit" ] && [ -f "{bin_dir}/${{unit}}.running" ]; then
-        state="active"
-    else
-        state="inactive"
-    fi
-    printf '%s\n' "$state"
-    case "$state" in
-        active|activating) exit 0 ;;
-        *) exit 3 ;;
-    esac
-fi
-if [ "$1" = "reboot" ] || [ "$1" = "poweroff" ]; then
-    printf '%s %s\n' "$1" "$(date +%s%3N)" >> "{reboot_log}"
-    exit 0
-fi
-echo "unexpected systemctl args: $*" >&2
-exit 1
-"#,
-            state_file = state_file.display(),
-            bin_dir = bin_dir.display(),
-            reboot_log = reboot_log.display(),
-        ),
-    );
 }
 
 fn unwrap_ok(msg: AgentMsg) -> Value {
@@ -1757,4 +1679,35 @@ async fn the_target_is_known_while_it_switches() {
     std::fs::write(&release, "").unwrap();
     let run = wait_for_finish(&ctx, "run-target").await.run.unwrap();
     assert_eq!(run.state, RunState::Succeeded);
+}
+
+/// The hub must hear it at once, and the next start must not find a run in its way.
+#[tokio::test]
+async fn a_start_that_systemd_refuses_fails_and_leaves_nothing_active() {
+    let host = FakeHost::new("refused");
+    write_executable(
+        &host.bin.join("systemd-run"),
+        "#!/bin/sh\necho 'Failed to start transient service unit' >&2\nexit 1\n",
+    );
+    let ctx = host.ctx();
+    let AgentMsg::Res { ok, error, .. } = start_all(&ctx, "run-refused").await else {
+        panic!("not a reply");
+    };
+    assert!(!ok);
+    let message = error.expect("an error").message;
+    assert!(message.contains("transient service unit"), "{message}");
+
+    let args = json!({"run_id": "run-refused"});
+    let reply = unwrap_ok(link::handle(&ctx, 2, "host.update.status", args).await);
+    assert_eq!(reply["run"]["state"], "failed", "{reply}");
+    let log = reply["log_chunk"].as_str().unwrap();
+    assert!(
+        log.contains("==> Failed: systemd-run exited with"),
+        "{log:?}"
+    );
+
+    write_fake_systemd_run(&host.bin, &host.bin.join("systemd-run.log"));
+    host.fake_nix(&host.store.join("none"), "exit 1");
+    unwrap_ok(start_all(&ctx, "run-next").await);
+    wait_for_finish(&ctx, "run-next").await;
 }

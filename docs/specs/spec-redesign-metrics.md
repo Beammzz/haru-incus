@@ -3,7 +3,7 @@ id: spec-redesign-metrics
 type: spec
 status: active
 tags: [frontend, backend, agent, ui, api]
-updated: 2026-12-25
+updated: 2026-12-31
 summary: Redesign, part 3: usage history in the hub, the Dashboard, and an export for Prometheus.
 ---
 
@@ -38,6 +38,7 @@ How Prometheus signs in:
 |---|---|---|
 | Host CPU, memory | `host.stats`, as today | 15 s |
 | Host network, in and out | New in `host.stats`: `net_rx`, `net_tx`, bytes since boot | 15 s |
+| Host battery (`1.4.2`/`1.4.3`) | `host.stats`: `battery_percent` (0–100, stored as 0–1 ratio) and `battery_status` from `/sys/class/power_supply` (system battery only) | 15 s |
 | Instance CPU, memory, network | The list the hub reads already, with its state | 30 s |
 
 - **Host network** adds up the interfaces that are real hardware (`/sys/class/net/*/device`). Bridges, `veth*` and VPNs would count the same bytes twice.
@@ -46,16 +47,16 @@ How Prometheus signs in:
 - A rate needs two readings. After a restart, when a counter starts again, there is a gap, never a negative or huge value.
 
 ## History
-- Migration `0007_metrics.sql`, both tables per host and gone with it:
-  - `host_samples`: every push (CPU, memory, bytes a second in and out), 24 hours.
-  - `host_samples_5m`: average and highest per 5 minutes, for as long as chosen: 7, 30 (default) or 90 days.
+- Migrations `0007_metrics.sql` and `0009_battery.sql`, both tables per host and gone with it:
+  - `host_samples`: every push (CPU, memory, battery, bytes a second in and out), 24 hours.
+  - `host_samples_5m`: average and highest per 5 minutes (including `battery`, `battery_n`, `battery_max`), for as long as chosen: 7, 30 (default) or 90 days.
 - For three hosts that is about 17,000 rows and at most 78,000: some MB.
 - The hub collects in memory and writes all hosts at once, every minute and when it stops. The phone's flash gets 1,440 small writes a day instead of 17,000.
 - What is older is deleted once an hour. A shorter time to keep deletes the rest right away, so the app asks first.
 - No row while a host is offline. A period without any row is a gap in the graph.
 
 ## API
-- `GET /api/v1/metrics/hosts?range=live|1h|24h|7d|30d|90d` → `{from, step, hosts: [{host_id, cpu, cpu_max, memory, memory_max, net_rx, net_tx, net_max}]}`: lists of equal length, null for a gap. A longer range than is kept: `400`.
+- `GET /api/v1/metrics/hosts?range=live|1h|24h|7d|30d|90d` → `{from, step, hosts: [{host_id, cpu, cpu_max, memory, memory_max, battery, battery_max, net_rx, net_tx, net_max}]}`: lists of equal length, null for a gap. A longer range than is kept: `400`.
 
   | Range | Step | Points |
   |---|---|---|
@@ -92,13 +93,16 @@ How Prometheus signs in:
     |  ▃▄▃▅▄▃▄▅▆▄▄▅      | |  ▇▇▇▇▇▇▇▇▇▇▇▇     |
     | 14:00         Now  | | 14:00         Now  |
     +--------------------+ +--------------------+
-    +- Network ----------+ +- Top instances ----+
-    | …                  | | web  34%  ▇▇▇      |
+    +- Network ----------+ +- Battery ----------+  (Battery shown when any host reports a battery)
+    | …                  | | phone-1  82% Chrg  |
     +--------------------+ +--------------------+
+    +- Top instances ----+
+    | web  34%  ▇▇▇      |
+    +--------------------+
 
 - Sidebar: under Hosts. Phone: in the centre of the bottom bar, everything in one column. The app still opens on Instances.
 - **Needs attention:** instances with an error, offline hosts, failed updates, memory or disk from 85%, a needed reboot, updates. The all-clear shows only when hosts, instances and updates were all read. CPU only after 5 minutes at 85% or more, so that a peak doesn't flicker there. Each opens its page. Else "Nothing needs attention".
-- **Graphs:** one small graph per host in each box, all with the same scale: 0 to 100%, or a round number above the highest network value. The line is the average; from 24 h on, a pale area reaches up to the highest value, as an average of two hours hides every peak.
+- **Graphs:** one small graph per host in each box (the Battery box includes only hosts with battery data and shows live `battery_status` such as `Charging` / `Discharging`), all with the same scale: 0 to 100%, or a round number above the highest network value. The line is the average; from 24 h on, a pale area reaches up to the highest value, as an average of two hours hides every peak.
 - Pointing, dragging or the arrow keys show the values at one time in all graphs at once. "Table" shows now, average and highest per host instead, also for screen readers.
 - With more than four hosts, the four busiest show, by name, and "Show all n hosts".
 - **Live** is the last 5 minutes and is read again every 15 s, while the page is seen. It is full at once, unlike in the mockup, as the hub has these minutes; a point every 15 s instead of 5 s, as agents send no more often.

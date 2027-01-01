@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-29
+updated: 2027-01-01
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -19,14 +19,14 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 ## Runtime
 - Rust, same Cargo workspace as the backend (`backend/crates/agent`), sharing `backend/crates/protocol`.
 - systemd service as root: it needs `/var/lib/incus/unix.socket` and must open root shells. It must build for `x86_64` and `aarch64`.
-- On NixOS it's a module (`services.incus-ui-agent = { enable; shellUser ? "root"; firewall.enable ? true; }`, `nixosModules.agent` in the flake): unit `incus-ui-agent`,
-  `run --state-dir /var/lib/incus-ui-agent`, `StateDirectory` 0700, `Requires=`/`After=incus.service`, `Restart=always`, `RestartSec=5`,
+- On NixOS it's a module (`services.incus-ui-agent = { enable; shellUser ? "root"; firewall.enable ? true; update = { enable; flake; target; incusUiInput; allowReboot; rebootNote; isHubHost; }; }`, `nixosModules.agent` in the flake; update options in [spec-updates](spec-updates.md)): unit `incus-ui-agent`,
+  `run --state-dir /var/lib/incus-ui-agent`, `StateDirectory` 0700, `Wants=`/`After=incus.service` (not `Requires=`: without Incus the host must still be updatable and rolled back from the app), `Restart=always`, `RestartSec=5`,
   and `ConditionPathExists=/var/lib/incus-ui-agent/hub.toml`, so it is skipped until enrolled. Enrolling is manual:
   `incus-ui-agent enroll - --state-dir /var/lib/incus-ui-agent` (token on stdin), then `systemctl start incus-ui-agent`
   ([guide-dev-setup](../guides/guide-dev-setup.md)). Tested by the flake's `checks.<system>.modules` VM test.
 - State in `/var/lib/incus-ui-agent/` (0700, `--state-dir`): `agent.crt`, `agent.key` (0600), `hub.toml` (`hub_urls`, `hub_fingerprint`, `host_id`).
 - CLI: `incus-ui-agent enroll <token|-> [--state-dir DIR] [--force]` and
-  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root] [--login-program login] [--sftp-server PATH] [--disable-auto-firewall]`.
+  `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root] [--login-program login] [--sftp-server PATH] [--disable-auto-firewall] [--update-flake DIR] [--update-target HOST] [--update-incus-ui-input NAME] [--allow-reboot] [--reboot-note TEXT] [--is-hub-host]`.
   `enroll -` reads the token from stdin (whitespace trimmed) and is the preferred form, since an argument shows in `/proc/<pid>/cmdline`;
   the token as an argument still works. `run` without a `hub.toml` logs "not enrolled; run `incus-ui-agent enroll <token>`" and exits 0, so systemd doesn't restart-loop on it.
   `--sftp-server` is OpenSSH's, for the files of the host itself; without it they are `unsupported`. The module passes it.
@@ -84,9 +84,9 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   at most 256 connections on the agent listener at once, upgraded `/agent` links included for as long as they live (more wait in the accept queue); a `POST /enroll` body (up to 4 KiB) must arrive within 10 s.
 - An agent with an incompatible protocol version is closed. It sets the host's status to `error` only if no link is attached; a host with a compatible link keeps it.
 - A Close frame from the hub followed by EOF (the hub sends no TLS close_notify) is a normal close, not an error.
-- On connect the agent sends `hello {agent_version, protocol_version, hostname, arch, os, kernel, incus_version, system, booted_kernel, …}`
-  (`protocol_version` is a number, `system` and `booted_kernel` may be null, the rest are strings).
-  `system` is the target of `/run/current-system`, `booted_kernel` of `/run/booted-system/kernel` (null when absent);
+- On connect the agent sends `hello {agent_version, protocol_version, hostname, arch, os, kernel, incus_version, system, booted_kernel, current_kernel, update_enabled, allow_reboot, reboot_note, is_hub_host, projects}`
+  (`protocol_version` is a number, `update_enabled`/`allow_reboot`/`is_hub_host`/`projects` are booleans, `system`/`booted_kernel`/`current_kernel`/`reboot_note` may be null, the rest are strings).
+  `system` is the target of `/run/current-system`; `booted_kernel` and `current_kernel` are `/run/{booted,current}-system/kernel` (falling back to `kernel-modules` when `kernel` is absent, or null);
   `incus_version` comes from `GET /1.0`. A field that can't be read is `unknown`.
   `hello` must be the first message, within 10 s of the upgrade, else the hub sends a Close and drops the link.
   The hub accepts its own `protocol_version` or one older. Anything else is refused: the host's status becomes `error` with a message naming
@@ -126,8 +126,9 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   - `host.info` → `{hostname, uptime_s, load1, mem_total, mem_used, disk_total, disk_used}` (bytes; `mem_used` = MemTotal − MemAvailable; disk of `/`).
   - Each request runs concurrently, at most 64 at once (`MAX_INFLIGHT`); one more is answered at once with `ok: false`, `error.code` `busy`.
     An unknown op is `ok: false` with `error.code` `unknown_op`.
-  - `host.update`, `host.rollback`, `host.reboot`, `host.shutdown`, `host.generations`: see [spec-updates](spec-updates.md).
+  - `host.update.check`, `host.update.preview`, `host.update.start`, `host.update.status`, `host.rollback`, `host.reboot`, `host.shutdown`, `host.generations`: see [spec-updates](spec-updates.md).
   - `host.logs {unit: "hub"|"agent", lines?: u32}` → `{text, truncated}`: runs `journalctl -u <unit> -n <lines> -o short-iso --no-pager` (10 s timeout, killed on drop) for `incus-ui.service` or `incus-ui-agent.service` only, `lines` 1 to 1,000 (default 200), keeping the newest 256 KiB at a line boundary. Errors: `bad_args`, `no_such_unit` (`hub` on a host where `is_hub_host` is false), `logs_failed`.
+  - `tcp.probe_rdp {project?, instance, port}` → `{ok: true}`: verifies a running instance's IPv4 TCP port is reachable and replies to an RDP X.224 Connection Request with an X.224 Connection Confirm (`0xD0`). Connects as `tcp.forward` does ([spec-rdp-gateway](spec-rdp-gateway.md)).
 - Stream kinds in v1:
   - Those of an instance take `project?`; without it the instance is that of `default`. `hello.projects: true` says that the agent does so: the hub asks an older one
     nothing about an instance of another project (`409 agent_too_old`), as it would use the one of that name in `default`.
@@ -139,7 +140,8 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   - `iso.upload {pool, name, size}` and `iso.download {pool, name, url, sha256?}`: an ISO for Incus (see [ISOs](#isos)).
   - `image.upload {project?, alias, vm, size, metadata_size?}` and `image.download {project?, fingerprint, part?}`:
     an image for Incus, and the files of one that it keeps (see [Images](#images)).
-  - `backup.export {project?, name, snapshots}` and `backup.import {project?, name, pool, size}`: an instance as one file (see [Backups](#backups)).
+  - `backup.export {project?, name, snapshots}` and `backup.import {project?, name, pool, size?}`: an instance as one file; omitting `size` reads until an empty binary frame for hub-to-hub migration (see [Backups](#backups)).
+  - `tcp.forward {project?, instance, port}`: raw TCP relay to a running instance's IPv4 address for the hub's RD Gateway, only over the instance's own network card and MAC, whatever address the guest reports ([spec-rdp-gateway](spec-rdp-gateway.md)).
   - `host.shell {cols, rows}`: `login -f <shell_user>` (default `root`) on a PTY (see [Host shell](#host-shell)).
 - Events: the agent subscribes to the local `/1.0/events?type=lifecycle,operation&all-projects=true` and forwards each message as `event`.
   Connecting (socket + WebSocket handshake) times out after 10 s. It resubscribes with the same backoff if Incus restarts or the connect fails. Events only flow while the hub link is up: they are dropped, never buffered.

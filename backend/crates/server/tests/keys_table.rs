@@ -1,8 +1,10 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use axum::body::Body;
@@ -620,9 +622,200 @@ async fn needs_table_enforced() {
             .await;
         let (status, res) = hub.send(&exact_tok, method.clone(), &uri_a, body).await;
         hub.delete_key(exact_id).await;
-        assert!(
-            status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN,
-            "with_exactly_the_area {op_id} was rejected ({status}): {res}"
-        );
+        // What it is told then: nothing in the way but that the host is
+        // offline, or what this one lacks.
+        let code = res["error"]["code"].as_str().unwrap_or_default();
+        let as_meant = match *op_id {
+            "checkPackages" | "createSnippet" | "updateSnippet" | "hostLogs" | "hostShell"
+            | "instanceShell" => (status, code) == (StatusCode::BAD_REQUEST, "bad_request"),
+            "getSnippet" | "deleteSnippet" | "getUpdateRun" => {
+                (status, code) == (StatusCode::NOT_FOUND, "not_found")
+            }
+            "startRollout" => (status, code) == (StatusCode::CONFLICT, "conflict"),
+            _ => status.is_success() || (status, code) == (StatusCode::CONFLICT, "host_offline"),
+        };
+        assert!(as_meant, "with_exactly_the_area {op_id}: {status} {res}");
     }
+}
+
+/// One request with these headers and a JSON body where there may be one.
+async fn status_with(
+    hub: &TableHub,
+    method: &Method,
+    uri: &str,
+    headers: &[(&str, String)],
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method.clone()).uri(uri);
+    for (name, value) in headers {
+        req = req.header(*name, value);
+    }
+    let body = match body {
+        Some(body) => {
+            req = req.header(header::CONTENT_TYPE, "application/json");
+            Body::from(body.to_string())
+        }
+        None => Body::empty(),
+    };
+    // Every one from an address of its own, so no limit hides an answer.
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let peer = Ipv4Addr::from(0x0a00_0000 + NEXT.fetch_add(1, Ordering::Relaxed));
+    let peer = SocketAddr::new(peer.into(), 40000);
+    let res = router(hub.state.clone())
+        .layer(MockConnectInfo(peer))
+        .oneshot(req.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// What needs no sign-in. Anything else that turns up here has to be meant.
+const OPEN: [&str; 2] = ["healthz", "login"];
+
+/// Every operation there is, with each way of not being signed in.
+#[tokio::test]
+async fn nobody_gets_in_without_credentials() {
+    let hub = TableHub::new().await;
+    let public: Vec<&str> = (RULES.iter())
+        .filter(|(_, rule)| matches!(rule, Rule::Public))
+        .map(|(op_id, _)| *op_id)
+        .collect();
+    assert_eq!(public, OPEN);
+
+    // One that has been signed out, and one that is too old.
+    let now = hub.state.clock.now();
+    let gone = session::create(&hub.state.db, 1, now).await.unwrap();
+    let id = (session::lookup(&hub.state.db, &gone, now).await.unwrap()).unwrap();
+    session::delete(&hub.state.db, id.id).await.unwrap();
+    let old = session::create(&hub.state.db, 1, now).await.unwrap();
+    sqlx::query("UPDATE sessions SET created_at = 0, last_seen = 0 WHERE token_hash = ?")
+        .bind(session::token_hash(&old))
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
+    let origin = hub
+        .state
+        .config
+        .public_origin
+        .origin()
+        .ascii_serialization();
+    let bearer = |token: &str| vec![("authorization", format!("Bearer {token}"))];
+    let cookie = |token: &str| {
+        vec![
+            ("cookie", format!("__Host-session={token}")),
+            ("origin", origin.clone()),
+            ("x-incus-ui", "1".to_owned()),
+        ]
+    };
+    let hash = session::token_hash(&hub.session);
+    let ways = [
+        ("nothing", vec![]),
+        ("no token", bearer("")),
+        ("a wrong token", bearer(&"0".repeat(64))),
+        ("the hash of a good one", bearer(&hash)),
+        ("a signed-out session", bearer(&gone)),
+        ("an old session", bearer(&old)),
+        (
+            "a wrong key",
+            bearer(&format!("{}{}", store::TOKEN_PREFIX, "a".repeat(43))),
+        ),
+        ("a wrong cookie", cookie(&"0".repeat(64))),
+        ("a signed-out cookie", cookie(&gone)),
+        ("an old cookie", cookie(&old)),
+        (
+            "another scheme",
+            vec![("authorization", format!("Basic {}", hub.session))],
+        ),
+        (
+            "a header of a proxy",
+            vec![
+                ("x-forwarded-user", "alice".to_owned()),
+                ("x-forwarded-for", "127.0.0.1".to_owned()),
+            ],
+        ),
+    ];
+    for (op_id, (method, path)) in operations() {
+        if OPEN.contains(&op_id.as_str()) {
+            continue;
+        }
+        for (what, headers) in &ways {
+            let (uri, body) = materialize(&op_id, &path, "host-a");
+            let (status, reply) = status_with(&hub, &method, &uri, headers, body).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{op_id}, {what}: {reply}");
+            assert_eq!(
+                reply["error"]["code"], "unauthorized",
+                "{op_id}, {what}: {reply}"
+            );
+        }
+    }
+    // The ways themselves are sound: with a good token each opens.
+    let me = "/api/v1/auth/me";
+    for headers in [bearer(&hub.session), cookie(&hub.session)] {
+        let (status, reply) = status_with(&hub, &Method::GET, me, &headers, None).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+}
+
+/// The table and the test above go by the OpenAPI document, so a route that
+/// it lacks would be in neither.
+#[test]
+fn every_route_is_in_the_document() {
+    fn sources(dir: &Path, all: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, all);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                all.push(path);
+            }
+        }
+    }
+    let documented: BTreeSet<String> = operations().into_values().map(|(_, path)| path).collect();
+    // The agents' own port has the certificate for it; the metrics have a
+    // token of their own, and the gateway its own too. Each has its tests.
+    let others = [
+        "/agent",
+        "/enroll",
+        "/metrics",
+        "/remoteDesktopGateway",
+        "/remoteDesktopGateway/",
+    ];
+    let mut files = Vec::new();
+    sources(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut found = 0;
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        // Tests of the modules have routes of their own.
+        let text = text.split("#[cfg(test)]").next().unwrap();
+        for (at, _) in text.match_indices(".route(") {
+            let rest = text[at + ".route(".len()..].trim_start();
+            let Some(path) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) else {
+                continue;
+            };
+            found += 1;
+            assert!(
+                documented.contains(path) || others.contains(&path),
+                "{}: {path} is not in the OpenAPI document",
+                file.display()
+            );
+        }
+        // Those that come from a variable: its text is a route or its start.
+        for (at, _) in text.match_indices("\"/api/v1/") {
+            let path = text[at + 1..].split('"').next().unwrap();
+            assert!(
+                documented.iter().any(|known| known.starts_with(path)),
+                "{}: {path} is not in the OpenAPI document",
+                file.display()
+            );
+        }
+    }
+    assert!(found > 40, "only {found} routes seen");
 }

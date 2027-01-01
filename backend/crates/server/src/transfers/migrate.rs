@@ -285,20 +285,16 @@ async fn run(
                 "copied to {to} on destination host, but deleting {source_name} failed: {e}"
             ));
         }
-        let _ = crate::rdp::store::delete_for_instance(
-            &state.db,
-            source_host,
-            source_project.name(),
-            source_name,
-        )
-        .await;
         state
             .rdp
-            .notify_revoke(crate::rdp::store::RevokeEvent::Instance {
-                host_id: source_host.to_owned(),
-                project: source_project.name().to_owned(),
-                instance: source_name.to_owned(),
-            });
+            .revoke_instances(
+                &state.db,
+                source_host,
+                source_project.name(),
+                &[source_name],
+            )
+            .await
+            .map_err(|e| format!("moved to {to} on destination host, but {e}"))?;
     }
 
     Ok(())

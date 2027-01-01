@@ -3,7 +3,7 @@ id: spec-v1-overview
 type: spec
 status: active
 tags: [overview, scope, roadmap, oci, auth, agent]
-updated: 2026-12-28
+updated: 2026-12-31
 summary: v1 design: what incus-ui is for, goals and non-goals, chosen architecture, v1 scope and phases.
 ---
 
@@ -26,7 +26,7 @@ summary: v1 design: what incus-ui is for, goals and non-goals, chosen architectu
 - One host offline never breaks the rest of the UI.
 
 ## Non-goals (v1)
-- Incus clustering, failover or moving instances between hosts.
+- Incus clustering, failover or moving instances between hosts. (Cross-host copy/move streamed through the hub was added in 1.5.0: [spec-copy-backup](spec-copy-backup.md); Incus clustering and failover stay out.)
 - Building images. Harumi pushes images to `ghcr.io`; incus-ui only pulls.
 - VGA/SPICE graphical consoles. Only the text console and exec shell. (Added after v1: [spec-screen](spec-screen.md).)
 - Multiple users, roles, Incus projects other than `default`.
@@ -92,7 +92,7 @@ browser / Android app ──HTTPS──▶ incus.example.com  (NetBird Reverse P
 
 All phases are done since 2026-12-24.
 
-After v1: [API keys](spec-api-keys.md) (1.1.0), the [file explorer](spec-files.md) and the [screen of a VM](spec-screen.md) (1.2.0), the [redesign](spec-redesign.md) with [metrics](spec-redesign-metrics.md), [storage and networks](spec-storage-networks.md), [projects](spec-projects.md), [instance editing](spec-instance-editing.md), [profiles](spec-profiles.md), [host images](spec-images.md), and [copy and backup](spec-copy-backup.md).
+After v1: [API keys](spec-api-keys.md) (1.1.0), the [file explorer](spec-files.md) and the [screen of a VM](spec-screen.md) (1.2.0), the [redesign](spec-redesign.md) with [metrics](spec-redesign-metrics.md), [storage and networks](spec-storage-networks.md), [projects](spec-projects.md), [instance editing](spec-instance-editing.md), [profiles](spec-profiles.md), [host images](spec-images.md), [copy and backup](spec-copy-backup.md), auto-firewall and host battery telemetry (1.4.2–1.4.3), host power controls and VM `agent:config` drive toggle (1.4.4), [RD Gateway](spec-rdp-gateway.md) (1.4.5–1.4.6), sectioned config and pop-out terminals (1.4.7), the step-by-step Create wizard and enriched image picker (1.4.8–1.4.9), and snapshot lifecycle automation and cross-host migration (1.5.0).
 
 OCI comes before the shell because it's Harumi's main pain with the current UI.
 

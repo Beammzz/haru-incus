@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart' show Kind;
+import '../../../core/events.dart';
 import '../../../core/reauth.dart';
 import '../../../core/tokens.dart';
 import '../../hosts/providers/hosts_provider.dart';
@@ -70,6 +71,9 @@ class _InstancePopoutPageState extends ConsumerState<InstancePopoutPage> {
 
   @override
   Widget build(BuildContext context) {
+    // The layout that else keeps the hub's events coming isn't here. Without
+    // them no job would end, and the instance would stay as it was first read.
+    ref.watch(eventsProvider);
     final detail = ref.watch(instanceDetailProvider(widget.instance)).detail;
     final hostName =
         ref.watch(hostsByIdProvider)[widget.instance.hostId]?.name ??

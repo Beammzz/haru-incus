@@ -6,6 +6,7 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use server::auth::session;
 use server::clock::Clock;
+use server::rdp::store;
 
 mod common;
 
@@ -489,4 +490,48 @@ async fn a_move_locks_its_names_in_both() {
     t.incus.release();
     let job = t.finished(reply["job_id"].as_str().unwrap()).await;
     assert_eq!(job["state"], "success", "{job}");
+}
+
+/// A `.rdp` file opens an instance of one project.
+#[tokio::test]
+async fn a_move_revokes_the_rdp_files() {
+    let mut t = with_media().await;
+    let (db, host) = (t.env.hub.state.db.clone(), t.env.host.clone());
+    let files = [
+        ("default", "web", 0),
+        ("default", "web-old", 0),
+        ("media", "web", 0),
+        ("default", "db", 1),
+        ("media", "db", 1),
+    ];
+    for (project, name, _) in files {
+        store::create_saved_token(&db, &host, project, name, 3389, "a", 0, None)
+            .await
+            .unwrap();
+    }
+    let mut revoked = t.env.hub.state.rdp.subscribe_revokes();
+    let reply = move_web(&t, "default", "media").await;
+    let job = ended(&mut t, reply).await;
+    assert_eq!(job["state"], "success", "{job}");
+    for (project, name, left) in files {
+        let list = store::list_tokens(&db, &host, project, name).await.unwrap();
+        assert_eq!(list.len(), left, "{project} {name}");
+    }
+    assert!(revoked.try_recv().is_ok(), "nobody connected was told");
+}
+
+#[tokio::test]
+async fn a_move_that_cannot_revoke_does_nothing() {
+    let mut t = with_media().await;
+    let db = t.env.hub.state.db.clone();
+    sqlx::query("ALTER TABLE rdp_tokens RENAME TO elsewhere")
+        .execute(&db)
+        .await
+        .unwrap();
+    let before = t.incus.instances();
+    let reply = move_web(&t, "default", "media").await;
+    let job = ended(&mut t, reply).await;
+    assert_eq!(job["state"], "failure", "{job}");
+    assert!(job["message"].as_str().unwrap().contains(".rdp"), "{job}");
+    assert_eq!(t.incus.instances(), before);
 }

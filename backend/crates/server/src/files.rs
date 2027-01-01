@@ -281,7 +281,7 @@ impl Files {
                     None => Area::HostShell,
                 };
                 let needs = Some((area, self.host.clone()));
-                let guard = KeyGuard::new(&self.state, grant.clone(), needs);
+                let guard = KeyGuard::new(&self.state, headers, grant.clone(), needs)?;
                 let flag = guard.host_shell_flag();
                 flag.store(self.opens_host, Ordering::Release);
                 Ok((Guard::Key(guard), Some(slot)))

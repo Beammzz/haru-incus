@@ -155,15 +155,23 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  nixos:
-    name: NixOS modules (${{ matrix.arch }})
+  vm-tests:
+    name: VM test ${{ matrix.check }} (${{ matrix.arch }})
     needs: [version, static, web]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: aarch64, runner: ubuntu-24.04-arm }
-          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: x86_64, runner: ubuntu-24.04, check: modules }
+          # An update from the app, and back from a bad release.
+          - { arch: x86_64, runner: ubuntu-24.04, check: ota }
+          # The ARM runners have no KVM. What `modules` tests takes over 20
+          # minutes there, so its parts run side by side: all of them.
+          - { arch: aarch64, runner: ubuntu-24.04-arm, check: modules-shells }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, check: modules-host }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, check: modules-projects }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, check: modules-apps }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, check: modules-images }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -191,7 +199,25 @@ jobs:
           nix build --no-link --print-out-paths .#hub-release .#agent-release .#web-release
           for package in hub agent; do nix run ".#$package-release" -- --version | tee /dev/stderr | grep -F "$VERSION"; done
       - name: VM test
-        run: nix build ".#checks.$SYSTEM.modules" -L
+        run: nix build ".#checks.$SYSTEM.${{ matrix.check }}" -L
+
+  # The names that `main` requires, for the jobs above. Skipped or cancelled is
+  # not good enough.
+  nixos:
+    name: NixOS modules (${{ matrix.arch }})
+    needs: [version, vm-tests]
+    if: always() && needs.version.outputs.build == 'true' && needs.version.outputs.tested == ''
+    strategy:
+      matrix:
+        arch: [aarch64, x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULT: ${{ needs.vm-tests.result }}
+        run: |
+          echo "$RESULT"
+          [ "$RESULT" = success ]
 
   # Signed with a throwaway key: this job runs the code of a pull request, of
   # Gradle and of every plugin, so it never sees the release key.

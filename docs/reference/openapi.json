@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.5.0"
+    "version": "1.5.1"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -5539,7 +5539,7 @@
             }
           },
           "403": {
-            "description": "API key or CSRF rejected",
+            "description": "A fresh TOTP is needed first (`reauth_required`), or API key or CSRF rejected",
             "content": {
               "application/json": {
                 "schema": {

@@ -79,6 +79,89 @@ shift 2
     write_executable(path, &script);
 }
 
+/// Like the real one, it gives the unit none of its own environment, only the
+/// `PATH` set with `--setenv` (here behind the fake tools).
+pub fn write_fake_systemd_run(bin_dir: &Path, args_log: &Path) {
+    let script = bin_dir.join("systemd-run");
+    write_executable(
+        &script,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+printf '%s\n---\n' "$*" >> "{args_log}"
+unit=""
+unit_path="{bin_dir}"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --unit=*) unit="${{1#--unit=}}" ;;
+        --setenv=PATH=*) unit_path="$unit_path:${{1#--setenv=PATH=}}" ;;
+        --)
+            shift
+            break
+            ;;
+    esac
+    shift
+done
+if [ -n "$unit" ]; then
+    runfile="{bin_dir}/${{unit}}.running"
+    : > "$runfile"
+    (
+        trap 'rm -f "$runfile"' EXIT
+        env -i PATH="$unit_path" "$@"
+    ) </dev/null >/dev/null 2>&1 &
+else
+    nohup env -i PATH="$unit_path" "$@" </dev/null >/dev/null 2>&1 &
+fi
+exit 0
+"#,
+            args_log = args_log.display(),
+            bin_dir = bin_dir.display(),
+        ),
+    );
+}
+
+/// A fake `systemctl`: `is-active` says what `state_file` has, else whether the
+/// fake `systemd-run` still runs the unit; a reboot or poweroff is only logged.
+pub fn write_fake_systemctl(bin_dir: &Path, state_file: &Path, reboot_log: &Path) {
+    let script = bin_dir.join("systemctl");
+    write_executable(
+        &script,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+if [ "$1" = "is-active" ]; then
+    shift
+    if [ "${{1:-}}" = "--" ]; then
+        shift
+    fi
+    unit="${{1:-}}"
+    if [ -f "{state_file}" ]; then
+        state="$(cat "{state_file}")"
+    elif [ -n "$unit" ] && [ -f "{bin_dir}/${{unit}}.running" ]; then
+        state="active"
+    else
+        state="inactive"
+    fi
+    printf '%s\n' "$state"
+    case "$state" in
+        active|activating) exit 0 ;;
+        *) exit 3 ;;
+    esac
+fi
+if [ "$1" = "reboot" ] || [ "$1" = "poweroff" ]; then
+    printf '%s %s\n' "$1" "$(date +%s%3N)" >> "{reboot_log}"
+    exit 0
+fi
+echo "unexpected systemctl args: $*" >&2
+exit 1
+"#,
+            state_file = state_file.display(),
+            bin_dir = bin_dir.display(),
+            reboot_log = reboot_log.display(),
+        ),
+    );
+}
+
 /// A host root with the `/proc`, `/etc` and `/run` files the agent reads.
 pub fn fixture_root() -> PathBuf {
     let root = temp_dir("root");

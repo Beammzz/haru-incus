@@ -3,7 +3,7 @@ id: spec-screen
 type: spec
 status: active
 tags: [screen, agent, backend, frontend, incus-api, shell]
-updated: 2026-12-26
+updated: 2026-12-31
 summary: Graphical console of a VM: the agent speaks SPICE to QEMU and sends the app pictures of what changed.
 ---
 
@@ -57,7 +57,8 @@ Both ways the stream is bytes in pieces of any size. Each message is `[u32 lengt
 - `GET /hosts/{host}/instances/{name}/shell?kind=screen&force=`: the shell endpoint, with the same guard, limits, messages and key area (`shell`). `cols` and `rows` are ignored.
 
 ## App
-- "Screen" beside Shell and Console in a VM's Terminal tab. Scaled to fit; full screen as for a terminal.
+- "Screen" beside Shell and Console in a VM's Terminal tab. Scaled to fit; full screen as for a terminal, and on the web it can be popped out into a separate browser window (`/popout/hosts/:h/instances/:n?view=screen`).
+- A toolbar action (`Add agent drive` / `Remove agent drive`, `AgentDriveButton`) toggles Incus's `agent:config` CD-ROM device (`agent_disk`) on VMs directly from the Terminal/Screen view and pop-out window so the Incus VM guest agent can be installed without leaving the screen.
 - Physical keys go by their position, so the guest's own layout applies. Text from a phone's keyboard is typed as on a US layout.
 - Touch: tap is a click, a long press a right click, a drag moves with the button down, two fingers scroll. A row has Ctrl, Alt, Win, Esc, Tab, arrows and Ctrl+Alt+Del.
 

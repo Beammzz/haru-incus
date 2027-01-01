@@ -457,7 +457,11 @@ async fn agent_listener_requires_client_cert() {
 async fn agent_ws_rejects_unknown_cert() {
     let hub = Hub::new().await;
     let token = hub.add_host("web-1").await;
-    hub.enroll(&AgentCert::new(), &token).await;
+    // Else there is no pinned cert, and any is refused.
+    assert_eq!(
+        hub.enroll(&AgentCert::new(), &token).await.0,
+        StatusCode::OK
+    );
     match hub.agent_ws(ClientAuth::Cert(&AgentCert::new())).await {
         Err(tungstenite::Error::Http(res)) => assert_eq!(res.status(), StatusCode::FORBIDDEN),
         other => panic!("expected 403, got {:?}", other.map(|_| ())),

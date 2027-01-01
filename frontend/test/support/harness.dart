@@ -479,6 +479,8 @@ Future<void> pumpApp(
   DeviceStore? choices,
   List<bool>? screen,
   List<bool>? unload,
+  // Not when a spinner turns for as long as the hub doesn't answer.
+  bool settle = true,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
@@ -509,7 +511,7 @@ Future<void> pumpApp(
       child: const IncusUiApp(),
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) await tester.pumpAndSettle();
 }
 
 /// Let a fake hub event travel through the socket, the bus and a rebuild.

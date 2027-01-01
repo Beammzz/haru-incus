@@ -12,14 +12,20 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Enough for a backtrace, and quicker to build and link.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 defaults:
   run:
     # The dev shell, so the tools are the ones pinned in flake.lock.
     shell: nix develop --command bash -euo pipefail {0}
 
 jobs:
-  backend:
-    name: Hub and agent
+  # Split so that they run side by side. With release.yml's, about 10 jobs at
+  # once (docs/specs/spec-ci-speed.md).
+  hub-tests:
+    name: Hub tests
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -43,10 +49,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: backend
-      - run: .github/scripts/find-tested.test.sh
-      - run: cd backend && cargo fmt --all --check
-      - run: cd backend && cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cd backend && cargo test --locked --workspace --no-fail-fast
+      # With any crate that is added: only the agent's tests run elsewhere.
+      - run: cd backend && cargo test --locked --workspace --exclude agent --no-fail-fast
       - name: Mark the tree as tested
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -57,10 +61,73 @@ jobs:
           # So that a run can be run again.
           overwrite: true
 
-  app:
-    name: App
+  agent-tests:
+    name: Agent tests and Rust lints
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # Its keys come from the Rust version, so the dev shell's must be on PATH.
+      - name: Put the dev shell's tools on PATH
+        run: echo "$(dirname "$(command -v cargo)")" >> "$GITHUB_PATH"; echo "$(dirname "$(command -v rustc)")" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: backend
+      - run: .github/scripts/find-tested.test.sh
+      - run: cd backend && cargo fmt --all --check
+      - run: cd backend && cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cd backend && cargo test --locked -p agent --no-fail-fast
+      # Ignored above: a real bridge, and files of another user.
+      - name: The agent's tests that need root
+        run: |
+          cd backend
+          cargo test --locked -p agent --test tcp_forward --test files --no-run --message-format=json \
+            | jq -r 'select(.executable and .profile.test) | .executable' \
+            | tee "$RUNNER_TEMP/as-root"
+          [ "$(wc -l < "$RUNNER_TEMP/as-root")" = 2 ]
+          cd crates/agent
+          while read -r test; do
+            sudo env "PATH=$PATH" "SFTP_SERVER=$SFTP_SERVER" "$test" --ignored < /dev/null
+          done < "$RUNNER_TEMP/as-root"
+
+  # The name that `main` requires. Skipped or cancelled is not good enough.
+  backend:
+    name: Hub and agent
+    needs: [hub-tests, agent-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ]; done
+
+  app-tests:
+    name: App tests (${{ matrix.shard }} of 2)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: cd frontend && flutter config --no-analytics && dart --disable-analytics && flutter pub get --enforce-lockfile
+      - run: cd frontend && flutter test --total-shards 2 --shard-index ${{ strategy.job-index }}
+
+  app-web:
+    name: App lints, and the web app in Chrome
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,5 +138,31 @@ jobs:
       - run: cd frontend && flutter analyze
       - name: The API client is current
         run: cd frontend && dart run swagger_parser --check
-      - run: cd frontend && flutter test
       - run: cd frontend && flutter build web --no-web-resources-cdn
+      # Its keys come from the Rust version, so the dev shell's must be on PATH.
+      - name: Put the dev shell's tools on PATH
+        run: echo "$(dirname "$(command -v cargo)")" >> "$GITHUB_PATH"; echo "$(dirname "$(command -v rustc)")" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: backend
+      # Sign in and update a host by clicks, with the real hub and agent: a
+      # release that can't do this can't be replaced from the app.
+      - name: The web app updates a host, in Chrome
+        run: |
+          export CHROME="$(command -v google-chrome)" INCUS_UI_WEB_DIR="$PWD/frontend/build/web"
+          cd backend && cargo test --locked -p agent --test ota -- --ignored
+
+  # The name that `main` requires. Skipped or cancelled is not good enough.
+  app:
+    name: App
+    needs: [app-tests, app-web]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ]; done

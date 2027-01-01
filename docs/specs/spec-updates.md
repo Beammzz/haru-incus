@@ -3,7 +3,7 @@ id: spec-updates
 type: spec
 status: active
 tags: [updates, nix, agent, backend, frontend, rollout]
-updated: 2026-12-25
+updated: 2027-01-01
 summary: Self-contained NixOS updates from the UI: each host checks, builds and switches its own local flake, with rollback.
 ---
 
@@ -159,9 +159,18 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
   - Per-host actions: `Update incus-ui` and `Update all inputs` open a confirmation dialog that automatically runs the dry-build preview for that scope first (reusing a recent preview if already loaded), showing input changes, derivations to build locally, paths to download with sizes, and expandable raw output before the user confirms (and enters a fresh TOTP) to start the rebuild; if preview fails, the dialog shows the error with `Retry` and an option to proceed anyway. A standalone `Preview` button is also available without starting an update. When `reboot_needed`: `Reboot` button (if `allow_reboot`, confirms + asks fresh TOTP) or a notice banner showing `reboot_note` / "Reboot needed: update boot image manually".
   - Live / last-run log viewer (dark monospace box, auto-scrolls unless user scrolled up, Copy button). Reopening the page loads `GET /updates/runs/{id}` and appends live `update.log` events seamlessly.
 
-### Host detail Updates tab (`/hosts/:h?tab=updates`)
-- Third tab on `HostPage` (`Overview`, `Shell`, `Updates`).
-- Shows this host's update status card, Update / Reboot controls, active/last run log viewer, and **Generations** list (generation number, timestamp, NixOS version, `Current` / `Booted` chips, `Roll back` button on non-current generations with confirmation + fresh TOTP). The app can't know which incus-ui a generation holds, so the confirmation always says that going forward again needs SSH if it is from before incus-ui 1.0, and on the hub host also that the other hosts can go offline then.
+### Host detail Overview & Updates tab (`/hosts/:h`)
+- Overview tab (`?tab=overview`): includes a **Power** card with `Reboot` and `Shut down` buttons (confirmation + fresh TOTP; disabled when offline or `allow_reboot` is false, showing `reboot_note` when set).
+- Updates tab (`?tab=updates`): shows this host's update status card, Update / Reboot controls, active/last run log viewer, and **Generations** list (generation number, timestamp, NixOS version, `Current` / `Booted` chips, `Roll back` button on non-current generations with confirmation + fresh TOTP). The app can't know which incus-ui a generation holds, so the confirmation always says that going forward again needs SSH if it is from before incus-ui 1.0, and on the hub host also that the other hosts can go offline then.
+
+## What keeps updates working
+A release that can't update its host from the app can't be replaced from the app. So these tests have the real parts on both sides, and a release must not go out if one fails:
+- `backend/crates/agent/tests/ota.rs`: the hub with its database on disk, the enrolled agent without an Incus, and its updater; only NixOS's programs are scripts. An update that restarts both, a failed one and the next, "Update all", a rollback. With Chrome and the built web app, the same by clicks (job `app-web` of `ci.yml`).
+- `backend/crates/server/tests/release_compat.rs`: released migrations never change by a byte; the database of every release opens with data in it; a host with the agent of an older release can be updated. Its data is frozen: add to it, never change it. A new migration gets a line in `RELEASED`, and rows in `IN_USE` if it makes a table.
+- `frontend/test/features/updates/updates_page_test.dart`: an update starts with every other endpoint failing, sending nonsense or hanging.
+- `nix/tests/ota.nix`: on a NixOS machine, an update that restarts hub and agent, then a release whose Incus doesn't start, and back from it, through the API (`release.yml`, on x86_64).
+
+Not covered: a release whose agent or hub doesn't start at all. Nothing undoes that switch ([plan-audit-todos](../plans/plan-audit-todos.md)); it takes the host's console or SSH.
 
 ## Left to the builder
 - Exact Dart widget/provider decomposition, icons, spacing, and copy polishing (matching existing `material_ui` style and 840 px `isWide` layout).
