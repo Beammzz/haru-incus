@@ -603,7 +603,9 @@ class _ShellTabState extends ConsumerState<_ShellTab> {
                 if (ref.watch(openPopoutProvider) case final openPopout?)
                   OutlinedButton.icon(
                     key: const ValueKey('pop-out'),
-                    onPressed: () => openPopout(
+                    onPressed: () => popOut(
+                      context,
+                      openPopout,
                       hostPopoutPath(widget.host.id),
                       'incus-host-${widget.host.id}-shell',
                     ),

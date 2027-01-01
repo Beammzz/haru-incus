@@ -55,14 +55,14 @@ def line(pattern, text):
 
 def wait(what, seconds, found, start=None):
     """Poll until `found()`; gives the seconds it took, since `start` if given."""
-    start = start or time.monotonic()
+    start = time.monotonic() if start is None else start
     while True:
         done = found()
         took = time.monotonic() - start
-        assert took < seconds, f"{what}: not within {seconds} s"
         if done:
             print(f"{what}: {took:.2f} s")
             return took
+        assert took < seconds, f"{what}: not within {seconds} s"
         time.sleep(0.05)
 
 

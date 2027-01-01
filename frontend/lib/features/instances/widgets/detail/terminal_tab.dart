@@ -119,14 +119,14 @@ class _TerminalTabState extends ConsumerState<TerminalTab> {
     force: force,
   );
 
-  void _popOut(void Function(String path, String name) open) {
+  void _popOut(bool Function(String path, String name) open) {
     final path = instancePopoutPath(
       hostId: widget.instance.hostId,
       name: widget.instance.name,
       project: widget.instance.queryProject,
       view: _view.name,
     );
-    open(path, 'incus-${widget.instance.key}-${_view.name}');
+    popOut(context, open, path, 'incus-${widget.instance.key}-${_view.name}');
   }
 
   @override

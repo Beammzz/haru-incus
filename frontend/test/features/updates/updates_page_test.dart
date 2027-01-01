@@ -561,6 +561,12 @@ void main() {
           return null;
         },
       );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
       await _tap(tester, _key('log-copy'));
       expect(copied, 'building\ngreen\nswitching');
 

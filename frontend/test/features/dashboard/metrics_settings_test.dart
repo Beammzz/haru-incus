@@ -116,6 +116,12 @@ void main() {
         return null;
       },
     );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
     await _open(tester, _hub(prometheus: true, hasToken: true));
     await tester.tap(find.text('Copy scrape config'));
     await tester.pumpAndSettle();
