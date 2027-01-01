@@ -1,7 +1,7 @@
 //! Integration tests for `host.update.check`, `host.update.preview`, and `host.generations`.
 
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent::host_shell::HostShell;
@@ -237,6 +237,102 @@ cp "{new_lock}" "$out"
 
     for d in [root, flake, bin_dir] {
         let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// What `host.update.check` says when nix runs `script`, whose `$out` is where
+/// the new lock goes.
+async fn checked_with(root: &Path, script: &str) -> AgentMsg {
+    let flake = setup_flake_dir("flake-checked");
+    let bin_dir = temp_dir("fake-nix-checked");
+    let fake_nix = bin_dir.join("nix");
+    let out = r#"while [ "$1" != --output-lock-file ]; do shift; done; out="$2""#;
+    write_fake_nix(&fake_nix, &format!("{out}\n{script}\n"));
+    let cfg = UpdateConfig {
+        flake: flake.clone(),
+        target: "homelab".into(),
+        incus_ui_input: "incus-ui".into(),
+        allow_reboot: true,
+        reboot_note: None,
+    };
+    let ctx = update_ctx(root.to_owned(), Some(cfg), fake_nix);
+    let reply = link::handle(&ctx, 1, "host.update.check", json!({})).await;
+    for d in [flake, bin_dir] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    reply
+}
+
+/// Else the app offers updates that aren't there, again and again.
+#[tokio::test]
+async fn a_check_tells_which_input_has_an_update() {
+    let root = fixture_root();
+    let old: Value = serde_json::from_str(old_lock_json()).unwrap();
+    let mut nixpkgs_only: Value = serde_json::from_str(new_lock_all_json()).unwrap();
+    nixpkgs_only["nodes"]["incus-ui_2"] = old["nodes"]["incus-ui"].clone();
+    for (script, incus_ui, any) in [
+        (format!("echo '{nixpkgs_only}' > \"$out\""), false, true),
+        (format!("echo '{old}' > \"$out\""), false, false),
+        // Nix writes none when it has nothing to change.
+        (String::new(), false, false),
+    ] {
+        let data = unwrap_ok(checked_with(&root, &script).await);
+        let res: UpdateCheckResult = serde_json::from_value(data).unwrap();
+        assert_eq!(
+            (res.incus_ui_update, res.any_update),
+            (incus_ui, any),
+            "{script}"
+        );
+        assert_eq!(res.inputs.len(), 2, "{script}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_check_that_fails_says_what_nix_said() {
+    let root = fixture_root();
+    let script = "echo 'error: cannot reach the cache' >&2; exit 1";
+    let AgentMsg::Res { ok, error, .. } = checked_with(&root, script).await else {
+        panic!("not a reply");
+    };
+    let error = error.expect("an error");
+    assert!(!ok);
+    assert_eq!(error.code, "check_failed");
+    assert!(
+        error.message.contains("cannot reach the cache"),
+        "{}",
+        error.message
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Only if both kernels are known and differ.
+#[tokio::test]
+async fn a_reboot_is_needed_only_for_another_kernel() {
+    for (booted, current, needed) in [
+        (Some("k1"), Some("k2"), true),
+        (Some("k1"), Some("k1"), false),
+        (None, Some("k1"), false),
+        (Some("k1"), None, false),
+    ] {
+        let root = fixture_root();
+        let _ = std::fs::remove_file(root.join("run/current-system"));
+        for (system, kernel) in [("booted", booted), ("current", current)] {
+            let store = format!("nix/store/sys-{system}");
+            std::fs::create_dir_all(root.join(&store)).unwrap();
+            let link = root.join(format!("run/{system}-system"));
+            symlink(format!("/{store}"), link).unwrap();
+            if let Some(kernel) = kernel {
+                let link = root.join(store).join("kernel");
+                symlink(format!("/nix/store/{kernel}"), link).unwrap();
+            }
+        }
+        let data = unwrap_ok(checked_with(&root, "").await);
+        assert_eq!(
+            data["reboot_needed"], needed,
+            "{booted:?}, {current:?}: {data}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

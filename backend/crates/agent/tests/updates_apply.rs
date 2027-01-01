@@ -1680,3 +1680,34 @@ async fn the_target_is_known_while_it_switches() {
     let run = wait_for_finish(&ctx, "run-target").await.run.unwrap();
     assert_eq!(run.state, RunState::Succeeded);
 }
+
+/// The hub must hear it at once, and the next start must not find a run in its way.
+#[tokio::test]
+async fn a_start_that_systemd_refuses_fails_and_leaves_nothing_active() {
+    let host = FakeHost::new("refused");
+    write_executable(
+        &host.bin.join("systemd-run"),
+        "#!/bin/sh\necho 'Failed to start transient service unit' >&2\nexit 1\n",
+    );
+    let ctx = host.ctx();
+    let AgentMsg::Res { ok, error, .. } = start_all(&ctx, "run-refused").await else {
+        panic!("not a reply");
+    };
+    assert!(!ok);
+    let message = error.expect("an error").message;
+    assert!(message.contains("transient service unit"), "{message}");
+
+    let args = json!({"run_id": "run-refused"});
+    let reply = unwrap_ok(link::handle(&ctx, 2, "host.update.status", args).await);
+    assert_eq!(reply["run"]["state"], "failed", "{reply}");
+    let log = reply["log_chunk"].as_str().unwrap();
+    assert!(
+        log.contains("==> Failed: systemd-run exited with"),
+        "{log:?}"
+    );
+
+    write_fake_systemd_run(&host.bin, &host.bin.join("systemd-run.log"));
+    host.fake_nix(&host.store.join("none"), "exit 1");
+    unwrap_ok(start_all(&ctx, "run-next").await);
+    wait_for_finish(&ctx, "run-next").await;
+}

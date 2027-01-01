@@ -143,4 +143,15 @@ mod tests {
         assert!(!is_fingerprint(&"ab".repeat(31)));
         assert!(!is_fingerprint(&"zz".repeat(32)));
     }
+
+    /// Taken for "not enrolled", the agent would end as if all were well.
+    #[test]
+    fn a_state_that_cant_be_read_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("incus-ui-state-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(HUB_FILE)).unwrap();
+        let loaded = load(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let error = loaded.unwrap_err().to_string();
+        assert!(error.contains(HUB_FILE), "{error}");
+    }
 }
