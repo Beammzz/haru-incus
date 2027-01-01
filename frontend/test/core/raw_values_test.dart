@@ -37,6 +37,12 @@ final _rules = <(String, RegExp, String, int)>[
     'textTheme, codeStyle, monoFont or Weights',
     0,
   ),
+  (
+    'framework dropdown',
+    RegExp(r'\bDropdown(?:Button|Menu)(?:FormField)?\b(?!Item)'),
+    'Dropdown or Choice, whose list leaves the field in sight,',
+    0,
+  ),
 ];
 
 /// A line that has a good reason says so: `// raw: the package wants pixels`.

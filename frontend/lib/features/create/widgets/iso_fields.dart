@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../../storage/providers/storage_provider.dart';
@@ -47,10 +48,9 @@ class IsoPicker extends ConsumerWidget {
             retryKey: 'retry-isos',
             onRetry: () => ref.invalidate(storageProvider(host!.id)),
           ),
-        DropdownButtonFormField<(String, String)>(
+        Dropdown<(String, String)>(
           key: const ValueKey('iso'),
-          initialValue: on ? picked : null,
-          isExpanded: true,
+          value: on ? picked : null,
           decoration: fieldDecoration('ISO', error).copyWith(
             helperText: host == null
                 ? 'Pick a host first.'
@@ -66,7 +66,6 @@ class IsoPicker extends ConsumerWidget {
                 value: (v.pool, v.name),
                 child: Text(
                   pools.length > 1 ? '${v.name} · ${v.pool}' : v.name,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
           ],

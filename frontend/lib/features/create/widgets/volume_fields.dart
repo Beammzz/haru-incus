@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../data/create_form.dart';
@@ -92,10 +93,9 @@ class VolumeFields extends StatelessWidget {
     ),
   );
 
-  Widget _kind(int i, VolumeRow row) => DropdownButtonFormField<VolumeKind>(
+  Widget _kind(int i, VolumeRow row) => Dropdown<VolumeKind>(
     key: ValueKey('volumes.$i.kind'),
-    initialValue: row.kind,
-    isExpanded: true,
+    value: row.kind,
     decoration: fieldDecoration('Type', null),
     items: const [
       DropdownMenuItem(value: VolumeKind.new2, child: Text('New volume')),
@@ -117,10 +117,9 @@ class VolumeFields extends StatelessWidget {
 
   Widget _pool(int i, VolumeRow row) {
     final pools = options?.pools ?? const [];
-    return DropdownButtonFormField<String>(
+    return Dropdown<String>(
       key: ValueKey('volumes.$i.pool'),
-      initialValue: pools.contains(row.pool) ? row.pool : null,
-      isExpanded: true,
+      value: pools.contains(row.pool) ? row.pool : null,
       decoration: fieldDecoration('Pool', errors['volumes.$i.pool']),
       items: [
         for (final pool in pools)
@@ -142,10 +141,9 @@ class VolumeFields extends StatelessWidget {
     };
     final picked = volumes[id(row.pool ?? '', row.source)];
     final usedBy = picked?.usedBy;
-    return DropdownButtonFormField<String>(
+    return Dropdown<String>(
       key: ValueKey('volumes.$i.source'),
-      initialValue: picked == null ? null : id(picked.pool, picked.name),
-      isExpanded: true,
+      value: picked == null ? null : id(picked.pool, picked.name),
       decoration: fieldDecoration('Volume', errors['volumes.$i.source'])
           .copyWith(
             helperText: usedBy == null
@@ -157,13 +155,7 @@ class VolumeFields extends StatelessWidget {
           ),
       items: [
         for (final MapEntry(:key, value: v) in volumes.entries)
-          DropdownMenuItem(
-            value: key,
-            child: Text(
-              '${v.name} (${v.pool})',
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
+          DropdownMenuItem(value: key, child: Text('${v.name} (${v.pool})')),
       ],
       onChanged: (key) {
         final volume = volumes[key]!;

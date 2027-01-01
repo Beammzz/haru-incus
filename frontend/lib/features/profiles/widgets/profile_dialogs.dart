@@ -6,6 +6,7 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/app_messenger.dart';
 import '../../../core/confirm_name_dialog.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/format.dart';
 import '../../../core/reauth.dart';
@@ -174,17 +175,13 @@ class _CreateProfileDialogState extends ConsumerState<CreateProfileDialog> {
       },
       onDone: () => _open?.call(),
       children: (enabled) => [
-        DropdownButtonFormField<String>(
+        Dropdown<String>(
           key: const ValueKey('profile-host'),
-          initialValue: _host,
-          isExpanded: true,
+          value: _host,
           decoration: fieldDecoration('Host', null),
           items: [
             for (final host in widget.hosts)
-              DropdownMenuItem(
-                value: host.id,
-                child: Text(host.name, overflow: TextOverflow.ellipsis),
-              ),
+              DropdownMenuItem(value: host.id, child: Text(host.name)),
           ],
           onChanged: enabled
               ? (id) => setState(() {
@@ -194,17 +191,13 @@ class _CreateProfileDialogState extends ConsumerState<CreateProfileDialog> {
               : null,
         ),
         if (projects.length > 1)
-          DropdownButtonFormField<String>(
+          Dropdown<String>(
             key: const ValueKey('profile-project'),
-            initialValue: project,
-            isExpanded: true,
+            value: project,
             decoration: fieldDecoration('Project', null),
             items: [
               for (final name in projects)
-                DropdownMenuItem(
-                  value: name,
-                  child: Text(name, overflow: TextOverflow.ellipsis),
-                ),
+                DropdownMenuItem(value: name, child: Text(name)),
             ],
             onChanged: enabled
                 ? (name) => setState(() => _project = name!)

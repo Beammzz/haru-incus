@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/section.dart';
 import '../../instances/data/instance_view.dart';
@@ -121,17 +122,13 @@ class _MoveDialogState extends ConsumerState<_MoveDialog> {
             'page.',
           )
         else ...[
-          DropdownButtonFormField<String>(
+          Dropdown<String>(
             key: const ValueKey('move-to'),
-            initialValue: to,
-            isExpanded: true,
+            value: to,
             decoration: fieldDecoration('To project', null),
             items: [
               for (final name in others)
-                DropdownMenuItem(
-                  value: name,
-                  child: Text(name, overflow: TextOverflow.ellipsis),
-                ),
+                DropdownMenuItem(value: name, child: Text(name)),
             ],
             onChanged: enabled ? (name) => setState(() => _to = name) : null,
           ),

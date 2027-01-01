@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../storage/providers/volume_actions.dart';
 import '../../storage/widgets/job_dialog.dart';
@@ -76,17 +77,13 @@ class _ProjectDialogState extends ConsumerState<ProjectDialog> {
       start: _start,
       children: (enabled) => [
         if (was == null) ...[
-          DropdownButtonFormField<String>(
+          Dropdown<String>(
             key: const ValueKey('project-host'),
-            initialValue: _host,
-            isExpanded: true,
+            value: _host,
             decoration: fieldDecoration('Host', null),
             items: [
               for (final host in widget.hosts)
-                DropdownMenuItem(
-                  value: host.id,
-                  child: Text(host.name, overflow: TextOverflow.ellipsis),
-                ),
+                DropdownMenuItem(value: host.id, child: Text(host.name)),
             ],
             onChanged: enabled ? (id) => setState(() => _host = id!) : null,
           ),

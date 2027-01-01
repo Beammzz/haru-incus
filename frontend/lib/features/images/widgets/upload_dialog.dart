@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/app_messenger.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/format.dart';
 import '../../../core/jobs.dart';
@@ -271,17 +272,13 @@ class _UploadImageDialogState extends ConsumerState<UploadImageDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: Space.md,
             children: [
-              DropdownButtonFormField<String>(
+              Dropdown<String>(
                 key: const ValueKey('image-host'),
-                initialValue: _host,
-                isExpanded: true,
+                value: _host,
                 decoration: fieldDecoration('Host', null),
                 items: [
                   for (final host in widget.hosts)
-                    DropdownMenuItem(
-                      value: host.id,
-                      child: Text(host.name, overflow: TextOverflow.ellipsis),
-                    ),
+                    DropdownMenuItem(value: host.id, child: Text(host.name)),
                 ],
                 onChanged: enabled
                     ? (id) => setState(() {
@@ -292,17 +289,13 @@ class _UploadImageDialogState extends ConsumerState<UploadImageDialog> {
                     : null,
               ),
               if (projects.length > 1)
-                DropdownButtonFormField<String>(
+                Dropdown<String>(
                   key: ValueKey('image-project:$_host'),
-                  initialValue: _project,
-                  isExpanded: true,
+                  value: _project,
                   decoration: fieldDecoration('Project', null),
                   items: [
                     for (final name in projects)
-                      DropdownMenuItem(
-                        value: name,
-                        child: Text(name, overflow: TextOverflow.ellipsis),
-                      ),
+                      DropdownMenuItem(value: name, child: Text(name)),
                   ],
                   onChanged: enabled
                       ? (name) => setState(() => _project = name!)

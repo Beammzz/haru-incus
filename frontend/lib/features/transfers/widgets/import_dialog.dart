@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/app_messenger.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/format.dart';
 import '../../../core/jobs.dart';
@@ -215,17 +216,13 @@ class _ImportDialogState extends ConsumerState<ImportDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: Space.md,
             children: [
-              DropdownButtonFormField<String>(
+              Dropdown<String>(
                 key: const ValueKey('import-host'),
-                initialValue: _host,
-                isExpanded: true,
+                value: _host,
                 decoration: fieldDecoration('Host', null),
                 items: [
                   for (final host in widget.hosts)
-                    DropdownMenuItem(
-                      value: host.id,
-                      child: Text(host.name, overflow: TextOverflow.ellipsis),
-                    ),
+                    DropdownMenuItem(value: host.id, child: Text(host.name)),
                 ],
                 onChanged: enabled
                     ? (id) => setState(() {
@@ -236,10 +233,9 @@ class _ImportDialogState extends ConsumerState<ImportDialog> {
                     : null,
               ),
               if (projects.length > 1)
-                DropdownButtonFormField<String>(
+                Dropdown<String>(
                   key: ValueKey('import-project:$_host'),
-                  initialValue: _project,
-                  isExpanded: true,
+                  value: _project,
                   decoration: fieldDecoration('Project', null),
                   items: [
                     for (final name in projects)
@@ -281,10 +277,9 @@ class _ImportDialogState extends ConsumerState<ImportDialog> {
                 ),
                 onChanged: (text) => setState(() => _name = text),
               ),
-              DropdownButtonFormField<String>(
+              Dropdown<String>(
                 key: ValueKey('import-pool:$_host:$_project:$pool'),
-                initialValue: pool,
-                isExpanded: true,
+                value: pool,
                 decoration: fieldDecoration('Pool', null),
                 items: [
                   for (final name in pools)

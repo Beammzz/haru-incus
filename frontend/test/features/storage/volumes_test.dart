@@ -304,6 +304,21 @@ void main() {
     expect(find.textContaining("Couldn't load"), findsNothing);
   });
 
+  testWidgets('the_picked_pool_is_shown_and_sent', (tester) async {
+    final hub = _hub();
+    await _open(tester, hub);
+    await _tap(tester, _key('create-volume'));
+    await _tap(tester, _key('volume-pool:h-a'));
+    await _tap(tester, find.text('slow').last);
+    expect(
+      find.descendant(of: _key('volume-pool:h-a'), matching: find.text('slow')),
+      findsOne,
+    );
+    await _type(tester, 'volume-name', 'photos');
+    await _confirm(tester);
+    expect((_sent(hub, 'POST', _volumes)! as Map)['pool'], 'slow');
+  });
+
   testWidgets('the_fields_are_off_while_the_job_runs', (tester) async {
     await _open(tester, _hub());
     await _tap(tester, _key('create-volume'));
@@ -313,12 +328,7 @@ void main() {
       expect(tester.widget<TextField>(_key(key)).enabled, isFalse, reason: key);
     }
     for (final key in ['volume-host', 'volume-pool:h-a', 'volume-unit']) {
-      final dropdown = tester.widget(
-        find.descendant(
-          of: _key(key),
-          matching: find.byWidgetPredicate((w) => w is DropdownButton),
-        ),
-      );
+      final dropdown = tester.widget(_key(key));
       expect((dropdown as dynamic).onChanged, isNull, reason: key);
     }
     final kind = tester.widget(

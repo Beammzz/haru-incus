@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../../create/data/create_form.dart' show defaultPool;
@@ -64,17 +65,13 @@ class _NewVolumeDialogState extends State<NewVolumeDialog> {
       return (storage) => storage.createVolume(host: host, body: body);
     },
     children: (enabled) => [
-      DropdownButtonFormField<String>(
+      Dropdown<String>(
         key: const ValueKey('volume-host'),
-        initialValue: _host,
-        isExpanded: true,
+        value: _host,
         decoration: fieldDecoration('Host', null),
         items: [
           for (final (host, _) in widget.hosts)
-            DropdownMenuItem(
-              value: host.id,
-              child: Text(host.name, overflow: TextOverflow.ellipsis),
-            ),
+            DropdownMenuItem(value: host.id, child: Text(host.name)),
         ],
         onChanged: enabled
             ? (id) => setState(() {
@@ -83,20 +80,16 @@ class _NewVolumeDialogState extends State<NewVolumeDialog> {
               })
             : null,
       ),
-      DropdownButtonFormField<String>(
+      Dropdown<String>(
         // Another host has other pools.
         key: ValueKey('volume-pool:$_host'),
-        initialValue: _pool,
-        isExpanded: true,
+        value: _pool,
         decoration: fieldDecoration('Pool', null),
         items: [
           for (final pool in _pools)
-            DropdownMenuItem(
-              value: pool.name,
-              child: Text(pool.name, overflow: TextOverflow.ellipsis),
-            ),
+            DropdownMenuItem(value: pool.name, child: Text(pool.name)),
         ],
-        onChanged: enabled ? (pool) => _pool = pool! : null,
+        onChanged: enabled ? (pool) => setState(() => _pool = pool!) : null,
       ),
       TextField(
         key: const ValueKey('volume-name'),
@@ -215,10 +208,9 @@ class SizeField extends StatelessWidget {
         ),
       ),
       Expanded(
-        child: DropdownButtonFormField<MemoryUnit>(
+        child: Dropdown<MemoryUnit>(
           key: const ValueKey('volume-unit'),
-          initialValue: unit,
-          isExpanded: true,
+          value: unit,
           decoration: fieldDecoration('Unit', null),
           items: const [
             DropdownMenuItem(value: MemoryUnit.mib, child: Text('MiB')),

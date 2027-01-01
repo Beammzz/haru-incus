@@ -362,6 +362,10 @@ those of `desktop`; a phone takes `spacing.phone`.
 - **Usage bars:** accent on `surface-container-highest`, `offline` from 85%.
 - **Graphs:** one accent line per host and one row per host, with the same numbers
   as a table.
+- **Dropdowns:** the field stays where it is, and its list opens `xs` below it,
+  as wide as the field. It opens above only when there is no room below. The list
+  has an `outline` border and rows of `row`; the picked one is accent on
+  `surface-container-highest`.
 - **Dialogs:** at most `width.dialog`, or `width.dialog-wide` for lists and logs.
   On a phone they are sheets at the bottom.
 

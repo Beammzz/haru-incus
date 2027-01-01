@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2026-12-31
+updated: 2027-01-01
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -467,6 +467,9 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - From 840 px wide and not on Android or iOS (`isDense`), controls, rows and text are smaller. `app.dart` puts that theme over all pages and dialogs.
 - Screens still have raw colours, gaps, corners and text styles. `test/core/raw_values_test.dart` holds how many: a new one fails it, and a screen that moves to the tokens lowers the number.
   A line that needs one says why: `// raw: <reason>`.
+- Dropdowns are `Dropdown` (`lib/core/dropdown.dart`), or `Choice` for a compact one without a label. Flutter's own lays its list over the field, so the same test keeps it out.
+  - The list opens below the field. It opens above only when fewer than four rows (or all, if there are fewer) fit below and there is more room above. A long one scrolls, from the picked row.
+  - It shows the `value` it is given: the form must keep what is picked. A long label is cut in the field and whole in the list.
 
 ## See also
 - [spec-v1-overview](spec-v1-overview.md), [spec-backend](spec-backend.md), [spec-agent](spec-agent.md), [spec-api-keys](spec-api-keys.md)

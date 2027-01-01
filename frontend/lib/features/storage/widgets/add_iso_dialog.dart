@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/format.dart';
 import '../../../core/tokens.dart';
@@ -266,32 +267,23 @@ class _AddIsoDialogState extends ConsumerState<AddIsoDialog> {
                 })
               : null,
         ),
-        DropdownButtonFormField<String>(
+        Dropdown<String>(
           key: const ValueKey('iso-host'),
-          initialValue: host.id,
-          isExpanded: true,
+          value: host.id,
           decoration: fieldDecoration('Host', null),
           items: [
             for (final (h, _) in offered)
-              DropdownMenuItem(
-                value: h.id,
-                child: Text(h.name, overflow: TextOverflow.ellipsis),
-              ),
+              DropdownMenuItem(value: h.id, child: Text(h.name)),
           ],
           onChanged: enabled ? (id) => setState(() => _host = id) : null,
         ),
-        DropdownButtonFormField<String>(
+        Dropdown<String>(
           // Another host has other pools.
           key: ValueKey('iso-pool:${host.id}'),
-          initialValue: pool,
-          isExpanded: true,
+          value: pool,
           decoration: fieldDecoration('Pool', null),
           items: [
-            for (final p in pools)
-              DropdownMenuItem(
-                value: p,
-                child: Text(p, overflow: TextOverflow.ellipsis),
-              ),
+            for (final p in pools) DropdownMenuItem(value: p, child: Text(p)),
           ],
           onChanged: enabled ? (p) => setState(() => _pool = p) : null,
         ),
