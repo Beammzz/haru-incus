@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../data/compute_limits.dart';
@@ -78,10 +79,9 @@ class ComputeFields extends StatelessWidget {
     );
   }
 
-  Widget _unit() => DropdownButtonFormField<MemoryUnit>(
+  Widget _unit() => Dropdown<MemoryUnit>(
     key: const ValueKey('memory-unit'),
-    initialValue: limits.unit,
-    isExpanded: true,
+    value: limits.unit,
     decoration: fieldDecoration('Unit', null),
     items: const [
       DropdownMenuItem(value: MemoryUnit.mib, child: Text('MiB')),

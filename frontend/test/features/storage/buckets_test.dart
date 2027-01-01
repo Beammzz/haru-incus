@@ -39,9 +39,10 @@ Map<String, Object?> _status(String mode, {String? address, String? network}) =>
 FakeReply _storageReply(
   Map<String, Object?> s3, {
   List<Map<String, Object?>>? buckets,
+  List<String> pools = const ['default'],
 }) => FakeReply(200, {
   ...hostStorage(
-    pools: [storagePool('default')],
+    pools: [for (final pool in pools) storagePool(pool)],
     buckets:
         buckets ??
         [
@@ -59,8 +60,9 @@ FakeReply _storageReply(
 FakeHub _hub({
   Map<String, Object?>? s3,
   List<Map<String, Object?>>? networks,
+  List<String> pools = const ['default'],
 }) => signedInHub()
-  ..reply('GET', _storage, _storageReply(s3 ?? _status('off')))
+  ..reply('GET', _storage, _storageReply(s3 ?? _status('off'), pools: pools))
   ..reply(
     'GET',
     _networks,
@@ -443,6 +445,21 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
+  testWidgets('the_picked_pool_is_shown_and_sent', (tester) async {
+    final hub = _hub(pools: ['default', 'slow']);
+    await _open(tester, hub);
+    await _tap(tester, _key('create-bucket'));
+    await _tap(tester, _key('bucket-pool:h-a'));
+    await _tap(tester, find.text('slow').last);
+    expect(
+      find.descendant(of: _key('bucket-pool:h-a'), matching: find.text('slow')),
+      findsOne,
+    );
+    await _type(tester, 'bucket-name', 'docs');
+    await _press(tester);
+    expect((_sent(hub, 'POST', _buckets)! as Map)['pool'], 'slow');
+  });
+
   testWidgets('change_the_limit_and_unchanged_sends_nothing', (tester) async {
     final hub = _hub();
     await _open(tester, hub);
@@ -523,6 +540,13 @@ void main() {
       await _type(tester, 'key-name', 'backup');
       await _tap(tester, _key('key-role'));
       await _tap(tester, find.text('Admin (read and write)').last);
+      expect(
+        find.descendant(
+          of: _key('key-role'),
+          matching: find.text('Admin (read and write)'),
+        ),
+        findsOne,
+      );
       await _press(tester, 'create-key');
       await _enterCode(tester);
       await tester.pumpAndSettle();

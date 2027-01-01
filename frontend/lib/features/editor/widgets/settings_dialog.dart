@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/theme.dart';
 import '../../../core/tokens.dart';
@@ -448,10 +449,10 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
           style: TextStyle(color: Theme.of(context).colorScheme.error),
         ),
       if (others.isNotEmpty)
-        DropdownButtonFormField<String>(
+        Dropdown<String>(
           // Empty again after each pick.
           key: ValueKey('add-profile:${picked.join(',')}'),
-          isExpanded: true,
+          value: null,
           decoration: fieldDecoration('Add a profile', null),
           items: [
             for (final name in others)
@@ -477,10 +478,9 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
       for (final other in [was, value])
         if (other != null && other.isNotEmpty && boolOf(other) == null) other,
     };
-    return DropdownButtonFormField<String>(
+    return Dropdown<String>(
       key: ValueKey('set:$key'),
-      initialValue: value.isEmpty ? '' : item(value),
-      isExpanded: true,
+      value: value.isEmpty ? '' : item(value),
       decoration: fieldDecoration(_labels[key]!, null),
       items: [
         DropdownMenuItem(
@@ -489,7 +489,6 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
             given == null
                 ? 'Not set'
                 : 'Not set: ${switchText(given).toLowerCase()}, from a profile',
-            overflow: TextOverflow.ellipsis,
           ),
         ),
         const DropdownMenuItem(value: 'true', child: Text('On')),

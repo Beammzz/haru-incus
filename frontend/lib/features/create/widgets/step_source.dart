@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/section.dart';
 import '../../../core/tag.dart';
@@ -143,12 +144,11 @@ class _StepSourceState extends ConsumerState<StepSource> {
             retryKey: 'retry-registries',
             onRetry: () => ref.invalidate(registriesProvider),
           ),
-        DropdownButtonFormField<String>(
+        Dropdown<String>(
           key: const ValueKey('registry'),
-          initialValue: known.any((r) => r.name == form.registry)
+          value: known.any((r) => r.name == form.registry)
               ? form.registry
               : null,
-          isExpanded: true,
           decoration: fieldDecoration('Registry', errors['registry']),
           items: [
             for (final r in known)

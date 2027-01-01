@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../../create/data/create_form.dart' show mountPathError;
@@ -323,10 +324,9 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
         ],
         DeviceKind.nic => _nic(text, error, enabled),
         DeviceKind.portForward => [
-          DropdownButtonFormField<String>(
+          Dropdown<String>(
             key: const ValueKey('device:protocol'),
-            initialValue: _fields['protocol'],
-            isExpanded: true,
+            value: _fields['protocol'],
             decoration: fieldDecoration(_labels['protocol']!, null),
             items: const [
               DropdownMenuItem(value: 'tcp', child: Text('TCP')),
@@ -370,10 +370,9 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
         _fields['managed'] == 'true' &&
         (picked?.kind == 'bridge' || _fields['ipv4']!.isNotEmpty);
     return [
-      DropdownButtonFormField<String>(
+      Dropdown<String>(
         key: const ValueKey('device:network'),
-        initialValue: current.isEmpty ? null : current,
-        isExpanded: true,
+        value: current.isEmpty ? null : current,
         decoration: fieldDecoration(_labels['network']!, error('network')),
         items: [
           for (final n in networks)
@@ -407,10 +406,9 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
     final current = _fields['pci'];
     final props = _entry(_base)?.props ?? const <String, String>{};
     return [
-      DropdownButtonFormField<String>(
+      Dropdown<String>(
         key: const ValueKey('device:pci'),
-        initialValue: current,
-        isExpanded: true,
+        value: current,
         decoration: fieldDecoration(_labels['pci']!, null),
         hint: const Text('Pick one'),
         items: [
@@ -418,10 +416,7 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
           for (final gpu in _base.gpus)
             DropdownMenuItem(
               value: gpu.pci,
-              child: Text(
-                '${gpu.name} (${gpu.pci})',
-                overflow: TextOverflow.ellipsis,
-              ),
+              child: Text('${gpu.name} (${gpu.pci})'),
             ),
           if (current != null &&
               current.isNotEmpty &&
@@ -519,10 +514,9 @@ class _AttachVolumeDialogState extends ConsumerState<AttachVolumeDialog> {
         else if (volumes.isEmpty)
           const Text('No volume can be attached. Create one under Storage.')
         else
-          DropdownButtonFormField<String>(
+          Dropdown<String>(
             key: const ValueKey('attach-volume'),
-            initialValue: picked?.key,
-            isExpanded: true,
+            value: picked?.key,
             decoration: fieldDecoration(
               'Volume',
               _tried && picked == null ? 'Pick a volume.' : null,
@@ -531,10 +525,7 @@ class _AttachVolumeDialogState extends ConsumerState<AttachVolumeDialog> {
               for (final v in volumes)
                 DropdownMenuItem(
                   value: v.key,
-                  child: Text(
-                    '${v.pool}/${v.name}',
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  child: Text('${v.pool}/${v.name}'),
                 ),
             ],
             onChanged: enabled ? (key) => setState(() => _volume = key) : null,

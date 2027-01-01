@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/section.dart';
 import '../../../core/tokens.dart';
@@ -105,10 +106,9 @@ class StepBasics extends ConsumerWidget {
               },
             ),
             if (projects.length > 1)
-              DropdownButtonFormField<String>(
+              Dropdown<String>(
                 key: const ValueKey('project'),
-                initialValue: form.project,
-                isExpanded: true,
+                value: form.project,
                 decoration: fieldDecoration(
                   'Project',
                   null,
@@ -149,24 +149,22 @@ class StepBasics extends ConsumerWidget {
     );
   }
 
-  Widget _hostField(List<HostSummary> all, String? error) =>
-      DropdownButtonFormField<String>(
-        key: const ValueKey('host'),
-        initialValue: form.hostId,
-        isExpanded: true,
-        decoration: fieldDecoration('Host', error),
-        items: [
-          for (final h in all)
-            if (h.isOnline || h.id == form.hostId)
-              DropdownMenuItem(
-                value: h.id,
-                child: Text(h.isOnline ? h.name : '${h.name} (offline)'),
-              ),
-        ],
-        onChanged: (id) {
-          if (id != null) onPickHost(id);
-        },
-      );
+  Widget _hostField(List<HostSummary> all, String? error) => Dropdown<String>(
+    key: const ValueKey('host'),
+    value: form.hostId,
+    decoration: fieldDecoration('Host', error),
+    items: [
+      for (final h in all)
+        if (h.isOnline || h.id == form.hostId)
+          DropdownMenuItem(
+            value: h.id,
+            child: Text(h.isOnline ? h.name : '${h.name} (offline)'),
+          ),
+    ],
+    onChanged: (id) {
+      if (id != null) onPickHost(id);
+    },
+  );
 
   Widget _nameField(String? error) => TextFormField(
     key: const ValueKey('name'),

@@ -6,6 +6,7 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/app_messenger.dart';
 import '../../../core/confirm.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/reauth.dart';
 import '../../../core/session.dart';
@@ -320,10 +321,9 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
                 ),
                 onChanged: (_) => setState(() {}),
               ),
-              DropdownButtonFormField<BucketRole>(
+              Dropdown<BucketRole>(
                 key: const ValueKey('key-role'),
-                initialValue: _role,
-                isExpanded: true,
+                value: _role,
                 decoration: fieldDecoration('Role', null),
                 items: [
                   for (final role in const [
@@ -332,7 +332,9 @@ class _BucketKeysDialogState extends ConsumerState<BucketKeysDialog> {
                   ])
                     DropdownMenuItem(value: role, child: Text(_roleName(role))),
                 ],
-                onChanged: _busy ? null : (role) => _role = role!,
+                onChanged: _busy
+                    ? null
+                    : (role) => setState(() => _role = role!),
               ),
               Align(
                 alignment: Alignment.centerLeft,

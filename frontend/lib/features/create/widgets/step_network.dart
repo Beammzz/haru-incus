@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/incus_ui_api.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/section.dart';
 import '../../../core/tokens.dart';
@@ -79,19 +80,13 @@ class StepNetwork extends ConsumerWidget {
             // Single-profile quick switcher when there is only one profile
             // selected, OR ordered list when multiple profiles are applied.
             if (extras.profiles.length <= 1)
-              DropdownButtonFormField<String>(
+              Dropdown<String>(
                 key: const ValueKey('profile'),
-                initialValue: extras.profiles.isEmpty
-                    ? null
-                    : extras.profiles.first,
-                isExpanded: true,
+                value: extras.profiles.isEmpty ? null : extras.profiles.first,
                 decoration: fieldDecoration('Primary profile', null),
                 items: [
                   for (final p in knownProfiles ?? extras.profiles)
-                    DropdownMenuItem(
-                      value: p,
-                      child: Text(p, overflow: TextOverflow.ellipsis),
-                    ),
+                    DropdownMenuItem(value: p, child: Text(p)),
                 ],
                 onChanged: knownProfiles == null
                     ? null
@@ -226,18 +221,14 @@ class StepNetwork extends ConsumerWidget {
           Section(
             title: 'Network',
             children: [
-              DropdownButtonFormField<String?>(
+              Dropdown<String?>(
                 key: const ValueKey('network'),
-                initialValue: linux.network,
-                isExpanded: true,
+                value: linux.network,
                 decoration: fieldDecoration('Primary network (eth0)', null),
                 items: [
                   const DropdownMenuItem(child: Text('As in the profile')),
                   for (final network in knownNetworks ?? [?linux.network])
-                    DropdownMenuItem(
-                      value: network,
-                      child: Text(network, overflow: TextOverflow.ellipsis),
-                    ),
+                    DropdownMenuItem(value: network, child: Text(network)),
                 ],
                 onChanged: knownNetworks == null
                     ? null

@@ -5,6 +5,7 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/api.dart';
 import '../../../core/app_messenger.dart';
 import '../../../core/confirm_name_dialog.dart';
+import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../create/data/create_form.dart' show defaultPool;
 import '../../create/data/compute_limits.dart' show MemoryUnit;
@@ -199,17 +200,13 @@ class _NewBucketDialogState extends State<NewBucketDialog> {
       return (storage) => storage.createBucket(host: host, body: body);
     },
     children: (enabled) => [
-      DropdownButtonFormField<String>(
+      Dropdown<String>(
         key: const ValueKey('bucket-host'),
-        initialValue: _host,
-        isExpanded: true,
+        value: _host,
         decoration: fieldDecoration('Host', null),
         items: [
           for (final (host, _) in widget.hosts)
-            DropdownMenuItem(
-              value: host.id,
-              child: Text(host.name, overflow: TextOverflow.ellipsis),
-            ),
+            DropdownMenuItem(value: host.id, child: Text(host.name)),
         ],
         onChanged: enabled
             ? (id) => setState(() {
@@ -218,20 +215,16 @@ class _NewBucketDialogState extends State<NewBucketDialog> {
               })
             : null,
       ),
-      DropdownButtonFormField<String>(
+      Dropdown<String>(
         // Another host has other pools.
         key: ValueKey('bucket-pool:$_host'),
-        initialValue: _pool,
-        isExpanded: true,
+        value: _pool,
         decoration: fieldDecoration('Pool', null),
         items: [
           for (final pool in _pools)
-            DropdownMenuItem(
-              value: pool,
-              child: Text(pool, overflow: TextOverflow.ellipsis),
-            ),
+            DropdownMenuItem(value: pool, child: Text(pool)),
         ],
-        onChanged: enabled ? (pool) => _pool = pool! : null,
+        onChanged: enabled ? (pool) => setState(() => _pool = pool!) : null,
       ),
       TextField(
         key: const ValueKey('bucket-name'),
