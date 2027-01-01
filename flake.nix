@@ -141,6 +141,7 @@
       # own arch. It works without KVM, in emulation (about 5 minutes).
       checks = forAllSystems (pkgs: {
         modules = pkgs.testers.runNixOSTest (import ./nix/tests/modules.nix self);
+        ota = pkgs.testers.runNixOSTest (import ./nix/tests/ota.nix self);
       });
 
       devShells = forAllSystems (pkgs: {

@@ -3,7 +3,7 @@ id: plan-audit-todos
 type: plan
 status: active
 tags: [backend, frontend, agent, auth, nix, build, tests]
-updated: 2026-12-31
+updated: 2027-01-01
 summary: Prioritized TODO list of security, bug, CI/Nix, and test findings from the v1.5.0 codebase audit.
 ---
 
@@ -22,7 +22,7 @@ Follow-up checklist from the full v1.5.0 audit of commit `19bde5a` across the Ru
   - Enforce `(expires_at IS NULL OR expires_at > ?)` in `token_still_valid` (or document connection-time-only expiry).
 - [x] **Saved `.rdp` files without a fresh code** (`backend/crates/server/src/rdp/api.rs`; found 2026-12-31): `POST rdp/tokens` needs a fresh TOTP, and the app asks for it.
 - [ ] **Agent systemd restart loop when unenrolled** (`nix/modules/agent.nix`): add `RestartPreventExitStatus = [ 0 ];` or switch to `Restart = "on-failure";`.
-- [ ] **Agent systemd dependency on Incus** (`nix/modules/agent.nix`): change `requires = [ "incus.service" ];` to `wants = [ "incus.service" ];` so Incus restarts/failures do not drop host recovery.
+- [x] **Agent systemd dependency on Incus** (`nix/modules/agent.nix`): change `requires = [ "incus.service" ];` to `wants = [ "incus.service" ];` so Incus restarts/failures do not drop host recovery.
 - [ ] **CI error masking** (`.github/workflows/release.yml`): set `defaults.run.shell: bash -euo pipefail {0}`.
 
 ## Medium priority
@@ -51,18 +51,19 @@ Follow-up checklist from the full v1.5.0 audit of commit `19bde5a` across the Ru
 
 ## Test fixes & coverage gaps
 - [x] **Fix invalid test stubs (false positives)**: `transfers_test.dart`, `snapshots_tab_test.dart`, `linux_page_test.dart`, `rdp/gateway.rs` (acks), `keys_table.rs`, `enroll.rs`, `migrate.rs`.
-- [ ] **Remaining stubs**:
-  - `frontend/test/support/fake_hub.dart`: remove `_held` entries after firing; `fake_shells.dart`: `await _messages.close()` in `drop()`.
-  - `backend/crates/agent/tests/files.rs`: make non-root skip of `an_upload_changes_no_file_but_its_own` visible or run in CI as root.
+- [x] **Remaining stubs**: `fake_hub.dart` forgets a held reply once given; `an_upload_changes_no_file_but_its_own` no longer skips itself unseen, and CI runs it as root. `fake_shells.dart` stays: a stream that nobody listens to never finishes closing.
 - [ ] **Reduce flakiness & temp-dir leaks**:
   - Add `addTearDown` for `SystemChannels.platform` mock handlers in `instance_detail_test.dart`, `log_config_tabs_test.dart`, `updates_page_test.dart`, and `metrics_settings_test.dart`.
   - Remove hardcoded sleeps/tight timings in `shells.rs`, `registry.rs`, `updates_manager.rs`, `events.rs`, `android_files_test.dart`, `screen_test.dart`, and `nix/tests/shells.py`.
   - Add `Drop` cleanup guards for temp dirs in `web.rs`, `events.rs`, `db.rs`, `enroll.rs`, `shells.rs`, `updates_manager.rs`, `agent/src/info.rs`, and `agent/src/iso.rs`.
   - Fix `wait()` in `nix/tests/shells.py` (check `if done:` before `assert took < seconds`, and `start is not None`).
 - [ ] **Add missing test coverage (v1.4.2–v1.5.0)**:
-  - Cross-host `migrate.rs` error paths and sibling `-old`/`-new` checks.
-  - The agent's `on_a_real_bridge` in CI (needs root and iproute2; ignored by default).
-  - Snapshot schedules, `host.shutdown` API auth/TOTP, dashboard battery telemetry, VM `AgentDriveButton`, `InstancePopoutPage`, and `modules.nix` auto-firewall / unenrolled agent / `admin` CLI checks.
+  - [x] Cross-host `migrate.rs` error paths and sibling `-old`/`-new` checks.
+  - [x] The agent's `on_a_real_bridge` in CI.
+  - [x] Snapshot schedules, `host.shutdown` API auth/TOTP, dashboard battery telemetry, VM `AgentDriveButton`, `InstancePopoutPage` (which never got the hub's events: fixed).
+  - [ ] `modules.nix`: auto-firewall, unenrolled agent and `admin` CLI checks.
+- [x] **Updates from the app, end to end** (found 2027-01-01): every test had one side faked. See "What keeps updates working" in [spec-updates](../specs/spec-updates.md).
+- [ ] **A bad agent isn't rolled back by itself**: if a release's agent doesn't come back to the hub, nothing undoes the switch, and the host needs a shell. The updater could switch back unless the agent connects within some minutes.
 
 ## See also
 - [spec-backend](../specs/spec-backend.md), [spec-frontend](../specs/spec-frontend.md), [spec-agent](../specs/spec-agent.md), [spec-rdp-gateway](../specs/spec-rdp-gateway.md)

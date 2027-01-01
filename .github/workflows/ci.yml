@@ -47,6 +47,18 @@ jobs:
       - run: cd backend && cargo fmt --all --check
       - run: cd backend && cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cd backend && cargo test --locked --workspace --no-fail-fast
+      # Ignored above: a real bridge, and files of another user.
+      - name: The agent's tests that need root
+        run: |
+          cd backend
+          cargo test --locked --workspace --test tcp_forward --test files --no-run --message-format=json \
+            | jq -r 'select(.executable and .profile.test and (.manifest_path | endswith("/agent/Cargo.toml"))) | .executable' \
+            | tee "$RUNNER_TEMP/as-root"
+          [ "$(wc -l < "$RUNNER_TEMP/as-root")" = 2 ]
+          cd crates/agent
+          while read -r test; do
+            sudo env "PATH=$PATH" "SFTP_SERVER=$SFTP_SERVER" "$test" --ignored < /dev/null
+          done < "$RUNNER_TEMP/as-root"
       - name: Mark the tree as tested
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -60,7 +72,7 @@ jobs:
   app:
     name: App
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,3 +85,14 @@ jobs:
         run: cd frontend && dart run swagger_parser --check
       - run: cd frontend && flutter test
       - run: cd frontend && flutter build web --no-web-resources-cdn
+      - name: Put the dev shell's tools on PATH
+        run: echo "$(dirname "$(command -v cargo)")" >> "$GITHUB_PATH"; echo "$(dirname "$(command -v rustc)")" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: backend
+      # Sign in and update a host by clicks, with the real hub and agent: a
+      # release that can't do this can't be replaced from the app.
+      - name: The web app updates a host, in Chrome
+        run: |
+          export CHROME="$(command -v google-chrome)" INCUS_UI_WEB_DIR="$PWD/frontend/build/web"
+          cd backend && cargo test --locked -p agent --test ota -- --ignored

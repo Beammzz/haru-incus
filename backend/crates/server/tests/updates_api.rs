@@ -71,12 +71,13 @@ fn path(host: &str, rest: &str) -> String {
 }
 
 /// Every route that writes to a host, with a good body.
-fn host_writes(host: &str) -> [(String, Option<Value>); 4] {
+fn host_writes(host: &str) -> [(String, Option<Value>); 5] {
     [
         (path(host, "update/preview"), Some(json!({"scope": "all"}))),
         (path(host, "update"), Some(json!({"scope": "all"}))),
         (path(host, "rollback"), Some(json!({}))),
         (path(host, "reboot"), None),
+        (path(host, "shutdown"), None),
     ]
 }
 
@@ -253,7 +254,7 @@ async fn preview_requires_session_and_returns_dry_run_data() {
 }
 
 #[tokio::test]
-async fn update_rollback_rollout_and_reboot_require_fresh_totp_and_csrf() {
+async fn update_rollback_rollout_reboot_and_shutdown_require_fresh_totp_and_csrf() {
     let hub = hub().await;
     let (host, _, mut agent) = online_host(&hub, "homelab").await;
     check(&hub, &host, &mut agent).await;
@@ -265,6 +266,7 @@ async fn update_rollback_rollout_and_reboot_require_fresh_totp_and_csrf() {
             Some(json!({"scope": "incus_ui"})),
         ),
         (path(&host, "reboot"), None),
+        (path(&host, "shutdown"), None),
     ];
     let cookie = format!("__Host-session={}", hub.session);
     for (url, body) in &writes {
@@ -301,17 +303,22 @@ async fn update_rollback_rollout_and_reboot_require_fresh_totp_and_csrf() {
         }
     };
 
-    let (status, body) = post(&writes[3].0, None).await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let job = format!("/api/v1/jobs/{}", body["job_id"].as_str().unwrap());
-    answer(&mut agent, "host.reboot", json!({})).await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while hub.api(Method::GET, &job, Some(&fresh)).await.1["state"] != "success" {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the reboot job did not succeed");
+    for (url, op) in [
+        (&writes[3].0, "host.reboot"),
+        (&writes[4].0, "host.shutdown"),
+    ] {
+        let (status, body) = post(url, None).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let job = format!("/api/v1/jobs/{}", body["job_id"].as_str().unwrap());
+        answer(&mut agent, op, json!({})).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while hub.api(Method::GET, &job, Some(&fresh)).await.1["state"] != "success" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the job of {op} did not succeed"));
+    }
 
     let (reply, args) = tokio::join!(
         post(&writes[2].0, writes[2].1.clone()),
@@ -466,11 +473,13 @@ async fn generations_and_rollback_errors_map_cleanly() {
 }
 
 #[tokio::test]
-async fn reboot_is_refused_when_not_configured_or_disabled() {
+async fn reboot_and_shutdown_are_refused_when_not_configured_or_disabled() {
     let hub = hub().await;
     let (unconfigured, _a) = unconfigured_host(&hub, "phone-1").await;
-    let reply = send(&hub, &path(&unconfigured, "reboot"), None).await;
-    assert_error(&reply, StatusCode::CONFLICT, "not_configured");
+    for what in ["reboot", "shutdown"] {
+        let reply = send(&hub, &path(&unconfigured, what), None).await;
+        assert_error(&reply, StatusCode::CONFLICT, "not_configured");
+    }
 
     let cert = AgentCert::new();
     let disabled = hub.host("phone-2", Some(&cert)).await;
@@ -480,8 +489,10 @@ async fn reboot_is_refused_when_not_configured_or_disabled() {
     agent.send(&protocol::AgentMsg::Hello(hello)).await;
     hub.wait_status(&disabled, server::hosts::status::HostStatus::Online)
         .await;
-    let reply = send(&hub, &path(&disabled, "reboot"), None).await;
-    assert_error(&reply, StatusCode::CONFLICT, "reboot_disabled");
+    for what in ["reboot", "shutdown"] {
+        let reply = send(&hub, &path(&disabled, what), None).await;
+        assert_error(&reply, StatusCode::CONFLICT, "reboot_disabled");
+    }
 }
 
 #[tokio::test]

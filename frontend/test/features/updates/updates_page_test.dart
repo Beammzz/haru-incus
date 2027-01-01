@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:incusui/features/shell_layout/widgets/sidebar.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -50,6 +51,39 @@ FakeReply _previewReply({
 
 FakeReply _runReply(String log, {String state = 'running'}) =>
     FakeReply(200, {...updateRun('run-1', 'h-a', state: state), 'log': log});
+
+/// A hub that only has [working] in order: any other request gets [_answer], or
+/// none at all if that is null.
+class _BrokenHub extends FakeHub {
+  _BrokenHub(this._answer, Map<String, FakeReply> working) {
+    for (final MapEntry(:key, :value) in working.entries) {
+      final [method, path] = key.split(' ');
+      reply(method, path, value);
+    }
+  }
+
+  final FakeReply? _answer;
+  final _working = <String>{};
+
+  @override
+  void on(String method, String path, FakeHandler handler) {
+    _working.add('$method $path');
+    super.on(method, path, handler);
+  }
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (!_working.contains('${options.method} ${options.path}')) {
+      final answer = _answer;
+      if (answer == null) {
+        hang(options.method, options.path);
+      } else {
+        super.on(options.method, options.path, (_) => answer);
+      }
+    }
+    super.onRequest(options, handler);
+  }
+}
 
 /// Refuses `POST` [path] until a code was sent, then answers [reply].
 void _needsCode(FakeHub hub, String path, FakeReply reply) => hub.on(
@@ -285,6 +319,48 @@ void main() {
     expect((page.hostId, page.tab), ('h-a', 'updates'));
     expect(tester.takeException(), isNull);
   });
+
+  // The way out of a bad release: whatever else is broken, this must work.
+  for (final (label, answer) in [
+    ('fails', FakeReply.error(500, 'internal', 'broken')),
+    ('answers nonsense', const FakeReply(200, 'nonsense')),
+    ('never answers', null),
+  ]) {
+    for (final (name, size) in [('wide', wide), ('narrow', narrow)]) {
+      testWidgets('an_update_starts_when_all_else_$label ($name)', (
+        tester,
+      ) async {
+        final hub = _BrokenHub(answer, {
+          'GET /api/v1/auth/me': const FakeReply(200, {
+            'user': {'id': 1, 'username': 'owner'},
+            'fresh': false,
+          }),
+          'GET $_updates': updatesReply([_homelab]),
+          'POST /api/v1/auth/reauth': const FakeReply(204),
+          'POST $_preview': _previewReply(),
+        });
+        _needsCode(hub, _update, const FakeReply(202, {'run_id': 'run-1'}));
+        final events = FakeEvents()..refuse = true;
+        await pumpApp(
+          tester,
+          hub: hub,
+          events: events,
+          size: size,
+          settle: false,
+        );
+        await _frames(tester);
+
+        // By the app's own navigation, as the owner would get there.
+        await _tap(tester, find.text('Updates').last);
+        await _tap(tester, _key('update-incus_ui:h-a'));
+        await _tap(tester, _key('confirm-update'));
+        await _enterCode(tester);
+        expect(hub.sent('POST', _update).last.json, {'scope': 'incus_ui'});
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
 
   testWidgets('manual_update_runs_preview_before_rebuild_and_asks_fresh_totp', (
     tester,

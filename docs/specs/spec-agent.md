@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2026-12-31
+updated: 2027-01-01
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -20,7 +20,7 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
 - Rust, same Cargo workspace as the backend (`backend/crates/agent`), sharing `backend/crates/protocol`.
 - systemd service as root: it needs `/var/lib/incus/unix.socket` and must open root shells. It must build for `x86_64` and `aarch64`.
 - On NixOS it's a module (`services.incus-ui-agent = { enable; shellUser ? "root"; firewall.enable ? true; update = { enable; flake; target; incusUiInput; allowReboot; rebootNote; isHubHost; }; }`, `nixosModules.agent` in the flake; update options in [spec-updates](spec-updates.md)): unit `incus-ui-agent`,
-  `run --state-dir /var/lib/incus-ui-agent`, `StateDirectory` 0700, `Requires=`/`After=incus.service`, `Restart=always`, `RestartSec=5`,
+  `run --state-dir /var/lib/incus-ui-agent`, `StateDirectory` 0700, `Wants=`/`After=incus.service` (not `Requires=`: without Incus the host must still be updatable and rolled back from the app), `Restart=always`, `RestartSec=5`,
   and `ConditionPathExists=/var/lib/incus-ui-agent/hub.toml`, so it is skipped until enrolled. Enrolling is manual:
   `incus-ui-agent enroll - --state-dir /var/lib/incus-ui-agent` (token on stdin), then `systemctl start incus-ui-agent`
   ([guide-dev-setup](../guides/guide-dev-setup.md)). Tested by the flake's `checks.<system>.modules` VM test.

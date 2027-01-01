@@ -3,7 +3,7 @@ id: spec-releases
 type: spec
 status: active
 tags: [nix, build, updates, rollout]
-updated: 2026-12-25
+updated: 2027-01-01
 summary: GitHub Actions builds each version once; hosts on the branch `stable` download it instead of compiling.
 ---
 
@@ -23,7 +23,7 @@ GitHub Actions builds them once per version; a host downloads the files and chec
 
 ## How one is made (`.github/workflows/release.yml`)
 - **Merging a new version into `main` releases it.** The version is the one in `backend/Cargo.toml`; if `stable` has it already, nothing is built for a release, signed or published. `ci.yml` still runs, unless the tree is already tested (below).
-- Steps: `ci.yml`; the binaries, natively on each arch, and beside that their tests (`Static tests`); the web app; the Android app; the modules' VM test on both arches with those files; the app's signature; then `.github/scripts/publish.sh`.
+- Steps: `ci.yml`; the binaries, natively on each arch, and beside that their tests (`Static tests`); the web app; the Android app; the modules' VM tests (`modules` and `ota`) on both arches with those files; the app's signature; then `.github/scripts/publish.sh`.
 - If the pull request already built and tested the same tree, `main` only signs and publishes that run's files ([spec-ci-speed](spec-ci-speed.md)).
 - A pull request runs all of it but the signing with the release key and the publishing. It rehearses the signing with a throwaway key.
 - Binaries are static (musl, built in the Rust Alpine image), so they don't depend on the host's nixpkgs. The backend tests run against musl too, and nothing is signed unless they pass. `RUST_IMAGE` in the workflow is the dev shell's Rust version, pinned by digest: change it when `flake.lock` brings another.

@@ -68,7 +68,7 @@ class FakeHub extends Interceptor {
 
   final _held = <String, Future<void>>{};
 
-  /// Answer `method path` only after [until].
+  /// Answer the next `method path` only after [until].
   void hold(String method, String path, Future<void> until) =>
       _held['$method $path'] = until;
 
@@ -83,7 +83,8 @@ class FakeHub extends Interceptor {
     final request = RecordedRequest(options);
     requests.add(request);
     if (_hung.contains('${options.method} ${options.path}')) return;
-    final until = _held['${options.method} ${options.path}'];
+    // Once: what is asked later is answered at once.
+    final until = _held.remove('${options.method} ${options.path}');
     if (until == null) return _answer(request, handler);
     until.then((_) => _answer(request, handler));
   }

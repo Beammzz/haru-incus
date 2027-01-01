@@ -165,7 +165,7 @@ jobs:
           - { arch: aarch64, runner: ubuntu-24.04-arm }
           - { arch: x86_64, runner: ubuntu-24.04 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 80
     env:
       VERSION: ${{ needs.version.outputs.version }}
       SYSTEM: ${{ matrix.arch }}-linux
@@ -192,6 +192,8 @@ jobs:
           for package in hub agent; do nix run ".#$package-release" -- --version | tee /dev/stderr | grep -F "$VERSION"; done
       - name: VM test
         run: nix build ".#checks.$SYSTEM.modules" -L
+      - name: VM test of updates from the app, and back from a bad one
+        run: nix build ".#checks.$SYSTEM.ota" -L
 
   # Signed with a throwaway key: this job runs the code of a pull request, of
   # Gradle and of every plugin, so it never sees the release key.

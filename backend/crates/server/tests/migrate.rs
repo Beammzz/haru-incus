@@ -19,6 +19,35 @@ use common::tls::AgentCert;
 
 const OP: &str = "/1.0/operations/op1";
 
+/// What goes wrong on the way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fault {
+    None,
+    /// The export ends with this error after its first piece.
+    Export(&'static str),
+    ExportEmpty,
+    /// The source's link drops after the first piece.
+    SourceGone,
+    DeleteRefused,
+    /// The import ends with this error at its first piece.
+    Import(&'static str),
+    ImportClosed,
+    ImportMiscounts,
+    /// The destination's link drops at the first piece.
+    DestinationGone,
+    /// The import ends without naming Incus's operation.
+    NoOperation,
+    OperationFails,
+    CleanRefused,
+}
+
+fn refused(message: &str) -> (u16, Value) {
+    (
+        500,
+        json!({"type": "error", "error": message, "error_code": 500}),
+    )
+}
+
 struct TwoHosts {
     hub: Hub,
     src_id: String,
@@ -42,7 +71,8 @@ impl Drop for TwoHosts {
 fn spawn_src_agent(
     mut agent: TestAgent,
     src_status: &'static str,
-    export_error: Option<&'static str>,
+    fault: Fault,
+    sibling: Option<(&'static str, &'static str)>,
     src_deleted: Arc<Mutex<bool>>,
     exported: Arc<Mutex<Option<Value>>>,
 ) -> JoinHandle<()> {
@@ -61,6 +91,9 @@ fn spawn_src_agent(
                             "config": {"user.incusui.image": "nginx:latest"},
                             "devices": {},
                         })),
+                        ("DELETE", "/1.0/instances/web") if fault == Fault::DeleteRefused => {
+                            refused("the instance is busy")
+                        }
                         ("DELETE", "/1.0/instances/web") => {
                             *src_deleted.lock().unwrap() = true;
                             (
@@ -69,6 +102,10 @@ fn spawn_src_agent(
                             )
                         }
                         ("GET", p) if p.starts_with(OP) => operation(200, ""),
+                        ("GET", p) if sibling.is_some_and(|(s, _)| p.ends_with(s)) => {
+                            let (name, mark) = sibling.unwrap();
+                            sync(json!({"name": name, "config": {mark: "web"}}))
+                        }
                         _ => (
                             404,
                             json!({"type": "error", "error": "not found", "error_code": 404}),
@@ -91,8 +128,13 @@ fn spawn_src_agent(
                     assert_eq!(kind, "backup.export");
                     *exported.lock().unwrap() = Some(args);
                     agent.send(&AgentMsg::StreamOpened { stream_id }).await;
-                    agent.binary(stream_id, b"chunk-one-").await;
-                    if let Some(msg) = export_error {
+                    if fault != Fault::ExportEmpty {
+                        agent.binary(stream_id, b"chunk-one-").await;
+                    }
+                    if fault == Fault::SourceGone {
+                        return;
+                    }
+                    if let Fault::Export(msg) = fault {
                         agent
                             .send(&AgentMsg::StreamClose {
                                 stream_id,
@@ -104,7 +146,9 @@ fn spawn_src_agent(
                             })
                             .await;
                     } else {
-                        agent.binary(stream_id, b"chunk-two").await;
+                        if fault != Fault::ExportEmpty {
+                            agent.binary(stream_id, b"chunk-two").await;
+                        }
                         agent
                             .send(&AgentMsg::StreamClose {
                                 stream_id,
@@ -123,6 +167,7 @@ fn spawn_src_agent(
 
 fn spawn_dst_agent(
     mut agent: TestAgent,
+    fault: Fault,
     dst_imported: Arc<Mutex<Vec<u8>>>,
     dst_patched: Arc<Mutex<Option<Value>>>,
 ) -> JoinHandle<()> {
@@ -135,8 +180,11 @@ fn spawn_dst_agent(
                 assert_eq!(sid, stream_id);
                 if bytes.is_empty() {
                     created = true;
+                    let named = fault != Fault::NoOperation;
                     let line = format!("{{\"operation\":\"{OP}\"}}\n");
-                    agent.binary(stream_id, line.as_bytes()).await;
+                    if named {
+                        agent.binary(stream_id, line.as_bytes()).await;
+                    }
                     agent
                         .send(&AgentMsg::StreamClose {
                             stream_id,
@@ -146,7 +194,27 @@ fn spawn_dst_agent(
                         .await;
                     import_stream = None;
                 } else {
-                    let len = bytes.len() as u32;
+                    let error = match fault {
+                        Fault::DestinationGone => return,
+                        Fault::Import(message) => Some(RpcError {
+                            code: "incus_error".into(),
+                            message: message.into(),
+                        }),
+                        _ => None,
+                    };
+                    if error.is_some() || fault == Fault::ImportClosed {
+                        agent
+                            .send(&AgentMsg::StreamClose {
+                                stream_id,
+                                code: None,
+                                error,
+                            })
+                            .await;
+                        // What was under way is not for anyone any more.
+                        import_stream = None;
+                        continue;
+                    }
+                    let len = bytes.len() as u32 + u32::from(fault == Fault::ImportMiscounts);
                     dst_imported.lock().unwrap().extend_from_slice(&bytes);
                     agent.binary(stream_id, &len.to_be_bytes()).await;
                 }
@@ -183,12 +251,16 @@ fn spawn_dst_agent(
                         }
                         ("GET", "/1.0/instances/taken") => sync(json!({"name": "taken"})),
                         ("GET", "/1.0/instances?recursion=1&all-projects=true") => sync(json!([])),
+                        ("PATCH", _) if fault == Fault::CleanRefused => refused("no"),
                         ("PATCH", "/1.0/instances/web") | ("PATCH", "/1.0/instances/web-copy") => {
                             *dst_patched.lock().unwrap() = Some(args["body"].clone());
                             (
                                 202,
                                 json!({"type": "async", "operation": OP, "metadata": {}}),
                             )
+                        }
+                        ("GET", p) if p.starts_with(OP) && fault == Fault::OperationFails => {
+                            operation(400, "no space left")
                         }
                         ("GET", p) if p.starts_with(OP) => operation(200, ""),
                         _ => (
@@ -222,7 +294,17 @@ fn spawn_dst_agent(
     })
 }
 
-async fn setup(src_status: &'static str, export_error: Option<&'static str>) -> TwoHosts {
+async fn setup(src_status: &'static str, fault: Fault) -> TwoHosts {
+    setup_with(src_status, fault, None).await
+}
+
+/// [`setup`] with another instance on the source: its name, and the mark that
+/// says it belongs to `web`.
+async fn setup_with(
+    src_status: &'static str,
+    fault: Fault,
+    sibling: Option<(&'static str, &'static str)>,
+) -> TwoHosts {
     let hub = Hub::new().await;
     let src_cert = AgentCert::new();
     let dst_cert = AgentCert::new();
@@ -239,12 +321,14 @@ async fn setup(src_status: &'static str, export_error: Option<&'static str>) -> 
     let src_task = spawn_src_agent(
         src_agent,
         src_status,
-        export_error,
+        fault,
+        sibling,
         Arc::clone(&src_deleted),
         Arc::clone(&exported),
     );
     let dst_task = spawn_dst_agent(
         dst_agent,
+        fault,
         Arc::clone(&dst_imported),
         Arc::clone(&dst_patched),
     );
@@ -300,7 +384,7 @@ async fn wait_job(hub: &Hub, id: &str) -> Value {
 
 #[tokio::test]
 async fn copy_across_hosts_streams_archive_and_cleans_destination() {
-    let t = setup("Running", None).await;
+    let t = setup("Running", Fault::None).await;
     save_rdp_file(&t).await;
     let (status, reply) = post_migrate(
         &t,
@@ -330,7 +414,7 @@ async fn copy_across_hosts_streams_archive_and_cleans_destination() {
 
 #[tokio::test]
 async fn move_across_hosts_deletes_stopped_source_after_import() {
-    let t = setup("Stopped", None).await;
+    let t = setup("Stopped", Fault::None).await;
     save_rdp_file(&t).await;
     let mut revoked = t.hub.state.rdp.subscribe_revokes();
     let (status, reply) = post_migrate(
@@ -354,30 +438,74 @@ async fn move_across_hosts_deletes_stopped_source_after_import() {
     assert!(revoked.try_recv().is_ok(), "nobody connected was told");
 }
 
-#[tokio::test]
-async fn export_failure_aborts_import_and_keeps_source() {
-    let t = setup("Stopped", Some("disk read error")).await;
-    save_rdp_file(&t).await;
-    let (status, reply) = post_migrate(
-        &t,
-        json!({
-            "target_host": t.dst_id,
-            "pool": "default",
-            "delete_source": true,
-        }),
-    )
-    .await;
+/// Asks for a move, and gives the job when it is over.
+async fn moved(t: &TwoHosts) -> Value {
+    let body = json!({"target_host": t.dst_id, "pool": "default", "delete_source": true});
+    let (status, reply) = post_migrate(t, body).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
-    let job = wait_job(&t.hub, reply["job_id"].as_str().unwrap()).await;
+    wait_job(&t.hub, reply["job_id"].as_str().unwrap()).await
+}
+
+/// Whatever fails on the way, the only good copy is the source: it stays.
+#[tokio::test]
+async fn a_move_that_fails_never_deletes_the_source() {
+    for (fault, said) in [
+        (Fault::Export("disk read error"), "disk read error"),
+        (Fault::ExportEmpty, "empty archive"),
+        (Fault::SourceGone, ""),
+        (Fault::Import("no space left"), "no space left"),
+        (Fault::ImportClosed, "closed early"),
+        (Fault::ImportMiscounts, "unexpected byte count"),
+        (Fault::DestinationGone, ""),
+        (Fault::NoOperation, "may have been made"),
+        (Fault::OperationFails, "no space left"),
+        (Fault::CleanRefused, "not cleaned up"),
+    ] {
+        let t = setup("Stopped", fault).await;
+        save_rdp_file(&t).await;
+        let job = moved(&t).await;
+        assert_eq!(job["state"], "failure", "{fault:?}: {job}");
+        let message = job["message"].as_str().unwrap();
+        assert!(message.contains(said), "{fault:?}: {message}");
+        assert!(!*t.src_deleted.lock().unwrap(), "{fault:?}");
+        assert_eq!(rdp_files(&t).await, 1, "{fault:?}");
+        // And it can be tried again.
+        drop(t.hub.state.locks.write(&t.src_id, "web").unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_move_whose_source_cant_be_deleted_says_there_are_two() {
+    let t = setup("Stopped", Fault::DeleteRefused).await;
+    save_rdp_file(&t).await;
+    let job = moved(&t).await;
     assert_eq!(job["state"], "failure", "{job}");
-    assert!(job["message"].as_str().unwrap().contains("disk read error"));
-    assert!(!*t.src_deleted.lock().unwrap());
+    let message = job["message"].as_str().unwrap();
+    assert!(message.contains("copied to web"), "{message}");
+    assert!(message.contains("the instance is busy"), "{message}");
     assert_eq!(rdp_files(&t).await, 1);
+}
+
+/// The kept or unfinished version of an app would be left behind.
+#[tokio::test]
+async fn an_app_with_another_version_isnt_moved() {
+    for sibling in [
+        ("web-old", "user.incusui.previous_of"),
+        ("web-new", "user.incusui.new_for"),
+    ] {
+        let t = setup_with("Stopped", Fault::None, Some(sibling)).await;
+        let body = json!({"target_host": t.dst_id, "pool": "default", "delete_source": true});
+        let (status, reply) = post_migrate(&t, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{sibling:?}: {reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains(sibling.0), "{message}");
+        assert_eq!(*t.exported.lock().unwrap(), None);
+    }
 }
 
 #[tokio::test]
 async fn migrate_validation_refusals() {
-    let t = setup("Running", None).await;
+    let t = setup("Running", Fault::None).await;
     let (status, _) = post_migrate(&t, json!({"target_host": t.src_id, "pool": "default"})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = post_migrate(
@@ -406,7 +534,7 @@ async fn migrate_validation_refusals() {
 
 #[tokio::test]
 async fn move_takes_exclusive_source_lock() {
-    let t = setup("Stopped", None).await;
+    let t = setup("Stopped", Fault::None).await;
     // Hold a shared write lock on source: a move (exclusive lock) must be refused with 409.
     let _write = t.hub.state.locks.write(&t.src_id, "web").unwrap();
     let (status, reply) = post_migrate(

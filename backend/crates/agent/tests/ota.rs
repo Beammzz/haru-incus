@@ -27,7 +27,9 @@ use server::clock::SystemClock;
 use server::config::Config;
 use tokio::runtime::Runtime;
 
+mod chrome;
 mod common;
+use chrome::Chrome;
 use common::{
     fixture_root, temp_dir, write_executable, write_fake_nix, write_fake_systemctl,
     write_fake_systemd_run,
@@ -35,6 +37,18 @@ use common::{
 
 const PASSWORD: &str = "correct horse battery";
 const SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+/// Where `flutter build web` put the web app.
+const WEB_DIR: &str = "INCUS_UI_WEB_DIR";
+
+/// The code an authenticator shows `ahead` from now.
+fn code(ahead: Duration) -> String {
+    let now = SystemTime::now() + ahead;
+    let now = now.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    let secret = totp_rs::Secret::try_from_base32(SECRET).unwrap();
+    let totp = totp_rs::Builder::new().with_secret(secret).build().unwrap();
+    totp.generate(now.as_secs()).to_string()
+}
 
 fn lock(rev: char) -> String {
     let locked = |rev: char, date: i64| json!({"locked": {"lastModified": date, "rev": rev.to_string().repeat(40)}});
@@ -72,14 +86,16 @@ impl Hub {
     fn new(dir: &Path) -> Hub {
         let (web, agents) = (free_port(), free_port());
         let config = dir.join("hub.toml");
+        let web_app = std::env::var(WEB_DIR)
+            .map_or(String::new(), |dir| format!("web_dir = {}\n", json!(dir)));
         let text = format!(
             r#"
 bind = "127.0.0.1:{web}"
 agent_bind = "127.0.0.1:{agents}"
 agent_urls = ["https://127.0.0.1:{agents}"]
-public_origin = "https://incus.example.com"
+public_origin = "http://127.0.0.1:{web}"
 data_dir = "{}"
-"#,
+{web_app}"#,
             dir.join("data").display()
         );
         std::fs::write(&config, text).unwrap();
@@ -141,14 +157,7 @@ impl Browser {
             base: format!("http://{}", hub.web),
             cookie: String::new(),
         };
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let secret = totp_rs::Secret::try_from_base32(SECRET).unwrap();
-        let totp = totp_rs::Builder::new().with_secret(secret).build().unwrap();
-        let code = totp.generate(now).to_string();
-        let body = json!({"username": "alice", "password": PASSWORD, "totp": code});
+        let body = json!({"username": "alice", "password": PASSWORD, "totp": code(Duration::ZERO)});
         let res = browser
             .request(Method::POST, "/auth/login", Some(body))
             .await;
@@ -517,5 +526,41 @@ async fn update_all_updates_the_host() {
     let host = w.browser.host("updated", ended).await;
     assert_eq!(host["last_run"]["state"], "succeeded", "{host}");
     assert_eq!(w.host.live(), w.host.store_path("new"));
+    w.agent.abort();
+}
+
+/// The built web app in a real browser: it starts, signs in and updates the
+/// host, each step by a click or a key press.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs INCUS_UI_WEB_DIR (a built web app) and CHROME"]
+async fn the_web_app_in_a_browser_updates_the_host() {
+    assert!(std::env::var(WEB_DIR).is_ok(), "{WEB_DIR} isn't set");
+    let w = world().await;
+    let found = |host: &Value| host["incus_ui_update"] == true;
+    w.browser.host("checked", found).await;
+
+    let url = format!("http://{}/", w.hub.web);
+    let mut page = Chrome::open(&w.host.dir.join("chrome"), &url).await;
+    page.type_in("Username", "alice").await;
+    page.type_in("Password", PASSWORD).await;
+    // The code of now was used to add the host, and each works once.
+    page.type_in("6-digit code", &code(Duration::from_secs(30)))
+        .await;
+    page.click("Sign in").await;
+    page.click("Updates").await;
+    page.click("Update incus-ui").await;
+    // The dialog, whose button has the same name.
+    page.see("Nothing to build on the host").await;
+    page.click("Update incus-ui").await;
+
+    let ended = |host: &Value| {
+        let state = &host["last_run"]["state"];
+        state == "succeeded" || state == "failed"
+    };
+    let host = w.browser.host("updated", ended).await;
+    assert_eq!(host["last_run"]["state"], "succeeded", "{host}");
+    assert_eq!(w.host.live(), w.host.store_path("new"));
+    // And the app shows it.
+    page.see("Succeeded").await;
     w.agent.abort();
 }
