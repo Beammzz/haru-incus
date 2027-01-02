@@ -34,10 +34,13 @@ class BusyMark extends StatelessWidget {
 /// Those that are a single press.
 List<InstanceOp> _mainOps(InstanceSummary instance) => instance.isRunning
     ? const [InstanceOp.stop, InstanceOp.restart]
+    : instance.isPaused
+    ? const [InstanceOp.resume, InstanceOp.stop]
     : const [InstanceOp.start];
 
 IconData _icon(InstanceOp op) => switch (op) {
-  InstanceOp.start => Icons.play_arrow,
+  InstanceOp.start || InstanceOp.resume => Icons.play_arrow,
+  InstanceOp.pause => Icons.pause,
   InstanceOp.restart => Icons.restart_alt,
   InstanceOp.forceStop => Icons.bolt,
   _ => Icons.stop,
@@ -62,7 +65,8 @@ Future<void> _run(
   await runOp(context, op, instance.name, () => ops.run(instance.ref, op));
 }
 
-/// In a table: stop and restart when running, else start. While an action
+/// In a table: stop and restart when running, resume and stop when paused, else
+/// start. While an action
 /// runs, a spinner takes their place until its job ends.
 class InstanceActionButtons extends ConsumerWidget {
   const InstanceActionButtons({
@@ -187,7 +191,7 @@ class InstancePageActions extends ConsumerWidget {
                 icon: Icon(_icon(op)),
                 onPressed: start(op),
               )
-            else if (op == InstanceOp.start)
+            else if (op == InstanceOp.start || op == InstanceOp.resume)
               FilledButton.icon(
                 key: ValueKey('${op.name}:$key'),
                 icon: Icon(_icon(op)),
@@ -236,6 +240,13 @@ class InstancePageActions extends ConsumerWidget {
               ),
             for (final op in main.skip(buttons.length))
               item(op.name, _icon(op), op.label, start(op)),
+            if (instance.isRunning)
+              item(
+                InstanceOp.pause.name,
+                _icon(InstanceOp.pause),
+                InstanceOp.pause.label,
+                start(InstanceOp.pause),
+              ),
             if (!instance.isStopped)
               item(
                 InstanceOp.forceStop.name,

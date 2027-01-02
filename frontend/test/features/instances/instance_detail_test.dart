@@ -488,6 +488,61 @@ void main() {
     expect(key('open:h-a/web1'), findsOneWidget);
   });
 
+  testWidgets('a running one is paused from the menu', (tester) async {
+    final hub = detailHub()
+      ..reply('POST', '$web/actions', const FakeReply(202, {'job_id': 'p'}));
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    await tapMenu(tester, 'pause:h-a/web1');
+    await deliver(tester);
+    expect(hub.sent('POST', '$web/actions').single.json, {
+      'action': 'freeze',
+      'force': false,
+    });
+    events.emit(job('p', 'success'));
+    await deliver(tester);
+  });
+
+  testWidgets('a paused one is resumed, or stopped', (tester) async {
+    final paused = instance('h-a', 'alpha', 'web1', status: 'Frozen');
+    final hub = detailHub()
+      ..reply('GET', '/api/v1/instances', FakeReply(200, [paused]))
+      ..reply('GET', web, FakeReply(200, instanceDetail(paused)))
+      ..reply('POST', '$web/actions', const FakeReply(202, {'job_id': 'r'}));
+    final events = FakeEvents();
+    await pumpApp(tester, hub: hub, events: events);
+    await open(tester, 'h-a/web1');
+    expect(key('stop:h-a/web1'), findsOneWidget);
+    expect(key('start:h-a/web1'), findsNothing);
+    expect(key('restart:h-a/web1'), findsNothing);
+    await openMenu(tester, 'more:h-a/web1');
+    expect(key('pause:h-a/web1'), findsNothing);
+    expect(key('restart:h-a/web1'), findsNothing);
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
+    await tester.tap(key('resume:h-a/web1'));
+    await deliver(tester);
+    expect(hub.sent('POST', '$web/actions').single.json, {
+      'action': 'unfreeze',
+      'force': false,
+    });
+    events.emit(job('r', 'success'));
+    await deliver(tester);
+  });
+
+  testWidgets('a stopped one has no pause', (tester) async {
+    final stopped = instance('h-a', 'alpha', 'web1', status: 'Stopped');
+    final hub = detailHub()
+      ..reply('GET', '/api/v1/instances', FakeReply(200, [stopped]))
+      ..reply('GET', web, FakeReply(200, instanceDetail(stopped)));
+    await pumpApp(tester, hub: hub);
+    await open(tester, 'h-a/web1');
+    await openMenu(tester, 'more:h-a/web1');
+    expect(key('delete:h-a/web1'), findsOneWidget);
+    expect(key('pause:h-a/web1'), findsNothing);
+  });
+
   for (final status in ['Frozen', 'Error']) {
     testWidgets('$status can be force-stopped', (tester) async {
       final odd = instance('h-a', 'alpha', 'web1', status: status);

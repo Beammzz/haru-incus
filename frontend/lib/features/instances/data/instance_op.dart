@@ -4,6 +4,8 @@ enum InstanceOp {
   stop('Stop'),
   forceStop('Force stop'),
   restart('Restart'),
+  pause('Pause'),
+  resume('Resume'),
   update('Update'),
   rollback('Roll back'),
   delete('Delete'),

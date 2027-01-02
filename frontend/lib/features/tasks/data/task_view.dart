@@ -50,6 +50,8 @@ extension TaskView on Task {
     ('instance.action', 'start') => 'Start',
     ('instance.action', 'stop') => 'Stop',
     ('instance.action', 'restart') => 'Restart',
+    ('instance.action', 'freeze') => 'Pause',
+    ('instance.action', 'unfreeze') => 'Resume',
     ('instance.create', _) => 'Create',
     ('instance.config', _) => 'Change settings',
     ('instance.delete', _) => 'Delete',

@@ -24,7 +24,7 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
 
   InstancesClient get _api => ref.read(apiProvider).instances;
 
-  /// [op] is start, stop, force stop or restart.
+  /// [op] is start, stop, force stop, restart, pause or resume.
   Future<bool> run(InstanceRef instance, InstanceOp op) =>
       _busy(instance, op, () => _action(instance, op));
 
@@ -177,6 +177,8 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
           InstanceOp.start => Action.start,
           InstanceOp.stop || InstanceOp.forceStop => Action.stop,
           InstanceOp.restart => Action.restart,
+          InstanceOp.pause => Action.freeze,
+          InstanceOp.resume => Action.unfreeze,
           _ => throw ArgumentError.value(op, 'op', 'not a state change'),
         },
         force: op == InstanceOp.forceStop,

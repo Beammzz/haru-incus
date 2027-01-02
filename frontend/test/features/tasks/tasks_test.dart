@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:incusui/api/incus_ui_api.dart' show Task;
 import 'package:incusui/core/device_store.dart';
 import 'package:incusui/core/format.dart';
+import 'package:incusui/features/tasks/data/task_view.dart';
 import 'package:incusui/features/tasks/widgets/tasks_bar.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -91,6 +93,13 @@ String _at(WidgetTester tester) =>
     GoRouter.of(tester.element(find.byType(TasksBar))).state.uri.toString();
 
 void main() {
+  test('pause and resume by the words of the app', () {
+    String title(String action) =>
+        Task.fromJson(_task('t', action: action)).title;
+    expect(title('freeze'), 'Pause');
+    expect(title('unfreeze'), 'Resume');
+  });
+
   for (final (kind, title) in [
     ('volume.create', 'Create volume'),
     ('volume.rename', 'Rename volume'),

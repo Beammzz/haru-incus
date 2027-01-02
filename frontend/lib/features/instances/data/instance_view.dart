@@ -67,11 +67,13 @@ extension InstanceView on InstanceSummary {
 
   bool get isRunning => status == 'Running';
 
+  bool get isPaused => status == 'Frozen';
+
   /// Anything else can be stuck, so it can be force-stopped.
   bool get isStopped => status == 'Stopped';
 
   /// Incus deletes neither a running nor a paused instance.
-  bool get mustStopToDelete => isRunning || status == 'Frozen';
+  bool get mustStopToDelete => isRunning || isPaused;
 
   /// Its IPv4 addresses, the main one first, without those that nothing outside
   /// of it can reach. An older hub doesn't say which is which.
