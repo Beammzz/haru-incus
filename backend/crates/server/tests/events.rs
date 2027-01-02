@@ -1,10 +1,10 @@
 //! The app event stream (`GET /api/v1/events`) and the committed OpenAPI file.
 //! The app side is a real WebSocket client on a real socket.
 
-use std::future::{Future, poll_fn};
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::task::Poll;
+use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -536,6 +536,16 @@ async fn echo_refuses_a_bad_query_after_the_origin_check() {
     assert_eq!(body["error"]["code"], "csrf");
 }
 
+/// Tells when what is polled with it can go on.
+#[derive(Default)]
+struct Woken(tokio::sync::Notify);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.notify_one();
+    }
+}
+
 /// The client goes away while the session row is being deleted: whatever was
 /// deleted is still announced.
 #[tokio::test]
@@ -543,7 +553,7 @@ async fn logout_is_announced_even_if_the_client_goes_away() {
     let mut hub = Hub::new().await;
     // A database on disk: the dropped request may hold a connection, and the
     // in-memory one has only one to watch the row from.
-    let dir = std::env::temp_dir().join(format!("incus-ui-logout-{}", std::process::id()));
+    let dir = common::temp::temp_dir("logout");
     hub.state.db = server::db::open(&dir).await.unwrap();
     server::auth::create_user(
         &hub.state.db,
@@ -562,24 +572,29 @@ async fn logout_is_announced_even_if_the_client_goes_away() {
         .body(Body::empty())
         .unwrap();
     let mut logout = Box::pin(router(hub.state.clone()).oneshot(request));
-    // One step of the request at a time, until the row is gone.
-    'steps: loop {
-        let done = poll_fn(|cx| Poll::Ready(logout.as_mut().poll(cx).is_ready())).await;
-        assert!(!done, "the logout finished before it could be dropped");
-        for _ in 0..50 {
-            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
-                .fetch_one(&hub.state.db)
-                .await
-                .unwrap();
-            if rows == 0 {
-                break 'steps;
-            }
-            tokio::time::sleep(Duration::from_millis(2)).await;
+    // One step of the request at a time, until the row is gone. What a step
+    // waits for, such as the database, is done once it wakes the request.
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    loop {
+        let step = logout.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(
+            step.is_pending(),
+            "the logout finished before it could be dropped"
+        );
+        tokio::time::timeout(Duration::from_secs(5), woken.0.notified())
+            .await
+            .expect("the logout hangs");
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(&hub.state.db)
+            .await
+            .unwrap();
+        if rows == 0 {
+            break;
         }
     }
     drop(logout);
-    let announced = tokio::time::timeout(Duration::from_secs(1), ended.recv()).await;
-    std::fs::remove_dir_all(&dir).unwrap();
+    let announced = tokio::time::timeout(Duration::from_secs(5), ended.recv()).await;
     let hash = announced
         .expect("the deleted session was never announced")
         .unwrap();

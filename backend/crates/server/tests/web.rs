@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::body::Body;
@@ -16,12 +15,7 @@ const SECRET: &str = "top secret outside the web dir";
 /// `<tmp>/<unique>/secret.txt` (outside the web dir) and
 /// `<tmp>/<unique>/web/{index.html,main.dart.js,assets/a.txt}`.
 fn site() -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "incus-ui-web-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let root = common::temp::temp_dir("web");
     let web = root.join("web");
     std::fs::create_dir_all(web.join("assets")).unwrap();
     std::fs::write(root.join("secret.txt"), SECRET).unwrap();

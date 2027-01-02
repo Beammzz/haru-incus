@@ -6,6 +6,8 @@ use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Row, SqlitePool};
 
+mod common;
+
 const SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 const PASSWORD: &str = "correct horse battery";
 
@@ -82,8 +84,7 @@ async fn create_user_rejects_bad_input() {
 
 #[tokio::test]
 async fn open_creates_private_dir_and_persists() {
-    let base = std::env::temp_dir().join(format!("incus-ui-db-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = common::temp::temp_dir("db");
     let dir = base.join("data");
 
     let pool = db::open(&dir).await.unwrap();
@@ -105,7 +106,6 @@ async fn open_creates_private_dir_and_persists() {
         .unwrap();
     assert_eq!(n, 2);
     pool.close().await;
-    std::fs::remove_dir_all(&base).unwrap();
 }
 
 #[tokio::test]
@@ -122,9 +122,7 @@ async fn foreign_keys_are_enforced() {
 
 #[tokio::test]
 async fn open_makes_existing_dir_and_files_private() {
-    let dir = std::env::temp_dir().join(format!("incus-ui-db-perm-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir(&dir).unwrap();
+    let dir = common::temp::temp_dir("db-perm");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     // A loose umask, as a service manager might leave it.
     let pool = db::open(&dir).await.unwrap();
@@ -139,14 +137,12 @@ async fn open_makes_existing_dir_and_files_private() {
         assert_eq!(mode(&path) & 0o077, 0, "{}", path.display());
     }
     pool.close().await;
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A later release may have left a migration that this one doesn't know.
 #[tokio::test]
 async fn a_newer_database_opens() {
-    let dir = std::env::temp_dir().join(format!("incus-ui-db-newer-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::temp::temp_dir("db-newer");
     let pool = db::open(&dir).await.unwrap();
     sqlx::query(
         "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
@@ -157,15 +153,13 @@ async fn a_newer_database_opens() {
     .unwrap();
     pool.close().await;
     db::open(&dir).await.unwrap().close().await;
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Both ways back to 0.4 in docs/guides/guide-dev-setup.md. It knows only the
 /// first two migrations and refuses others.
 #[tokio::test]
 async fn ways_back_to_0_4() {
-    let base = std::env::temp_dir().join(format!("incus-ui-db-back-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = common::temp::temp_dir("db-back");
     let (dir, copy) = (base.join("data"), base.join("copy.db"));
     let file = dir.join("incus-ui.db");
     std::fs::create_dir_all(&dir).unwrap();
@@ -219,5 +213,4 @@ async fn ways_back_to_0_4() {
         .unwrap();
     assert_eq!(users, 1);
     pool.close().await;
-    std::fs::remove_dir_all(&base).unwrap();
 }

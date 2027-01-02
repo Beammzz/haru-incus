@@ -108,8 +108,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_link_file_comes_back_while_the_hub_answers() {
-        let file = std::env::temp_dir().join(format!("haru-pulse-{}", std::process::id()));
-        let _ = std::fs::remove_file(&file);
+        let file = crate::temp::temp_dir("pulse").join("linked");
         let pulse = Pulse::new(Some(file.clone()));
         pulse.moves();
         assert!(!file.exists());
@@ -124,7 +123,7 @@ mod tests {
 
     #[test]
     fn the_unit_says_where_the_link_file_is() {
-        let system = std::env::temp_dir().join(format!("haru-unit-{}", std::process::id()));
+        let system = crate::temp::temp_dir("unit");
         let units = system.join("etc/systemd/system");
         std::fs::create_dir_all(&units).unwrap();
         assert_eq!(link_file_of(&system), None);
@@ -141,6 +140,5 @@ mod tests {
             std::fs::write(units.join("incus-ui-agent.service"), unit).unwrap();
             assert_eq!(link_file_of(&system), file.map(PathBuf::from), "{exec}");
         }
-        std::fs::remove_dir_all(&system).unwrap();
     }
 }

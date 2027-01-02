@@ -1438,13 +1438,13 @@ fn schedule_power_action(systemctl: PathBuf, action: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temp::temp_dir;
 
     /// After an undo, the system before is current again as a new generation, and
     /// the one that lost the hub is right before it.
     #[test]
     fn a_rollback_skips_a_system_that_lost_the_hub() {
-        let root = std::env::temp_dir().join(format!("haru-lost-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = temp_dir("lost");
         let profiles = root.join("nix/var/nix/profiles");
         std::fs::create_dir_all(&profiles).unwrap();
         for (n, system) in [(1, "older"), (2, "good"), (3, "lost"), (4, "good")] {
@@ -1489,14 +1489,12 @@ mod tests {
         std::fs::remove_file(dir.join("again.json")).unwrap();
         std::fs::remove_file(profiles.join("system-1-link")).unwrap();
         assert_eq!(chosen(None).unwrap_err().code, "not_found");
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// They go into the installable that nix evaluates.
     #[test]
     fn a_rollback_goes_to_the_generation_before() {
-        let root = std::env::temp_dir().join(format!("haru-generations-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = temp_dir("generations");
         let profiles = root.join("nix/var/nix/profiles");
         std::fs::create_dir_all(&profiles).unwrap();
         for n in [1, 2, 3] {
@@ -1510,7 +1508,6 @@ mod tests {
             let (chosen, _) = select_rollback_generation(&root, &root, None).unwrap();
             assert_eq!(chosen, before, "from {now}");
         }
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1528,7 +1525,7 @@ mod tests {
     /// Read in pieces of any size, a log is whole, and no character is broken.
     #[test]
     fn a_log_in_pieces_is_the_log() {
-        let state = std::env::temp_dir().join(format!("incus-ui-tail-{}", std::process::id()));
+        let state = temp_dir("tail");
         let dir = updates_dir(&state);
         std::fs::create_dir_all(&dir).unwrap();
         let log = "==> Building\n‘incus-ui’ → done ✓\n";
@@ -1551,6 +1548,5 @@ mod tests {
         assert_eq!(tail_log(&state, "r", end, 9), (String::new(), end, false));
         // A log that isn't there is read from its start once it is.
         assert_eq!(tail_log(&state, "no", 5, 9), (String::new(), 0, false));
-        std::fs::remove_dir_all(&state).unwrap();
     }
 }

@@ -191,16 +191,9 @@ impl ResolvesClientCert for Fixed {
     }
 }
 
-fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("incus-ui-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 #[test]
 fn identity_persists_across_loads() {
-    let dir = temp_dir("identity");
+    let dir = common::temp::temp_dir("identity");
     let urls = [
         "https://192.0.2.10:8485".parse().unwrap(),
         "https://hub.example.com:8485".parse().unwrap(),
@@ -229,7 +222,6 @@ fn identity_persists_across_loads() {
     std::fs::remove_file(dir.join(identity::CERT_FILE)).unwrap();
     assert!(identity::load_or_create(&dir, &[]).is_err());
     assert!(dir.join(identity::KEY_FILE).exists());
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

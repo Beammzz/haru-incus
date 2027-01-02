@@ -971,6 +971,19 @@ async fn concurrent_start_returns_busy_and_stale_active_reconciles_to_failed() {
     assert!(!updates_dir.join("old-02.log").exists());
     assert!(!updates_dir.join("active-1.json").exists());
 
+    // `systemctl` said that it was over, but the run still writes.
+    let runs = || {
+        let files = std::fs::read_dir(&bin_dir).unwrap();
+        files
+            .map(|file| file.unwrap().path())
+            .any(|path| path.extension().is_some_and(|e| e == "running"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while runs() {
+        assert!(Instant::now() < deadline, "the run goes on");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
     for d in [root, state_dir, flake, bin_dir] {
         let _ = std::fs::remove_dir_all(d);
     }
