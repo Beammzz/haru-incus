@@ -878,6 +878,8 @@ in
       ];
 
       virtualisation.memorySize = 2048;
+      # A graphics card with a name: QEMU's default one isn't in `pci.ids`.
+      virtualisation.qemu.options = [ "-device virtio-gpu-pci" ];
       virtualisation.incus.enable = true;
       virtualisation.incus.preseed = {
         # For S3. The instance needs no network.
@@ -1057,6 +1059,10 @@ in
         ))
         machine.succeed("grep -q '^HTTP/.* 200 ' /tmp/log-headers")
         assert "incus-ui-agent" in logs["text"], logs
+
+    with subtest("the graphics card has a name"):
+        cards = json.loads(machine.succeed("incus query /1.0/resources"))["gpu"]["cards"]
+        assert "Virtio 1.0 GPU" in [c.get("product") for c in cards], cards
 
     with subtest("updates are off by default"):
         updates = json.loads(machine.succeed(f"curl -sf {api}/updates {auth}"))

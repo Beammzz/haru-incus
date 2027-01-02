@@ -3,7 +3,7 @@ id: spec-agent
 type: spec
 status: active
 tags: [agent, rust, incus-api, shell, protocol, enrollment]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over the unix socket, host shell, wire protocol.
 ---
 
@@ -24,6 +24,9 @@ summary: Per-host agent: enrollment, outbound mTLS link to the hub, Incus over t
   and `ConditionPathExists=/var/lib/incus-ui-agent/hub.toml`, so it is skipped until enrolled. Enrolling is manual:
   `incus-ui-agent enroll - --state-dir /var/lib/incus-ui-agent` (token on stdin), then `systemctl start incus-ui-agent`
   ([guide-dev-setup](../guides/guide-dev-setup.md)). Tested by the flake's `checks.<system>.modules` VM test.
+- The module also sets `PCIDB_PATH` of `incus.service` to the `pci.ids` of `hwdata` (`mkDefault`): Incus looks for it only in `/usr/share`, which NixOS doesn't have,
+  and without it `/1.0/resources` has no names of graphics cards. Incus reads it once, so a changed path restarts `incus.service`; instances keep running unless
+  `virtualisation.incus.softDaemonRestart` is off.
 - State in `/var/lib/incus-ui-agent/` (0700, `--state-dir`): `agent.crt`, `agent.key` (0600), `hub.toml` (`hub_urls`, `hub_fingerprint`, `host_id`).
 - CLI: `incus-ui-agent enroll <token|-> [--state-dir DIR] [--force]` and
   `incus-ui-agent run [--state-dir DIR] [--incus-socket /var/lib/incus/unix.socket] [--shell-user root] [--login-program login] [--sftp-server PATH] [--disable-auto-firewall] [--update-flake DIR] [--update-target HOST] [--update-incus-ui-input NAME] [--allow-reboot] [--reboot-note TEXT] [--is-hub-host] [--link-file PATH] [--undo-after MIN]`.

@@ -217,10 +217,11 @@ pub(crate) async fn gpus(registry: &Registry, host: &str) -> Vec<Gpu> {
         .filter_map(|card| {
             let text = |key: &str| card[key].as_str().filter(|text| !text.is_empty());
             let pci = text("pci_address")?;
-            let name = text("product").or_else(|| text("vendor")).unwrap_or(pci);
+            let name = text("product").or_else(|| text("vendor"));
             Some(Gpu {
                 pci: pci.to_owned(),
-                name: name.to_owned(),
+                // The app shows the address beside the name.
+                name: name.unwrap_or("Unknown GPU").to_owned(),
             })
         })
         .collect()

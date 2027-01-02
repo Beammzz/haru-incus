@@ -286,6 +286,8 @@ async fn the_editor_reads_what_can_be_changed() {
         cards: Some(json!([
             {"pci_address": "0000:01:00.0", "product": "Big Card", "vendor": "Acme"},
             {"pci_address": "0000:02:00.0", "vendor": "Acme"},
+            // Incus without its list of PCI names.
+            {"pci_address": "0000:00:02.0", "vendor_id": "8086", "product_id": "4692"},
             // Not on PCI, so no device can name it.
             {"driver": "vc4"},
         ])),
@@ -332,6 +334,7 @@ async fn the_editor_reads_what_can_be_changed() {
             "gpus": [
                 {"pci": "0000:01:00.0", "name": "Big Card"},
                 {"pci": "0000:02:00.0", "name": "Acme"},
+                {"pci": "0000:00:02.0", "name": "Unknown GPU"},
             ],
         })
     );

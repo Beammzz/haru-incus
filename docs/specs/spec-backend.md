@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -157,7 +157,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 - `GET .../{name}/editable?project=` → `{version, kind: container|vm|oci, running, description, ephemeral, profiles, config: [{key, value}], devices, inherited, gpus: [{pci, name}]}`,
   read live, `Cache-Control: no-store`. `config` and `devices` are the instance's own, without `volatile.*`, `image.*` and `user.incusui.*`.
   `inherited` are the devices its profiles give, each with its `profile`, also those an own device takes the place of. `gpus` are the PCI cards of
-  Incus's `/1.0/resources`, empty if that read fails. `version` is a SHA-256 of what can be edited (description, ephemeral, profiles, the config and
+  Incus's `/1.0/resources`, empty if that read fails; `name` is the product, else the vendor, else `Unknown GPU`. `version` is a SHA-256 of what can be edited (description, ephemeral, profiles, the config and
   devices as above), so what Incus keeps for itself doesn't change it.
 - `GET .../{name}/yaml?project=` → `{version, yaml}`: the same own settings and devices as YAML, `no-store`, with the same `version`.
 - Writes, each `202 {job_id}` with job kind `instance.config`:

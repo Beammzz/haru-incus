@@ -148,6 +148,10 @@ in
     # For `incus-ui-agent enroll`.
     environment.systemPackages = [ cfg.package ];
 
+    # Incus looks for the names of PCI devices in /usr/share, which NixOS doesn't
+    # have: without this the app can't say which graphics card is which.
+    systemd.services.incus.environment.PCIDB_PATH = lib.mkDefault "${pkgs.hwdata}/share/hwdata/pci.ids";
+
     systemd.services.incus-ui-agent = {
       description = "HaruIncus agent";
       wantedBy = [ "multi-user.target" ];
