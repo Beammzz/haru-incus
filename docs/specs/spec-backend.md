@@ -842,6 +842,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
     One that is `Running` with `STOPPED` has a stop hook at work: that is waited for up to 2 min.
   - After a start that failed, or whose answer was lost, the job waits 5 s before it goes on, repeats it or ends: if the hooks came before the start had ended, they clean up without a lock then, and nothing shows it.
   - An instance counts as running if it is `Running`, that key isn't `STOPPED`, and both still hold after an empty `PATCH`, which Incus takes only when no stop hook has the instance locked.
+  - A rename that Incus reports as failed is looked up first, and counts as done if the host shows the new name. 7.0 deletes the log directory of the old name and then renames it to itself, which fails with "file exists" if something read the instance in between; its database has the new name by then.
   - Incus's "Instance is busy running a …" is waited out like a lost link, up to 2 min; its locks aren't in `/1.0/operations`. The pauses between tries grow from 10 ms to 1 s. Each such wait is logged once.
 - Only the instance that was checked is touched: config and start go by its `volatile.uuid`, stop and rename by the marks. Someone else's that took a name meanwhile is "in the way".
 - The marks of the kept version, set in one `PATCH`: `user.incusui.previous_of = <name>`, `user.incusui.successor` (the `volatile.uuid` of the version that takes its place), `boot.autostart = false` (its own value in `user.incusui.autostart`; none there: it had none),

@@ -792,6 +792,11 @@ impl FakeIncus {
         self.0.lock().unwrap().fail_after.push(fail);
     }
 
+    /// Whether a [`FakeIncus::fail_after`] hasn't come up yet.
+    pub fn fails_later(&self) -> bool {
+        !self.0.lock().unwrap().fail_after.is_empty()
+    }
+
     /// Forget what [`FakeIncus::fail_next`] asked for and never came up.
     pub fn forget_failures(&self) {
         self.0.lock().unwrap().fail.clear();

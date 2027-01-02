@@ -464,6 +464,10 @@ impl Target {
     /// was asked to. A lost link and a busy instance are waited out: then Incus
     /// is asked again, and the change is made if it still isn't.
     ///
+    /// A rename that failed may be made all the same: Incus can still fail after
+    /// its database has the new name. 7.0 does when something reads the instance
+    /// meanwhile, which makes the log directory again that it just deleted.
+    ///
     /// A start that failed is given time first: if its stop hooks came before
     /// it had ended, they go on without a lock, and nothing shows it.
     pub async fn ensure(&self, change: &Change) -> Result<bool, String> {
@@ -475,6 +479,12 @@ impl Target {
             };
             let again = if is_lost(&e) || is_busy_error(&e) {
                 self.outlast(&e, &change.names(), &mut patience).await
+            } else if asked
+                && matches!(change, Change::Rename { .. })
+                && self.is_made(change).await?
+            {
+                tracing::warn!("host {} reported for a rename that is done: {e}", self.host);
+                return Ok(asked);
             } else {
                 Err(e.to_string())
             };

@@ -76,6 +76,25 @@ fn put(incus: &FakeIncus, instance: Value) {
     incus.set_instances(instances);
 }
 
+/// As 7.0.2 does when a read of the instance makes its log directory again
+/// right after the rename deleted it: by then the database has the new name.
+#[tokio::test]
+async fn a_rename_that_is_done_but_reported_as_failed_counts_as_done() {
+    let mut t = updated().await;
+    let text =
+        "Failed renaming instance: rename /var/log/incus/web /var/log/incus/web: file exists";
+    for renamed in ["rename:web-old:", "rename:web:", "rename:web-new:"] {
+        t.incus.fail_after(renamed, text);
+        rolled_back(&mut t, renamed).await;
+        // Else it didn't come up.
+        assert!(!t.incus.fails_later(), "{renamed}");
+        assert_eq!(names(&t.incus, |_| true), ["web", "web-old"], "{renamed}");
+        assert_eq!(running(&t.incus), ["web"], "{renamed}");
+    }
+    // Three times there and back.
+    assert_eq!(digest(&t.incus.instances()["web"]), OLD);
+}
+
 /// What an update has made when its swap of `web` begins.
 async fn before_the_swap(t: &mut Test) -> Instances {
     let wait = std::mem::take(&mut t.env.hub.state.link_wait);
