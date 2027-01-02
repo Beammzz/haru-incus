@@ -52,6 +52,7 @@ summary: Prioritized feature gaps against incus-ui-canonical and Incus; update w
 - Automatic host firewall sync (`nftables` / `iptables`) for running instances' non-loopback `proxy` devices.
 - Host battery telemetry & Dashboard battery graphs, plus remote host power controls (reboot/shut down) and VM `agent:config` drive toggle.
 - Self-contained NixOS flake updates with dry-build and rollback.
+- Cleanup of old NixOS generations and the Nix store, from the app and once a week.
 - Scoped API keys (per-host, per-area read/write).
 
 ## Left out on purpose

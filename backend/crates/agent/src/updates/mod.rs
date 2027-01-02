@@ -1,5 +1,6 @@
 //! NixOS flake update checks, dry-build previews, detached updates, and system generations.
 
+pub mod cleanup;
 pub mod flake;
 pub mod generations;
 pub mod runner;
@@ -22,6 +23,7 @@ use tokio::time::Instant;
 use crate::info;
 use crate::link::UpdateConfig;
 
+pub use cleanup::{CleanupConfig, CleanupInfo};
 pub use flake::{FlakeInputStatus, UpdatePreviewResult, UpdateScope};
 pub use generations::Generation;
 pub use runner::{ApplyArgs, RunKind, RunState, RunStatus, StatusReply, ToolBins};
@@ -68,6 +70,13 @@ struct StartArgs {
 struct RollbackArgs {
     run_id: String,
     generation: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct CleanupArgs {
+    run_id: String,
+    /// Those the user was asked about: others that are old by now stay.
+    generations: Vec<u32>,
 }
 
 #[derive(Deserialize, Default)]
@@ -396,6 +405,143 @@ impl Updates {
             "target_generation": target_generation,
             "target_system": target_system,
         }))
+    }
+
+    /// Handle `host.cleanup`.
+    pub async fn handle_cleanup(
+        &self,
+        state_dir: &Path,
+        root: &Path,
+        update: Option<&UpdateConfig>,
+        args: Value,
+    ) -> Result<Value, RpcError> {
+        let Some(cfg) = update else {
+            return Err(rpc_err(
+                "not_configured",
+                "updates are not configured on this host",
+            ));
+        };
+        let CleanupArgs {
+            run_id,
+            generations,
+        } = serde_json::from_value(args).map_err(|e| rpc_err("bad_args", e.to_string()))?;
+        if !runner::is_valid_run_id(&run_id) {
+            return Err(rpc_err(
+                "bad_args",
+                format!("invalid run_id {run_id:?}: must match ^[A-Za-z0-9_-]{{1,64}}$"),
+            ));
+        }
+        self.start_cleanup(state_dir, root, cfg, &run_id, Some(&generations))
+            .await?;
+        Ok(serde_json::json!({ "run_id": run_id }))
+    }
+
+    /// Start a cleanup of the generations in `asked`, or without it of all that
+    /// are old, by the host itself.
+    async fn start_cleanup(
+        &self,
+        state_dir: &Path,
+        root: &Path,
+        cfg: &UpdateConfig,
+        run_id: &str,
+        asked: Option<&[u32]>,
+    ) -> Result<(), RpcError> {
+        let _run_guard = self.run_lock.lock().await;
+        let _preview_guard = self
+            .preview_lock
+            .try_lock()
+            .map_err(|_| rpc_err("busy", "another update or preview is already running"))?;
+        if let Some(active_id) = runner::reconcile_active(state_dir, &self.tools.systemctl).await {
+            return Err(rpc_err(
+                "busy",
+                format!("update run {active_id} is already running"),
+            ));
+        }
+        let mut old = cleanup::removable(root, cfg.cleanup.keep)
+            .map_err(|e| rpc_err("cleanup_failed", format!("listing generations: {e:#}")))?;
+        if let Some(asked) = asked {
+            old.retain(|n| asked.contains(n));
+        }
+        runner::launch_cleanup(
+            state_dir,
+            root,
+            &self.tools,
+            self.self_exe.as_deref(),
+            run_id,
+            &old,
+            asked.is_none(),
+        )
+        .await?;
+        cleanup::stamp(&runner::updates_dir(state_dir), now_unix());
+        Ok(())
+    }
+
+    /// Handle `host.cleanup.info`.
+    pub async fn handle_cleanup_info(
+        &self,
+        state_dir: &Path,
+        root: &Path,
+        update: Option<&UpdateConfig>,
+    ) -> Result<Value, RpcError> {
+        let Some(cfg) = update else {
+            return Err(rpc_err(
+                "not_configured",
+                "updates are not configured on this host",
+            ));
+        };
+        let last = {
+            let _run_guard = self.run_lock.lock().await;
+            match runner::last_cleanup(state_dir) {
+                Some(run) => {
+                    Some(runner::settle_inactive(state_dir, &self.tools.systemctl, run).await)
+                }
+                None => None,
+            }
+        };
+        let log = last.as_ref().map_or_else(String::new, |run| {
+            runner::tail_log(state_dir, &run.run_id, 0, runner::DEFAULT_LOG_BYTES).0
+        });
+        let info = CleanupInfo {
+            keep: cfg.cleanup.keep,
+            automatic: cfg.cleanup.automatic,
+            removable: cleanup::removable(root, cfg.cleanup.keep)
+                .map_err(|e| rpc_err("cleanup_failed", format!("listing generations: {e:#}")))?,
+            last,
+            log,
+        };
+        Ok(serde_json::to_value(info).expect("CleanupInfo serializes"))
+    }
+
+    /// Clean the host once a week, for as long as the agent runs.
+    pub async fn clean_weekly(&self, state_dir: &Path, root: &Path, update: Option<&UpdateConfig>) {
+        let Some(cfg) = update.filter(|cfg| cfg.cleanup.automatic) else {
+            return;
+        };
+        loop {
+            tokio::time::sleep(cleanup::LOOK_EVERY).await;
+            self.clean_if_due(state_dir, root, cfg, now_unix()).await;
+        }
+    }
+
+    /// Start an automatic cleanup if a week has passed at `now`. One that can't
+    /// start, as during an update, is tried again the next time.
+    pub async fn clean_if_due(&self, state_dir: &Path, root: &Path, cfg: &UpdateConfig, now: i64) {
+        let dir = runner::updates_dir(state_dir);
+        if let Err(e) = runner::ensure_updates_dir(&dir) {
+            tracing::warn!("creating {}: {e}", dir.display());
+            return;
+        }
+        if !cleanup::is_due(&dir, now) {
+            return;
+        }
+        let run_id = format!("cleanup-{now}");
+        match self
+            .start_cleanup(state_dir, root, cfg, &run_id, None)
+            .await
+        {
+            Ok(()) => tracing::info!("started the weekly cleanup {run_id}"),
+            Err(e) => tracing::warn!("the weekly cleanup didn't start: {}", e.message),
+        }
     }
 
     /// Handle `host.update.status` (reconciles stale active markers and tails logs).

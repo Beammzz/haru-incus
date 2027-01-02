@@ -15,7 +15,9 @@ use crate::instances::target::ActionResponse;
 use crate::keys::access::KeyHosts;
 use crate::keys::extract::{Allow, Caller, ReadUpdates, WriteUpdates};
 
-use super::{HostGeneration, UpdatePreview, UpdateRunDetail, UpdateScope, UpdatesOverview};
+use super::{
+    HostCleanup, HostGeneration, UpdatePreview, UpdateRunDetail, UpdateScope, UpdatesOverview,
+};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -27,6 +29,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/hosts/{host}/update", post(update))
         .route("/api/v1/hosts/{host}/rollback", post(rollback))
         .route("/api/v1/hosts/{host}/generations", get(generations))
+        .route(
+            "/api/v1/hosts/{host}/cleanup",
+            get(cleanup_info).post(cleanup),
+        )
         .route("/api/v1/hosts/{host}/reboot", post(reboot))
         .route("/api/v1/hosts/{host}/shutdown", post(shutdown))
 }
@@ -50,6 +56,14 @@ pub struct HostRollbackRequest {
     /// The generation to switch to; without it, the one before the current
     /// one, or the newest if the current one is the oldest.
     generation: Option<u32>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostCleanupRequest {
+    /// Of `removable`, those to delete. One that isn't old any more stays. With
+    /// none, only what nothing uses in the Nix store goes.
+    generations: Vec<u32>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -334,6 +348,68 @@ pub async fn generations(
     Path(host): Path<String>,
 ) -> Result<Json<Vec<HostGeneration>>, ApiError> {
     Ok(Json(state.updates.list_generations(&host).await?))
+}
+
+/// `GET /api/v1/hosts/{host}/cleanup`, live from the agent.
+#[utoipa::path(
+    get,
+    path = "/api/v1/hosts/{host}/cleanup",
+    operation_id = "getHostCleanup",
+    summary = "Show what a cleanup would delete on a host, and the last one",
+    tag = "updates",
+    security(("bearer" = []), ("cookie" = [])),
+    params(("host" = String, Path, description = "Host id")),
+    responses(
+        (status = 200, description = "The old generations, and the last cleanup with the end of its log", body = HostCleanup),
+        (status = 401, description = "Not signed in or the session has expired", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or updates are not set up on it (`not_configured`)", body = ErrorResponse),
+        (status = 502, description = "The agent failed (`agent_error`)", body = ErrorResponse),
+        (status = 504, description = "The host did not answer in time (`timeout`)", body = ErrorResponse),
+    ),
+)]
+pub async fn cleanup_info(
+    State(state): State<AppState>,
+    _caller: Allow<ReadUpdates>,
+    Path(host): Path<String>,
+) -> Result<Json<HostCleanup>, ApiError> {
+    Ok(Json(state.updates.cleanup_info(&host).await?))
+}
+
+/// `POST /api/v1/hosts/{host}/cleanup {generations}` → `202 {job_id}`. The job
+/// ends with the cleanup, which goes on if the hub or the agent restarts.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hosts/{host}/cleanup",
+    operation_id = "startHostCleanup",
+    summary = "Delete old generations and clean the Nix store of a host",
+    tag = "updates",
+    security(("bearer" = []), ("cookie" = [])),
+    params(("host" = String, Path, description = "Host id")),
+    request_body = HostCleanupRequest,
+    responses(
+        (status = 202, description = "Started", body = ActionResponse),
+        (status = 400, description = "Bad body", body = ErrorResponse),
+        (status = 401, description = "Not signed in or the session has expired", body = ErrorResponse),
+        (status = 403, description = "No fresh TOTP code (`reauth_required`), or a cookie request without the CSRF header or the right Origin", body = ErrorResponse),
+        (status = 404, description = "No such host", body = ErrorResponse),
+        (status = 409, description = "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), updates are not set up on it (`not_configured`), or a rollout or a run is in the way (`conflict`)", body = ErrorResponse),
+        (status = 502, description = "The agent refused for another reason (`agent_error`)", body = ErrorResponse),
+    ),
+)]
+pub async fn cleanup(
+    State(state): State<AppState>,
+    caller: Allow<WriteUpdates>,
+    Path(host): Path<String>,
+    req: Result<Json<HostCleanupRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ActionResponse>), ApiError> {
+    require_fresh_for_person(&caller)?;
+    let generations = body(req)?.generations;
+    let job_id = state
+        .updates
+        .cleanup(&host, generations, caller.key().map(|k| k.id))
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(ActionResponse { job_id })))
 }
 
 /// `POST /api/v1/hosts/{host}/reboot` → `202 {job_id}`. The job succeeds once

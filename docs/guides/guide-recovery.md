@@ -3,7 +3,7 @@ id: guide-recovery
 type: guide
 status: active
 tags: [deploy, backup, updates, enrollment, auth]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: What to do when the hub, a host, an update or the sign-in of HaruIncus is lost, and what mends itself.
 ---
 
@@ -29,7 +29,7 @@ systemctl status incus-ui incus-ui-agent
 journalctl -u incus-ui -u incus-ui-agent -n 100 --no-pager
 df -h /
 ```
-- `HTTP 503` at `/healthz`: the database. Mostly a full disk: `sudo nix-collect-garbage --delete-older-than 14d`.
+- `HTTP 503` at `/healthz`: the database. Mostly a full disk: `sudo nix-collect-garbage --delete-older-than 14d`. On another host, or before it is full: Updates → Cleanup in the app.
 - The page doesn't open, but `/healthz` at the hub's NetBird address says `ok`: the proxy or the NetBird policy.
 - All hosts are offline, the page works: port 8485 (`openAgentFirewallOn`), or the hub's address has changed.
 

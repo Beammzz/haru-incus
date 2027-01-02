@@ -372,6 +372,7 @@ esac
                 allow_reboot: true,
                 reboot_note: None,
                 link_wait: agent::updates::runner::LINK_WAIT,
+                cleanup: Default::default(),
             }),
             is_hub_host: true,
             updates: Updates::with_tools(tools).with_self_exe(env!("CARGO_BIN_EXE_incus-ui-agent")),

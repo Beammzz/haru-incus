@@ -644,6 +644,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
 | POST | `/hosts/{host}/update/preview` | what an update would build and download |
 | POST | `/hosts/{host}/update`, `/rollback`, `/reboot`, `/shutdown` | per-host update and power actions (fresh TOTP) |
 | GET | `/hosts/{host}/generations` | the host's NixOS generations |
+| GET, POST | `/hosts/{host}/cleanup` | what a cleanup would delete and the last one / delete old generations and what nothing uses in the Nix store (fresh TOTP, job `host.cleanup`) |
 | GET | `/hosts/{host}/logs?unit=&lines=` | journal of the hub or agent (`hub` or `agent`, [spec-api-keys](spec-api-keys.md)) |
 | GET, POST | `/keys` | list / create API keys (people only; [spec-api-keys](spec-api-keys.md)) |
 | PATCH, DELETE | `/keys/{id}` | update / delete an API key (people only) |

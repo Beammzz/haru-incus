@@ -6,6 +6,8 @@ import 'package:dio/dio.dart' show Dio, Options, ResponseType, CancelToken;
 
 import '../storage/models/action_response.dart' as models show ActionResponse;
 import 'models/check_updates_request.dart' as models show CheckUpdatesRequest;
+import 'models/host_cleanup.dart' as models show HostCleanup;
+import 'models/host_cleanup_request.dart' as models show HostCleanupRequest;
 import 'models/host_generation.dart' as models show HostGeneration;
 import 'models/host_rollback_request.dart' as models show HostRollbackRequest;
 import 'models/rollout_started.dart' as models show RolloutStarted;
@@ -19,6 +21,88 @@ class UpdatesClient {
   UpdatesClient(this._transport);
 
   final Dio _transport;
+
+  /// Show what a cleanup would delete on a host, and the last one
+  Future<models.HostCleanup> getHostCleanup({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "GET",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      headers: {...?options?.headers, 'Accept': "application/json"},
+      validateStatus: (status) => status != null && (status == 200),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" + Uri.encodeComponent(host) + "/cleanup",
+      options: _options,
+      cancelToken: cancelToken,
+    );
+    return models.HostCleanup.fromJson(response.data as Map<String, Object?>);
+  }
+
+  /// Delete old generations and clean the Nix store of a host
+  Future<models.ActionResponse> startHostCleanup({
+    Map<String, Object?> extra = const {
+      "openapi.security": [
+        {"bearer": []},
+        {"cookie": []},
+      ],
+      "openapi.securitySchemes": {
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "cookie": {"type": "apiKey", "name": "__Host-session", "in": "cookie"},
+      },
+    },
+    CancelToken? cancelToken,
+    Options? options,
+
+    /// Host id
+    required String host,
+    required models.HostCleanupRequest body,
+  }) async {
+    if (const {'', '.', '..'}.contains(Uri.encodeComponent(host))) {
+      throw ArgumentError('Invalid path segment.');
+    }
+    final _options = (options ?? Options()).copyWith(
+      method: "POST",
+      responseType: ResponseType.json,
+      extra: {...?options?.extra, ...extra},
+      contentType: "application/json",
+      headers: {
+        for (final entry
+            in (options?.headers ?? const <String, Object?>{}).entries)
+          if (entry.key.toLowerCase() != 'content-type') entry.key: entry.value,
+        'Accept': "application/json",
+      },
+      validateStatus: (status) => status != null && (status == 202),
+    );
+    final response = await _transport.request<dynamic>(
+      "/api/v1/hosts/" + Uri.encodeComponent(host) + "/cleanup",
+      options: _options,
+      data: convert.jsonEncode(body),
+      cancelToken: cancelToken,
+    );
+    return models.ActionResponse.fromJson(
+      response.data as Map<String, Object?>,
+    );
+  }
 
   /// List a host's NixOS generations
   Future<List<models.HostGeneration>> listHostGenerations({

@@ -6,6 +6,7 @@ import '../../../core/api.dart';
 import '../../../core/events.dart';
 import '../../../core/jobs.dart';
 import '../../../core/session.dart';
+import 'cleanup_provider.dart';
 
 /// The updates of every host and the rollout, read again whenever an event says
 /// that something about them changed. The signed-in layout keeps it alive.
@@ -62,6 +63,16 @@ class UpdatesController extends AsyncNotifier<UpdatesOverview> {
       options: Options(receiveTimeout: const Duration(seconds: 60)),
     );
     refresh();
+  }
+
+  /// Returns once the cleanup runs, which deletes [generations].
+  Future<void> cleanUp(String hostId, List<int> generations) async {
+    await _api.startHostCleanup(
+      host: hostId,
+      body: HostCleanupRequest(generations: generations),
+      options: Options(receiveTimeout: const Duration(seconds: 60)),
+    );
+    if (ref.mounted) ref.invalidate(cleanupProvider(hostId));
   }
 
   /// "Update all", one host after the other.

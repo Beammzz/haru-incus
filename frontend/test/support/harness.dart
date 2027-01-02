@@ -535,6 +535,32 @@ Map<String, Object?> hostGeneration(
   'nixos_version': nixosVersion,
 };
 
+/// `GET /api/v1/hosts/{host}/cleanup`.
+Map<String, Object?> hostCleanup({
+  List<int> removable = const [],
+  bool automatic = true,
+  Map<String, Object?>? last,
+}) => {'keep': 5, 'automatic': automatic, 'removable': removable, 'last': last};
+
+/// The last cleanup of [hostCleanup].
+Map<String, Object?> cleanupRun({
+  String state = 'succeeded',
+  bool automatic = false,
+  int startedAt = 1797742800,
+  List<int> deleted = const [3, 1],
+  String? freed = '4.2 GiB',
+  String? error,
+}) => {
+  'state': state,
+  'automatic': automatic,
+  'started_at': startedAt,
+  'finished_at': state == 'running' ? null : startedAt + 60,
+  'deleted': deleted,
+  'freed': freed,
+  'error': error,
+  'log': '==> Deleting what nothing uses from the Nix store',
+};
+
 /// A main page in the sidebar, by its label.
 Finder sidebarPage(String label) =>
     find.byKey(ValueKey('nav-${label.toLowerCase()}'));

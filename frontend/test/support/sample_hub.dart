@@ -561,6 +561,10 @@ Map<String, Object?> sampleReplies() {
       hostGeneration(42, current: true),
       hostGeneration(41, booted: true),
     ],
+    '$base/hosts/h-a/cleanup': hostCleanup(
+      removable: [36, 35],
+      last: cleanupRun(automatic: true),
+    ),
     '$base/updates': {
       'hosts': [
         hostUpdate(

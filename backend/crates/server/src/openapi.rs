@@ -162,6 +162,8 @@ impl Modify for Security {
         crate::updates::api::update,
         crate::updates::api::rollback,
         crate::updates::api::generations,
+        crate::updates::api::cleanup_info,
+        crate::updates::api::cleanup,
         crate::updates::api::reboot,
         crate::updates::api::shutdown,
         crate::keys::api::current,

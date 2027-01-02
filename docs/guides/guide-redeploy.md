@@ -3,7 +3,7 @@ id: guide-redeploy
 type: guide
 status: active
 tags: [deploy, nix, updates, enrollment, backup, network]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: Install HaruIncus again on every host, from nothing to a homelab that runs unattended, with a check after each step.
 ---
 
@@ -56,6 +56,7 @@ services.incus-ui-agent = {
   enable = true;
   update.enable = true;          # updates and rollbacks from the app
   # update.undoIfLost = true;    # default: a system that can't reach the hub within 10 min is undone
+  # update.cleanup.keep = 5;     # default: once a week, older generations and unused store paths go
   # update.allowReboot = false;  # where a reboot needs hands, such as flashing a boot image
 };
 ```
@@ -80,13 +81,13 @@ services.incus-ui-hub = {
 
 ### Every host: made for running alone
 ```nix
-nix.gc = { automatic = true; dates = "weekly"; options = "--delete-older-than 30d"; };
 services.journald.settings.Journal.SystemMaxUse = "1G";
 # On a PC. Restarts a machine whose kernel is stuck.
 boot.kernel.sysctl."kernel.panic" = 10;
 systemd.settings.Manager.RuntimeWatchdogSec = "60s";
 boot.loader.systemd-boot.configurationLimit = 20;   # with systemd-boot
 ```
+- Old generations and unused files of the Nix store go once a week by themselves (`services.incus-ui-agent.update.cleanup`). With a `nix.gc.automatic` of your own, only that one runs. A host without `update.enable` needs it: `nix.gc = { automatic = true; dates = "weekly"; options = "--delete-older-than 30d"; };`
 - Don't turn on `system.autoUpgrade` beside this. It knows nothing of the other hosts, doesn't undo a bad system, and the two would change `flake.lock` against each other.
 - The instances that should come back after a power cut need `boot.autostart` (in the app: Config → Settings).
 

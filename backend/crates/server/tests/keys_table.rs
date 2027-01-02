@@ -149,6 +149,7 @@ const RULES: &[(&str, Rule)] = &[
         "listHostGenerations",
         Rule::Needs(Area::Updates, Level::Read),
     ),
+    ("getHostCleanup", Rule::Needs(Area::Updates, Level::Read)),
     // Write endpoints (Task 5)
     ("instanceAction", Rule::Needs(Area::Instances, Level::Write)),
     ("deleteInstance", Rule::Needs(Area::Delete, Level::Write)),
@@ -173,6 +174,7 @@ const RULES: &[(&str, Rule)] = &[
         "startHostRollback",
         Rule::Needs(Area::Updates, Level::Write),
     ),
+    ("startHostCleanup", Rule::Needs(Area::Updates, Level::Write)),
     ("rebootHost", Rule::Needs(Area::Updates, Level::Write)),
     ("shutdownHost", Rule::Needs(Area::Updates, Level::Write)),
     // Sockets (Task 6)
@@ -303,6 +305,7 @@ fn materialize(op_id: &str, path: &str, host: &str) -> (String, Option<Value>) {
     let body = match op_id {
         "previewHostUpdate" | "startHostUpdate" | "startRollout" => Some(json!({"scope": "all"})),
         "checkUpdates" => Some(json!({})),
+        "startHostCleanup" => Some(json!({"generations": []})),
         "instanceAction" => Some(json!({"action": "start", "force": false})),
         "createInstance" => Some(json!({
             "kind": "image",

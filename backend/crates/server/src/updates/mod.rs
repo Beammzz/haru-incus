@@ -171,6 +171,46 @@ pub struct HostGeneration {
     pub nixos_version: Option<String>,
 }
 
+/// What a cleanup would delete on a host, and the last one. All of it comes from
+/// the host, which also cleans itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HostCleanup {
+    /// How many of the newest generations always stay.
+    pub keep: u32,
+    /// Whether the host cleans itself once a week.
+    pub automatic: bool,
+    /// The generations that a cleanup would delete now, newest first.
+    pub removable: Vec<u32>,
+    #[schema(required = true)]
+    pub last: Option<CleanupRun>,
+}
+
+/// A cleanup that runs or has ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CleanupRun {
+    pub state: CleanupState,
+    pub automatic: bool,
+    pub started_at: i64,
+    #[schema(required = true)]
+    pub finished_at: Option<i64>,
+    /// The generations it deleted.
+    pub deleted: Vec<u32>,
+    /// What it freed, such as `4.2 GiB`, if nix said so.
+    #[schema(required = true)]
+    pub freed: Option<String>,
+    #[schema(required = true)]
+    pub error: Option<String>,
+    pub log: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupState {
+    Running,
+    Succeeded,
+    Failed,
+}
+
 /// Metadata for a host update or rollback run (without the full log body).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UpdateRunSummary {
