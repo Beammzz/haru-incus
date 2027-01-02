@@ -11,7 +11,7 @@ use server::rdp::store;
 mod common;
 
 use common::incus::{Fault, LIST, features, kept_as, wait_until_async};
-use common::oci::{NEW, OLD, Test, setup, with_a_kept_one};
+use common::oci::{NEW, OLD, Test, setup, setup_without_cache, with_a_kept_one};
 
 fn projects_url(t: &Test) -> String {
     format!("/api/v1/hosts/{}/projects", t.env.host)
@@ -65,7 +65,10 @@ async fn move_refused(t: &Test, from: &str, to: &str, status: StatusCode) -> Str
 
 /// `web` stopped, with its kept version, and a project `media`.
 async fn with_media() -> Test {
-    let t = setup().await;
+    add_media(setup().await)
+}
+
+fn add_media(t: Test) -> Test {
     with_a_kept_one(&t.incus);
     let web = t.incus.instance("web")["config"]["volatile.uuid"].clone();
     t.incus.edit("web-old", |old| {
@@ -495,7 +498,7 @@ async fn a_move_locks_its_names_in_both() {
 /// A `.rdp` file opens an instance of one project.
 #[tokio::test]
 async fn a_move_revokes_the_rdp_files() {
-    let mut t = with_media().await;
+    let mut t = add_media(setup_without_cache().await);
     let (db, host) = (t.env.hub.state.db.clone(), t.env.host.clone());
     let files = [
         ("default", "web", 0),
