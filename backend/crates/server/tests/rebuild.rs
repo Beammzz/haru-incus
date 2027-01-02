@@ -336,6 +336,18 @@ async fn every_failing_step_is_undone() {
     assert!(undone > 10, "{undone}");
 }
 
+/// It is stopped before anything is marked, and starts again if the swap fails.
+#[tokio::test]
+async fn it_is_started_again_if_it_cannot_be_marked() {
+    let mut t = with_web().await;
+    let before = t.incus.instances();
+    t.incus
+        .fail_next("PATCH", "/1.0/instances/web", "database is locked");
+    let job = rebuild(&mut t, "debian/13").await;
+    assert_eq!(job["message"], format!("database is locked{BACK}"));
+    assert_eq!(t.incus.instances(), before);
+}
+
 /// What is on its disk may be all there is to go back to.
 #[tokio::test]
 async fn a_vm_that_ignores_the_shutdown_is_not_forced() {
@@ -354,6 +366,16 @@ async fn a_vm_that_ignores_the_shutdown_is_not_forced() {
         .map(|call| (&call.body["force"], &call.body["timeout"]))
         .collect();
     assert_eq!(sent, [(&json!(false), &json!(60))]);
+    // Nothing else was asked of it, as Incus has it locked until it stops.
+    let edits = calls.iter().filter(|call| call.method == "PATCH");
+    assert_eq!(edits.count(), 0);
+
+    // As the job says.
+    let force = json!({"action": "stop", "force": true});
+    let (_, reply) = t.env.action("web", force).await;
+    let job = t.env.finished(reply["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "success", "{job}");
+    rebuilt(&mut t, "debian/13").await;
 }
 
 /// Both would write to the same volumes.

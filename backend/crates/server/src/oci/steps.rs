@@ -72,11 +72,17 @@ pub enum Change {
         name: String,
         uuid: String,
     },
-    /// It gets `seconds` to do it.
     Stop {
         name: String,
         of: String,
         force: bool,
+    },
+    /// Stop one that isn't marked yet. It gets `seconds` and is never forced.
+    /// If it still runs then, Incus keeps it locked until it does stop: nothing
+    /// can be written to it, so nothing may be left to undo on it.
+    StopClean {
+        name: String,
+        uuid: String,
         seconds: u32,
     },
     /// Refused unless it is stopped and its config has `mark` = `of`.
@@ -108,13 +114,12 @@ impl Change {
                 let body = json!({"action": "start", "timeout": 30});
                 ("PUT", path(name) + "/state", Some(body))
             }
-            Change::Stop {
-                name,
-                force,
-                seconds,
-                ..
-            } => {
-                let body = json!({"action": "stop", "timeout": seconds, "force": force});
+            Change::Stop { name, force, .. } => {
+                let body = json!({"action": "stop", "timeout": 30, "force": force});
+                ("PUT", path(name) + "/state", Some(body))
+            }
+            Change::StopClean { name, seconds, .. } => {
+                let body = json!({"action": "stop", "timeout": seconds, "force": false});
                 ("PUT", path(name) + "/state", Some(body))
             }
             Change::Delete { name, .. } => ("DELETE", path(name), None),
@@ -137,6 +142,7 @@ impl Change {
             Change::Set { name, .. }
             | Change::Start { name, .. }
             | Change::Stop { name, .. }
+            | Change::StopClean { name, .. }
             | Change::Delete { name, .. } => vec![name],
         }
     }
@@ -610,6 +616,11 @@ impl Target {
             }
             Change::Stop { name, of, .. } => {
                 let record = self.expect(name, |r| is_version(r, of)).await?;
+                let made = record["status"] == "Stopped";
+                (record, made)
+            }
+            Change::StopClean { name, uuid, .. } => {
+                let record = self.expect(name, |r| is_same(r, uuid)).await?;
                 let made = record["status"] == "Stopped";
                 (record, made)
             }

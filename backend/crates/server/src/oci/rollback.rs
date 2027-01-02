@@ -19,8 +19,8 @@ use crate::oci::steps::{
     is_kept_for, is_version, uuid,
 };
 use crate::oci::swap::{
-    MACS, RUNNING, STOP_SECS, StopBy, macs, make, rename_version, set_both, set_config, swap_from,
-    unmarked, without,
+    MACS, RUNNING, StopBy, macs, make, rename_version, set_both, set_config, swap_from, unmarked,
+    without,
 };
 use crate::oci::update::{clean_up, delete_new, hide_secrets, last_swap, refusal};
 use crate::projects::{InProject, ProjectQuery};
@@ -205,7 +205,6 @@ fn make_way(
         name: place.to_owned(),
         of: name.to_owned(),
         force: false,
-        seconds: STOP_SECS,
     };
     let macs_then: Map<String, Value> =
         serde_json::from_str(config_value(kept, MACS)).unwrap_or_default();

@@ -25,9 +25,9 @@ Checks that cannot be verified by unit tests alone and should be run by hand on 
 
 ## Pause, rebuild & bulk actions
 - [ ] **Pause and resume** a container and a VM: the app says Paused, and both go on where they were.
-- [ ] **Rebuild a container and a VM with a fixed IP address:** settings, volumes and the address stay, the files of the old system are in `<name>-old`. Then roll back, and forward again.
+- [ ] **Rebuild a container and a VM with a fixed IP address:** settings, volumes and the address stay, the files of the old system are in `<name>-old`. Then roll back, and forward again; see whether cloud-init ran again on the old one.
 - [ ] **Rebuild a VM that has a block volume:** the volume is on the new system, and back on the old one after a rollback.
-- [ ] **Rebuild a VM that ignores the shutdown:** after 60 s it says to force stop it first, and the VM still runs.
+- [ ] **Rebuild a VM that ignores the shutdown:** after 60 s it says to force stop it first. The VM still runs and has no `user.incusui.*` keys; after a force stop it can be edited and rebuilt.
 - [ ] **Update an OCI container with a fixed IP address:** it keeps the address (before this, Incus refused the update).
 - [ ] **Bulk actions:** select several instances in a browser and on a phone (long press), stop, start and delete them; one that fails doesn't stop the others.
 

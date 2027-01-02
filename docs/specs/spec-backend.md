@@ -862,7 +862,9 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
   - `alias` and `local` as in a create. `400` if there is no such image for the instance's type and the host's architecture. `409` for an OCI container ("it is an app container; use Update instead")
     and for dependent volumes. Snapshots are no obstacle: they stay with `<name>-old`.
   - A VM gets what its new image needs: `security.secureboot = false`, and the `agent:config` disk unless it has one.
-  - The old system gets 60 s to shut down and is never forced, as its disk is what a rollback goes back to. Else the marks come off, `<name>-new` is deleted, and the job says "it didn't stop within 60 s; force stop it first".
+  - The old system gets 60 s to shut down and is never forced, as its disk is what a rollback goes back to. Else `<name>-new` is deleted, and the job says "it didn't stop within 60 s; force stop it first".
+    So it is stopped before it is marked: after such a timeout Incus 7.0 keeps the instance locked until it does stop ("Instance is busy running a "stop" operation"), and the marks couldn't be taken off.
+    If the hub dies between the stop and the marks, `<name>` is left stopped beside a leftover `<name>-new`, which the next rebuild deletes.
   - There is no `user.incusui.image`, so only `successor` ties `<name>-old` to `<name>`. An unfinished `<name>-new` may not start while there is any `<name>`.
 - `POST .../{name}/oci/rollback` → `202 {job_id}` (`rollbackInstance`), after an update or a rebuild. There may be no instance `<name>` when it is needed, so `404` is only for the host; the job says what is wrong with
   the instances. The job (`instance.rollback`) first waits up to 2 min for operations a dead hub left running on

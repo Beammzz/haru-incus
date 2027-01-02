@@ -24,14 +24,12 @@ pub(super) const RUNNING: &str = "user.incusui.running";
 /// What becomes of a version that doesn't shut down when it is asked to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StopBy {
-    /// It is cut off after [`STOP_SECS`].
+    /// It is cut off after 30 s.
     OrForce,
-    /// It gets this many seconds, and if it still runs then, the swap ends.
+    /// It gets this many seconds, and if it still runs then, the swap ends with
+    /// nothing changed.
     CleanWithin(u32),
 }
-
-/// How long a version gets to shut down before it is cut off.
-pub(super) const STOP_SECS: u32 = 30;
 
 struct Step {
     change: Change,
@@ -157,7 +155,8 @@ pub(super) fn unmarked(record: &Value) -> Map<String, Value> {
 ///
 /// The hub may die at any point, so all that a repair needs is on the host: the
 /// marks on `name` are the first thing made and the last undone, `incoming`
-/// gets the same with the MACs, and is unmarked last.
+/// gets the same with the MACs, and is unmarked last. Only a clean stop comes
+/// before: see [`Change::StopClean`].
 pub async fn swap(target: &Target, name: &str, incoming: &str, start: bool) -> Result<(), String> {
     let current = target.read(name).await?.ok_or_else(|| missing(name))?;
     swap_from(target, name, &current, incoming, start, StopBy::OrForce).await
@@ -173,26 +172,17 @@ pub async fn swap_from(
     start: bool,
     stop_by: StopBy,
 ) -> Result<(), String> {
-    let steps = plan(target, name, current, incoming, start, stop_by).await?;
+    let steps = plan(target, name, current, incoming, start).await?;
+    if let StopBy::CleanWithin(seconds) = stop_by {
+        stop_clean(target, name, current, seconds).await?;
+    }
     for (i, step) in steps.iter().enumerate() {
-        if let StopBy::CleanWithin(seconds) = stop_by
-            && matches!(step.change, Change::Stop { .. })
-        {
-            let Err(why) = target.ensure(&step.change).await else {
-                continue;
-            };
-            let why = match target.is_made(&step.change).await {
-                Ok(false) => format!("it didn't stop within {seconds} s; force stop it first"),
-                // It did after all, or nobody knows.
-                _ => why,
-            };
-            // Nothing has taken its place yet.
-            return Err(match undo(target, name, &steps[..=i]).await {
-                None => why,
-                Some(trouble) => format!("{why}; {trouble}"),
-            });
-        }
-        let result = match make(target, &step.change).await {
+        let made = match stop_by {
+            StopBy::OrForce => make(target, &step.change).await,
+            // Someone may have started it again.
+            StopBy::CleanWithin(_) => target.ensure(&step.change).await,
+        };
+        let result = match made {
             Ok(true) if step.settle => keeps_running(target, &step.change).await,
             result => result.map(drop),
         };
@@ -206,13 +196,39 @@ pub async fn swap_from(
     Ok(())
 }
 
+/// Stop the instance of `current`, which isn't marked yet, without ever cutting
+/// it off. If the hub dies now, it is stopped beside a leftover new version,
+/// which the next swap deletes.
+async fn stop_clean(
+    target: &Target,
+    name: &str,
+    current: &Value,
+    seconds: u32,
+) -> Result<(), String> {
+    let stop = Change::StopClean {
+        name: name.to_owned(),
+        uuid: uuid(current).to_owned(),
+        seconds,
+    };
+    let Err(why) = target.ensure(&stop).await else {
+        return Ok(());
+    };
+    match target.is_made(&stop).await {
+        // At the last moment.
+        Ok(true) => Ok(()),
+        Ok(false) if why.contains("deadline exceeded") => Err(format!(
+            "it didn't stop within {seconds} s; force stop it first"
+        )),
+        _ => Err(why),
+    }
+}
+
 async fn plan(
     target: &Target,
     name: &str,
     current: &Value,
     incoming: &str,
     start: bool,
-    stop_by: StopBy,
 ) -> Result<Vec<Step>, String> {
     let (old, new) = (format!("{name}-old"), format!("{name}-new"));
     let next = target
@@ -230,10 +246,6 @@ async fn plan(
         name: name.to_owned(),
         of: name.to_owned(),
         force,
-        seconds: match stop_by {
-            StopBy::CleanWithin(seconds) if !force => seconds,
-            _ => STOP_SECS,
-        },
     };
     let was_running = current["status"] == "Running";
     let macs = macs(current);
@@ -334,13 +346,11 @@ pub(super) async fn make(target: &Target, change: &Change) -> Result<bool, Strin
             name,
             of,
             force: false,
-            ..
         } if result.is_err() => {
             let forced = Change::Stop {
                 name: name.clone(),
                 of: of.clone(),
                 force: true,
-                seconds: STOP_SECS,
             };
             target.ensure(&forced).await
         }

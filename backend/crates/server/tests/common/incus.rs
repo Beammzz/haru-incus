@@ -438,6 +438,8 @@ struct World {
     fault_after_create: Option<(usize, Fault)>,
     exits: Option<String>,
     ignores_shutdown: Option<String>,
+    /// Locked by such a stop.
+    stuck: Option<String>,
     never_starts: Option<String>,
     hooks: Vec<Hook>,
     /// `None`: they never come, as after a power loss.
@@ -591,7 +593,8 @@ impl FakeIncus {
         world.snapshot(name, "snap0");
     }
 
-    /// A stop of `name` that isn't forced does nothing, until it times out.
+    /// A stop of `name` that isn't forced does nothing, until it times out. As
+    /// in 7.0.2 its lock then stays until the instance stops.
     pub fn ignores_shutdown(&self, name: &str) {
         self.0.lock().unwrap().ignores_shutdown = Some(name.to_owned());
     }
@@ -1216,6 +1219,7 @@ impl World {
                     if action == "stop" && !forced && w.ignores_shutdown.as_ref() == Some(&name) {
                         let text = "Failed shutting down instance, status is \"Running\": \
                                     context deadline exceeded";
+                        w.stuck = Some(name);
                         return Err(text.into());
                     }
                     w.set_state(&name, &action)
@@ -1568,7 +1572,7 @@ impl World {
 
     fn is_locked(&self, name: &str) -> bool {
         let locks = |hook: &Hook| hook.name == name && hook.phase != Phase::Coming;
-        self.hooks.iter().any(locks)
+        self.hooks.iter().any(locks) || self.stuck.as_deref() == Some(name)
     }
 
     /// As Incus gives it: an instance with a stop lock is `Running`.
@@ -1844,6 +1848,7 @@ impl World {
             if !running {
                 return Err("The instance is already stopped".into());
             }
+            self.stuck.take_if(|stuck| stuck == name);
             // It waits for hooks that are under way.
             while self.is_locked(name) {
                 self.advance_hooks();
