@@ -77,6 +77,25 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
     ),
   );
 
+  /// Swap in a fresh system made from an image: one of the image server, or with
+  /// [local] the fingerprint of one that the host keeps.
+  Future<bool> rebuild(
+    InstanceRef instance, {
+    required String alias,
+    required bool local,
+  }) => _busy(
+    instance,
+    InstanceOp.rebuild,
+    () => _follow(
+      _api.rebuildInstance(
+        host: instance.hostId,
+        project: instance.queryProject,
+        name: instance.name,
+        body: RebuildInstance(alias: alias, local: local),
+      ),
+    ),
+  );
+
   /// Without a [name] Incus picks one.
   Future<bool> createSnapshot(
     InstanceRef instance, {

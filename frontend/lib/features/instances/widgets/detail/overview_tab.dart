@@ -18,6 +18,8 @@ import '../../providers/instance_detail_provider.dart';
 import 'detail_placeholder.dart';
 import 'image_card.dart';
 import 'network_card.dart';
+import 'previous_card.dart';
+import 'swap.dart';
 import 'volumes_card.dart';
 
 /// Usage and facts. While it is on screen and the instance runs, it reads the
@@ -95,6 +97,16 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
             online: widget.online,
             current: widget.state.error == null,
           );
+    final summary = detail.summary;
+    final swap = watchSwap(
+      ref,
+      summary,
+      online: widget.online,
+      current: widget.state.error == null,
+    );
+    final previous = PreviousCard.isNeeded(summary, swap)
+        ? PreviousCard(instance: summary, state: swap)
+        : null;
     final network = NetworkCard(detail);
     final volumes = volumeDevices(detail).isEmpty
         ? null
@@ -126,7 +138,7 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               spacing: Space.lg,
               children: [
-                Expanded(flex: 3, child: column([usage, ?image])),
+                Expanded(flex: 3, child: column([usage, ?image, ?previous])),
                 Expanded(
                   flex: 2,
                   child: column([network, ?volumes, ?limits, ?project, facts]),
@@ -136,6 +148,7 @@ class _OverviewTabState extends ConsumerState<OverviewTab> {
           : column([
               usage,
               ?image,
+              ?previous,
               network,
               ?volumes,
               ?limits,

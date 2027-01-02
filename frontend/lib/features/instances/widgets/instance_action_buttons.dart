@@ -1,7 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../api/incus_ui_api.dart' show InstanceSummary;
+import '../../../api/incus_ui_api.dart' show Kind, InstanceSummary;
 import '../../../core/api.dart';
 import '../../../core/confirm.dart';
 import '../../../core/jobs.dart';
@@ -13,6 +13,7 @@ import '../data/instance_op.dart';
 import '../data/instance_view.dart';
 import '../providers/instance_actions.dart';
 import '../providers/pins_provider.dart';
+import 'rebuild_dialog.dart';
 
 /// While something runs on the instance [instanceKey].
 class BusyMark extends StatelessWidget {
@@ -44,6 +45,7 @@ IconData opIcon(InstanceOp op) => switch (op) {
   InstanceOp.restart => Icons.restart_alt,
   InstanceOp.forceStop => Icons.bolt,
   InstanceOp.delete => Icons.delete_outline,
+  InstanceOp.rebuild => Icons.cached,
   _ => Icons.stop,
 };
 
@@ -64,6 +66,25 @@ Future<void> _run(
   }
   final ops = ref.read(instanceActionsProvider.notifier);
   await runOp(context, op, instance.name, () => ops.run(instance.ref, op));
+}
+
+Future<void> _rebuild(
+  BuildContext context,
+  WidgetRef ref,
+  InstanceSummary instance,
+) async {
+  final from = await showDialog<RebuildFrom>(
+    context: context,
+    builder: (_) => RebuildDialog(instance),
+  );
+  if (from == null || !context.mounted) return;
+  final ops = ref.read(instanceActionsProvider.notifier);
+  await runOp(
+    context,
+    InstanceOp.rebuild,
+    instance.name,
+    () => ops.rebuild(instance.ref, alias: from.alias, local: from.local),
+  );
 }
 
 /// In a table: stop and restart when running, resume and stop when paused, else
@@ -169,6 +190,11 @@ class InstancePageActions extends ConsumerWidget {
     );
     VoidCallback? start(InstanceOp op) =>
         enabled && !busy ? () => _run(context, ref, instance, op) : null;
+    // An OCI container has Update.
+    final rebuildable =
+        instance.kind != Kind.oci &&
+        instance.previousOf == null &&
+        instance.newFor == null;
     // Here, not in the menu's builder: it watches what the entries need.
     final transfers = transferEntries(
       context,
@@ -261,6 +287,16 @@ class InstancePageActions extends ConsumerWidget {
               'Publish as image',
               enabled && !busy ? onPublish : null,
             ),
+            if (rebuildable)
+              item(
+                InstanceOp.rebuild.name,
+                opIcon(InstanceOp.rebuild),
+                InstanceOp.rebuild.label,
+                enabled && !busy && !instance.isPaused
+                    ? () => _rebuild(context, ref, instance)
+                    : null,
+                instance.isPaused ? 'Resume it first' : null,
+              ),
             for (final entry in transfers)
               item(entry.name, entry.icon, entry.label, entry.run, entry.why),
             item(

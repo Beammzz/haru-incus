@@ -65,6 +65,12 @@ extension InstanceView on InstanceSummary {
 
   String get key => ref.key;
 
+  /// Whether it is the version of [other] from before its last swap.
+  bool isKeptFor(InstanceRef other) =>
+      previousOf == other.name &&
+      hostId == other.hostId &&
+      inProject == other.project;
+
   bool get isRunning => status == 'Running';
 
   bool get isPaused => status == 'Frozen';

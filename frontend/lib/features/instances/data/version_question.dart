@@ -16,6 +16,16 @@ Question rollBackQuestion(InstanceRef target) => (
   action: 'Roll back',
 );
 
+/// Roll [target] back while it is marked as unfinished, by its last [swap].
+Question finishQuestion(InstanceRef target, String swap) => (
+  target: target,
+  title: 'Finish or undo the $swap of ${target.name}?',
+  text:
+      'If the version before it is still there, it comes back and the new one '
+      'is deleted.',
+  action: 'Roll back',
+);
+
 /// What "Restore as x" asks about [kept], a kept version of x. It depends on
 /// what the hub's rollback does with what is at x (`oci/rollback.rs`).
 Question restoreQuestion(List<InstanceSummary> list, InstanceSummary kept) {

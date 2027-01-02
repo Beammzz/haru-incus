@@ -57,6 +57,7 @@ extension TaskView on Task {
     ('instance.delete', _) => 'Delete',
     ('instance.update', _) => 'Update image',
     ('instance.rollback', _) => 'Roll back',
+    ('instance.rebuild', _) => 'Rebuild',
     ('instance.move', final to?) => 'Move to $to',
     ('instance.rename', _) => 'Rename',
     ('instance.copy', _) => 'Copy',
