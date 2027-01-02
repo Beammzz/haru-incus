@@ -76,6 +76,11 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Instances table: a press on a column's name sorts by it, a second one turns it round. Names, addresses and images are in the monospace font. The main IPv4 address shows (without one, the first that isn't internal), the rest as "+n" with a tooltip; internal ones aren't counted. A search for another address shows that one, with its interface.
   Phone rows have no buttons, so none is pressed while scrolling. When nothing matches, "Clear filters" resets the search and all filters.
+- Several instances at once: checkboxes in the table, with one for all rows shown. On a phone a long press starts selecting, then a tap selects; Back ends it.
+  A bar over the table (on a phone below the list, so that no row moves) has Start, Stop, Restart, Pause, Resume and Delete, each with the number of selected ones it fits; it is off at 0. Start leaves out kept and unfinished versions.
+  One that a filter hides, whose host goes offline or that something runs on is no longer selected. What was asked about is looked at again before it is sent, so one that left the list meanwhile isn't touched.
+  Stop and Restart ask once with the names. Delete also says which run and are force-stopped, and asks to type how many. Each instance is its own job through the same endpoints as by itself, all sent at once; one message at the end, "Stopped 2 of 3. db1: Instance is busy".
+- The app says "Paused" for Incus's status `Frozen`.
 - Overview: usage and image on the left, network and details on the right; one column on a phone. Network lists each address with its interface, the tag Main, NIC or VPN, and a button to copy it, the main one first.
   Internal addresses (`docker0`, `br-*` and `veth*`, see [spec-backend](spec-backend.md)) are folded as "n internal bridges": nothing outside the instance can reach them.
 - Projects ([spec-projects](spec-projects.md)): an instance is its host, project and name (`InstanceRef`); `default` is never written, neither in the URL nor in a request or a pin.

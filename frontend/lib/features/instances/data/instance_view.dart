@@ -69,6 +69,8 @@ extension InstanceView on InstanceSummary {
 
   bool get isPaused => status == 'Frozen';
 
+  String get statusName => statusNameOf(status);
+
   /// Anything else can be stuck, so it can be force-stopped.
   bool get isStopped => status == 'Stopped';
 
@@ -126,6 +128,9 @@ extension InstanceView on InstanceSummary {
   };
 }
 
+/// What the app calls a status of Incus.
+String statusNameOf(String status) => status == 'Frozen' ? 'Paused' : status;
+
 final _ipPart = RegExp(r'^[\d.]+$');
 
 String kindLabel(Kind kind) => switch (kind) {
@@ -148,7 +153,7 @@ List<InstanceSummary> sortInstances(
     InstanceSort.name => text(a.name, b.name),
     InstanceSort.host => text(a.hostName, b.hostName),
     InstanceSort.type => text(kindLabel(a.kind), kindLabel(b.kind)),
-    InstanceSort.status => text(a.status, b.status),
+    InstanceSort.status => text(a.statusName, b.statusName),
     InstanceSort.ipv4 => _ipNumber(a).compareTo(_ipNumber(b)),
     InstanceSort.image => text(a.image ?? '', b.image ?? ''),
   };

@@ -29,14 +29,18 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
       _busy(instance, op, () => _action(instance, op));
 
   /// A running instance is force-stopped first. An ephemeral one is then gone
-  /// already: Incus deletes it when it stops.
+  /// already: Incus deletes it when it stops. Without [ephemeral] the hub is
+  /// asked.
   Future<bool> delete(
     InstanceRef instance, {
     required bool running,
-    required bool ephemeral,
+    bool? ephemeral,
   }) => _busy(instance, InstanceOp.delete, () async {
-    if (running) await _action(instance, InstanceOp.forceStop);
-    if (running && ephemeral) return;
+    if (running) {
+      final goes = ephemeral ?? await _isEphemeral(instance);
+      await _action(instance, InstanceOp.forceStop);
+      if (goes) return;
+    }
     await _follow(
       _api.deleteInstance(
         host: instance.hostId,
@@ -166,6 +170,15 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
           ),
         ),
       );
+
+  Future<bool> _isEphemeral(InstanceRef instance) async {
+    final detail = await _api.getInstance(
+      host: instance.hostId,
+      project: instance.queryProject,
+      name: instance.name,
+    );
+    return detail.ephemeral;
+  }
 
   Future<void> _action(InstanceRef instance, InstanceOp op) => _follow(
     _api.instanceAction(

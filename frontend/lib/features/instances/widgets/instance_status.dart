@@ -22,7 +22,7 @@ class InstanceStatus extends StatelessWidget {
     tone: availability.online && !instance.stale
         ? instance.statusTone
         : StatusTone.offline,
-    text: instance.status,
+    text: instance.statusName,
     detail: availability.note,
   );
 }
