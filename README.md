@@ -31,7 +31,7 @@ so the hosts need no open port for it. The app (Flutter) runs in the browser, on
 
 What it is for, and what it leaves out: [docs/specs/spec-v1-overview.md](docs/specs/spec-v1-overview.md).
 
-**Status:** version 1.7, made for the author's own hosts (NixOS, Incus 7.0). It's young: expect changes
+**Status:** version 1.8, made for the author's own hosts (NixOS, Incus 7.0). It's young: expect changes
 between versions. The agent runs as root on each host, so read [docs/specs/spec-agent.md](docs/specs/spec-agent.md) before you install it.
 
 ## Install
