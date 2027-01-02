@@ -21,6 +21,18 @@ pub const SETTLE: Duration = Duration::from_secs(5);
 pub(super) const MACS: &str = "user.incusui.macs";
 pub(super) const RUNNING: &str = "user.incusui.running";
 
+/// What becomes of a version that doesn't shut down when it is asked to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StopBy {
+    /// It is cut off after [`STOP_SECS`].
+    OrForce,
+    /// It gets this many seconds, and if it still runs then, the swap ends.
+    CleanWithin(u32),
+}
+
+/// How long a version gets to shut down before it is cut off.
+pub(super) const STOP_SECS: u32 = 30;
+
 struct Step {
     change: Change,
     /// Made in this order.
@@ -148,7 +160,7 @@ pub(super) fn unmarked(record: &Value) -> Map<String, Value> {
 /// gets the same with the MACs, and is unmarked last.
 pub async fn swap(target: &Target, name: &str, incoming: &str, start: bool) -> Result<(), String> {
     let current = target.read(name).await?.ok_or_else(|| missing(name))?;
-    swap_from(target, name, &current, incoming, start).await
+    swap_from(target, name, &current, incoming, start, StopBy::OrForce).await
 }
 
 /// [`swap`] for a caller that has checked the record `current` of `name`: an
@@ -159,16 +171,36 @@ pub async fn swap_from(
     current: &Value,
     incoming: &str,
     start: bool,
+    stop_by: StopBy,
 ) -> Result<(), String> {
-    let steps = plan(target, name, current, incoming, start).await?;
+    let steps = plan(target, name, current, incoming, start, stop_by).await?;
     for (i, step) in steps.iter().enumerate() {
+        if let StopBy::CleanWithin(seconds) = stop_by
+            && matches!(step.change, Change::Stop { .. })
+        {
+            let Err(why) = target.ensure(&step.change).await else {
+                continue;
+            };
+            let why = match target.is_made(&step.change).await {
+                Ok(false) => format!("it didn't stop within {seconds} s; force stop it first"),
+                // It did after all, or nobody knows.
+                _ => why,
+            };
+            // Nothing has taken its place yet.
+            return Err(match undo(target, name, &steps[..=i]).await {
+                None => why,
+                Some(trouble) => format!("{why}; {trouble}"),
+            });
+        }
         let result = match make(target, &step.change).await {
             Ok(true) if step.settle => keeps_running(target, &step.change).await,
             result => result.map(drop),
         };
         if let Err(why) = result {
             // The failed one too: it may have come halfway.
-            return Err(undo(target, name, &steps[..=i], &why).await);
+            let end = undo(target, name, &steps[..=i]).await;
+            let end = end.unwrap_or_else(|| "the previous version is back".to_owned());
+            return Err(format!("{why}; {end}"));
         }
     }
     Ok(())
@@ -180,6 +212,7 @@ async fn plan(
     current: &Value,
     incoming: &str,
     start: bool,
+    stop_by: StopBy,
 ) -> Result<Vec<Step>, String> {
     let (old, new) = (format!("{name}-old"), format!("{name}-new"));
     let next = target
@@ -197,6 +230,10 @@ async fn plan(
         name: name.to_owned(),
         of: name.to_owned(),
         force,
+        seconds: match stop_by {
+            StopBy::CleanWithin(seconds) if !force => seconds,
+            _ => STOP_SECS,
+        },
     };
     let was_running = current["status"] == "Running";
     let macs = macs(current);
@@ -297,11 +334,13 @@ pub(super) async fn make(target: &Target, change: &Change) -> Result<bool, Strin
             name,
             of,
             force: false,
+            ..
         } if result.is_err() => {
             let forced = Change::Stop {
                 name: name.clone(),
                 of: of.clone(),
                 force: true,
+                seconds: STOP_SECS,
             };
             target.ensure(&forced).await
         }
@@ -318,8 +357,9 @@ async fn keeps_running(target: &Target, start: &Change) -> Result<(), String> {
     Ok(())
 }
 
-/// Undo `steps`, last one first, and give the message for the job.
-async fn undo(target: &Target, name: &str, steps: &[Step], why: &str) -> String {
+/// Undo `steps`, last one first. If that fails, give why and where the old
+/// version is, for the job's message.
+async fn undo(target: &Target, name: &str, steps: &[Step]) -> Option<String> {
     for (i, step) in steps.iter().enumerate().rev() {
         for undo in &step.undo {
             let Err(text) = target.ensure(undo).await else {
@@ -329,8 +369,10 @@ async fn undo(target: &Target, name: &str, steps: &[Step], why: &str) -> String 
                 .iter()
                 .any(|s| matches!(&s.change, Change::Rename { from, .. } if from == name));
             let suffix = if renamed { "-old" } else { "" };
-            return format!("{why}; going back failed: {text}. The old version is {name}{suffix}");
+            return Some(format!(
+                "going back failed: {text}. The old version is {name}{suffix}"
+            ));
         }
     }
-    format!("{why}; the previous version is back")
+    None
 }

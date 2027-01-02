@@ -594,6 +594,7 @@ fn changes(web: &Value) -> Vec<(Change, &'static str, &'static str, &'static str
                 name: name(),
                 of: name(),
                 force: false,
+                seconds: 30,
             },
             "GET",
             "stop:web:",
@@ -613,6 +614,7 @@ fn changes(web: &Value) -> Vec<(Change, &'static str, &'static str, &'static str
                 name: name(),
                 of: name(),
                 force: true,
+                seconds: 30,
             },
             "GET",
             "stop:web:",
@@ -1259,7 +1261,7 @@ async fn delete_protection_refuses_an_update() {
 async fn containers_that_cannot_be_swapped_are_refused() {
     let mut t = setup().await;
     t.incus.edit("web", |web| web["status"] = "Frozen".into());
-    assert_eq!(t.refused().await, "it is Frozen; start or stop it first");
+    assert_eq!(t.refused().await, "it is Frozen; resume or stop it first");
 
     let mut t = setup().await;
     t.incus.edit("web", |web| {

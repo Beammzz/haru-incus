@@ -504,37 +504,63 @@ impl CreateImage {
     }
 }
 
-/// What the create takes of the image.
-struct Image {
+/// The image that a request asks for.
+pub(crate) struct Pick<'a> {
+    pub kind: ImageType,
+    /// As in [`CreateImage`]; with `local`, the start of a fingerprint.
+    pub alias: &'a str,
+    pub local: bool,
+}
+
+/// What an instance takes of its image.
+pub(crate) struct Image {
     /// Incus's `source` of it.
-    source: Value,
+    pub source: Value,
     /// A VM of it can't boot with secure boot.
-    no_secure_boot: bool,
+    pub no_secure_boot: bool,
     /// A VM of it needs the disk of Incus's agent.
-    agent_disk: bool,
+    pub agent_disk: bool,
+    /// Whether it is known to have no cloud-init.
+    no_cloud_init: bool,
+}
+
+/// The image, if it is there and fits the type and the host.
+pub(crate) async fn pick_image(
+    state: &AppState,
+    host: &str,
+    project: &Project,
+    pick: Pick<'_>,
+) -> Result<Image, ApiError> {
+    if pick.local {
+        check_fingerprint("alias", pick.alias).map_err(ApiError::bad_request)?;
+    }
+    // An online host has said hello.
+    let hello = state.registry.host(host).and_then(|h| h.hello);
+    let arch = hello.ok_or(ApiError::HOST_OFFLINE)?.arch;
+    if pick.local {
+        from_host(state, host, project, &arch, &pick).await
+    } else {
+        from_server(state, &arch, &pick).await
+    }
 }
 
 /// The image server's image for a host of `arch`.
-async fn from_server(state: &AppState, arch: &str, req: &CreateImage) -> Result<Image, ApiError> {
+async fn from_server(state: &AppState, arch: &str, pick: &Pick<'_>) -> Result<Image, ApiError> {
     let catalog = state.images.catalog().await?;
-    let is_vm = req.kind == ImageType::Vm;
+    let is_vm = pick.kind == ImageType::Vm;
     let image = catalog
-        .find(arch, &req.alias)
+        .find(arch, pick.alias)
         .filter(|image| if is_vm { image.vm } else { image.container })
         .ok_or_else(|| ApiError::bad_request("alias: no such image for this host and type"))?;
-    if req.user_data.is_some() && !image.cloud {
-        return Err(ApiError::bad_request(
-            "user_data: this image has no cloud-init",
-        ));
-    }
     let says = |key: &str, value: &str| image.requirements.get(key).is_some_and(|v| v == value);
     Ok(Image {
         source: json!({
             "type": "image", "mode": "pull", "protocol": "simplestreams",
-            "server": SERVER, "alias": req.alias,
+            "server": SERVER, "alias": pick.alias,
         }),
         no_secure_boot: says("secureboot", "false"),
         agent_disk: says("cdrom_agent", "true"),
+        no_cloud_init: !image.cloud,
     })
 }
 
@@ -545,10 +571,10 @@ async fn from_host(
     host: &str,
     project: &Project,
     arch: &str,
-    req: &CreateImage,
+    pick: &Pick<'_>,
 ) -> Result<Image, ApiError> {
-    // `check` saw that it is hex digits.
-    let path = project.path(&format!("/1.0/images/{}", req.alias));
+    // `pick_image` saw that it is hex digits.
+    let path = project.path(&format!("/1.0/images/{}", pick.alias));
     let record = match incus::get(&state.registry, host, &path).await {
         Ok(record) => record,
         Err(e) if e.http == Some(404) => {
@@ -568,7 +594,7 @@ async fn from_host(
         Some("virtual-machine") => (ImageType::Vm, "a virtual machine"),
         _ => (ImageType::Container, "a container"),
     };
-    if req.kind != kind {
+    if pick.kind != kind {
         return Err(ApiError::bad_request(format!("type: the image is {is}")));
     }
     let made_for = record["architecture"].as_str().unwrap_or_default();
@@ -580,12 +606,13 @@ async fn from_host(
         )));
     }
     // Incus takes the start of a fingerprint.
-    let fingerprint = record["fingerprint"].as_str().unwrap_or(&req.alias);
+    let fingerprint = record["fingerprint"].as_str().unwrap_or(pick.alias);
     Ok(Image {
         source: json!({"type": "image", "fingerprint": fingerprint}),
         // Read as Incus reads them: without, it would refuse to start the VM.
         no_secure_boot: is_false(property("requirements.secureboot")),
         agent_disk: is_true(property("requirements.cdrom_agent")),
+        no_cloud_init: false,
     })
 }
 
@@ -878,14 +905,17 @@ pub async fn create(
     target::check_project(state, host, project)?;
     let is_vm = req.kind == ImageType::Vm;
 
-    // An online host has said hello.
-    let hello = state.registry.host(host).and_then(|h| h.hello);
-    let arch = hello.ok_or(ApiError::HOST_OFFLINE)?.arch;
-    let image = if req.local {
-        from_host(state, host, project, &arch, &req).await?
-    } else {
-        from_server(state, &arch, &req).await?
+    let pick = Pick {
+        kind: req.kind,
+        alias: &req.alias,
+        local: req.local,
     };
+    let image = pick_image(state, host, project, pick).await?;
+    if req.user_data.is_some() && image.no_cloud_init {
+        return Err(ApiError::bad_request(
+            "user_data: this image has no cloud-init",
+        ));
+    }
     if is_vm && let Err(why) = vm_support(&state.registry, host).await? {
         return Err(ApiError::bad_request(format!("type: {why}")));
     }

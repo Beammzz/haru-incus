@@ -8,7 +8,8 @@
 # given out in full, and roll it back there. Change an OCI container from a registry of the VM's own
 # as the editor does, and update it: what was changed stays. Change a profile that containers of two
 # projects have, and delete it once none does. Publish images, download and delete them, upload them
-# again as one file and as two, and make containers from them. Last, turn on updates and start one of
+# again as one file and as two, and make containers from them. Pause a container, and rebuild one with a
+# fixed address, which a rollback brings back. Last, turn on updates and start one of
 # a flake that can't be built, in the git repository of a normal user.
 # The whole takes long where it is emulated, so each of `parts` is also a test of
 # its own (`modules-<part>`): the same start, then only that part.
@@ -722,6 +723,53 @@ let
           assert (image["project"], image["description"]) == ("lab", "A machine"), image
           succeeds("DELETE", f"/local-images/{vm_print}?project=lab")
           assert vm_print not in [i["fingerprint"] for i in images()]
+
+      with subtest("pause and resume a container"):
+          def state_of(name):
+              return machine.succeed(f"incus list ^{name}$ -c s -f csv").strip()
+
+          machine.succeed("incus init tiny fixed -c limits.memory=64MiB")
+          machine.succeed(
+              "incus config device add fixed eth0 nic network=incusbr0 name=eth0 "
+              "ipv4.address=192.0.2.77 hwaddr=10:66:6a:00:00:77"
+          )
+          machine.succeed("incus start fixed")
+          machine.wait_until_succeeds("incus exec fixed -- sh -c 'echo old > /root/marker'")
+          succeeds("POST", "/instances/fixed/actions", {"action": "freeze"})
+          assert state_of("fixed") == "FROZEN", state_of("fixed")
+          code, reply = request("POST", "/instances/fixed/rebuild", {
+              "alias": named("tiny")["fingerprint"], "local": True,
+          })
+          assert code == 409, (code, reply)
+          assert "resume or stop it first" in reply["error"]["message"], reply
+          succeeds("POST", "/instances/fixed/actions", {"action": "unfreeze"})
+          assert state_of("fixed") == "RUNNING", state_of("fixed")
+
+      with subtest("a rebuild keeps the address and the old system"):
+          def card_of(name):
+              devices = json.loads(machine.succeed(f"incus query /1.0/instances/{name}"))["devices"]
+              return devices["eth0"].get("ipv4.address"), devices["eth0"].get("hwaddr")
+
+          def root_marker():
+              look = "incus exec fixed -- sh -c 'cat /root/marker 2>/dev/null || echo none'"
+              return machine.wait_until_succeeds(look, timeout=120).strip()
+
+          fixed_card = ("192.0.2.77", "10:66:6a:00:00:77")
+          machine.succeed("incus snapshot create fixed s0")
+          fresh = {"alias": named("tiny")["fingerprint"], "local": True}
+          succeeds("POST", "/instances/fixed/rebuild", fresh, timeout=600)
+          assert (state_of("fixed"), state_of("fixed-old")) == ("RUNNING", "STOPPED")
+          assert (card_of("fixed"), card_of("fixed-old")) == (fixed_card, (None, None))
+          assert root_marker() == "none"
+          assert machine.succeed("incus config get fixed limits.memory").strip() == "64MiB"
+          assert "s0" in machine.succeed("incus snapshot list fixed-old -f csv")
+
+      with subtest("roll a rebuild back, and forward"):
+          for want in ["old", "none"]:
+              succeeds("POST", "/instances/fixed/oci/rollback", timeout=600)
+              assert (state_of("fixed"), state_of("fixed-old")) == ("RUNNING", "STOPPED")
+              assert (card_of("fixed"), card_of("fixed-old")) == (fixed_card, (None, None))
+              assert root_marker() == want
     '';
     updates = ''
       with subtest("the flake is in the repository of a normal user"):

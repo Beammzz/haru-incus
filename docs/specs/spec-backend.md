@@ -638,6 +638,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
 | DELETE | `.../{name}/rdp/tokens/{id}` | revoke a saved RD Gateway token and close its active tunnels. Not for API keys |
 | GET | `.../{name}/oci/update-check` | `{image, running_digest, latest_digest, update_available}` |
 | POST | `.../{name}/oci/update`, `.../{name}/oci/rollback` | swap to the newest image / back to the kept version (see OCI) |
+| POST | `.../{name}/rebuild` | swap to a fresh system from an image (see OCI). Not for API keys |
 | GET | `/registries` | configured OCI registries |
 | GET | `/updates`, `/updates/runs/{id}` | update status per host and the rollout / one run with its log ([spec-updates](spec-updates.md)) |
 | POST | `/updates/check`, `/updates/rollout` | check now / update all (fresh TOTP) |
@@ -856,12 +857,19 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
   - An update creates `<name>-new` like that. A swap takes them off `<name>` in the `PATCH` that takes its MACs off, then gives the version coming in its own ones from the mark, in the `PATCH` with its MACs. The unmark clears it. An undo restores both.
   - So each version has its own: an address changed after an update stays with the version that got it, and a rollback brings the earlier one back.
   - A repair takes them off the others, then gives the version it brings back its own ones.
-- `POST .../{name}/oci/rollback` → `202 {job_id}` (`rollbackInstance`). There may be no instance `<name>` when it is needed, so `404` is only for the host; the job says what is wrong with
+- Rebuild (`oci/rebuild.rs`, [spec-instance-actions](spec-instance-actions.md)): `POST .../{name}/rebuild {alias, local}` → `202 {job_id}` (`rebuildInstance`, job `instance.rebuild`), for a Linux container or VM.
+  The same swap as an update, with its locks and refusals, and a new system from any image. People only. What differs:
+  - `alias` and `local` as in a create. `400` if there is no such image for the instance's type and the host's architecture. `409` for an OCI container ("it is an app container; use Update instead")
+    and for dependent volumes. Snapshots are no obstacle: they stay with `<name>-old`.
+  - A VM gets what its new image needs: `security.secureboot = false`, and the `agent:config` disk unless it has one.
+  - The old system gets 60 s to shut down and is never forced, as its disk is what a rollback goes back to. Else the marks come off, `<name>-new` is deleted, and the job says "it didn't stop within 60 s; force stop it first".
+  - There is no `user.incusui.image`, so only `successor` ties `<name>-old` to `<name>`. An unfinished `<name>-new` may not start while there is any `<name>`.
+- `POST .../{name}/oci/rollback` → `202 {job_id}` (`rollbackInstance`), after an update or a rebuild. There may be no instance `<name>` when it is needed, so `404` is only for the host; the job says what is wrong with
   the instances. The job (`instance.rollback`) first waits up to 2 min for operations a dead hub left running on
   `<name>`, `<name>-old` and `<name>-new`, then reads all three.
 - Rollback of an unmarked `<name>` whose `<name>-old` has `previous_of = <name>`: the same swap with `<name>-old`. What was `<name>` is the new `<name>-old`, so a second
   rollback goes forward again. It is started if `<name>` runs or the kept version's `user.incusui.running` is `true`: a new version that crashed is a main reason to roll back.
-  Both must have the same `user.incusui.image`, as an update copies it. Else `<name>` is someone else's, made after the container was deleted: "`<name>` is in the way; rename or delete it first".
+  Both must have the same `user.incusui.image`, as an update copies it, or `<name>` must be the `successor` of the kept one. Else `<name>` is someone else's, made after the container was deleted: "`<name>` is in the way; rename or delete it first".
   The mark on `<name>-old` alone doesn't prove that `<name>` is ours. State, name and delete protection are refused as in an update ("… turn it off to roll back"); so is a kept version that isn't stopped. A leftover `<name>-new` is deleted first, as in an update.
   A failed one is undone and deletes nothing.
 - Repair, when `<name>` is missing or carries a mark for itself (the hub restarted in a swap or its undo, or an undo failed). The version to bring back is the first of `<name>`, `<name>-old`,
@@ -876,7 +884,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
   - It has no undo. A failure before the unmark says "…; rolling back again continues it": every state in between is one it can start from.
   - It doesn't check that the version keeps running.
 - `<name>` with `new_for = <name>` and no kept version (someone deleted it): the update is finished. Start it if its `user.incusui.running` is `true`, unmark it, and fail with
-  "there is no kept version of `<name>`, so its update was finished instead" (", but it didn't start: …").
+  "there is no kept version of `<name>`, so its update (or rebuild) was finished instead" (", but it didn't start: …").
 - Else, with nothing to go back to: "there is no kept version of `<name>`".
 - Data in the root disk stays behind in `<name>-old`; only volumes move on. The create form says so.
 - Private images (if ever): needs a registry credential on each host (an agent op could set it). Out of v1 until Harumi needs it.

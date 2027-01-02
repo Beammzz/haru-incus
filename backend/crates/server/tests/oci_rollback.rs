@@ -369,7 +369,7 @@ async fn rollback_refuses_what_it_cannot_swap() {
         (
             "web",
             |web| web["status"] = "Frozen".into(),
-            "it is Frozen; start or stop it first",
+            "it is Frozen; resume or stop it first",
         ),
         (
             "web",

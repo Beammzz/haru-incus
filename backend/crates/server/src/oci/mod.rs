@@ -1,5 +1,5 @@
 //! OCI containers: image references, registry digests, creating, updating and
-//! rolling back one, and `/api/v1/registries`.
+//! rolling back one, rebuilding an instance as an update does it, and `/api/v1/registries`.
 
 pub mod create;
 pub mod exclusive;
@@ -7,6 +7,7 @@ pub mod image;
 pub mod lock;
 pub mod options;
 pub mod parking;
+pub mod rebuild;
 pub mod registry;
 pub mod rollback;
 pub mod steps;

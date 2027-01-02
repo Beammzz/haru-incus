@@ -129,6 +129,7 @@ impl Modify for Security {
         crate::oci::options::options,
         crate::oci::update::check,
         crate::oci::update::update,
+        crate::oci::rebuild::rebuild,
         crate::oci::rollback::rollback,
         crate::packages::list,
         crate::events::events,

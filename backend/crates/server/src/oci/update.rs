@@ -26,7 +26,7 @@ use crate::oci::steps::{
     AUTOSTART, Change, DEFAULTS, DIGEST, IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value,
     in_the_way, is_disposable, is_kept_for, is_same, is_version, missing, uuid,
 };
-use crate::oci::swap::swap_from;
+use crate::oci::swap::{StopBy, swap_from};
 use crate::projects::{InProject, Project, ProjectQuery};
 
 #[derive(Serialize, ToSchema)]
@@ -117,19 +117,35 @@ pub(crate) fn is_protected(record: &Value) -> bool {
     is_true(record["expanded_config"]["security.protection.delete"].as_str())
 }
 
-/// Why the container can't be swapped, if so. `to` is what the swap is for.
+/// What a version was made by. Only an update, or a create from a registry,
+/// marks the image.
+pub(super) fn last_swap(record: &Value) -> &'static str {
+    match config_value(record, IMAGE) {
+        "" => "rebuild",
+        _ => "update",
+    }
+}
+
+/// Why the instance can't be swapped, if so. `to` is what the swap is for.
 pub(super) fn refusal(name: &str, record: &Value, to: &str) -> Option<String> {
     let status = record["status"].as_str().unwrap_or_default();
     let kept_for = config_value(record, PREVIOUS_OF);
     let new_for = config_value(record, NEW_FOR);
+    let is_vm = record["type"] == "virtual-machine";
     if record["ephemeral"] == true {
-        Some("an ephemeral container is deleted when it stops".into())
+        let what = if is_vm { "VM" } else { "container" };
+        Some(format!("an ephemeral {what} is deleted when it stops"))
+    } else if status == "Frozen" {
+        Some("it is Frozen; resume or stop it first".into())
     } else if !matches!(status, "Running" | "Stopped") {
         Some(format!("it is {status}; start or stop it first"))
     } else if name.len() > 59 {
         Some("its name is over 59 characters".into())
     } else if is_version(record, name) {
-        Some("its last update was cut short; roll back first".into())
+        Some(format!(
+            "its last {} was cut short; roll back first",
+            last_swap(record)
+        ))
     } else if !kept_for.is_empty() {
         Some(format!("it is the kept version of {kept_for}"))
     } else if !new_for.is_empty() {
@@ -147,7 +163,7 @@ pub(super) fn refusal(name: &str, record: &Value, to: &str) -> Option<String> {
 /// instance, and without what Incus copied from the image, so that the new
 /// image's values apply. It is marked as unfinished and doesn't start at boot:
 /// a leftover would run beside this one, on the same volumes.
-fn next_config(name: &str, record: &Value) -> Map<String, Value> {
+pub(super) fn next_config(name: &str, record: &Value) -> Map<String, Value> {
     let defaults: Map<String, Value> =
         serde_json::from_str(config_value(record, DEFAULTS)).unwrap_or_default();
     let config = record["config"].as_object().into_iter().flatten();
@@ -226,6 +242,72 @@ pub(crate) fn hide_secrets(target: &mut Target, record: &Value) {
     }
 }
 
+/// Whether `<name>-old` and `<name>-new` are free or may be deleted. `what` is
+/// "an update" or "a rebuild", which does that.
+pub(super) async fn check_places(
+    target: &Target,
+    name: &str,
+    record: &Value,
+    what: &str,
+) -> Result<(), String> {
+    let (old, new) = (format!("{name}-old"), format!("{name}-new"));
+    for (other, mark) in [(&old, PREVIOUS_OF), (&new, NEW_FOR)] {
+        let found = target.read(other).await?;
+        if found
+            .as_ref()
+            .is_some_and(|r| !is_disposable(r, mark, name))
+        {
+            return Err(in_the_way(other));
+        }
+        let Some(found) = found.filter(|_| mark == PREVIOUS_OF) else {
+            continue;
+        };
+        // Kept for a container that is gone: it may be all that is left of it.
+        if !is_kept_for(&found, record) {
+            return Err(in_the_way(other));
+        }
+        // Else the swap would stop the container before Incus refuses.
+        if is_protected(&found) {
+            return Err(format!(
+                "delete protection is on for {other}, which {what} deletes; turn it off first"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Swap in `<name>-new`, made from the record `before` of `name`. It is deleted
+/// if that fails.
+pub(super) async fn swap_in(
+    mut target: Target,
+    claim: &Claim,
+    name: &str,
+    before: &Value,
+    stop_by: StopBy,
+) -> Result<(), String> {
+    let new = format!("{name}-new");
+    let record = match read_again(&target, claim, name, before).await {
+        Ok(record) => record,
+        Err(why) => {
+            clean_up(&target, &delete_new(name)).await;
+            return Err(why);
+        }
+    };
+    hide_secrets(&mut target, &record);
+
+    let start = record["status"] == "Running";
+    let swapped = swap_from(&target, name, &record, &new, start, stop_by).await;
+    if swapped.is_err() {
+        // Only once the old version is `name` again and unmarked: until then
+        // the swap is half undone, and what is left of it is for a repair.
+        let current = target.read(name).await;
+        if matches!(current, Ok(Some(r)) if is_same(&r, uuid(&record)) && !is_version(&r, name)) {
+            clean_up(&target, &delete_new(name)).await;
+        }
+    }
+    swapped
+}
+
 /// The `instance.update` job.
 async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> Result<(), String> {
     let record = target.read(&name).await?.ok_or_else(|| missing(&name))?;
@@ -241,33 +323,10 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
     if config_value(&record, DIGEST) == digest {
         return Err("already up to date".into());
     }
-    let (old, new) = (format!("{name}-old"), format!("{name}-new"));
-    for (other, mark) in [(&old, PREVIOUS_OF), (&new, NEW_FOR)] {
-        let found = target.read(other).await?;
-        if found
-            .as_ref()
-            .is_some_and(|r| !is_disposable(r, mark, &name))
-        {
-            return Err(in_the_way(other));
-        }
-        let Some(found) = found.filter(|_| mark == PREVIOUS_OF) else {
-            continue;
-        };
-        // Kept for a container that is gone: it may be all that is left of it.
-        if !is_kept_for(&found, &record) {
-            return Err(in_the_way(other));
-        }
-        // Else the swap would stop the container before Incus refuses.
-        if is_protected(&found) {
-            return Err(format!(
-                "delete protection is on for {other}, which an update deletes; turn it off first"
-            ));
-        }
-    }
+    check_places(&target, &name, &record, "an update").await?;
 
     hide_secrets(&mut target, &record);
-    let delete_new = delete_new(&name);
-    target.ensure(&delete_new).await?;
+    target.ensure(&delete_new(&name)).await?;
     target.evict(&source.image, &source.server, &digest).await;
     let mut config = next_config(&name, &record);
     if target.is_capped().await? {
@@ -280,7 +339,7 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
     devices.extend(bare);
     target
         .create_stopped(
-            &new,
+            &format!("{name}-new"),
             config,
             devices.into(),
             record["profiles"].clone(),
@@ -292,26 +351,7 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
         .await
         .map_err(|e| e.to_string())?;
 
-    let record = match read_again(&target, &claim, &name, &record).await {
-        Ok(record) => record,
-        Err(why) => {
-            clean_up(&target, &delete_new).await;
-            return Err(why);
-        }
-    };
-    hide_secrets(&mut target, &record);
-
-    let start = record["status"] == "Running";
-    let swapped = swap_from(&target, &name, &record, &new, start).await;
-    if swapped.is_err() {
-        // Only once the old version is `name` again and unmarked: until then
-        // the swap is half undone, and what is left of it is for a repair.
-        let current = target.read(&name).await;
-        if matches!(current, Ok(Some(r)) if is_same(&r, uuid(&record)) && !is_version(&r, &name)) {
-            clean_up(&target, &delete_new).await;
-        }
-    }
-    swapped
+    swap_in(target, &claim, &name, &record, StopBy::OrForce).await
 }
 
 /// `POST .../{name}/oci/update` → `202 {job_id}`: swap in a container of the

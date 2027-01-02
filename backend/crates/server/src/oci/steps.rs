@@ -72,10 +72,12 @@ pub enum Change {
         name: String,
         uuid: String,
     },
+    /// It gets `seconds` to do it.
     Stop {
         name: String,
         of: String,
         force: bool,
+        seconds: u32,
     },
     /// Refused unless it is stopped and its config has `mark` = `of`.
     Delete {
@@ -106,8 +108,13 @@ impl Change {
                 let body = json!({"action": "start", "timeout": 30});
                 ("PUT", path(name) + "/state", Some(body))
             }
-            Change::Stop { name, force, .. } => {
-                let body = json!({"action": "stop", "timeout": 30, "force": force});
+            Change::Stop {
+                name,
+                force,
+                seconds,
+                ..
+            } => {
+                let body = json!({"action": "stop", "timeout": seconds, "force": force});
                 ("PUT", path(name) + "/state", Some(body))
             }
             Change::Delete { name, .. } => ("DELETE", path(name), None),

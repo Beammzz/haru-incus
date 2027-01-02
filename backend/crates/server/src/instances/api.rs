@@ -17,9 +17,9 @@ use crate::instances::target::{self, ActionResponse};
 use crate::instances::{detail, log, snapshots};
 use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, ReadInstances, WriteInstances};
-use crate::oci::steps::{IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value};
+use crate::oci::steps::{IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value, is_kept_for};
 use crate::oci::update::hide_secrets;
-use crate::oci::{create, options, rollback, update};
+use crate::oci::{create, options, rebuild, rollback, update};
 use crate::projects::{AllProjects, InProject, ProjectQuery};
 
 /// How long Incus may take to stop or restart an instance cleanly.
@@ -86,6 +86,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/hosts/{host}/instances/{name}/oci/rollback",
             post(rollback::rollback),
+        )
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/rebuild",
+            post(rebuild::rebuild),
         )
 }
 
@@ -163,7 +167,7 @@ pub struct ActionRequest {
 }
 
 /// Why the instance of `record`, which is at `name`, must not start: it is a
-/// version of a container that exists, and both would write to its volumes.
+/// version of an instance that exists, and both would write to its volumes.
 async fn beside_its_container(
     target: &Target,
     name: &str,
@@ -184,11 +188,18 @@ async fn beside_its_container(
         if of == name || !target::valid_instance_name(of) {
             continue;
         }
-        let container = target.find(of).await.map_err(|e| e.to_string())?;
-        // With another image it is someone else's, made after the container
-        // was deleted.
+        let Some(instance) = target.find(of).await.map_err(|e| e.to_string())? else {
+            continue;
+        };
+        // With another image it is someone else's, made after the first one
+        // was deleted. A rebuild leaves no image mark: its kept version tells
+        // whose it is, and its unfinished one can't.
         let image = config_value(record, IMAGE);
-        if !image.is_empty() && container.is_some_and(|c| config_value(&c, IMAGE) == image) {
+        let is_its = match image {
+            "" => of == new_for || is_kept_for(record, &instance),
+            _ => config_value(&instance, IMAGE) == image,
+        };
+        if is_its {
             return Ok(Some(why));
         }
     }

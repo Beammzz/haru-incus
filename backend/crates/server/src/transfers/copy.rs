@@ -146,7 +146,7 @@ fn left_unless_kept(devices: &Value, physical: &BTreeSet<String>) -> Vec<String>
 /// The disks whose volumes are part of the instance, and are copied with it.
 /// Incus can't copy it with a `none` in place of one, or with one left where it
 /// is.
-fn dependent(record: &Value) -> Vec<&str> {
+pub(crate) fn dependent(record: &Value) -> Vec<&str> {
     let devices = record["expanded_devices"].as_object().into_iter().flatten();
     let is_set = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
     devices

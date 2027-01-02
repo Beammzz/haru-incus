@@ -16,12 +16,13 @@ use crate::oci::lock::Claim;
 use crate::oci::parking::{is_parked, own_limits, parked, with_limits};
 use crate::oci::steps::{
     Change, IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value, in_the_way, is_disposable,
-    is_version, uuid,
+    is_kept_for, is_version, uuid,
 };
 use crate::oci::swap::{
-    MACS, RUNNING, macs, make, rename_version, set_both, set_config, swap_from, unmarked, without,
+    MACS, RUNNING, STOP_SECS, StopBy, macs, make, rename_version, set_both, set_config, swap_from,
+    unmarked, without,
 };
-use crate::oci::update::{clean_up, delete_new, hide_secrets, refusal};
+use crate::oci::update::{clean_up, delete_new, hide_secrets, last_swap, refusal};
 use crate::projects::{InProject, ProjectQuery};
 
 /// What is at `<name>`, `<name>-old` and `<name>-new`.
@@ -79,10 +80,11 @@ async fn swap_back(
         .as_ref()
         .filter(|kept| is_kept(kept, name) && !is_other_version)
         .ok_or_else(|| no_kept_version(name))?;
-    // An update copies the image, so without the same one `current` is someone
-    // else's, made after the container was deleted.
+    // Else `current` is someone else's, made after the instance was deleted. An
+    // update copies the image; of a rebuild only the successor tells.
     let image = config_value(current, IMAGE);
-    if image.is_empty() || image != config_value(kept, IMAGE) {
+    let is_same_image = !image.is_empty() && image == config_value(kept, IMAGE);
+    if !is_same_image && !is_kept_for(kept, current) {
         return Err(in_the_way(name));
     }
     if let Some(why) = refusal(name, current, "roll back") {
@@ -100,7 +102,7 @@ async fn swap_back(
     }
     // One that crashed is a main reason to roll back.
     let start = current["status"] == "Running" || is_to_run(kept);
-    swap_from(target, name, current, old, start).await
+    swap_from(target, name, current, old, start, StopBy::OrForce).await
 }
 
 /// Finish what a swap cut short has left: the version it took out of its place
@@ -147,12 +149,13 @@ async fn repair(target: &Target, places: [&str; 3], found: &Found) -> Result<(),
     ))
 }
 
-/// Finish the update whose `new` version is `name` already, as someone deleted
+/// Finish the update or rebuild whose `new` version is `name` already, as someone deleted
 /// the old one, and give the message for the job.
 async fn finish(target: &Target, name: &str, new: &Value) -> String {
     let done = format!(
-        "{}, so its update was finished instead",
-        no_kept_version(name)
+        "{}, so its {} was finished instead",
+        no_kept_version(name),
+        last_swap(new)
     );
     match bring_up(target, name, new).await {
         Ok(None) => done,
@@ -202,6 +205,7 @@ fn make_way(
         name: place.to_owned(),
         of: name.to_owned(),
         force: false,
+        seconds: STOP_SECS,
     };
     let macs_then: Map<String, Value> =
         serde_json::from_str(config_value(kept, MACS)).unwrap_or_default();
@@ -291,7 +295,7 @@ async fn clean_up_new(target: &Target, [name, ..]: [&str; 3], found: &Found) {
     post,
     path = "/api/v1/hosts/{host}/instances/{name}/oci/rollback",
     operation_id = "rollbackInstance",
-    summary = "Go back to the version the last update of an OCI container kept",
+    summary = "Go back to the version that the last update or rebuild of an instance kept",
     tag = "instances",
     security(("bearer" = []), ("cookie" = [])),
     params(
