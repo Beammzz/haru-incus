@@ -437,6 +437,7 @@ struct World {
     /// Becomes `fault` when the next create ends.
     fault_after_create: Option<(usize, Fault)>,
     exits: Option<String>,
+    ignores_shutdown: Option<String>,
     never_starts: Option<String>,
     hooks: Vec<Hook>,
     /// `None`: they never come, as after a power loss.
@@ -495,6 +496,22 @@ fn hwaddrs(instance: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The fixed addresses of its own cards: what Incus calls each, and the value.
+fn fixed(devices: &Value) -> Vec<(&'static str, &str)> {
+    let nics = devices.as_object().into_iter().flatten();
+    nics.filter(|(_, device)| device["type"] == "nic")
+        .flat_map(|(_, nic)| {
+            [
+                ("IP", "ipv4.address"),
+                ("IP", "ipv6.address"),
+                ("MAC", "hwaddr"),
+            ]
+            .map(|(what, key)| (what, nic[key].as_str().unwrap_or("none")))
+        })
+        .filter(|(_, value)| *value != "none")
+        .collect()
+}
+
 fn listens(instance: &Value) -> Vec<&str> {
     let devices = instance["devices"].as_object().unwrap().values();
     devices.filter_map(|d| d["listen"].as_str()).collect()
@@ -536,6 +553,47 @@ impl FakeIncus {
         });
         world.instances.insert(name.to_owned(), instance);
         world.snapshot(name, "snap0");
+    }
+
+    /// Put in a running Linux container made from an older image, with a
+    /// snapshot.
+    pub fn add_linux(&self, name: &str) {
+        self.add_system(name, "container");
+    }
+
+    /// [`FakeIncus::add_linux`], but a virtual machine.
+    pub fn add_vm(&self, name: &str) {
+        self.add_system(name, "virtual-machine");
+    }
+
+    fn add_system(&self, name: &str, kind: &str) {
+        let mut world = self.0.lock().unwrap();
+        let instance = json!({
+            "name": split(name).1, "description": "my site", "type": kind, "status": "Running",
+            "architecture": "aarch64", "ephemeral": false, "profiles": ["default"],
+            "config": {
+                "boot.autostart": "true",
+                "cloud-init.user-data": "#cloud-config\npackages: [git]\n",
+                "image.os": "Debian",
+                "image.serial": "first",
+                "limits.cpu": "2",
+                "volatile.base_image": "abc",
+                "volatile.eth0.hwaddr": world.mac(),
+                "volatile.last_state.power": "RUNNING",
+                "volatile.uuid": world.uuid(),
+            },
+            "devices": {
+                "vol-0": {"type": "disk", "pool": "default", "source": "web-data", "path": "/data"},
+            },
+            "snapshots": [],
+        });
+        world.instances.insert(name.to_owned(), instance);
+        world.snapshot(name, "snap0");
+    }
+
+    /// A stop of `name` that isn't forced does nothing, until it times out.
+    pub fn ignores_shutdown(&self, name: &str) {
+        self.0.lock().unwrap().ignores_shutdown = Some(name.to_owned());
     }
 
     pub fn take_snapshot(&self, name: &str, snap: &str) {
@@ -604,6 +662,7 @@ impl FakeIncus {
     pub fn add_image(&self, project: &str, fingerprint: &str, cached: bool) {
         self.0.lock().unwrap().images.push(json!({
             "project": project, "cached": cached, "fingerprint": fingerprint,
+            "type": "container", "architecture": "aarch64", "properties": {"os": "Debian"},
         }));
     }
 
@@ -619,6 +678,18 @@ impl FakeIncus {
         });
         let mut world = self.0.lock().unwrap();
         world.volumes.push((project.to_owned(), volume));
+    }
+
+    /// [`FakeIncus::add_volume`] with a disk for VMs, which only one may have
+    /// unless it is `shared`.
+    pub fn add_block_volume(&self, project: &str, name: &str, shared: bool) {
+        self.add_volume(project, name, Some("1GiB"));
+        let mut world = self.0.lock().unwrap();
+        let volume = &mut world.volumes.last_mut().unwrap().1;
+        volume["content_type"] = "block".into();
+        if shared {
+            volume["config"]["security.shared"] = "true".into();
+        }
     }
 
     /// Put in one more storage pool.
@@ -1017,6 +1088,14 @@ impl World {
                 let images = self.images.iter().filter(|i| is_in(i, owner));
                 sync(images.cloned().collect())
             }
+            ("GET", ["images", print]) => {
+                let owner = self.images_of(project);
+                let has = |i: &&Value| i["fingerprint"].as_str().unwrap().starts_with(print);
+                match self.images.iter().filter(|i| is_in(i, owner)).find(has) {
+                    Some(image) => sync(image.clone()),
+                    None => refused(404, "Image not found"),
+                }
+            }
             ("DELETE", ["images", fingerprint]) => {
                 let owner = self.images_of(project).to_owned();
                 self.images
@@ -1090,6 +1169,9 @@ impl World {
                 if let Some(text) = self.over_cap_with(name, &instance) {
                     return refused(400, &text);
                 }
+                if let Some(text) = self.taken_by_another(name, &instance["devices"]) {
+                    return refused(400, &text);
+                }
                 self.instances.insert(name.to_string(), instance);
                 sync(json!({}))
             }
@@ -1129,7 +1211,13 @@ impl World {
                 }
                 let action = body["action"].as_str().unwrap().to_owned();
                 let name = name.to_string();
+                let forced = body["force"] == true;
                 self.start_operation(&action.clone(), &name.clone(), move |w| {
+                    if action == "stop" && !forced && w.ignores_shutdown.as_ref() == Some(&name) {
+                        let text = "Failed shutting down instance, status is \"Running\": \
+                                    context deadline exceeded";
+                        return Err(text.into());
+                    }
                     w.set_state(&name, &action)
                 })
             }
@@ -1592,9 +1680,53 @@ impl World {
         Ok(())
     }
 
+    /// Why these devices can't be on `name`: another instance has one of them,
+    /// even if it is stopped.
+    fn taken_by_another(&self, name: &str, devices: &Value) -> Option<String> {
+        let blocks: Vec<&Value> = (self.volumes.iter())
+            .map(|(_, volume)| volume)
+            .filter(|v| v["content_type"] == "block" && v["config"]["security.shared"] != "true")
+            .map(|volume| &volume["name"])
+            .collect();
+        let sources = |devices: &Value| -> Vec<Value> {
+            let own = devices.as_object().into_iter().flatten();
+            own.map(|(_, device)| device["source"].clone())
+                .filter(|source| blocks.contains(&source))
+                .collect()
+        };
+        let ours = (fixed(devices), sources(devices));
+        for (_, other) in self.instances.iter().filter(|(other, _)| *other != name) {
+            let theirs = fixed(&other["devices"]);
+            if let Some((what, value)) = ours.0.iter().find(|one| theirs.contains(one)) {
+                let kind = if *what == "IP" {
+                    "IP address"
+                } else {
+                    "MAC address"
+                };
+                return Some(format!(
+                    "Invalid devices: Device validation failed for \"eth0\": {kind} {value:?} \
+                     already defined on another NIC"
+                ));
+            }
+            let theirs = sources(&other["devices"]);
+            if ours.1.iter().any(|source| theirs.contains(source)) {
+                let text = "Cannot add un-shared custom storage block volume to more than one \
+                            instance";
+                return Some(text.into());
+            }
+        }
+        None
+    }
+
     fn create(&mut self, name: &str, body: Value) -> Result<(), String> {
         self.free(name)?;
+        if let Some(text) = self.taken_by_another(name, &body["devices"]) {
+            return Err(text);
+        }
         let source = &body["source"];
+        if source["protocol"] != "oci" {
+            return self.create_system(name, &body);
+        }
         let (image, digest) = source["alias"].as_str().unwrap().split_once('@').unwrap();
         let repo = image.split_once(':').unwrap().0;
         let mut config = self.pull(source["server"].as_str().unwrap(), repo, digest);
@@ -1608,6 +1740,30 @@ impl World {
             "config": config, "devices": body["devices"], "snapshots": [],
         });
         self.instances.insert(name.to_owned(), instance);
+        Ok(())
+    }
+
+    /// From an image of the image server, or of the host.
+    fn create_system(&mut self, name: &str, body: &Value) -> Result<(), String> {
+        let source = &body["source"];
+        let image = [&source["alias"], &source["fingerprint"]];
+        let image = image.into_iter().find_map(Value::as_str).unwrap();
+        let mut config = json!({
+            "image.os": "Debian", "image.serial": image, "volatile.base_image": image,
+            "volatile.uuid": self.uuid(), "volatile.eth0.hwaddr": self.mac(),
+        });
+        merge(&mut config, &body["config"]);
+        let instance = json!({
+            "name": split(name).1, "description": body["description"], "type": body["type"],
+            "status": "Stopped", "architecture": "aarch64", "ephemeral": false,
+            "profiles": body["profiles"], "config": config, "devices": body["devices"],
+            "snapshots": [],
+        });
+        self.instances.insert(name.to_owned(), instance);
+        // There is no write after this one that ends the create.
+        if let Some(fault) = self.fault_after_create.take() {
+            self.fault = Some(fault);
+        }
         Ok(())
     }
 
@@ -1734,7 +1890,8 @@ impl World {
         if let Some(mac) = mac {
             instance["config"]["volatile.eth0.hwaddr"] = mac.into();
         }
-        let exits = exits.is_some_and(|d| instance["config"]["user.incusui.digest"] == *d);
+        let image = ["user.incusui.digest", "image.serial"].map(|key| &instance["config"][key]);
+        let exits = exits.is_some_and(|d| image.iter().any(|image| **image == *d));
         instance["status"] = "Running".into();
         instance["config"][POWER] = "RUNNING".into();
         if exits {

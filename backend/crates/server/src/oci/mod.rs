@@ -2,6 +2,7 @@
 //! rolling back one, and `/api/v1/registries`.
 
 pub mod create;
+pub mod exclusive;
 pub mod image;
 pub mod lock;
 pub mod options;

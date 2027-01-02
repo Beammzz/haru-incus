@@ -13,8 +13,8 @@ mod common;
 use common::hub::{Hub, wait_until};
 use common::incus::{Call, FakeIncus, Fault, LIST, PROFILE_SECRET};
 use common::oci::{
-    BACK, NEW, OLD, OLDEST, Test, hook_timings, mac, names, running, settle_after_early_hooks,
-    setup, with_a_kept_one,
+    BACK, NEW, OLD, OLDEST, Test, assert_address, assert_put_aside, fix_address, hook_timings, mac,
+    names, running, settle_after_early_hooks, setup, with_a_kept_one,
 };
 
 const AGAIN: &str = "; rolling back again continues it";
@@ -1149,4 +1149,94 @@ async fn rollback_checks_its_target_and_the_csrf_header() {
     let (status, body) = hub.request(Method::POST, url, None, &headers, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["error"]["code"], "csrf");
+}
+
+#[tokio::test]
+async fn a_rollback_gives_the_address_back() {
+    let mut t = setup().await;
+    fix_address(&t.incus, "web", 50);
+    let first = t.incus.instance("web");
+    t.updated().await;
+    let updated = t.incus.instances();
+    rolled_back(&mut t, "back").await;
+    assert_eq!(t.incus.instance("web"), first);
+    assert_put_aside(&t.incus, "web-old", 50, "back");
+    rolled_back(&mut t, "forward").await;
+    assert_eq!(t.incus.instances(), updated);
+}
+
+#[tokio::test]
+async fn each_version_has_its_own_address() {
+    let (mut t, _) = with_two_addresses().await;
+    rolled_back(&mut t, "back").await;
+    assert_address(&t.incus, "web", 50, "back");
+    assert_put_aside(&t.incus, "web-old", 51, "back");
+    rolled_back(&mut t, "forward").await;
+    assert_address(&t.incus, "web", 51, "forward");
+    assert_put_aside(&t.incus, "web-old", 50, "forward");
+}
+
+/// `web` has got another address since its update.
+async fn with_two_addresses() -> (Test, Instances) {
+    let mut t = setup().await;
+    fix_address(&t.incus, "web", 50);
+    t.updated().await;
+    fix_address(&t.incus, "web", 51);
+    let before = t.incus.instances();
+    (t, before)
+}
+
+/// The version that is `web` has its own address, and the other one's is put
+/// aside.
+fn assert_addresses(incus: &FakeIncus, what: &str) {
+    let (web, old) = match digest(&incus.instance("web")) == OLD {
+        true => (50, 51),
+        false => (51, 50),
+    };
+    assert_address(incus, "web", web, what);
+    assert_put_aside(incus, "web-old", old, what);
+}
+
+#[tokio::test]
+async fn a_repair_of_an_update_gives_the_address_back() {
+    let mut t = setup().await;
+    fix_address(&t.incus, "web", 50);
+    let before = before_the_swap(&mut t).await;
+    for fails in [Fails::Nothing, Fails::Start, Fails::Unmark] {
+        let states = cut_short(&mut t, &before, "web-new", fails).await;
+        for (i, state) in states.into_iter().enumerate() {
+            if state.get("web") == Some(&before["web"]) {
+                continue;
+            }
+            let what = format!("state {i}, fails: {fails:?}");
+            t.incus.set_instances(state.clone());
+            rolled_back(&mut t, &what).await;
+            assert_back(&t.incus, &state, &before["web"], &what);
+        }
+    }
+    let (before, states) = cut_updates(&mut t).await;
+    cut_every_repair(&mut t, states, Cut::HubDies, |incus, state, what| {
+        assert_back(incus, state, &before["web"], what);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_repair_of_a_rollback_leaves_each_its_address() {
+    let (mut t, before) = with_two_addresses().await;
+    for fails in [Fails::Nothing, Fails::Start, Fails::Unmark] {
+        let states = cut_short(&mut t, &before, "web-old", fails).await;
+        for (i, state) in states.into_iter().enumerate() {
+            let what = format!("state {i}, fails: {fails:?}");
+            t.incus.set_instances(state);
+            rolled_back(&mut t, &what).await;
+            assert_one_of_two(&t.incus, &before, &what);
+            assert_addresses(&t.incus, &what);
+        }
+    }
+    let states = cut_short(&mut t, &before, "web-old", Fails::Nothing).await;
+    cut_every_repair(&mut t, states, Cut::HubDies, |incus, _, what| {
+        assert_addresses(incus, what);
+    })
+    .await;
 }

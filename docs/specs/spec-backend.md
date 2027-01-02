@@ -825,7 +825,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
   4. Lock `<name>`, wait up to 2 min for the write jobs on it to end (else `<name>-new` is deleted: "something else is running on it; try again"), then up to 2 min for operations
      that still run on the three names. Then read `<name>` again, as the download may take minutes. It must pass 1 again and be the same instance (`volatile.uuid`), with that config, devices, profiles and description
      unchanged. Else `<name>-new` is deleted: "it was changed during the download; try again". Whether the new version is started goes by this read.
-  5. Swap: mark `<name>` as the kept version → stop it (30 s, then force) → move the MACs → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
+  5. Swap: mark `<name>` as the kept version → stop it (30 s, then force) → move the MACs and what else only one can have → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
      `<name>-new` to `<name>` → start, if it was running → it must still run 5 s later ("the new version stopped right after it started") → unmark it, with its own
      `boot.autostart` back. After the unmark it is started again if a host reboot or a crash stopped it before, and must then run 5 s again; the undo starts the old version again too, without that check.
 - A failed swap is undone step by step, last one first: "…; the previous version is back", and `<name>-new` is deleted. A last `<name>-old` that was already deleted stays gone.
@@ -851,6 +851,11 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
   - An update creates `<name>-new` parked. A swap parks `<name>` in the `PATCH` that takes its MACs off, then gives the version coming in the limits that `<name>` had. An undo restores both.
   - A repair parks the others, then gives the version it brings back its own limits from the mark. A move into such a project parks `<name>-old` first.
   - Without a cap nothing is parked, and a version parked earlier gets its own limits back when it is swapped in.
+- What only one instance can have, even if the other is stopped (`oci/exclusive.rs`): on its own network cards a fixed address, MAC, `host_name` or route, as [Copy](#copy) takes off too, and for a VM its own disks with a block volume without `security.shared`.
+  A version that isn't in use goes without: the card loses those keys, the disk becomes `{type: none}`. Both as they were are in `user.incusui.exclusive`, a JSON object by device name. Devices of a profile aren't touched.
+  - An update creates `<name>-new` like that. A swap takes them off `<name>` in the `PATCH` that takes its MACs off, then gives the version coming in its own ones from the mark, in the `PATCH` with its MACs. The unmark clears it. An undo restores both.
+  - So each version has its own: an address changed after an update stays with the version that got it, and a rollback brings the earlier one back.
+  - A repair takes them off the others, then gives the version it brings back its own ones.
 - `POST .../{name}/oci/rollback` → `202 {job_id}` (`rollbackInstance`). There may be no instance `<name>` when it is needed, so `404` is only for the host; the job says what is wrong with
   the instances. The job (`instance.rollback`) first waits up to 2 min for operations a dead hub left running on
   `<name>`, `<name>-old` and `<name>-new`, then reads all three.
@@ -861,7 +866,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
   A failed one is undone and deletes nothing.
 - Repair, when `<name>` is missing or carries a mark for itself (the hub restarted in a swap or its undo, or an undo failed). The version to bring back is the first of `<name>`, `<name>-old`,
   `<name>-new` with `previous_of = <name>`; the others are the rest that carry a mark for `<name>`:
-  1. Stop the others. Take the MACs in its `user.incusui.macs` off them and give them to it. (If someone started it by hand meanwhile, it is stopped for this and the renames.)
+  1. Stop the others. Take the MACs in its `user.incusui.macs`, and what only one can have, off them, and give it its own. (If someone started it by hand meanwhile, it is stopped for this and the renames.)
   2. Rename another that has the name to `<name>-new`, then the version to `<name>`.
   3. From a rollback cut short, another with `previous_of` at `<name>-new` becomes `<name>-old`.
   4. Start it if `user.incusui.running` says so (or it was running), unmark it, start it again if a host reboot stopped it before the unmark, delete an unfinished `<name>-new` (a failure is only logged).

@@ -11,6 +11,7 @@ use crate::error::{ApiError, ErrorResponse};
 use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, WriteInstances};
+use crate::oci::exclusive::{put_aside, saved};
 use crate::oci::lock::Claim;
 use crate::oci::parking::{is_parked, own_limits, parked, with_limits};
 use crate::oci::steps::{
@@ -18,7 +19,7 @@ use crate::oci::steps::{
     is_version, uuid,
 };
 use crate::oci::swap::{
-    MACS, RUNNING, macs, make, rename_version, set_config, swap_from, unmarked, without,
+    MACS, RUNNING, macs, make, rename_version, set_both, set_config, swap_from, unmarked, without,
 };
 use crate::oci::update::{clean_up, delete_new, hide_secrets, refusal};
 use crate::projects::{InProject, ProjectQuery};
@@ -118,7 +119,13 @@ async fn repair(target: &Target, places: [&str; 3], found: &Found) -> Result<(),
     let has_another = versions.next().is_some();
 
     let renames = renames(places, found, at)?;
-    let mut changes = make_way(places, found, at, kept, target.is_capped().await?);
+    let mut blocks = <[Vec<String>; 3]>::default();
+    for (record, blocks) in found.iter().zip(&mut blocks) {
+        if let Some(record) = record {
+            *blocks = target.unshared_blocks(record).await?;
+        }
+    }
+    let mut changes = make_way(places, found, &blocks, at, kept, target.is_capped().await?);
     changes.extend(renames);
     for change in &changes {
         make(target, change).await.map_err(again)?;
@@ -179,11 +186,13 @@ async fn bring_up(target: &Target, name: &str, record: &Value) -> Result<Option<
 }
 
 /// Stop the versions that run, and give the MACs of the container to the one
-/// `at` its place, `kept`, with its own limits. In a project with a cap the
-/// others are parked first.
+/// `at` its place, `kept`, with its own limits and the devices it went without.
+/// The others go without theirs first (`blocks`: the disks of each that only one
+/// can have), and are parked in a project with a cap.
 fn make_way(
     places: [&str; 3],
     found: &Found,
+    blocks: &[Vec<String>; 3],
     at: usize,
     kept: &Value,
     is_capped: bool,
@@ -194,42 +203,49 @@ fn make_way(
         of: name.to_owned(),
         force: false,
     };
-    let saved: Map<String, Value> =
+    let macs_then: Map<String, Value> =
         serde_json::from_str(config_value(kept, MACS)).unwrap_or_default();
-    let others: Vec<(&str, &Value)> = (places.into_iter().zip(found).enumerate())
-        .filter(|(i, _)| *i != at)
-        .filter_map(|(_, (place, record))| Some((place, record.as_ref()?)))
-        .filter(|(_, record)| is_version(record, name))
+    let others: Vec<(&str, &Value, &Vec<String>)> = (0..places.len())
+        .filter(|i| *i != at)
+        .filter_map(|i| Some((places[i], found[i].as_ref()?, &blocks[i])))
+        .filter(|(_, record, _)| is_version(record, name))
         .collect();
+    let devices = saved(kept);
 
     let mut changes = Vec::new();
-    for (place, other) in &others {
+    for (place, other, _) in &others {
         if other["status"] != "Stopped" {
             changes.push(stop(place));
         }
     }
     // Someone may have started it by hand meanwhile. It can go on running if
     // nothing about it has to change.
-    let in_place = at == 0 && saved.iter().all(|(key, mac)| kept["config"][key] == *mac);
+    let in_place = at == 0
+        && macs_then
+            .iter()
+            .all(|(key, mac)| kept["config"][key] == *mac)
+        && (devices.iter()).all(|(name, device)| kept["devices"][name] == *device);
     if !in_place && kept["status"] != "Stopped" {
         changes.push(stop(places[at]));
     }
-    for (place, other) in &others {
+    for (place, other, blocks) in &others {
         let mut taken = macs(other);
-        taken.retain(|_, mac| saved.values().any(|saved| saved == mac));
+        taken.retain(|_, mac| macs_then.values().any(|then| then == mac));
         let mut given_up = without(&taken);
         if is_capped {
             given_up.extend(parked(other));
         }
+        let (aside, bare) = put_aside(other, blocks);
+        given_up.extend(aside);
         if !given_up.is_empty() {
-            changes.push(set_config(place, other, given_up));
+            changes.push(set_both(place, other, given_up, bare));
         }
     }
-    let mut own = saved;
+    let mut own = macs_then;
     if is_parked(kept) {
         own.extend(with_limits(own_limits(kept)));
     }
-    changes.push(set_config(places[at], kept, own));
+    changes.push(set_both(places[at], kept, own, devices));
     changes
 }
 

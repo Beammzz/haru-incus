@@ -17,8 +17,8 @@ mod common;
 use common::hub::{Hub, wait_until};
 use common::incus::{FakeIncus, Fault, PROFILE_SECRET, image_config};
 use common::oci::{
-    BACK, NEW, OLD, OLDEST, hook_timings, mac, names, running, settle_after_early_hooks, setup,
-    with_a_kept_one,
+    BACK, EXCLUSIVE, NEW, OLD, OLDEST, assert_address, assert_put_aside, fix_address, hook_timings,
+    mac, names, running, settle_after_early_hooks, setup, with_a_kept_one,
 };
 
 const POWER: &str = "volatile.last_state.power";
@@ -583,6 +583,7 @@ fn changes(web: &Value) -> Vec<(Change, &'static str, &'static str, &'static str
                 name: name(),
                 uuid: uuid(),
                 config: config.as_object().unwrap().clone(),
+                devices: Default::default(),
             },
             "PATCH",
             "/1.0/instances/web",
@@ -1358,4 +1359,85 @@ async fn update_needs_the_csrf_header() {
         )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// Incus doesn't let two instances have the same one, not even stopped.
+#[tokio::test]
+async fn an_update_keeps_a_fixed_address() {
+    let mut t = setup().await;
+    fix_address(&t.incus, "web", 50);
+    let before = t.incus.instance("web");
+    t.updated().await;
+    assert_address(&t.incus, "web", 50, "");
+    assert_put_aside(&t.incus, "web-old", 50, "");
+    assert_eq!(t.incus.instance("web")["devices"], before["devices"]);
+    // Again, now with a kept one that is replaced.
+    t.registry.set("library/nginx", "alpine", OLDEST);
+    t.updated().await;
+    assert_address(&t.incus, "web", 50, "");
+    assert_put_aside(&t.incus, "web-old", 50, "");
+}
+
+#[tokio::test]
+async fn a_failing_step_gives_the_address_back() {
+    let mut t = setup().await;
+    fix_address(&t.incus, "web", 50);
+    let before = t.incus.instances();
+    for fault in [Fault::Refuse, Fault::DropAfter] {
+        for n in 0.. {
+            t.incus.set_instances(before.clone());
+            t.incus.fault_after_create(n, fault);
+            let job = t.update().await;
+            if t.env.is_offline() {
+                t.env.reconnect(t.incus.handler()).await;
+            }
+            let what = format!("{fault:?} {n}: {job}");
+            assert!(n < 100, "{what}");
+            if job["state"] == "success" {
+                assert_address(&t.incus, "web", 50, &what);
+                assert_put_aside(&t.incus, "web-old", 50, &what);
+            } else {
+                assert_eq!(t.incus.instances(), before, "{what}");
+            }
+            if t.incus.take_fault() {
+                assert!(n > 15, "{n}");
+                break;
+            }
+        }
+    }
+}
+
+/// The address of a card from a profile is both's, and not moved.
+#[tokio::test]
+async fn an_address_of_a_profile_stays_there() {
+    let mut t = setup().await;
+    let card = json!({"type": "nic", "network": "incusbr0", "hwaddr": "00:16:3e:ff:00:01"});
+    t.incus.add_to_profile("default", "eth1", card);
+    t.updated().await;
+    for name in ["web", "web-old"] {
+        let instance = t.incus.instance(name);
+        assert_eq!(instance["devices"].get("eth1"), None, "{name}");
+        assert_eq!(instance["config"].get(EXCLUSIVE), None, "{name}");
+    }
+}
+
+/// Only a VM can have one; the fake doesn't mind that this one is made from an
+/// OCI image.
+#[tokio::test]
+async fn a_block_volume_moves_unless_it_is_shared() {
+    let mut t = setup().await;
+    t.incus.add_block_volume("default", "own", false);
+    t.incus.add_block_volume("default", "both", true);
+    let disk = |source: &str| json!({"type": "disk", "pool": "default", "source": source});
+    t.incus.edit("web", |web| {
+        web["type"] = "virtual-machine".into();
+        web["devices"]["own"] = disk("own");
+        web["devices"]["both"] = disk("both");
+    });
+    let before = t.incus.instance("web");
+    t.updated().await;
+    assert_eq!(t.incus.instance("web")["devices"], before["devices"]);
+    let old = t.incus.instance("web-old");
+    assert_eq!(old["devices"]["own"], json!({"type": "none"}));
+    assert_eq!(old["devices"]["both"], disk("both"));
 }

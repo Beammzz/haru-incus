@@ -31,6 +31,7 @@ use crate::instances::target::{self, ActionResponse};
 use crate::jobs::NewJob;
 use crate::keys::extract::Caller;
 use crate::networks::is_true;
+use crate::oci::exclusive::{mask, unclash};
 use crate::oci::parking::{is_parked, own_limits};
 use crate::oci::steps::{
     AUTOSTART, NEW_FOR, PREVIOUS_OF, Target, config_value, is_same, missing, uuid,
@@ -73,20 +74,6 @@ const GENERATED: [&str; 4] = [
     "cloud-init:config",
     "tmpfs:",
     "tmpfs-overlay:",
-];
-
-/// The keys of a network card that two instances can't both have.
-const CLASHING: [&str; 10] = [
-    "hwaddr",
-    "host_name",
-    "ipv4.address",
-    "ipv6.address",
-    "ipv4.routes",
-    "ipv6.routes",
-    "ipv4.routes.external",
-    "ipv6.routes.external",
-    "ipv4.address.external",
-    "ipv6.address.external",
 ];
 
 /// Own devices that a copy would share or clash on: a disk with a `source`
@@ -171,35 +158,6 @@ fn dependent(record: &Value) -> Vec<&str> {
         })
         .map(|(name, _)| name.as_str())
         .collect()
-}
-
-/// Take off a network card what two instances can't both have.
-fn unclash(device: &mut Value) {
-    if device["type"] != "nic" {
-        return;
-    }
-    if let Some(card) = device.as_object_mut() {
-        for family in ["ipv4", "ipv6"] {
-            // A gateway goes with its CIDR address: Incus can't start the
-            // instance with one of the two.
-            let address = card.get(&format!("{family}.address"));
-            let gateway = format!("{family}.gateway");
-            if address
-                .and_then(Value::as_str)
-                .is_some_and(|a| a.contains('/'))
-                && card.get(&gateway).is_some_and(|value| value != "none")
-            {
-                card.remove(&gateway);
-            }
-        }
-        // `none` is no address: it keeps the card without one.
-        card.retain(|key, value| !CLASHING.contains(&key.as_str()) || value == "none");
-    }
-}
-
-/// What takes a device's place where the copy is to have none of that name.
-fn mask() -> Value {
-    json!({"type": "none"})
 }
 
 /// The `boot.autostart` that the instance has of its own. It is off on a version

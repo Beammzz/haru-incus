@@ -18,6 +18,7 @@ use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, ReadInstances, WriteInstances};
 use crate::networks::is_true;
 use crate::oci;
+use crate::oci::exclusive::put_aside;
 use crate::oci::image::ImageRef;
 use crate::oci::lock::Claim;
 use crate::oci::parking::parked;
@@ -272,11 +273,16 @@ async fn run(mut target: Target, name: String, source: Source, claim: Claim) -> 
     if target.is_capped().await? {
         config.extend(parked(&record));
     }
+    // Its own only once the current version has given them up.
+    let (aside, bare) = put_aside(&record, &target.unshared_blocks(&record).await?);
+    config.extend(aside);
+    let mut devices = record["devices"].as_object().cloned().unwrap_or_default();
+    devices.extend(bare);
     target
         .create_stopped(
             &new,
             config,
-            record["devices"].clone(),
+            devices.into(),
             record["profiles"].clone(),
             record["description"].as_str().unwrap_or_default(),
             &source.image,
