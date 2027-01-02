@@ -379,7 +379,7 @@ impl Updates {
             ));
         }
         let (target_generation, target_system) =
-            runner::select_rollback_generation(root, generation)?;
+            runner::select_rollback_generation(state_dir, root, generation)?;
         runner::launch_rollback(
             state_dir,
             root,

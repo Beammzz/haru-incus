@@ -1,6 +1,7 @@
 //! Detached update/rollback runner (`incus-ui-agent apply-update`), status and
 //! log tailing, `systemd-run` launching, stale-active reconciliation, and reboot.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{DirBuilder, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -72,6 +73,9 @@ pub struct RunStatus {
     pub target_system: Option<String>,
     pub exit_code: Option<i32>,
     pub error: Option<String>,
+    /// The target's agent didn't reach the hub, so the system before was put back.
+    #[serde(default)]
+    pub lost_hub: bool,
 }
 
 /// Reply payload for `host.update.status`.
@@ -519,6 +523,7 @@ pub(crate) async fn launch_update(
         target_system: None,
         exit_code: None,
         error: None,
+        lost_hub: false,
     };
     let scope_arg = match scope {
         UpdateScope::IncusUi => "incus_ui",
@@ -572,6 +577,7 @@ pub(crate) async fn launch_rollback(
         target_system: Some(target_system),
         exit_code: None,
         error: None,
+        lost_hub: false,
     };
     let mut sub_args = vec![
         OsString::from("apply-update"),
@@ -731,6 +737,7 @@ pub async fn apply(args: ApplyArgs, tools: &ToolBins) -> anyhow::Result<()> {
         target_system: None,
         exit_code: None,
         error: None,
+        lost_hub: false,
     });
     status.state = RunState::Running;
     status.finished_at = None;
@@ -748,6 +755,7 @@ pub async fn apply(args: ApplyArgs, tools: &ToolBins) -> anyhow::Result<()> {
     };
     let lost = loses_the_hub(&args, &status, &mut log_file).await;
     let outcome = if lost {
+        status.lost_hub = true;
         Err(undo(&args, tools, &status, old_lock, &mut log_file).await)
     } else {
         outcome
@@ -1190,7 +1198,26 @@ fn append_log_line(path: &Path, line: &str) -> std::io::Result<()> {
     f.flush()
 }
 
+/// The systems that were undone for losing the hub, and haven't worked since.
+fn systems_without_hub(dir: &Path) -> HashSet<String> {
+    let mut runs: Vec<_> = list_runs(dir).into_iter().map(|(run, _)| run).collect();
+    runs.sort_by_key(|run| run.started_at);
+    let mut lost = HashSet::new();
+    for run in runs {
+        let Some(system) = run.target_system else {
+            continue;
+        };
+        if run.lost_hub {
+            lost.insert(system);
+        } else if run.state == RunState::Succeeded {
+            lost.remove(&system);
+        }
+    }
+    lost
+}
+
 pub(crate) fn select_rollback_generation(
+    state_dir: &Path,
     root: &Path,
     requested: Option<u32>,
 ) -> Result<(u32, String), RpcError> {
@@ -1199,11 +1226,19 @@ pub(crate) fn select_rollback_generation(
     let chosen = match requested {
         Some(num) => gens.into_iter().find(|g| g.number == num),
         // Newest first: the one before the current one, which needn't be the
-        // newest. After a way back to the oldest, the newest.
+        // newest. After a way back to the oldest, the newest. An undo makes the
+        // system before current again as a new generation: neither its older
+        // one nor the one that was undone is a way back.
         None => {
-            let current = gens.iter().find(|g| g.current).map(|g| g.number);
-            let before = gens.iter().position(|g| Some(g.number) < current);
-            let other = || gens.iter().position(|g| !g.current);
+            let current = gens.iter().find(|g| g.current);
+            let (current, live) = (current.map(|g| g.number), current.map(|g| &g.system));
+            let lost = systems_without_hub(&updates_dir(state_dir));
+            let is_way_back =
+                |g: &generations::Generation| Some(&g.system) != live && !lost.contains(&g.system);
+            let before = gens
+                .iter()
+                .position(|g| Some(g.number) < current && is_way_back(g));
+            let other = || gens.iter().position(|g| !g.current && is_way_back(g));
             before.or_else(other).and_then(|i| gens.into_iter().nth(i))
         }
     };
@@ -1258,6 +1293,56 @@ fn schedule_power_action(systemctl: PathBuf, action: &'static str) {
 mod tests {
     use super::*;
 
+    /// After an undo, the system before is current again as a new generation, and
+    /// the one that lost the hub is right before it.
+    #[test]
+    fn a_rollback_skips_a_system_that_lost_the_hub() {
+        let root = std::env::temp_dir().join(format!("haru-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profiles = root.join("nix/var/nix/profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        for (n, system) in [(1, "older"), (2, "good"), (3, "lost"), (4, "good")] {
+            let link = profiles.join(format!("system-{n}-link"));
+            std::os::unix::fs::symlink(format!("/nix/store/{system}"), link).unwrap();
+        }
+        std::os::unix::fs::symlink("system-4-link", profiles.join("system")).unwrap();
+        let dir = updates_dir(&root);
+        ensure_updates_dir(&dir).unwrap();
+        let ran = |id: &str, started_at, lost_hub| {
+            let status = RunStatus {
+                run_id: id.into(),
+                kind: RunKind::Update,
+                scope: None,
+                state: if lost_hub {
+                    RunState::Failed
+                } else {
+                    RunState::Succeeded
+                },
+                started_at,
+                finished_at: None,
+                previous_system: None,
+                target_system: Some("/nix/store/lost".into()),
+                exit_code: None,
+                error: None,
+                lost_hub,
+            };
+            write_status(&dir, &status).unwrap();
+        };
+        let chosen = |number| select_rollback_generation(&root, &root, number).map(|(n, _)| n);
+
+        ran("undone", 10, true);
+        assert_eq!(chosen(None).unwrap(), 1);
+        assert_eq!(chosen(Some(3)).unwrap(), 3, "who names it gets it");
+        // It was the hub that was down: the system works after all.
+        ran("again", 20, false);
+        assert_eq!(chosen(None).unwrap(), 3);
+
+        std::fs::remove_file(dir.join("again.json")).unwrap();
+        std::fs::remove_file(profiles.join("system-1-link")).unwrap();
+        assert_eq!(chosen(None).unwrap_err().code, "not_found");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// They go into the installable that nix evaluates.
     #[test]
     fn a_rollback_goes_to_the_generation_before() {
@@ -1273,7 +1358,7 @@ mod tests {
         for (now, before) in [(3, 2), (2, 1), (1, 3)] {
             let _ = std::fs::remove_file(&current);
             std::os::unix::fs::symlink(format!("system-{now}-link"), &current).unwrap();
-            let (chosen, _) = select_rollback_generation(&root, None).unwrap();
+            let (chosen, _) = select_rollback_generation(&root, &root, None).unwrap();
             assert_eq!(chosen, before, "from {now}");
         }
         std::fs::remove_dir_all(&root).unwrap();

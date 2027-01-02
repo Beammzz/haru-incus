@@ -714,6 +714,7 @@ async fn status_tails_log_by_offset_and_reports_live_system_without_restart() {
         target_system: Some("/nix/store/new".into()),
         exit_code: Some(0),
         error: None,
+        lost_hub: false,
     };
     std::fs::write(
         updates_dir.join("tail-1.json"),
@@ -838,6 +839,7 @@ async fn concurrent_start_returns_busy_and_stale_active_reconciles_to_failed() {
         target_system: None,
         exit_code: None,
         error: None,
+        lost_hub: false,
     };
     std::fs::write(
         updates_dir.join("active-1.json"),
@@ -919,6 +921,7 @@ async fn concurrent_start_returns_busy_and_stale_active_reconciles_to_failed() {
             target_system: None,
             exit_code: Some(0),
             error: None,
+            lost_hub: false,
         };
         std::fs::write(
             updates_dir.join(format!("{id}.json")),
@@ -1805,6 +1808,7 @@ async fn a_system_that_loses_the_hub_is_taken_back() {
         let why = "the agent of the new system didn't reach the hub in 0 min, \
                    so the system before is back";
         assert_eq!(run.error.as_deref(), Some(why));
+        assert!(run.lost_hub);
         assert_eq!(host.live(), old);
         assert_eq!(host.lock(), old_lock_json());
         let calls = std::fs::read_to_string(&calls).unwrap();

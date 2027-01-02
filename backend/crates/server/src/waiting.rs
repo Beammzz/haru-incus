@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
+use crate::auth::limiter::ip_key;
+
 pub struct Waiting {
     total: usize,
     per_address: usize,
@@ -21,10 +23,10 @@ impl Waiting {
         })
     }
 
-    /// A place for a connection from `address`, until it is dropped; `None` if
-    /// all are taken.
+    /// A place for a connection from `address` (IPv6: its /64), until it is
+    /// dropped; `None` if all are taken.
     pub fn enter(self: &Arc<Self>, address: IpAddr) -> Option<Place> {
-        let address = address.to_canonical();
+        let address = ip_key(address);
         let mut now = self.now.lock().unwrap();
         let here = now.get(&address).copied().unwrap_or(0);
         if here >= self.per_address || now.values().sum::<usize>() >= self.total {
@@ -74,6 +76,16 @@ mod tests {
         assert!(waiting.enter(ip("192.0.2.3")).is_none(), "over the total");
         drop(first);
         assert!(waiting.enter(ip("192.0.2.1")).is_some());
+    }
+
+    /// One client usually has a whole `/64`.
+    #[test]
+    fn a_network_of_ipv6_counts_as_one_address() {
+        let waiting = Waiting::new(3, 2);
+        let _first = waiting.enter(ip("2001:db8:1:2::1")).unwrap();
+        let _second = waiting.enter(ip("2001:db8:1:2:3:4:5:6")).unwrap();
+        assert!(waiting.enter(ip("2001:db8:1:2::3")).is_none());
+        assert!(waiting.enter(ip("2001:db8:1:3::1")).is_some());
     }
 
     #[test]
