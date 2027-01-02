@@ -684,6 +684,7 @@ Map<String, Object?> editable({
   Map<String, Map<String, String>> devices = const {},
   Map<String, (String profile, Map<String, String> props)> inherited = const {},
   List<(String pci, String name)> gpus = const [],
+  List<(String driver, bool renders)>? builtInGpus,
 }) {
   List<Map<String, Object?>> entries(Map<String, String> map) => [
     for (final MapEntry(:key, :value) in map.entries)
@@ -708,5 +709,10 @@ Map<String, Object?> editable({
     'gpus': [
       for (final (pci, name) in gpus) {'pci': pci, 'name': name},
     ],
+    if (builtInGpus != null)
+      'built_in_gpus': [
+        for (final (driver, renders) in builtInGpus)
+          {'driver': driver, 'renders': renders},
+      ],
   };
 }

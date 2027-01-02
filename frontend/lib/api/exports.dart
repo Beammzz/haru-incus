@@ -45,6 +45,7 @@ export 'instances/instances_client.dart';
 export 'instances/models/action.dart';
 export 'instances/models/action_request.dart';
 export 'instances/models/address.dart';
+export 'instances/models/built_in_gpu.dart';
 export 'instances/models/config_entry.dart';
 export 'instances/models/copy_instance.dart';
 export 'instances/models/create_device.dart';

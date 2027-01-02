@@ -51,6 +51,7 @@ class StepStorage extends ConsumerWidget {
         kind: kind,
         options: options?.value,
         takenNames: taken,
+        isVm: mode == CreateMode.vm,
       ),
     );
     if (added == null) return;
@@ -70,6 +71,7 @@ class StepStorage extends ConsumerWidget {
         kind: current.kind,
         options: options?.value,
         takenNames: taken,
+        isVm: mode == CreateMode.vm,
         existing: current,
       ),
     );

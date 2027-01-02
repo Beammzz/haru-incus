@@ -8,6 +8,7 @@ import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
 import '../../create/data/create_form.dart' show mountPathError;
+import '../../instances/data/gpus.dart';
 import '../../instances/data/instance_view.dart';
 import '../../projects/providers/projects_provider.dart';
 import '../../storage/data/storage_view.dart';
@@ -190,10 +191,16 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
     return errors;
   }
 
+  GpuChoice get _gpus => gpuChoice(
+    onPci: _base.gpus,
+    builtIn: _base.builtInGpus,
+    isVm: _base.kind == 'vm',
+  );
+
   /// Whether Save would change anything.
   bool get _changes {
     // A copy of the root disk would stop following the profile's.
-    if (_adds) return true;
+    if (_adds) return _kind != DeviceKind.gpu || _gpus.usable;
     if (widget.overrides && _kind != DeviceKind.rootDisk) {
       // Of GPUs picked in another way, what the copy gets has to be picked.
       return _kind != DeviceKind.gpu || _fields.containsKey('pci');
@@ -405,6 +412,8 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
     // Null while nothing is picked.
     final current = _fields['pci'];
     final props = _entry(_base)?.props ?? const <String, String>{};
+    final choice = _gpus;
+    if (_adds && !choice.usable) return [Text(choice.note!)];
     return [
       Dropdown<String>(
         key: const ValueKey('device:pci'),
@@ -412,7 +421,7 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
         decoration: fieldDecoration(_labels['pci']!, null),
         hint: const Text('Pick one'),
         items: [
-          const DropdownMenuItem(value: '', child: Text('All GPUs')),
+          DropdownMenuItem(value: '', child: Text(choice.all)),
           for (final gpu in _base.gpus)
             DropdownMenuItem(
               value: gpu.pci,
@@ -425,6 +434,7 @@ class _DeviceDialogState extends ConsumerState<DeviceDialog> {
         ],
         onChanged: enabled ? (pci) => _set({'pci': pci!}) : null,
       ),
+      if (choice.note case final note?) Text(note),
       if (picksByOther(props))
         const Text(
           'It picks cards by vendor, product or ID now. Saving replaces that '

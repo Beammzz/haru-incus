@@ -194,6 +194,7 @@ async fn detail_has_the_version() {
                 ]}],
                 "inherited": [],
                 "gpus": [{"pci": "0000:01:00.0", "name": "A card"}],
+                "built_in_gpus": [],
             },
             "used_by": [],
             "used_by_digest": body["used_by_digest"],

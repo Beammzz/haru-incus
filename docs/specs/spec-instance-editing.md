@@ -3,7 +3,7 @@ id: spec-instance-editing
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, network, storage, auth]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: Change an instance after it is made: settings and devices through forms, anything else through YAML.
 ---
 
@@ -71,7 +71,7 @@ Each Edit opens a dialog, on a phone too.
 | Disk | root disk size; a volume (today's attach); a folder of the host at a path; a VM's agent config drive (`agent_disk` / `source: agent:config`, toggled from the Screen tab) |
 | Network card | network of the instance's project or host bridge, fixed IPv4 on a managed bridge, MAC |
 | Port forward | TCP or UDP, host address and port, port inside (the shape the OCI form makes) |
-| GPU | all, or one by its PCI address |
+| GPU | all, or one by its PCI address; a built-in one (no PCI address, as in a phone) comes with all, to a container only |
 - A device from a profile is marked with its name. "Override" copies it to the instance; removing the copy brings the profile's back.
   "Remove from this instance" adds a `none` device of the same name.
 - Other types (USB, unix, TPM, PCI, …) are listed and can be removed; adding or changing one is in YAML. So are a disk of a

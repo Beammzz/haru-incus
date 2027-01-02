@@ -15310,6 +15310,22 @@
           }
         }
       },
+      "BuiltInGpu": {
+        "type": "object",
+        "description": "A graphics card that isn't on PCI, such as that of a phone. No device can\nname it: a container gets it with all GPUs, a VM can't have it.",
+        "required": [
+          "renders"
+        ],
+        "properties": {
+          "driver": {
+            "type": "string"
+          },
+          "renders": {
+            "type": "boolean",
+            "description": "Whether it can render; else it only shows a picture."
+          }
+        }
+      },
       "ChangeInstance": {
         "type": "object",
         "description": "New limits of an instance of the project; what is left out stays.",
@@ -16496,6 +16512,13 @@
           "gpus"
         ],
         "properties": {
+          "built_in_gpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltInGpu"
+            },
+            "description": "Those that aren't on PCI; omitted if Incus can't tell."
+          },
           "config": {
             "type": "array",
             "items": {
@@ -16522,7 +16545,7 @@
             "items": {
               "$ref": "#/components/schemas/Gpu"
             },
-            "description": "The graphics cards of the host; empty if Incus can't tell."
+            "description": "The graphics cards of the host that are on PCI; empty if Incus can't tell."
           },
           "inherited": {
             "type": "array",
@@ -17023,12 +17046,19 @@
           "networks"
         ],
         "properties": {
+          "built_in_gpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltInGpu"
+            },
+            "description": "Those that aren't on PCI; omitted if Incus can't tell."
+          },
           "gpus": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Gpu"
             },
-            "description": "Graphics cards of the host; omitted when there are none or Incus can't tell."
+            "description": "Graphics cards of the host that are on PCI; omitted when there are none or Incus can't tell."
           },
           "networks": {
             "type": "array",

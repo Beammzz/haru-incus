@@ -31,6 +31,7 @@ Map<String, Object?> _one({
   Map<String, Map<String, String>> devices = const {},
   Map<String, (String, Map<String, String>)>? inherited,
   List<(String, String)> gpus = const [],
+  List<(String, bool)>? builtInGpus,
 }) => editable(
   version: version,
   kind: kind,
@@ -39,6 +40,7 @@ Map<String, Object?> _one({
   devices: devices,
   inherited: inherited ?? {'eth0': _eth0},
   gpus: gpus,
+  builtInGpus: builtInGpus,
 );
 
 FakeHub _hub([Map<String, Object?>? read]) => signedInHub()
@@ -580,6 +582,34 @@ void main() {
         'version': 'v1',
       });
       await _end(tester, events);
+    });
+
+    testWidgets('a built-in GPU is added by its name', (tester) async {
+      final hub = _hub(_one(builtInGpus: [('msm_dpu', true)]))
+        ..reply('PUT', '$_web/devices/gpu0', _accepted);
+      final events = await _open(tester, hub, section: 'devices');
+      await _tap(tester, 'add-device');
+      await _tap(tester, 'add-gpu');
+      expect(find.text('Built-in GPU (msm_dpu)'), findsOne);
+      await _press(tester, 'confirm');
+      expect(_sent(hub, 'PUT', '$_web/devices/gpu0'), {
+        'device': {'kind': 'gpu'},
+        'version': 'v1',
+      });
+      await _end(tester, events);
+    });
+
+    testWidgets('a host without a GPU has none to add', (tester) async {
+      await _open(
+        tester,
+        _hub(_one(builtInGpus: [('simple-framebuffer', false)])),
+        section: 'devices',
+      );
+      await _tap(tester, 'add-device');
+      await _tap(tester, 'add-gpu');
+      expect(find.textContaining('No usable GPU'), findsOne);
+      expect(find.textContaining('simple-framebuffer'), findsOne);
+      expect(_enabled(tester, 'confirm'), isFalse);
     });
 
     testWidgets('a GPU of a profile picked by vendor is not widened unseen', (

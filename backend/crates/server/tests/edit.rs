@@ -288,8 +288,10 @@ async fn the_editor_reads_what_can_be_changed() {
             {"pci_address": "0000:02:00.0", "vendor": "Acme"},
             // Incus without its list of PCI names.
             {"pci_address": "0000:00:02.0", "vendor_id": "8086", "product_id": "4692"},
-            // Not on PCI, so no device can name it.
-            {"driver": "vc4"},
+            // Not on PCI, so no device can name them: a phone's, and one that only
+            // shows a picture.
+            {"driver": "msm_dpu", "drm": {"id": 1, "render_name": "renderD128"}},
+            {"driver": "simple-framebuffer", "drm": {"id": 0, "card_name": "card0"}},
         ])),
         ..web_with(|record| record["profiles"] = json!(["default", "lan"]))
     };
@@ -336,6 +338,10 @@ async fn the_editor_reads_what_can_be_changed() {
                 {"pci": "0000:02:00.0", "name": "Acme"},
                 {"pci": "0000:00:02.0", "name": "Unknown GPU"},
             ],
+            "built_in_gpus": [
+                {"driver": "msm_dpu", "renders": true},
+                {"driver": "simple-framebuffer", "renders": false},
+            ],
         })
     );
 }
@@ -365,6 +371,8 @@ async fn the_editor_loads_without_the_graphics_cards() {
     let (status, body) = editable(&env).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["gpus"], json!([]));
+    // Not the same as a host that has none.
+    assert_eq!(body.get("built_in_gpus"), None, "{body}");
 }
 
 #[tokio::test]

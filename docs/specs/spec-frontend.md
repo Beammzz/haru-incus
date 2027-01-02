@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -119,6 +119,9 @@ Why and how: [spec-instance-editing](spec-instance-editing.md). `lib/features/ed
 - Devices: one row each with the profile it is from. Own: Edit, Remove (a volume: Detach, an ISO: Eject). Of a profile: "Override" and "Remove from this instance".
   Taken away, it can be restored. A type without a form is listed with its properties; so is a proxy that listens inside the instance.
   The root disk is changed under Resources, and can't be taken away. Add refuses a name that any device has.
+  The forms of a GPU, here and in `/create`, tell every GPU of the host: those on PCI to pick; a single built-in one (a phone's) in place of "All GPUs", as `Built-in GPU (<driver>)`;
+  other built-in ones in a note. A card that doesn't render (`simple-framebuffer`) is no GPU. With none that the instance can use (a VM can't have a built-in one) a note says so and it can't be added.
+  They aren't picked by Incus's `id`, as the number of a card can change when the host starts. An older hub doesn't tell built-in ones: `/create` then asks for a PCI address if it has no cards.
   A network card's form lists the networks of the instance's project. A disk without a path and a GPU that is only a part of a card have no form.
   A switch whose value is neither on nor off is shown as it is (`last-state` as "Last state", which Autostart also offers).
 - YAML page: the field is what the hub gave, Save is there for a changed text. A refusal shows above the text, which is kept.
