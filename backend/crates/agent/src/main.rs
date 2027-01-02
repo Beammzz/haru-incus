@@ -8,7 +8,7 @@ use agent::host_shell::HostShell;
 use agent::link::{self, Ctx, UpdateConfig};
 use agent::pulse::Pulse;
 use agent::updates::runner::{self, ApplyArgs, is_valid_nix_ident};
-use agent::updates::{RunKind, ToolBins, UpdateScope};
+use agent::updates::{CleanupConfig, RunKind, ToolBins, UpdateScope, cleanup};
 use agent::{enroll, incus, state};
 use clap::{Parser, Subcommand};
 use tracing::level_filters::LevelFilter;
@@ -79,6 +79,12 @@ enum Command {
         /// after 30.
         #[arg(long, default_value_t = runner::LINK_WAIT.as_secs() / 60, value_parser = clap::value_parser!(u64).range(1..=25))]
         undo_after: u64,
+        /// How many of the newest NixOS generations a cleanup keeps.
+        #[arg(long, default_value_t = cleanup::KEEP, value_parser = clap::value_parser!(u32).range(1..))]
+        cleanup_keep: u32,
+        /// Delete old generations, and what nothing uses, once a week.
+        #[arg(long)]
+        cleanup_weekly: bool,
     },
     /// Internal detached runner invoked via `systemd-run`.
     #[command(hide = true)]
@@ -99,6 +105,9 @@ enum Command {
         incus_ui_input: String,
         #[arg(long)]
         generation: Option<u32>,
+        /// A generation that a cleanup deletes.
+        #[arg(long)]
+        delete_generation: Vec<u32>,
         #[arg(long, default_value = "/")]
         root: PathBuf,
         /// How long the new system has to reach the hub, in seconds.
@@ -111,8 +120,9 @@ fn parse_run_kind(s: &str) -> Result<RunKind, String> {
     match s {
         "update" => Ok(RunKind::Update),
         "rollback" => Ok(RunKind::Rollback),
+        "cleanup" => Ok(RunKind::Cleanup),
         other => Err(format!(
-            "invalid kind {other:?}: expected update or rollback"
+            "invalid kind {other:?}: expected update, rollback or cleanup"
         )),
     }
 }
@@ -155,6 +165,7 @@ fn validate_update_flags(
         allow_reboot,
         reboot_note: reboot_note.filter(|s| !s.trim().is_empty()),
         link_wait: runner::LINK_WAIT,
+        cleanup: CleanupConfig::default(),
     }))
 }
 
@@ -220,6 +231,8 @@ async fn main() -> ExitCode {
             disable_auto_firewall,
             link_file,
             undo_after,
+            cleanup_keep,
+            cleanup_weekly,
         } => {
             let update = match validate_update_flags(
                 update_flake,
@@ -230,6 +243,10 @@ async fn main() -> ExitCode {
             ) {
                 Ok(config) => config.map(|config| UpdateConfig {
                     link_wait: Duration::from_secs(undo_after * 60),
+                    cleanup: CleanupConfig {
+                        keep: cleanup_keep,
+                        automatic: cleanup_weekly,
+                    },
                     ..config
                 }),
                 Err(e) => {
@@ -277,7 +294,12 @@ async fn main() -> ExitCode {
                 updates: agent::updates::Updates::new(),
                 pulse: Pulse::new(link_file),
             });
-            tokio::join!(ctx.pulse.watch(), link::run(state, ctx.clone()));
+            tokio::join!(
+                ctx.pulse.watch(),
+                link::run(state, ctx.clone()),
+                ctx.updates
+                    .clean_weekly(&ctx.state_dir, &ctx.root, ctx.update.as_ref()),
+            );
             ExitCode::SUCCESS
         }
         Command::ApplyUpdate {
@@ -289,6 +311,7 @@ async fn main() -> ExitCode {
             target,
             incus_ui_input,
             generation,
+            delete_generation,
             root,
             link_wait,
         } => {
@@ -301,6 +324,7 @@ async fn main() -> ExitCode {
                 target,
                 incus_ui_input,
                 generation,
+                generations: delete_generation,
                 root,
                 link_wait: Duration::from_secs(link_wait),
             };
@@ -383,6 +407,7 @@ mod tests {
                 allow_reboot: true,
                 reboot_note: Some("flash boot image".into()),
                 link_wait: runner::LINK_WAIT,
+                cleanup: CleanupConfig::default(),
             })
         );
     }

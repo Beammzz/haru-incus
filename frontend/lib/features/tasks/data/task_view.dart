@@ -97,6 +97,7 @@ extension TaskView on Task {
     ('host.reboot', _) => 'Reboot',
     ('host.shutdown', _) => 'Shut down',
     ('host.rollback', _) => 'Roll back',
+    ('host.cleanup', _) => 'Clean up',
     ('host.update', final scope?) =>
       UpdateScope.values
               .where((s) => s.toJson() == scope)

@@ -5,6 +5,7 @@ import '../../../api/incus_ui_api.dart';
 import '../../../core/dropdown.dart';
 import '../../../core/form_fields.dart';
 import '../../../core/tokens.dart';
+import '../../instances/data/gpus.dart';
 import '../data/create_extras.dart';
 
 /// Dialog to add or edit an [ExtraDeviceRow] while creating an instance.
@@ -14,12 +15,14 @@ class ExtraDeviceDialog extends StatefulWidget {
     required this.kind,
     required this.options,
     required this.takenNames,
+    required this.isVm,
     this.existing,
   });
 
   final ExtraDeviceKind kind;
   final HostOptions? options;
   final Set<String> takenNames;
+  final bool isVm;
   final ExtraDeviceRow? existing;
 
   @override
@@ -85,6 +88,12 @@ class _ExtraDeviceDialogState extends State<ExtraDeviceDialog> {
     };
   }
 
+  GpuChoice get _gpus => gpuChoice(
+    onPci: widget.options?.gpus ?? const [],
+    builtIn: widget.options?.builtInGpus,
+    isVm: widget.isVm,
+  );
+
   void _save() {
     setState(() => _tried = true);
     final errors = validateSingleDevice(_row, takenNames: widget.takenNames);
@@ -136,7 +145,9 @@ class _ExtraDeviceDialogState extends State<ExtraDeviceDialog> {
         ),
         FilledButton(
           key: const ValueKey('device-save'),
-          onPressed: _save,
+          onPressed: _row.kind != ExtraDeviceKind.gpu || _gpus.usable
+              ? _save
+              : null,
           child: Text(widget.existing == null ? 'Add' : 'Save'),
         ),
       ],
@@ -345,18 +356,20 @@ class _ExtraDeviceDialogState extends State<ExtraDeviceDialog> {
 
   List<Widget> _gpuFields(Map<String, String> errors, TextStyle? noteStyle) {
     final gpus = widget.options?.gpus ?? const <Gpu>[];
+    final choice = _gpus;
     final knownPcis = {for (final g in gpus) g.pci};
     final initial = _row.pci == null || knownPcis.contains(_row.pci)
         ? _row.pci
         : null;
+    if (!choice.usable) return [Text(choice.note!)];
     return [
-      if (gpus.isNotEmpty)
+      if (gpus.isNotEmpty || choice.known)
         Dropdown<String?>(
           key: const ValueKey('device-gpu'),
           value: initial,
           decoration: fieldDecoration('Graphics card', errors['pci']),
           items: [
-            const DropdownMenuItem(child: Text('All GPUs')),
+            DropdownMenuItem(child: Text(choice.all)),
             for (final g in gpus)
               DropdownMenuItem(
                 value: g.pci,
@@ -378,6 +391,7 @@ class _ExtraDeviceDialogState extends State<ExtraDeviceDialog> {
             () => _row.pci = text.trim().isEmpty ? null : text.trim(),
           ),
         ),
+      if (choice.note case final note?) Text(note, style: noteStyle),
       Text(
         'Passing through a GPU gives access to the host and asks for a fresh '
         '6-digit code when creating.',

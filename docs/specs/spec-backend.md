@@ -3,7 +3,7 @@ id: spec-backend
 type: spec
 status: active
 tags: [backend, hub, rust, auth, incus-api, oci, events, shell, agent]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: Rust backend (hub) design: auth, agent links, host status, typed REST API, events, shells, creates, OCI update.
 ---
 
@@ -154,10 +154,11 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
 
 ## Instance editing
 - What and why: [spec-instance-editing](spec-instance-editing.md). Code: `instances/edit/`. People only (`403 key_forbidden`).
-- `GET .../{name}/editable?project=` → `{version, kind: container|vm|oci, running, description, ephemeral, profiles, config: [{key, value}], devices, inherited, gpus: [{pci, name}]}`,
+- `GET .../{name}/editable?project=` → `{version, kind: container|vm|oci, running, description, ephemeral, profiles, config: [{key, value}], devices, inherited, gpus: [{pci, name}], built_in_gpus?: [{driver?, renders}]}`,
   read live, `Cache-Control: no-store`. `config` and `devices` are the instance's own, without `volatile.*`, `image.*` and `user.incusui.*`.
   `inherited` are the devices its profiles give, each with its `profile`, also those an own device takes the place of. `gpus` are the PCI cards of
-  Incus's `/1.0/resources`, empty if that read fails. `version` is a SHA-256 of what can be edited (description, ephemeral, profiles, the config and
+  Incus's `/1.0/resources`, empty if that read fails; `name` is the product, else the vendor, else `Unknown GPU`.
+  `built_in_gpus` are the cards without a PCI address (a phone's), `renders` if they have a render node; left out if that read fails. They are apart from `gpus` as an older app needs a `pci` there. `version` is a SHA-256 of what can be edited (description, ephemeral, profiles, the config and
   devices as above), so what Incus keeps for itself doesn't change it.
 - `GET .../{name}/yaml?project=` → `{version, yaml}`: the same own settings and devices as YAML, `no-store`, with the same `version`.
 - Writes, each `202 {job_id}` with job kind `instance.config`:
@@ -643,6 +644,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
 | POST | `/hosts/{host}/update/preview` | what an update would build and download |
 | POST | `/hosts/{host}/update`, `/rollback`, `/reboot`, `/shutdown` | per-host update and power actions (fresh TOTP) |
 | GET | `/hosts/{host}/generations` | the host's NixOS generations |
+| GET, POST | `/hosts/{host}/cleanup` | what a cleanup would delete and the last one / delete old generations and what nothing uses in the Nix store (fresh TOTP, job `host.cleanup`) |
 | GET | `/hosts/{host}/logs?unit=&lines=` | journal of the hub or agent (`hub` or `agent`, [spec-api-keys](spec-api-keys.md)) |
 | GET, POST | `/keys` | list / create API keys (people only; [spec-api-keys](spec-api-keys.md)) |
 | PATCH, DELETE | `/keys/{id}` | update / delete an API key (people only) |

@@ -71,11 +71,12 @@ fn path(host: &str, rest: &str) -> String {
 }
 
 /// Every route that writes to a host, with a good body.
-fn host_writes(host: &str) -> [(String, Option<Value>); 5] {
+fn host_writes(host: &str) -> [(String, Option<Value>); 6] {
     [
         (path(host, "update/preview"), Some(json!({"scope": "all"}))),
         (path(host, "update"), Some(json!({"scope": "all"}))),
         (path(host, "rollback"), Some(json!({}))),
+        (path(host, "cleanup"), Some(json!({"generations": []}))),
         (path(host, "reboot"), None),
         (path(host, "shutdown"), None),
     ]
@@ -267,6 +268,7 @@ async fn update_rollback_rollout_reboot_and_shutdown_require_fresh_totp_and_csrf
         ),
         (path(&host, "reboot"), None),
         (path(&host, "shutdown"), None),
+        (path(&host, "cleanup"), Some(json!({"generations": [1]}))),
     ];
     let cookie = format!("__Host-session={}", hub.session);
     for (url, body) in &writes {
@@ -519,4 +521,110 @@ async fn a_bad_body_is_refused_without_naming_fields_it_does_not_have() {
         assert_eq!(message.contains("scope"), names_scope, "{url}: {message}");
     }
     assert_eq!(listed(&hub, &host).await["last_run"], Value::Null);
+}
+
+/// The job `id`, once it has ended.
+async fn ended_job(hub: &Hub, id: &Value) -> Value {
+    let job = format!("/api/v1/jobs/{}", id.as_str().unwrap());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, body) = hub.get(&job).await;
+            if body["state"] != "running" {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the job did not end")
+}
+
+#[tokio::test]
+async fn a_cleanup_shows_what_would_go_and_ends_with_the_hosts_run() {
+    let hub = hub().await;
+    let (host, _, mut agent) = online_host(&hub, "homelab").await;
+    let url = path(&host, "cleanup");
+    let run = |state: &str, error: Option<&str>| {
+        json!({
+            "run_id": "c", "kind": "cleanup", "scope": null, "state": state,
+            "started_at": 1700000000, "finished_at": 1700000060, "previous_system": OLD,
+            "target_system": null, "exit_code": 0, "error": error,
+            "deleted": [3, 1], "freed": "4.2 GiB",
+        })
+    };
+    let info = json!({
+        "keep": 5, "automatic": true, "removable": [3, 1],
+        "last": run("succeeded", None), "log": "done",
+    });
+    let (reply, _) = tokio::join!(
+        hub.get(&url),
+        answer(&mut agent, "host.cleanup.info", info.clone())
+    );
+    assert_eq!(reply.0, StatusCode::OK, "{}", reply.1);
+    assert_eq!(
+        reply.1,
+        json!({
+            "keep": 5, "automatic": true, "removable": [3, 1],
+            "last": {
+                "state": "succeeded", "automatic": false, "started_at": 1700000000,
+                "finished_at": 1700000060, "deleted": [3, 1], "freed": "4.2 GiB",
+                "error": null, "log": "done",
+            },
+        })
+    );
+
+    for (end, error) in [("succeeded", None), ("failed", Some("no space"))] {
+        let (reply, args) = tokio::join!(
+            hub.post(&url, json!({"generations": [3, 1]})),
+            answer(&mut agent, "host.cleanup", json!({}))
+        );
+        assert_eq!(reply.0, StatusCode::ACCEPTED, "{}", reply.1);
+        assert_eq!(args["generations"], json!([3, 1]));
+        for state in ["running", end] {
+            let status = json!({ "run": run(state, error) });
+            let asked = answer(&mut agent, "host.update.status", status).await;
+            assert_eq!(asked["run_id"], args["run_id"]);
+        }
+        let job = ended_job(&hub, &reply.1["job_id"]).await;
+        assert_eq!(job["kind"], "host.cleanup");
+        assert_eq!(job["message"].as_str(), error, "{job}");
+    }
+
+    // A hub of an older release can't read a run of this kind.
+    let host = listed(&hub, &host).await;
+    assert_eq!(
+        (&host["active_run"], &host["last_run"]),
+        (&Value::Null, &Value::Null)
+    );
+}
+
+#[tokio::test]
+async fn a_cleanup_that_cannot_start_says_why() {
+    let hub = hub().await;
+    let (host, _, mut agent) = online_host(&hub, "homelab").await;
+    let url = path(&host, "cleanup");
+    for (from_agent, code) in [
+        ("unknown_op", "agent_too_old"),
+        ("not_configured", "not_configured"),
+        ("busy", "conflict"),
+    ] {
+        let (reply, ()) = tokio::join!(
+            hub.post(&url, json!({"generations": []})),
+            refuse(&mut agent, "host.cleanup", from_agent, "why")
+        );
+        assert_error(&reply, StatusCode::CONFLICT, code);
+    }
+    let (reply, ()) = tokio::join!(
+        hub.get(&url),
+        refuse(&mut agent, "host.cleanup.info", "unknown_op", "why")
+    );
+    assert_error(&reply, StatusCode::CONFLICT, "agent_too_old");
+    for bad in [
+        json!({}),
+        json!({"generations": [-1]}),
+        json!({"generations": [], "all": 1}),
+    ] {
+        let reply = hub.post(&url, bad).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, "bad_request");
+    }
 }

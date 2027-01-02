@@ -1,4 +1,4 @@
-//! Detached update/rollback runner (`incus-ui-agent apply-update`), status and
+//! Detached update/rollback/cleanup runner (`incus-ui-agent apply-update`), status and
 //! log tailing, `systemd-run` launching, stale-active reconciliation, and reboot.
 
 use std::collections::HashSet;
@@ -19,8 +19,8 @@ use tokio::process::Command;
 
 use super::flake::UpdateScope;
 use super::{
-    TempLockDir, flake_command, flake_update_args, generations, nix_command, now_unix, rpc_err,
-    settle_lock,
+    TempLockDir, cleanup, flake_command, flake_update_args, generations, nix_command, now_unix,
+    rpc_err, settle_lock,
 };
 use crate::info;
 use crate::link::UpdateConfig;
@@ -49,6 +49,7 @@ const UNIT_PREFIX: &str = "incus-ui-update-";
 pub enum RunKind {
     Update,
     Rollback,
+    Cleanup,
 }
 
 /// Lifecycle state of a detached run.
@@ -76,6 +77,37 @@ pub struct RunStatus {
     /// The target's agent didn't reach the hub, so the system before was put back.
     #[serde(default)]
     pub lost_hub: bool,
+    /// The generations that a cleanup deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<u32>,
+    /// What a cleanup freed, as nix says it, such as `4.2 GiB`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freed: Option<String>,
+    /// The host started it by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
+}
+
+impl RunStatus {
+    /// A run that starts now.
+    fn new(run_id: &str, kind: RunKind, root: &Path) -> Self {
+        Self {
+            run_id: run_id.to_owned(),
+            kind,
+            scope: None,
+            state: RunState::Running,
+            started_at: now_unix(),
+            finished_at: None,
+            previous_system: info::link_target(root, "run/current-system"),
+            target_system: None,
+            exit_code: None,
+            error: None,
+            lost_hub: false,
+            deleted: Vec::new(),
+            freed: None,
+            automatic: false,
+        }
+    }
 }
 
 /// Reply payload for `host.update.status`.
@@ -124,6 +156,8 @@ pub struct ApplyArgs {
     pub target: Option<String>,
     pub incus_ui_input: String,
     pub generation: Option<u32>,
+    /// What a cleanup deletes.
+    pub generations: Vec<u32>,
     pub root: PathBuf,
     /// How long the new system has to reach the hub.
     pub link_wait: Duration,
@@ -165,7 +199,7 @@ fn unit_name(run_id: &str) -> String {
     format!("{UNIT_PREFIX}{run_id}")
 }
 
-fn ensure_updates_dir(dir: &Path) -> std::io::Result<()> {
+pub(super) fn ensure_updates_dir(dir: &Path) -> std::io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
@@ -408,6 +442,15 @@ pub(crate) fn newest_run(state_dir: &Path) -> Option<RunStatus> {
         .map(|(s, _)| s)
 }
 
+/// The newest cleanup, also one that runs.
+pub(crate) fn last_cleanup(state_dir: &Path) -> Option<RunStatus> {
+    list_runs(&updates_dir(state_dir))
+        .into_iter()
+        .map(|(run, _)| run)
+        .filter(|run| run.kind == RunKind::Cleanup)
+        .max_by_key(|run| run.started_at)
+}
+
 pub(crate) fn load_run(state_dir: &Path, run_id: &str) -> Option<RunStatus> {
     read_status(&updates_dir(state_dir), run_id)
 }
@@ -417,6 +460,9 @@ fn prune_runs(dir: &Path, keep_id: &str, max_kept: usize) {
         return;
     };
     let active_id = read_active(dir);
+    let is_cleanup =
+        |id: &str| read_status(dir, id).is_some_and(|run| run.kind == RunKind::Cleanup);
+    let keeps_cleanup = is_cleanup(keep_id);
     let mut runs = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -430,6 +476,11 @@ fn prune_runs(dir: &Path, keep_id: &str, max_kept: usize) {
             continue;
         }
         if active_id.as_deref() == Some(run_id) {
+            continue;
+        }
+        // Of the cleanups only the last one stays, and it takes no place from
+        // the updates: those tell which system lost the hub.
+        if is_cleanup(run_id) != keeps_cleanup {
             continue;
         }
         let started_at = read_status(dir, run_id).map_or(0, |s| s.started_at);
@@ -511,19 +562,9 @@ pub(crate) async fn launch_update(
     run_id: &str,
     scope: UpdateScope,
 ) -> Result<(), RpcError> {
-    let previous_system = info::link_target(root, "run/current-system");
     let status = RunStatus {
-        run_id: run_id.to_owned(),
-        kind: RunKind::Update,
         scope: Some(scope),
-        state: RunState::Running,
-        started_at: now_unix(),
-        finished_at: None,
-        previous_system,
-        target_system: None,
-        exit_code: None,
-        error: None,
-        lost_hub: false,
+        ..RunStatus::new(run_id, RunKind::Update, root)
     };
     let scope_arg = match scope {
         UpdateScope::IncusUi => "incus_ui",
@@ -565,19 +606,9 @@ pub(crate) async fn launch_rollback(
     generation: u32,
     target_system: String,
 ) -> Result<(), RpcError> {
-    let previous_system = info::link_target(root, "run/current-system");
     let status = RunStatus {
-        run_id: run_id.to_owned(),
-        kind: RunKind::Rollback,
-        scope: None,
-        state: RunState::Running,
-        started_at: now_unix(),
-        finished_at: None,
-        previous_system,
         target_system: Some(target_system),
-        exit_code: None,
-        error: None,
-        lost_hub: false,
+        ..RunStatus::new(run_id, RunKind::Rollback, root)
     };
     let mut sub_args = vec![
         OsString::from("apply-update"),
@@ -595,6 +626,43 @@ pub(crate) async fn launch_rollback(
         status,
         &mut sub_args,
         "rollback_failed",
+    )
+    .await
+}
+
+/// Start a cleanup that deletes `generations`, and then what nothing uses.
+pub(crate) async fn launch_cleanup(
+    state_dir: &Path,
+    root: &Path,
+    tools: &ToolBins,
+    self_exe: Option<&Path>,
+    run_id: &str,
+    generations: &[u32],
+    automatic: bool,
+) -> Result<(), RpcError> {
+    let status = RunStatus {
+        automatic,
+        ..RunStatus::new(run_id, RunKind::Cleanup, root)
+    };
+    let mut sub_args = vec![
+        OsString::from("apply-update"),
+        flag_arg("--state-dir", state_dir),
+        flag_arg("--run-id", run_id),
+        flag_arg("--kind", "cleanup"),
+        flag_arg("--root", root),
+    ];
+    sub_args.extend(
+        generations
+            .iter()
+            .map(|n| flag_arg("--delete-generation", n.to_string())),
+    );
+    launch_detached(
+        state_dir,
+        tools,
+        self_exe,
+        status,
+        &mut sub_args,
+        "cleanup_failed",
     )
     .await
 }
@@ -640,7 +708,11 @@ async fn launch_detached(
         let _ = std::fs::remove_file(log_path(&dir, &status.run_id));
         return Err(rpc_err(fail_code, format!("writing active marker: {e}")));
     }
-    prune_runs(&dir, &status.run_id, MAX_KEPT_RUNS);
+    let kept = match status.kind {
+        RunKind::Cleanup => 1,
+        RunKind::Update | RunKind::Rollback => MAX_KEPT_RUNS,
+    };
+    prune_runs(&dir, &status.run_id, kept);
 
     let mut cmd = Command::new(&tools.systemd_run);
     cmd.arg(format!("--unit={}", unit_name(&status.run_id)))
@@ -648,6 +720,11 @@ async fn launch_detached(
         .arg("--no-block")
         // If nix is killed for want of memory, the updater goes on and says so.
         .arg("--property=OOMPolicy=continue");
+    if status.kind == RunKind::Cleanup {
+        // It reads the whole store: the instances go first.
+        cmd.arg("--property=Nice=19")
+            .arg("--property=IOSchedulingClass=idle");
+    }
     // A transient service gets the service manager's environment, not ours, so
     // hand on the PATH that has `nix`, `nix-env` and `git`.
     if let Some(path) = std::env::var_os("PATH") {
@@ -727,17 +804,8 @@ pub async fn apply(args: ApplyArgs, tools: &ToolBins) -> anyhow::Result<()> {
         .with_context(|| format!("opening {}", log_file_path.display()))?;
 
     let mut status = read_status(&dir, &args.run_id).unwrap_or_else(|| RunStatus {
-        run_id: args.run_id.clone(),
-        kind: args.kind,
         scope: args.scope,
-        state: RunState::Running,
-        started_at: now_unix(),
-        finished_at: None,
-        previous_system: info::link_target(&args.root, "run/current-system"),
-        target_system: None,
-        exit_code: None,
-        error: None,
-        lost_hub: false,
+        ..RunStatus::new(&args.run_id, args.kind, &args.root)
     });
     status.state = RunState::Running;
     status.finished_at = None;
@@ -748,10 +816,15 @@ pub async fn apply(args: ApplyArgs, tools: &ToolBins) -> anyhow::Result<()> {
 
     let mut old_lock = None;
     let outcome = match args.kind {
-        RunKind::Update => {
-            run_update(&args, tools, &mut status, &mut log_file, &mut old_lock).await
-        }
-        RunKind::Rollback => run_rollback(&args, tools, &mut status, &mut log_file).await,
+        RunKind::Update => run_update(&args, tools, &mut status, &mut log_file, &mut old_lock)
+            .await
+            .map(Some),
+        RunKind::Rollback => run_rollback(&args, tools, &mut status, &mut log_file)
+            .await
+            .map(Some),
+        RunKind::Cleanup => run_cleanup(&args, tools, &mut status, &mut log_file)
+            .await
+            .map(|()| None),
     };
     let lost = loses_the_hub(&args, &status, &mut log_file).await;
     let outcome = if lost {
@@ -765,10 +838,13 @@ pub async fn apply(args: ApplyArgs, tools: &ToolBins) -> anyhow::Result<()> {
         Ok(target_system) => {
             status.state = RunState::Succeeded;
             status.finished_at = Some(now_unix());
-            status.target_system = Some(target_system.clone());
             status.exit_code = Some(0);
             status.error = None;
-            let _ = writeln!(log_file, "==> Succeeded: {target_system}");
+            let _ = match &target_system {
+                Some(system) => writeln!(log_file, "==> Succeeded: {system}"),
+                None => writeln!(log_file, "==> Succeeded"),
+            };
+            status.target_system = target_system;
             let _ = log_file.flush();
             write_final_status(&dir, &status)
                 .with_context(|| format!("writing final status for {}", args.run_id))?;
@@ -970,6 +1046,76 @@ async fn run_rollback(
     };
     switch(args, &resolved_target, &target_system, status, log).await?;
     Ok(target_system)
+}
+
+/// Delete `args.generations`, then everything in the store that nothing uses.
+async fn run_cleanup(
+    args: &ApplyArgs,
+    tools: &ToolBins,
+    status: &mut RunStatus,
+    log: &mut std::fs::File,
+) -> Result<(), RunFailure> {
+    let profiles_dir = args.root.join("nix/var/nix/profiles");
+    let current = generations::list(&args.root)
+        .map_err(|e| RunFailure::msg(format!("listing generations: {e:#}")))?
+        .into_iter()
+        .find(|g| g.current)
+        .ok_or_else(|| RunFailure::msg("the current generation isn't known"))?;
+
+    if args.generations.is_empty() {
+        write_line(log, "==> No old generations to delete");
+    } else {
+        let numbers: Vec<String> = args.generations.iter().map(u32::to_string).collect();
+        write_line(
+            log,
+            &format!("==> Deleting generations {}", numbers.join(", ")),
+        );
+        let mut nix_env_args = vec![
+            OsString::from("-p"),
+            profiles_dir.join("system").into_os_string(),
+            OsString::from("--delete-generations"),
+        ];
+        nix_env_args.extend(numbers.into_iter().map(OsString::from));
+        let exit = run_logged_cmd(Command::new(&tools.nix_env), &nix_env_args, log, None).await?;
+        if !exit.success() {
+            return Err(RunFailure {
+                message: format!("nix-env --delete-generations exited with {exit}"),
+                exit_code: exit.code(),
+            });
+        }
+        status.deleted = args.generations.clone();
+    }
+
+    // Before their files go: an entry in the boot menu for a generation that is
+    // gone wouldn't boot. Also with nothing deleted now, as this may have failed
+    // the last time.
+    write_line(log, "==> Updating the boot menu");
+    let bin = profiles_dir
+        .join(&current.system)
+        .join("bin/switch-to-configuration");
+    let exit = run_logged_cmd(Command::new(&bin), &["boot".into()], log, None).await?;
+    if !exit.success() {
+        return Err(RunFailure {
+            message: format!(
+                "updating the boot menu exited with {exit}, so the Nix store was left as it is"
+            ),
+            exit_code: exit.code(),
+        });
+    }
+
+    write_line(log, "==> Deleting what nothing uses from the Nix store");
+    // Else it logs every path, on a disk that may be full.
+    let gc_args = ["store", "gc", "--quiet"].map(OsString::from);
+    let mut said = Vec::new();
+    let exit = run_logged_cmd(nix_command(&tools.nix), &gc_args, log, Some(&mut said)).await?;
+    if !exit.success() {
+        return Err(RunFailure {
+            message: format!("nix store gc exited with {exit}"),
+            exit_code: exit.code(),
+        });
+    }
+    status.freed = cleanup::freed(&said);
+    Ok(())
 }
 
 /// Switch to `target_system`, found at `path`, which the profile has by now.
@@ -1325,6 +1471,9 @@ mod tests {
                 exit_code: None,
                 error: None,
                 lost_hub,
+                deleted: Vec::new(),
+                freed: None,
+                automatic: false,
             };
             write_status(&dir, &status).unwrap();
         };

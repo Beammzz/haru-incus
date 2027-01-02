@@ -942,6 +942,7 @@ async fn options_lists_gpus_when_present() {
             "gpu": {
                 "cards": [
                     {"pci_address": "0000:01:00.0", "product": "RTX 4090"},
+                    {"driver": "msm_dpu", "drm": {"render_name": "renderD128"}},
                 ]
             }
         })),
@@ -956,5 +957,9 @@ async fn options_lists_gpus_when_present() {
     assert_eq!(
         body["gpus"],
         json!([{"pci": "0000:01:00.0", "name": "RTX 4090"}])
+    );
+    assert_eq!(
+        body["built_in_gpus"],
+        json!([{"driver": "msm_dpu", "renders": true}])
     );
 }

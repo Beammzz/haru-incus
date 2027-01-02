@@ -124,6 +124,29 @@ in
         description = "How long a new system has to reach the hub.";
       };
 
+      cleanup = {
+        automatic = lib.mkOption {
+          type = lib.types.bool;
+          # Not two schedules with a rule of their own each.
+          default = !config.nix.gc.automatic;
+          defaultText = lib.literalExpression "!config.nix.gc.automatic";
+          description = ''
+            Once a week, delete the NixOS generations that `keep` doesn't keep,
+            and everything in the Nix store that nothing uses. Needs
+            `update.enable`. The same can be done from the app at any time.
+          '';
+        };
+
+        keep = lib.mkOption {
+          type = lib.types.ints.between 1 1000;
+          default = 5;
+          description = ''
+            How many of the newest generations a cleanup keeps. The current one
+            and the booted one always stay.
+          '';
+        };
+      };
+
       isHubHost = lib.mkOption {
         type = lib.types.bool;
         # A host with only the agent module doesn't have the hub's options.
@@ -147,6 +170,10 @@ in
 
     # For `incus-ui-agent enroll`.
     environment.systemPackages = [ cfg.package ];
+
+    # Incus looks for the names of PCI devices in /usr/share, which NixOS doesn't
+    # have: without this the app can't say which graphics card is which.
+    systemd.services.incus.environment.PCIDB_PATH = lib.mkDefault "${pkgs.hwdata}/share/hwdata/pci.ids";
 
     systemd.services.incus-ui-agent = {
       description = "HaruIncus agent";
@@ -199,7 +226,9 @@ in
               "--update-flake=${update.flake}"
               "--update-target=${update.target}"
               "--update-incus-ui-input=${update.incusUiInput}"
+              "--cleanup-keep=${toString update.cleanup.keep}"
             ]
+            ++ lib.optional update.cleanup.automatic "--cleanup-weekly"
             ++ lib.optional update.allowReboot "--allow-reboot"
             # An update looks for this name in the unit of the new system.
             ++ lib.optionals update.undoIfLost [

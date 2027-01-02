@@ -13,6 +13,7 @@ import '../../support/harness.dart';
 const _updates = '/api/v1/updates';
 const _generations = '/api/v1/hosts/h-a/generations';
 const _rollback = '/api/v1/hosts/h-a/rollback';
+const _cleanup = '/api/v1/hosts/h-a/cleanup';
 const _offline =
     'The host is not online. Its generations show when it is back.';
 const _tooOld = 'Its agent is too old to list generations.';
@@ -32,6 +33,7 @@ FakeHub _hub({
   Map<String, Object?>? update,
   Map<String, Object?>? active,
   List<Map<String, Object?>>? generations,
+  Map<String, Object?>? cleanup,
   bool online = true,
 }) => signedInHub()
   ..reply(
@@ -55,6 +57,8 @@ FakeHub _hub({
     ], active: active),
   )
   ..reply('GET', _generations, FakeReply(200, generations ?? _three))
+  ..reply('GET', _cleanup, FakeReply(200, cleanup ?? hostCleanup()))
+  ..reply('POST', _cleanup, const FakeReply(202, {'job_id': 'job-9'}))
   ..reply('POST', '/api/v1/auth/reauth', const FakeReply(204))
   ..reply('POST', _rollback, const FakeReply(202, {'run_id': 'run-9'}));
 
@@ -436,5 +440,110 @@ void main() {
     await tester.ensureVisible(_key('generation:99'));
     await _frames(tester);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a_cleanup_names_what_goes_and_follows_it_to_its_end', (
+    tester,
+  ) async {
+    final hub = _hub(cleanup: hostCleanup(removable: [3, 1]));
+    await _open(tester, hub);
+    expect(_key('last-cleanup'), findsNothing);
+    expect(
+      find.descendant(
+        of: _key('cleanup'),
+        matching: find.textContaining('newest 5 generations stay'),
+      ),
+      findsOneWidget,
+    );
+
+    await _tap(tester, _key('clean-up'));
+    expect(find.textContaining('2 generations for good: 3, 1.'), findsOne);
+    expect(hub.sent('POST', _cleanup), isEmpty);
+    hub.reply(
+      'POST',
+      _cleanup,
+      FakeReply.error(403, 'reauth_required', 'enter a code'),
+    );
+    await _tap(tester, _key('confirm-cleanup'));
+    hub
+      ..reply('POST', _cleanup, const FakeReply(202, {'job_id': 'job-9'}))
+      ..reply(
+        'GET',
+        _cleanup,
+        FakeReply(200, hostCleanup(last: cleanupRun(state: 'running'))),
+      );
+    await _enterCode(tester);
+    expect(hub.sent('POST', _cleanup).last.json, {
+      'generations': [3, 1],
+    });
+    expect(_in('cleanup', 'Cleaning up…'), findsOneWidget);
+    expect(_enabled(tester, 'clean-up'), isFalse);
+
+    // No event tells of the end of one that the host started.
+    hub.reply('GET', _cleanup, FakeReply(200, hostCleanup(last: cleanupRun())));
+    final read = hub.sent('GET', _generations).length;
+    await tester.pump(const Duration(seconds: 5));
+    await _frames(tester);
+    final when = formatDate(1797742860);
+    expect(
+      _in(
+        'cleanup',
+        'Last cleanup ($when): 4.2 GiB freed, 2 generations deleted.',
+      ),
+      findsOneWidget,
+    );
+    expect(hub.sent('GET', _generations), hasLength(read + 1));
+    await _tap(tester, _key('cleanup-log'));
+    expect(
+      find.text('==> Deleting what nothing uses from the Nix store'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a_cleanup_that_failed_says_why', (tester) async {
+    final last = cleanupRun(state: 'failed', error: 'no space');
+    await _open(
+      tester,
+      _hub(cleanup: hostCleanup(automatic: false, last: last)),
+    );
+    final when = formatDate(1797742860);
+    expect(
+      _in('cleanup', 'The last cleanup ($when) failed: no space'),
+      findsOneWidget,
+    );
+    await _tap(tester, _key('clean-up'));
+    expect(find.textContaining('no old generations to delete'), findsOneWidget);
+  });
+
+  testWidgets('no_cleanup_during_a_run_nor_where_it_is_not_possible', (
+    tester,
+  ) async {
+    final run = updateRun('r-1', 'h-a');
+    await _open(
+      tester,
+      _hub(update: hostUpdate('h-a', 'homelab', activeRun: run)),
+    );
+    expect(_enabled(tester, 'clean-up'), isFalse);
+  });
+
+  for (final (name, code, shown) in [
+    ('an_older_hub', 'not_found', findsNothing),
+    ('an_older_agent', 'agent_too_old', findsOneWidget),
+  ]) {
+    testWidgets('${name}_offers_no_cleanup', (tester) async {
+      final hub = _hub()
+        ..reply('GET', _cleanup, FakeReply.error(409, code, 'no cleanups'));
+      await _open(tester, hub);
+      expect(_key('generation:42'), findsOneWidget);
+      expect(_key('cleanup'), shown);
+      expect(_key('clean-up'), findsNothing);
+    });
+  }
+
+  testWidgets('a_host_without_updates_has_no_cleanup', (tester) async {
+    final hub = _hub(update: hostUpdate('h-a', 'homelab', configured: false));
+    await _open(tester, hub);
+    expect(_key('cleanup'), findsNothing);
+    expect(hub.sent('GET', _cleanup), isEmpty);
   });
 }
