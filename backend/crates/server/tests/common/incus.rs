@@ -1661,7 +1661,25 @@ impl World {
     }
 
     fn set_state(&mut self, name: &str, action: &str) -> Result<(), String> {
-        let running = self.status(name) == "Running";
+        let status = self.status(name);
+        let (running, frozen) = (status == "Running", status == "Frozen");
+        if action == "freeze" || action == "unfreeze" {
+            let (to, why) = match (action, running, frozen) {
+                ("freeze", true, _) => ("Frozen", ""),
+                ("freeze", _, true) => ("", "The container is already frozen"),
+                ("freeze", ..) => ("", "The instance isn't running"),
+                (_, _, true) => ("Running", ""),
+                (_, true, _) => ("", "The container is already running"),
+                _ => ("", "The container isn't running"),
+            };
+            if !why.is_empty() {
+                return Err(why.into());
+            }
+            self.instances.get_mut(name).unwrap()["status"] = to.into();
+            return Ok(());
+        }
+        // To Incus a frozen one runs.
+        let running = running || frozen;
         if action == "restart" {
             self.set_state(name, "stop")?;
             return self.set_state(name, "start");

@@ -133,6 +133,8 @@ enum Action {
     Start,
     Stop,
     Restart,
+    Freeze,
+    Unfreeze,
 }
 
 impl Action {
@@ -141,7 +143,14 @@ impl Action {
             Action::Start => "start",
             Action::Stop => "stop",
             Action::Restart => "restart",
+            Action::Freeze => "freeze",
+            Action::Unfreeze => "unfreeze",
         }
+    }
+
+    /// Whether the instance runs after this and may not have before.
+    fn starts(self) -> bool {
+        matches!(self, Action::Start | Action::Restart)
     }
 }
 
@@ -194,7 +203,7 @@ async fn act(mut target: Target, name: String, action: Action, body: Value) -> R
         .await
         .map_err(|e| e.to_string())?;
     hide_secrets(&mut target, &record);
-    if action != Action::Stop
+    if action.starts()
         && let Some(why) = beside_its_container(&target, &name, &record).await?
     {
         return Err(why);
@@ -215,7 +224,7 @@ async fn act(mut target: Target, name: String, action: Action, body: Value) -> R
     post,
     path = "/api/v1/hosts/{host}/instances/{name}/actions",
     operation_id = "instanceAction",
-    summary = "Start, stop or restart an instance",
+    summary = "Start, stop, restart, pause or resume an instance",
     tag = "instances",
     security(("bearer" = []), ("cookie" = [])),
     params(
@@ -248,7 +257,7 @@ async fn action(
     // `force` only means something for stopping.
     let incus_body = json!({
         "action": req.action.name(),
-        "force": req.force && req.action != Action::Start,
+        "force": req.force && matches!(req.action, Action::Stop | Action::Restart),
         "timeout": STATE_TIMEOUT_SECS,
     });
     let target = Target::new(state.clone(), host.clone(), project.clone());

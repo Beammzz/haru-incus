@@ -2643,7 +2643,7 @@
         "tags": [
           "instances"
         ],
-        "summary": "Start, stop or restart an instance",
+        "summary": "Start, stop, restart, pause or resume an instance",
         "operationId": "instanceAction",
         "parameters": [
           {
@@ -14833,7 +14833,9 @@
         "enum": [
           "start",
           "stop",
-          "restart"
+          "restart",
+          "freeze",
+          "unfreeze"
         ]
       },
       "ActionRequest": {
@@ -18210,7 +18212,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "`start`, `stop` or `restart`, for `instance.action`."
+            "description": "`start`, `stop`, `restart`, `freeze` or `unfreeze`, for `instance.action`."
           },
           "by_key": {
             "type": "boolean",
@@ -19862,7 +19864,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "`start`, `stop` or `restart` for `instance.action`; the scope for\n`host.update`."
+            "description": "`start`, `stop`, `restart`, `freeze` or `unfreeze` for `instance.action`; the scope for\n`host.update`."
           },
           "finished_at": {
             "type": "integer",

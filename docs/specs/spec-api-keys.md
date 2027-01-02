@@ -25,7 +25,7 @@ summary: API keys for scripts and AI agents, with none/read/write per area and p
 | Area (`permissions` key) | Levels | Allows |
 |---|---|---|
 | Hosts and status (`hosts`) | none, read | host list, versions, load, last seen |
-| Containers and VMs (`instances`) | none, read, write | read: list, state, snapshots, images, distro package check (`/packages`), image update check. Write: create (not a VM from an ISO, nor from an image of the host), start, stop, restart, make/edit-expiry/rename a snapshot, update an image, roll it back |
+| Containers and VMs (`instances`) | none, read, write | read: list, state, snapshots, images, distro package check (`/packages`), image update check. Write: create (not a VM from an ISO, nor from an image of the host), start, stop, restart, pause, resume, make/edit-expiry/rename a snapshot, update an image, roll it back |
 | Container settings (`settings`) | none, read | `config` and `devices` in the detail. They can hold passwords |
 | Container logs (`logs`) | none, read | the console log |
 | System logs (`system_logs`) | none, read | the journal of the hub and the agents |

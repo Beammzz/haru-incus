@@ -404,7 +404,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - A row without an end that the hub knows nothing of is `interrupted`: it was cut off by a restart, and how it ended is unknown. This is found when read; nothing is written for it.
   - What an API key starts is left out: it is in the key's activity ([spec-api-keys](spec-api-keys.md)). Its jobs, runs and rollouts say `by_key: true` in `job.updated`, `update.run` and `update.rollout`, so the app can leave them out too.
 - A job that fails is logged as one `WARN` line: kind, host id and its message, with line breaks escaped.
-- `POST /api/v1/hosts/{host}/instances/{name}/actions {action: start|stop|restart, force}` (signed in, normal CSRF rules) → `202 {job_id}`.
+- `POST /api/v1/hosts/{host}/instances/{name}/actions {action: start|stop|restart|freeze|unfreeze, force}` (signed in, normal CSRF rules) → `202 {job_id}`.
   It sends `PUT /1.0/instances/{name}/state {action, force, timeout: 60}`; `force` only applies to stop and restart.
   Unknown host `404 not_found`, host not `online` `409 host_offline` at once, bad name (letters, digits, `-`, up to 63) or body `400 bad_request`.
 - A start or restart reads the instance first. If it is marked as a version of another one that exists and has the same `user.incusui.image`, it is refused, as both would write to the same volumes:
@@ -624,7 +624,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
 | GET | `/instances?host=` | instances across all hosts (or one host) |
 | POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (see OCI), `{kind: image, ...}`, a container or VM, or `{kind: iso, ...}`, a VM from an ISO, people only ([spec-create-linux](spec-create-linux.md)) |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
-| POST | `/hosts/{host}/instances/{name}/actions` | `{action: start|stop|restart, force}` |
+| POST | `/hosts/{host}/instances/{name}/actions` | `{action: start|stop|restart|freeze|unfreeze, force}` |
 | GET, POST | `.../{name}/snapshots` | list / create `{name?, expires_at?}` |
 | PATCH, POST, DELETE | `.../{name}/snapshots/{snap}[/rename\|/restore]` | update expiry / rename / restore / delete |
 | POST | `.../{name}/snapshots:delete` | bulk delete snapshots `{names}` |

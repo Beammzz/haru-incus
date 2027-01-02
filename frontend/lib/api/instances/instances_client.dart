@@ -265,7 +265,7 @@ class InstancesClient {
     );
   }
 
-  /// Start, stop or restart an instance
+  /// Start, stop, restart, pause or resume an instance
   Future<models.ActionResponse> instanceAction({
     Map<String, Object?> extra = const {
       "openapi.security": [

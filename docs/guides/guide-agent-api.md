@@ -61,7 +61,7 @@ Pass `Authorization: Bearer $INCUS_UI_KEY` on every request (cookie auth ignores
   curl -fsS -H "Authorization: Bearer $INCUS_UI_KEY" \
     "$INCUS_UI_URL/api/v1/hosts/homelab/logs?unit=hub&lines=200" | jq -r .text
   ```
-- **Start, stop or restart an instance** (`instances: write`; returns `202` with `{"job_id":"..."}`):
+- **Start, stop, restart, pause (`freeze`) or resume (`unfreeze`) an instance** (`instances: write`; returns `202` with `{"job_id":"..."}`):
   ```sh
   JOB_ID=$(curl -fsS -X POST \
     -H "Authorization: Bearer $INCUS_UI_KEY" \
