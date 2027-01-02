@@ -80,8 +80,12 @@ pub struct Editable {
     /// What the profiles give, by name, also where an own device takes its
     /// place.
     pub inherited: Vec<Device>,
-    /// The graphics cards of the host; empty if Incus can't tell.
+    /// The graphics cards of the host that are on PCI; empty if Incus can't tell.
     pub gpus: Vec<Gpu>,
+    /// Those that aren't on PCI; omitted if Incus can't tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub built_in_gpus: Option<Vec<BuiltInGpu>>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -89,6 +93,17 @@ pub struct Gpu {
     /// The PCI address.
     pub pci: String,
     pub name: String,
+}
+
+/// A graphics card that isn't on PCI, such as that of a phone. No device can
+/// name it: a container gets it with all GPUs, a VM can't have it.
+#[derive(Serialize, ToSchema)]
+pub struct BuiltInGpu {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub driver: Option<String>,
+    /// Whether it can render; else it only shows a picture.
+    pub renders: bool,
 }
 
 /// `PATCH .../settings`.
@@ -207,23 +222,42 @@ async fn inherited(
     Ok(devices.into_values().collect())
 }
 
-/// The graphics cards on PCI, which a `gpu` device can name.
-pub(crate) async fn gpus(registry: &Registry, host: &str) -> Vec<Gpu> {
+/// The graphics cards of a host.
+#[derive(Default)]
+pub(crate) struct Cards {
+    /// Those a `gpu` device can name.
+    pub on_pci: Vec<Gpu>,
+    /// The others; `None` if Incus can't tell.
+    pub built_in: Option<Vec<BuiltInGpu>>,
+}
+
+pub(crate) async fn cards(registry: &Registry, host: &str) -> Cards {
     // Without them the editor still loads.
     let resources = incus::get(registry, host, "/1.0/resources").await;
     let resources = resources.unwrap_or_default();
-    let cards = resources["gpu"]["cards"].as_array().into_iter().flatten();
-    cards
-        .filter_map(|card| {
-            let text = |key: &str| card[key].as_str().filter(|text| !text.is_empty());
-            let pci = text("pci_address")?;
-            let name = text("product").or_else(|| text("vendor")).unwrap_or(pci);
-            Some(Gpu {
-                pci: pci.to_owned(),
-                name: name.to_owned(),
-            })
-        })
-        .collect()
+    let Some(cards) = resources["gpu"]["cards"].as_array() else {
+        return Cards::default();
+    };
+    let mut on_pci = Vec::new();
+    let mut built_in = Vec::new();
+    for card in cards {
+        let text = |value: &Value| value.as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+        if let Some(pci) = text(&card["pci_address"]) {
+            let name = text(&card["product"]).or_else(|| text(&card["vendor"]));
+            // The app shows the address beside the name.
+            let name = name.unwrap_or_else(|| "Unknown GPU".into());
+            on_pci.push(Gpu { pci, name });
+        } else {
+            built_in.push(BuiltInGpu {
+                driver: text(&card["driver"]),
+                renders: text(&card["drm"]["render_name"]).is_some(),
+            });
+        }
+    }
+    Cards {
+        on_pci,
+        built_in: Some(built_in),
+    }
 }
 
 /// What the editor gets of the instance or profile `record`, given what its
@@ -242,6 +276,7 @@ pub(crate) async fn editable_of(
         profile: None,
         props: entries(&json!(props)),
     });
+    let cards = cards(registry, host).await;
     Editable {
         version: version(record),
         kind: kind.into(),
@@ -254,7 +289,8 @@ pub(crate) async fn editable_of(
             .collect(),
         devices: devices.collect(),
         inherited,
-        gpus: gpus(registry, host).await,
+        gpus: cards.on_pci,
+        built_in_gpus: cards.built_in,
     }
 }
 

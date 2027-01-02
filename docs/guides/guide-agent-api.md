@@ -3,7 +3,7 @@ id: guide-agent-api
 type: guide
 status: active
 tags: [auth, backend, shell, events, agent]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: How a script or AI agent uses a HaruIncus API key: environment, curl examples, jobs, shells and refusals.
 ---
 
@@ -71,7 +71,7 @@ Pass `Authorization: Bearer $INCUS_UI_KEY` on every request (cookie auth ignores
   ```
 
 ## Following an async job
-Writes that run on a host (`actions`, `create`, `delete`, snapshot `create`/`update`/`rename`/`restore`/`delete`, OCI `update`/`rollback`, `reboot`, `shutdown`) return `202` with `{"job_id":"..."}`. Poll `GET /api/v1/jobs/{id}` until `state` is `"success"` or `"failure"` (a key can always read a job it started itself):
+Writes that run on a host (`actions`, `create`, `delete`, snapshot `create`/`update`/`rename`/`restore`/`delete`, OCI `update`/`rollback`, host `cleanup`, `reboot`, `shutdown`) return `202` with `{"job_id":"..."}`. Poll `GET /api/v1/jobs/{id}` until `state` is `"success"` or `"failure"` (a key can always read a job it started itself):
 
 ```sh
 while true; do

@@ -3,7 +3,7 @@ id: spec-frontend
 type: spec
 status: active
 tags: [frontend, flutter, web, android, shell, oci]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: Flutter app design for web and Android: screens, layout, live updates, terminal and create forms.
 ---
 
@@ -52,7 +52,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
 |---|---|
 | `/instances` | All instances, with "n of m" when filtered. Columns: name, host, type (container / VM / OCI), status, IPv4, image (from 950 px). Filters: host, project, status, type. Search. |
 | `/hosts` | Hosts with status (offline: "last seen …" below it), CPU, memory and disk as bars, instance count and, from 950 px, Incus version, agent version and arch. "—" for the CPU if the agent is older. Without numbers while offline. "Add host" = name → token + install command to copy; only Done closes that, as it is shown once. |
-| `/hosts/:h?tab=` | Host detail: Overview (the host's instances; CPU, memory, disk and CPU load while it is online; the Hosts page's facts; Power card with Reboot and Shut down; and "Remove host", which asks to type the name and for a fresh code), Shell (with Pop out on web), [Files](#files) and Updates (status, last log, generations, roll back). |
+| `/hosts/:h?tab=` | Host detail: Overview (the host's instances; CPU, memory, disk and CPU load while it is online; the Hosts page's facts; Power card with Reboot and Shut down; and "Remove host", which asks to type the name and for a fresh code), Shell (with Pop out on web), [Files](#files) and Updates (status, last log, generations, roll back, [cleanup](spec-updates.md#cleanup)). |
 | `/dashboard` | What needs attention, each leading to its page; CPU, memory, network and (where reported) battery of every host as graphs or a table, over 5 minutes to 90 days; the instances that use the most ([spec-redesign-metrics](spec-redesign-metrics.md#dashboard)). |
 | `/updates` | Every host: available updates, Preview, Update, Reboot, live log; Check now and Update all. A badge in the navigation counts the hosts with updates ([spec-updates](spec-updates.md)). |
 | `/hosts/:h/instances/:n?project=&tab=` | Detail tabs: Overview, Snapshots, Terminal, [Files](#files), Log, [Config](#editing-an-instance). The tab is in the URL; `tab=terminal&view=screen` starts on a VM's screen. Running instances offer an RDP button ([spec-rdp-gateway](spec-rdp-gateway.md)). |
@@ -119,6 +119,9 @@ Why and how: [spec-instance-editing](spec-instance-editing.md). `lib/features/ed
 - Devices: one row each with the profile it is from. Own: Edit, Remove (a volume: Detach, an ISO: Eject). Of a profile: "Override" and "Remove from this instance".
   Taken away, it can be restored. A type without a form is listed with its properties; so is a proxy that listens inside the instance.
   The root disk is changed under Resources, and can't be taken away. Add refuses a name that any device has.
+  The forms of a GPU, here and in `/create`, tell every GPU of the host: those on PCI to pick; a single built-in one (a phone's) in place of "All GPUs", as `Built-in GPU (<driver>)`;
+  other built-in ones in a note. A card that doesn't render (`simple-framebuffer`) is no GPU. With none that the instance can use (a VM can't have a built-in one) a note says so and it can't be added.
+  They aren't picked by Incus's `id`, as the number of a card can change when the host starts. An older hub doesn't tell built-in ones: `/create` then asks for a PCI address if it has no cards.
   A network card's form lists the networks of the instance's project. A disk without a path and a GPU that is only a part of a card have no form.
   A switch whose value is neither on nor off is shown as it is (`last-state` as "Last state", which Autostart also offers).
 - YAML page: the field is what the hub gave, Save is there for a changed text. A refusal shows above the text, which is kept.

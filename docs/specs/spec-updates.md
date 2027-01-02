@@ -21,6 +21,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - One-tap per-host update (`incus-ui` only or all inputs) and "Update all" rollout across hosts, from web and Android.
 - Live build and switch logs that survive closing the app, brief Wi-Fi drops, agent restarts, and hub restarts.
 - List NixOS system generations per host and roll back to a previous generation.
+- Delete old generations, and what nothing uses in the Nix store, from the app and by itself once a week.
 - Detect kernel changes after a switch and offer Reboot where supported, or show a configurable manual-reboot note where not.
 - Require a fresh TOTP for every update, rollout, rollback, and reboot.
 
@@ -61,6 +62,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - `rebootNote` (`nullOr str`, default `null`): optional instructions shown in the UI when `allowReboot` is `false` and a reboot/reflash is needed.
 - `isHubHost` (`bool`, default `config.services.incus-ui-hub.enable`, or `false` where the hub module isn't imported): automatically flags the host running the hub so rollout ordering needs no manual hub config (our call).
 - `undoIfLost` (`bool`, default `true`) and `undoAfterMinutes` (1 to 25, default 10; the hub gives up on a run after 30): see [below](#a-host-that-loses-the-hub).
+- `cleanup.automatic` (`bool`, default: on unless the host has `nix.gc.automatic`) and `cleanup.keep` (from 1, default 5): see [Cleanup](#cleanup).
 - When `update.enable` is `true`, the agent unit adds `config.nix.package`, `pkgs.git`, `pkgs.coreutils`, and `config.systemd.package` to its `PATH`.
 - On the branch `stable`, both modules install the released files, so an update of HaruIncus only downloads them ([spec-releases](spec-releases.md)). Elsewhere the host builds them, without the tests.
 - The agent's unit and the updater's transient unit have `OOMPolicy=continue`: a nix killed for want of memory ends neither the agent, with its open shells, nor the updater, which reports the failure.
@@ -107,6 +109,16 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
   2. It deletes the file and waits until the new agent has made it again, which it does when it hears from the hub.
   3. If it doesn't in time: `flake.lock` gets its content from before back (unless someone has changed it since), the profile and the running system go back, and the run is `failed` with the reason and `lost_hub` in its `<run_id>.json`.
   - Limits: the old agent does the updating, so the first update *to* a release with this isn't covered yet. A kernel that doesn't boot isn't either, as a reboot comes later. If the hub is down for another reason for that long, a good update is undone too: start it again.
+<a id="cleanup"></a>
+- **Cleanup (`apply-update --kind cleanup --delete-generation N …`; since 2027-01-02, asked for by Harumi):** every update adds a generation, and nothing ever went.
+  - What stays: the `cleanup.keep` newest generations, the current one, the booted one, and the one that runs, if that is another one. If the current one can't be told, all of them.
+  1. `nix-env -p /nix/var/nix/profiles/system --delete-generations N …`, if there are any.
+  2. `<current system>/bin/switch-to-configuration boot`, so that the boot menu has no entry whose files are about to go. If it fails, the run does, and the store is left as it is. Also without step 1, as it may have failed the last time.
+  3. `nix store gc --quiet`: everything that nothing uses, also what other things than generations left there. Profiles of users keep their generations.
+  - It runs as an update does, in a transient unit with a log and status of its own, and with the `active` marker: none starts during an update, a rollback or a preview, and none of those during a cleanup (`busy`). Its unit has the lowest CPU and disk priority.
+  - Its status also has `deleted`, `freed` (as nix says it, such as `4.2 GiB`) and `automatic`. Only the newest cleanup is kept, beside the 10 runs: those tell which system lost the hub.
+  - Once a week the agent starts one by itself, in its own process, so that the same locks hold. `<state_dir>/updates/cleaned-at` has the time of the last one, by hand too. The first week starts when the agent first looks, so a host isn't cleaned right after it got this. It looks every 30 min, and tries again then if something was in the way.
+  - The catch: what was only needed to build goes too, so the next update may download or build more.
 - **RPC ops (`HubMsg::Req`):**
   - `host.update.check {}` → `{configured, flake?, target?, incus_ui_input?, current_system?, booted_kernel?, current_kernel?, reboot_needed, allow_reboot, reboot_note?, inputs: [{name, current_rev, current_date?, latest_rev, latest_date?, update_available}], incus_ui_update, any_update, checked_at}`. Runs `nix flake update --flake <flake> --output-lock-file <tmp>` (5 min timeout, as a phone needs minutes; single-flight per host) and diffs root inputs against `<flake>/flake.lock` without mutating it. An input with the same `narHash` has no update: locking a pinned tarball anew can lose its `rev` and date, but not its content (since 1.0.4; the preview does the same).
   - `host.update.preview {scope: "incus_ui" | "all"}` → `{scope, inputs: [FlakeInputStatus], to_build: [String], to_fetch: [String], download_size?, unpacked_size?, raw_output}`. On-demand only (never on background polls; 10 min timeout, as evaluating its system took a phone 3). Runs `nix flake update [input] --output-lock-file <tmp>` then `nix build ... --reference-lock-file <tmp> --no-write-lock-file --dry-run`, parses derivations to build locally, paths to download, and download/unpacked sizes, and deletes `<tmp>`. Refuses `not_configured`, `busy`.
@@ -114,6 +126,8 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
   - `host.rollback {run_id, generation?: u32}` → `{run_id, target_generation, target_system}`. When `generation` is omitted, picks the one before the current one, or the newest if the current one is the oldest. It skips the system that runs now, and one that was undone for losing the hub and hasn't worked since. Refuses `not_configured`, `not_found`, `busy`.
   - `host.update.status {run_id?, log_offset?, max_bytes?}` → `{run?: RunStatus, log_chunk, next_offset, truncated, current_system?, booted_kernel?, current_kernel?}`. Always returns live system/kernel symlinks so the hub detects completed switches even when the agent did not restart.
   - `host.generations {}` → `[{number, system, created_at, current, booted, kernel?, nixos_version?}]`, newest first, read-only from `/nix/var/nix/profiles/system-*-link` (works on any NixOS host even if `update.enable` is `false`; returns `[]` on non-NixOS).
+  - `host.cleanup {run_id, generations: [u32]}` → `{run_id}`. Of `generations`, those that are old now go: what the user wasn't asked about stays. Refuses `not_configured`, `bad_args`, `busy`.
+  - `host.cleanup.info {}` → `{keep, automatic, removable: [u32], last?: RunStatus, log}`, with the first 64 KiB of the log of `last`. Refuses `not_configured`. An agent from before cleanups answers both with `unknown_op`.
   - `host.reboot {}` → `{}`. Refuses `not_configured` if `!update_enabled`, `reboot_disabled` if `!allow_reboot`, `busy` if an update/rollback is running. Schedules `systemctl reboot` after a 1 s delay so the RPC reply returns cleanly.
   - `host.shutdown {}` → `{}`. Same guards as `host.reboot` (`update_enabled`, `allow_reboot`, no active update/rollback). Schedules `systemctl poweroff` after a 1 s delay so the RPC reply returns cleanly.
 
@@ -134,6 +148,7 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
   - **Health check:** Once the runner reports `succeeded` with `target_system`, the run enters `verifying` and must observe `current_system == target_system` from an online agent within 3 min (updating the registry's cached `system` and `current_kernel` so `GET /hosts/{id}` stays accurate even when the agent didn't restart). Otherwise marks the run `failed`.
   - An agent from before updates (protocol 2, for example after a rollback to an old generation) can't report the run: it is verified by the `system` in that agent's `hello` instead, within the same 3 min.
   - **Hub restart recovery:** On hub startup, any `running` or `verifying` runs and `running` rollouts in SQLite are automatically resumed, logs from the stored `log_offset`.
+- **Cleanup:** the job `host.cleanup` ([spec-backend](spec-backend.md)), which polls `host.update.status` until the run ends. It isn't a row of `host_update_runs`: a hub of an older release, back after a rollback, fails on a `kind` that it doesn't know, and with it `GET /updates`. So no `UpdateRunKind` may be added there either. If the hub restarts meanwhile, the job's end is unknown, but `GET .../cleanup` has the run.
 - **"Update all" rollout order:**
   - Selects online, update-enabled hosts that currently have an available update for the requested `scope` (returns `409 conflict` if none have updates available or a rollout/update is already running).
   - Order: if `scope == "incus_ui"`, or if `scope == "all"` and the hub host has an `incus_ui` update, the hub host (`is_hub_host`) goes **first** (its build finishes while the hub stays up, and switching it first brings any new `PROTOCOL_VERSION` online before other hosts switch). Otherwise the hub host goes **last**. Remaining hosts run alphabetically by name.
@@ -151,6 +166,8 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 | `POST` | `/hosts/{host}/update` | `FreshAuthUser` | `{scope: incus_ui\|all}` → `202 {run_id}` |
 | `POST` | `/hosts/{host}/rollback` | `FreshAuthUser` | `{generation?: u32}`, no other field → `202 {run_id}` |
 | `GET` | `/hosts/{host}/generations` | `AuthUser` | `[HostGeneration]` (live from agent) |
+| `GET` | `/hosts/{host}/cleanup` | `AuthUser` | `{keep, automatic, removable, last?: {state, automatic, started_at, finished_at?, deleted, freed?, error?, log}}` (live from agent) |
+| `POST` | `/hosts/{host}/cleanup` | `FreshAuthUser` | `{generations: [u32]}`, no other field → `202 {job_id}`; the job ends with the cleanup |
 | `POST` | `/hosts/{host}/reboot` | `FreshAuthUser` | `202 {job_id}` (calls `host.reboot`, marks success once sent) |
 | `POST` | `/hosts/{host}/shutdown` | `FreshAuthUser` | `202 {job_id}` (calls `host.shutdown`, marks success once sent) |
 - Errors: an unknown host, run or generation is `404 not_found`. `409` is `host_offline`, `agent_too_old` (protocol < 3), `not_configured`, `reboot_disabled` or `conflict` (something is in the way, or the agent is `busy`). Any other agent failure is `502 agent_error`, and no answer in time is `504 timeout` (but see "Starting a run").
@@ -172,12 +189,14 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - Overview tab (`?tab=overview`): includes a **Power** card with `Reboot` and `Shut down` buttons (confirmation + fresh TOTP; disabled when offline or `allow_reboot` is false, showing `reboot_note` when set).
 - Updates tab (`?tab=updates`): shows this host's update status card, Update / Reboot controls, active/last run log viewer, and **Generations** list (generation number, timestamp, NixOS version, `Current` / `Booted` chips, `Roll back` button on non-current generations with confirmation + fresh TOTP). The app can't know which incus-ui a generation holds, so the confirmation always says that going forward again needs SSH if it is from before incus-ui 1.0, and on the hub host also that the other hosts can go offline then.
 
+- Below it, where updates are set up, the **Cleanup** card: what stays, whether the host does it by itself, the last one (what it freed, or why it failed) with its log, and `Clean up`. Its dialog names the generations that go, then asks for a fresh TOTP. While one runs, the card asks the host every 5 s, as no event tells of one that the host started. With an older agent it says to update HaruIncus first; with an older hub it isn't there.
+
 ## What keeps updates working
 A release that can't update its host from the app can't be replaced from the app. So these tests have the real parts on both sides, and a release must not go out if one fails:
 - `backend/crates/agent/tests/ota.rs`: the hub with its database on disk, the enrolled agent without an Incus, and its updater; only NixOS's programs are scripts. An update that restarts both, a failed one and the next, "Update all", a rollback. With Chrome and the built web app, the same by clicks (job `app-web` of `ci.yml`).
 - `backend/crates/server/tests/release_compat.rs`: released migrations never change by a byte; the database of every release opens with data in it; a host with the agent of an older release can be updated. Its data is frozen: add to it, never change it. A new migration gets a line in `RELEASED`, and rows in `IN_USE` if it makes a table.
 - `frontend/test/features/updates/updates_page_test.dart`: an update starts with every other endpoint failing, sending nonsense or hanging.
-- `nix/tests/ota.nix`: on a NixOS machine, an update that restarts hub and agent, then a release whose Incus doesn't start, and back from it, then one whose agent can't reach the hub, which the host leaves by itself, all through the API; then a backup of the hub is restored (`release.yml`, on x86_64).
+- `nix/tests/ota.nix`: on a NixOS machine, an update that restarts hub and agent, then a release whose Incus doesn't start, and back from it, then one whose agent can't reach the hub, which the host leaves by itself, and a cleanup of old generations, all through the API; then a backup of the hub is restored (`release.yml`, on x86_64).
 
 Not covered: a release that only fails after a reboot. It takes the host's console, where the boot menu has the generations before.
 

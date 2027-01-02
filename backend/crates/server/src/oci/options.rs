@@ -11,7 +11,7 @@ use crate::agents::registry::Registry;
 use crate::app::AppState;
 use crate::error::{ApiError, ErrorResponse};
 use crate::incus::{self, IncusError};
-use crate::instances::edit::api::{self as edit_api, Gpu};
+use crate::instances::edit::api::{self as edit_api, BuiltInGpu, Gpu};
 use crate::instances::target;
 use crate::keys::extract::{Allow, ReadInstances};
 use crate::projects::{InProject, ProjectQuery};
@@ -33,10 +33,14 @@ pub struct HostOptions {
     pub profiles: Vec<String>,
     /// Networks that Incus manages, by name.
     pub networks: Vec<String>,
-    /// Graphics cards of the host; omitted when there are none or Incus can't tell.
+    /// Graphics cards of the host that are on PCI; omitted when there are none or Incus can't tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub gpus: Option<Vec<Gpu>>,
+    /// Those that aren't on PCI; omitted if Incus can't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub built_in_gpus: Option<Vec<BuiltInGpu>>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -151,7 +155,7 @@ pub async fn options(
     profiles.sort_by_key(|name| name != "default");
     let path = project.path("/1.0/networks?recursion=1");
     let networks = names(&state.registry, &host, &path, |n| n["managed"] == true).await?;
-    let gpus = edit_api::gpus(&state.registry, &host).await;
+    let cards = edit_api::cards(&state.registry, &host).await;
     Ok(Json(HostOptions {
         pools,
         volumes,
@@ -159,6 +163,7 @@ pub async fn options(
         no_vms_reason: support.err(),
         profiles,
         networks,
-        gpus: (!gpus.is_empty()).then_some(gpus),
+        gpus: (!cards.on_pci.is_empty()).then_some(cards.on_pci),
+        built_in_gpus: cards.built_in,
     }))
 }

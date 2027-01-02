@@ -27,7 +27,7 @@ use crate::incus::Incus;
 use crate::pulse::Pulse;
 use crate::state::State;
 use crate::streams::{STREAM_OUTBOX, Streams};
-use crate::updates::Updates;
+use crate::updates::{CleanupConfig, Updates};
 use crate::{backoff, info, tls};
 
 /// Ping and stats period.
@@ -53,6 +53,7 @@ pub struct UpdateConfig {
     pub reboot_note: Option<String>,
     /// How long a new system has to reach the hub before it is taken back.
     pub link_wait: Duration,
+    pub cleanup: CleanupConfig,
 }
 
 /// What a link needs from the host.
@@ -488,6 +489,16 @@ pub async fn handle(ctx: &Ctx, id: u64, op: &str, args: Value) -> AgentMsg {
         "host.rollback" => {
             ctx.updates
                 .handle_rollback(&ctx.state_dir, &ctx.root, ctx.update.as_ref(), args)
+                .await
+        }
+        "host.cleanup" => {
+            ctx.updates
+                .handle_cleanup(&ctx.state_dir, &ctx.root, ctx.update.as_ref(), args)
+                .await
+        }
+        "host.cleanup.info" => {
+            ctx.updates
+                .handle_cleanup_info(&ctx.state_dir, &ctx.root, ctx.update.as_ref())
                 .await
         }
         "host.reboot" => {

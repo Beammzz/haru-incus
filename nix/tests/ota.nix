@@ -1,8 +1,9 @@
 # NixOS VM test: the way out of a bad release. On a real machine, the hub updates
 # its own host to a system in which the hub and the agent are restarted, then to
 # a release whose Incus doesn't start, and back from there, then to one whose agent
-# can't reach the hub, which the host has to leave by itself; all of it through
-# the hub's API, as the app does. Don't release what fails this.
+# can't reach the hub, which the host has to leave by itself, and a cleanup of its
+# old generations; all of it through the hub's API, as the app does. Don't release
+# what fails this.
 self:
 { ... }:
 let
@@ -50,6 +51,7 @@ in
           enable = true;
           flake = flakeDir;
           undoAfterMinutes = 5;
+          cleanup.keep = 1;
         };
       };
 
@@ -209,6 +211,34 @@ in
         assert machine.succeed(f"readlink -f {profile}").strip() == system["good"]
         assert machine.succeed("cat ${flakeDir}/flake.lock") == before
         retry(can_update, timeout_seconds=120)
+
+    with subtest("a cleanup deletes old systems, and keeps those in use"):
+        # A system that only a generation keeps.
+        old = machine.succeed(
+            "mkdir /tmp/old-system && echo old > /tmp/old-system/nixos-version"
+            " && nix-store --add /tmp/old-system"
+        ).strip()
+        for path in [old, system["good"]]:
+            machine.succeed(f"nix-env -p {profile} --set {path}")
+        cleanup = get(f"{host}/cleanup")
+        assert (cleanup["keep"], cleanup["automatic"]) == (1, True), cleanup
+        before = get(f"{host}/generations")
+        kept = [g for g in before if g["number"] not in cleanup["removable"]]
+        assert {g["system"] for g in kept} == {first, system["good"]}, before
+        assert old in [g["system"] for g in before], before
+
+        fresh_code()
+        job = post(f"{host}/cleanup", {"generations": cleanup["removable"]})["job_id"]
+        retry(lambda _: get(f"/jobs/{job}")["state"] != "running", timeout_seconds=900)
+        last = get(f"{host}/cleanup")["last"]
+        print(last)
+        assert get(f"/jobs/{job}")["state"] == "success", last
+        assert last["state"] == "succeeded" and last["freed"], last
+        assert last["deleted"] == cleanup["removable"], last
+        assert get(f"{host}/generations") == kept
+        machine.fail(f"test -e {old}")
+        machine.succeed(f"test -e {first}/init && test -e {system['good']}/init")
+        assert live() == system["good"]
 
     with subtest("systemd watches both"):
         for unit in ["incus-ui", "incus-ui-agent"]:

@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.6.1"
+    "version": "1.7.0"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -903,6 +903,204 @@
           },
           "502": {
             "description": "Incus refused a read (`incus_error`, with its message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/cleanup": {
+      "get": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Show what a cleanup would delete on a host, and the last one",
+        "operationId": "getHostCleanup",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The old generations, and the last cleanup with the end of its log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostCleanup"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), or updates are not set up on it (`not_configured`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The agent failed (`agent_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The host did not answer in time (`timeout`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Delete old generations and clean the Nix store of a host",
+        "operationId": "startHostCleanup",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostCleanupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in or the session has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No fresh TOTP code (`reauth_required`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), its agent is too old (`agent_too_old`), updates are not set up on it (`not_configured`), or a rollout or a run is in the way (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The agent refused for another reason (`agent_error`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -15310,6 +15508,22 @@
           }
         }
       },
+      "BuiltInGpu": {
+        "type": "object",
+        "description": "A graphics card that isn't on PCI, such as that of a phone. No device can\nname it: a container gets it with all GPUs, a VM can't have it.",
+        "required": [
+          "renders"
+        ],
+        "properties": {
+          "driver": {
+            "type": "string"
+          },
+          "renders": {
+            "type": "boolean",
+            "description": "Whether it can render; else it only shows a picture."
+          }
+        }
+      },
       "ChangeInstance": {
         "type": "object",
         "description": "New limits of an instance of the project; what is left out stays.",
@@ -15360,6 +15574,72 @@
             "description": "Check this host only; without it, every online host with updates enabled."
           }
         }
+      },
+      "CleanupRun": {
+        "type": "object",
+        "description": "A cleanup that runs or has ended.",
+        "required": [
+          "state",
+          "automatic",
+          "started_at",
+          "finished_at",
+          "deleted",
+          "freed",
+          "error",
+          "log"
+        ],
+        "properties": {
+          "automatic": {
+            "type": "boolean"
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The generations it deleted."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "freed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What it freed, such as `4.2 GiB`, if nix said so."
+          },
+          "log": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CleanupState"
+          }
+        }
+      },
+      "CleanupState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "succeeded",
+          "failed"
+        ]
       },
       "ConfigEntry": {
         "type": "object",
@@ -16496,6 +16776,13 @@
           "gpus"
         ],
         "properties": {
+          "built_in_gpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltInGpu"
+            },
+            "description": "Those that aren't on PCI; omitted if Incus can't tell."
+          },
           "config": {
             "type": "array",
             "items": {
@@ -16522,7 +16809,7 @@
             "items": {
               "$ref": "#/components/schemas/Gpu"
             },
-            "description": "The graphics cards of the host; empty if Incus can't tell."
+            "description": "The graphics cards of the host that are on PCI; empty if Incus can't tell."
           },
           "inherited": {
             "type": "array",
@@ -16771,6 +17058,65 @@
             "description": "The TCP peer, `ip:port`."
           }
         }
+      },
+      "HostCleanup": {
+        "type": "object",
+        "description": "What a cleanup would delete on a host, and the last one. All of it comes from\nthe host, which also cleans itself.",
+        "required": [
+          "keep",
+          "automatic",
+          "removable",
+          "last"
+        ],
+        "properties": {
+          "automatic": {
+            "type": "boolean",
+            "description": "Whether the host cleans itself once a week."
+          },
+          "keep": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of the newest generations always stay.",
+            "minimum": 0
+          },
+          "last": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CleanupRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "removable": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The generations that a cleanup would delete now, newest first."
+          }
+        }
+      },
+      "HostCleanupRequest": {
+        "type": "object",
+        "required": [
+          "generations"
+        ],
+        "properties": {
+          "generations": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Of `removable`, those to delete. One that isn't old any more stays. With\nnone, only what nothing uses in the Nix store goes."
+          }
+        },
+        "additionalProperties": false
       },
       "HostDetail": {
         "allOf": [
@@ -17023,12 +17369,19 @@
           "networks"
         ],
         "properties": {
+          "built_in_gpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltInGpu"
+            },
+            "description": "Those that aren't on PCI; omitted if Incus can't tell."
+          },
           "gpus": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Gpu"
             },
-            "description": "Graphics cards of the host; omitted when there are none or Incus can't tell."
+            "description": "Graphics cards of the host that are on PCI; omitted when there are none or Incus can't tell."
           },
           "networks": {
             "type": "array",

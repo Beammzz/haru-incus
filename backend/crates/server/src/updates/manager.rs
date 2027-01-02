@@ -24,9 +24,9 @@ use crate::jobs::{Jobs, NewJob};
 
 use super::store;
 use super::{
-    FlakeInputStatus, HostGeneration, HostUpdateSummary, RolloutState, RolloutSummary,
-    UpdatePreview, UpdateRunDetail, UpdateRunKind, UpdateRunState, UpdateRunSummary, UpdateScope,
-    UpdatesOverview,
+    CleanupRun, CleanupState, FlakeInputStatus, HostCleanup, HostGeneration, HostUpdateSummary,
+    RolloutState, RolloutSummary, UpdatePreview, UpdateRunDetail, UpdateRunKind, UpdateRunState,
+    UpdateRunSummary, UpdateScope, UpdatesOverview,
 };
 
 /// Interval between background update checks for online, update-enabled hosts.
@@ -144,6 +144,28 @@ struct AgentStatusReply {
 #[derive(Debug, Clone, Deserialize)]
 struct AgentRollbackReply {
     target_system: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct AgentCleanupInfo {
+    keep: u32,
+    automatic: bool,
+    removable: Vec<u32>,
+    last: Option<AgentCleanupRun>,
+    log: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct AgentCleanupRun {
+    state: CleanupState,
+    started_at: i64,
+    finished_at: Option<i64>,
+    error: Option<String>,
+    #[serde(default)]
+    deleted: Vec<u32>,
+    freed: Option<String>,
+    #[serde(default)]
+    automatic: bool,
 }
 
 #[derive(Default)]
@@ -714,6 +736,136 @@ impl Updates {
             .map_err(map_rpc_error)?;
         serde_json::from_value(val)
             .map_err(|e| ApiError::agent_error(format!("invalid generations reply: {e}")))
+    }
+
+    /// What a cleanup would delete on `host_id`, and its last one.
+    pub async fn cleanup_info(&self, host_id: &str) -> Result<HostCleanup, ApiError> {
+        self.require_v3_online_host(host_id).await?;
+        let val = self
+            .registry
+            .call_timeout(
+                host_id,
+                "host.cleanup.info",
+                json!({}),
+                GENERATIONS_RPC_TIMEOUT,
+            )
+            .await
+            .map_err(map_cleanup_error)?;
+        let info: AgentCleanupInfo = serde_json::from_value(val)
+            .map_err(|e| ApiError::agent_error(format!("invalid cleanup reply: {e}")))?;
+        let log = info.log;
+        Ok(HostCleanup {
+            keep: info.keep,
+            automatic: info.automatic,
+            removable: info.removable,
+            last: info.last.map(|run| CleanupRun {
+                state: run.state,
+                automatic: run.automatic,
+                started_at: run.started_at,
+                finished_at: run.finished_at,
+                deleted: run.deleted,
+                freed: run.freed,
+                error: run.error,
+                log,
+            }),
+        })
+    }
+
+    /// Delete `generations` on `host_id`, and what nothing uses there. A job and
+    /// not a run: a hub of an older release, back after a rollback, stops at a
+    /// run of a kind that it doesn't know.
+    pub async fn cleanup(
+        self: &Arc<Self>,
+        host_id: &str,
+        generations: Vec<u32>,
+        key: Option<i64>,
+    ) -> Result<String, ApiError> {
+        let this = self.clone();
+        let host_id = host_id.to_owned();
+        uncancelled(async move { this.begin_cleanup(&host_id, generations, key).await }).await
+    }
+
+    async fn begin_cleanup(
+        self: &Arc<Self>,
+        host_id: &str,
+        generations: Vec<u32>,
+        key: Option<i64>,
+    ) -> Result<String, ApiError> {
+        self.require_v3_online_host(host_id).await?;
+        // Only until it runs: the agent refuses an update meanwhile, for which
+        // "Update all" waits.
+        let _claim = self.claim_host(host_id, false).await?;
+        let run_id = generate_id("cleanup")?;
+        let args = json!({ "run_id": run_id, "generations": generations });
+        let reply = self
+            .registry
+            .try_call(host_id, "host.cleanup", args, self.timing.start_timeout)
+            .await;
+        // One whose answer was lost may run all the same.
+        if let Err(failure) = reply
+            && !failure.unanswered
+        {
+            return Err(map_cleanup_error(failure.error));
+        }
+        let this = self.clone();
+        let host = host_id.to_owned();
+        let job = NewJob::new("host.cleanup", host_id).key(key);
+        Ok(self
+            .jobs
+            .spawn(job, async move { this.cleanup_end(&host, &run_id).await }))
+    }
+
+    /// Wait for the end of the cleanup `run_id`, which goes on without the hub.
+    async fn cleanup_end(&self, host_id: &str, run_id: &str) -> Result<(), String> {
+        let mut unreachable_since: Option<Instant> = None;
+        let mut unknown_since: Option<Instant> = None;
+        loop {
+            let args = json!({ "run_id": run_id, "max_bytes": 0 });
+            let reply = self
+                .registry
+                .call_timeout(
+                    host_id,
+                    "host.update.status",
+                    args,
+                    self.timing.status_timeout,
+                )
+                .await;
+            match reply {
+                Err(err) if is_transient_rpc_error(&err) => {
+                    let since = unreachable_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= self.timing.unreachable_timeout {
+                        return Err(format!(
+                            "host did not reconnect within timeout ({})",
+                            err.message
+                        ));
+                    }
+                }
+                Err(err) => return Err(err.message),
+                Ok(val) => {
+                    unreachable_since = None;
+                    let status: AgentStatusReply = serde_json::from_value(val)
+                        .map_err(|e| format!("invalid status reply: {e}"))?;
+                    match status.run {
+                        Some(run) => match run.state {
+                            AgentRunState::Running => unknown_since = None,
+                            AgentRunState::Succeeded => return Ok(()),
+                            AgentRunState::Failed => {
+                                return Err(run
+                                    .error
+                                    .unwrap_or_else(|| "the cleanup failed on the host".into()));
+                            }
+                        },
+                        None => {
+                            let since = unknown_since.get_or_insert_with(Instant::now);
+                            if since.elapsed() >= self.timing.verify_timeout {
+                                return Err("the host doesn't know of the cleanup".into());
+                            }
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(self.timing.poll_interval).await;
+        }
     }
 
     /// Schedule a reboot on `host_id` via a tracked background job.
@@ -1542,6 +1694,14 @@ async fn uncancelled<T: Send + 'static>(
     tokio::spawn(fut)
         .await
         .map_err(|e| ApiError::internal(format!("starting an update task: {e}")))?
+}
+
+/// An agent can take updates and be from before cleanups.
+fn map_cleanup_error(err: RpcError) -> ApiError {
+    match err.code.as_str() {
+        "unknown_op" => ApiError::AGENT_OUTDATED,
+        _ => map_rpc_error(err),
+    }
 }
 
 fn map_rpc_error(err: RpcError) -> ApiError {

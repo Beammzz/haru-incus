@@ -248,7 +248,8 @@ class CreateExtras {
             dev.network = '';
           }
         case ExtraDeviceKind.gpu:
-          if (dev.pci != null && gpus.isNotEmpty && !gpus.contains(dev.pci)) {
+          final known = gpus.isNotEmpty || options.builtInGpus != null;
+          if (dev.pci != null && known && !gpus.contains(dev.pci)) {
             dev.pci = null;
           }
         case ExtraDeviceKind.hostPath || ExtraDeviceKind.portForward:

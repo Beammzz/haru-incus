@@ -244,6 +244,7 @@ exit 1
         allow_reboot: false,
         reboot_note: None,
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx = apply_ctx(root.clone(), state_dir.clone(), Some(cfg), &bin_dir);
 
@@ -391,6 +392,7 @@ exit 1
         allow_reboot: false,
         reboot_note: None,
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx = apply_ctx(root.clone(), state_dir.clone(), Some(cfg.clone()), &bin_dir);
 
@@ -602,6 +604,7 @@ async fn rollback_switches_to_chosen_or_previous_generation() {
         allow_reboot: false,
         reboot_note: None,
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx = apply_ctx(root.clone(), state_dir.clone(), Some(cfg), &bin_dir);
 
@@ -715,6 +718,9 @@ async fn status_tails_log_by_offset_and_reports_live_system_without_restart() {
         exit_code: Some(0),
         error: None,
         lost_hub: false,
+        deleted: Vec::new(),
+        freed: None,
+        automatic: false,
     };
     std::fs::write(
         updates_dir.join("tail-1.json"),
@@ -840,6 +846,9 @@ async fn concurrent_start_returns_busy_and_stale_active_reconciles_to_failed() {
         exit_code: None,
         error: None,
         lost_hub: false,
+        deleted: Vec::new(),
+        freed: None,
+        automatic: false,
     };
     std::fs::write(
         updates_dir.join("active-1.json"),
@@ -855,6 +864,7 @@ async fn concurrent_start_returns_busy_and_stale_active_reconciles_to_failed() {
         allow_reboot: true,
         reboot_note: None,
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx = apply_ctx(root.clone(), state_dir.clone(), Some(cfg), &bin_dir);
 
@@ -922,6 +932,9 @@ async fn concurrent_start_returns_busy_and_stale_active_reconciles_to_failed() {
             exit_code: Some(0),
             error: None,
             lost_hub: false,
+            deleted: Vec::new(),
+            freed: None,
+            automatic: false,
         };
         std::fs::write(
             updates_dir.join(format!("{id}.json")),
@@ -991,6 +1004,7 @@ async fn reboot_refuses_not_configured_reboot_disabled_and_busy_and_schedules_wh
         allow_reboot: false,
         reboot_note: Some("reflash boot image".into()),
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx_no_reboot = apply_ctx(
         root.clone(),
@@ -1011,6 +1025,7 @@ async fn reboot_refuses_not_configured_reboot_disabled_and_busy_and_schedules_wh
         allow_reboot: true,
         reboot_note: None,
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let updates_dir = state_dir.join("updates");
     std::fs::create_dir_all(&updates_dir).unwrap();
@@ -1079,6 +1094,7 @@ async fn host_shutdown_gates_and_delays_systemctl() {
         allow_reboot: false,
         reboot_note: Some("reflash boot image".into()),
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx_no_reboot = apply_ctx(
         root.clone(),
@@ -1099,6 +1115,7 @@ async fn host_shutdown_gates_and_delays_systemctl() {
         allow_reboot: true,
         reboot_note: None,
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx_shutdown = apply_ctx(
         root.clone(),
@@ -1198,6 +1215,7 @@ exit 1
         allow_reboot: false,
         reboot_note: None,
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx = apply_ctx(root.clone(), state_dir.clone(), Some(cfg), &bin_dir);
 
@@ -1344,6 +1362,7 @@ esac
             allow_reboot: false,
             reboot_note: None,
             link_wait: agent::updates::runner::LINK_WAIT,
+            cleanup: Default::default(),
         };
         apply_ctx(
             self.root.clone(),
@@ -1761,6 +1780,7 @@ impl FakeHost {
             target: Some("homelab".into()),
             incus_ui_input: "incus-ui".into(),
             generation: Some(1),
+            generations: Vec::new(),
             root: self.root.clone(),
             link_wait: wait,
         };
@@ -1865,4 +1885,202 @@ async fn a_way_back_that_fails_says_so() {
     let error = run.error.unwrap();
     let why = "going back to the system before: its switch exited with exit status: 1";
     assert!(error.ends_with(why), "{error}");
+}
+
+/// A host with the generations 1 to 8 whose tools write what they are asked.
+struct CleanHost {
+    host: FakeHost,
+    done: PathBuf,
+}
+
+impl CleanHost {
+    fn new(tag: &str, boot_code: u8) -> Self {
+        let host = FakeHost::new(tag);
+        let done = host.bin.join("done.log");
+        let profiles = host.root.join("nix/var/nix/profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        for n in 1..=8 {
+            let system = host.store.join(n.to_string());
+            std::fs::create_dir_all(system.join("bin")).unwrap();
+            write_executable(
+                &system.join("bin/switch-to-configuration"),
+                &format!(
+                    "#!/bin/sh\necho \"{n} $*\" >> \"{}\"\nexit {boot_code}\n",
+                    done.display()
+                ),
+            );
+            symlink(&system, profiles.join(format!("system-{n}-link"))).unwrap();
+        }
+        symlink("system-8-link", profiles.join("system")).unwrap();
+        for (link, n) in [("current-system", "8"), ("booted-system", "2")] {
+            let link = host.root.join("run").join(link);
+            let _ = std::fs::remove_file(&link);
+            symlink(host.store.join(n), link).unwrap();
+        }
+        write_executable(
+            &host.bin.join("nix-env"),
+            &format!(
+                r#"#!/bin/sh
+echo "nix-env $*" >> "{done}"
+shift 3
+for n in "$@"; do rm "{profiles}/system-$n-link"; done
+"#,
+                done = done.display(),
+                profiles = profiles.display(),
+            ),
+        );
+        write_fake_nix(
+            &host.bin.join("nix"),
+            &format!(
+                "echo \"nix $*\" >> \"{}\"\necho '12 store paths deleted, 4.2 GiB freed'\n",
+                done.display()
+            ),
+        );
+        Self { host, done }
+    }
+
+    fn done(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(&self.done).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    fn deletes(&self, numbers: &str) -> String {
+        let profile = self.host.root.join("nix/var/nix/profiles/system");
+        format!(
+            "nix-env -p {} --delete-generations {numbers}",
+            profile.display()
+        )
+    }
+
+    async fn info(&self, ctx: &Arc<Ctx>) -> Value {
+        unwrap_ok(link::handle(ctx, 1, "host.cleanup.info", json!({})).await)
+    }
+}
+
+#[tokio::test]
+async fn a_cleanup_deletes_what_was_asked_and_is_old_then_the_rest_of_the_store() {
+    let host = CleanHost::new("clean", 0);
+    let ctx = host.host.ctx();
+    let info = host.info(&ctx).await;
+    assert_eq!(info["keep"], 5);
+    assert_eq!(info["automatic"], false);
+    assert_eq!(info["last"], Value::Null);
+    // 2 was booted.
+    assert_eq!(info["removable"], json!([3, 1]));
+
+    // Neither one that stays nor one that isn't there.
+    let args = json!({ "run_id": "c1", "generations": [99, 8, 4, 2, 1] });
+    unwrap_ok(link::handle(&ctx, 2, "host.cleanup", args).await);
+    let status = wait_for_finish(&ctx, "c1").await;
+    let run = status.run.unwrap();
+    assert_eq!(
+        (run.kind, run.state),
+        (RunKind::Cleanup, RunState::Succeeded)
+    );
+    assert_eq!(run.target_system, None);
+    let done = host.done();
+    assert_eq!(done.len(), 3, "{done:?}");
+    assert_eq!(done[0], host.deletes("1"));
+    // Before the files go, for the system that is the default one.
+    assert_eq!(done[1], "8 boot");
+    assert!(done[2].starts_with("nix ") && done[2].ends_with("store gc --quiet"));
+
+    let info = host.info(&ctx).await;
+    assert_eq!(info["removable"], json!([3]));
+    assert_eq!(info["last"]["state"], "succeeded");
+    assert_eq!(info["last"]["deleted"], json!([1]));
+    assert_eq!(info["last"]["freed"], "4.2 GiB");
+    assert!(info["log"].as_str().unwrap().contains("4.2 GiB freed"));
+}
+
+/// An entry of the boot menu could lead to what is gone.
+#[tokio::test]
+async fn a_boot_menu_that_cannot_be_updated_keeps_the_store() {
+    let host = CleanHost::new("clean-boot", 1);
+    let ctx = host.host.ctx();
+    for (id, generations) in [("c1", json!([3, 1])), ("c2", json!([]))] {
+        let args = json!({ "run_id": id, "generations": generations });
+        unwrap_ok(link::handle(&ctx, 2, "host.cleanup", args).await);
+        let run = wait_for_finish(&ctx, id).await.run.unwrap();
+        assert_eq!(run.state, RunState::Failed);
+        assert!(run.error.unwrap().contains("left as it is"));
+    }
+    assert_eq!(
+        host.done(),
+        [host.deletes("3 1"), "8 boot".into(), "8 boot".into()]
+    );
+}
+
+#[tokio::test]
+async fn a_cleanup_is_refused_without_updates_and_while_a_run_is_active() {
+    let host = CleanHost::new("clean-busy", 0);
+    let ctx = host.host.ctx();
+    let fake = &host.host;
+    let without = apply_ctx(fake.root.clone(), fake.state_dir.clone(), None, &fake.bin);
+    let args = json!({ "run_id": "c1", "generations": [1] });
+    for (op, args) in [
+        ("host.cleanup", args.clone()),
+        ("host.cleanup.info", json!({})),
+    ] {
+        let code = unwrap_err_code(link::handle(&without, 1, op, args).await);
+        assert_eq!(code, "not_configured", "{op}");
+    }
+    for bad in [
+        json!({ "run_id": "c1" }),
+        json!({ "run_id": "../x", "generations": [1] }),
+    ] {
+        let code = unwrap_err_code(link::handle(&ctx, 1, "host.cleanup", bad).await);
+        assert_eq!(code, "bad_args");
+    }
+
+    fake.running_run("r1", true);
+    std::fs::write(fake.unit_state(), "active\n").unwrap();
+    let code = unwrap_err_code(link::handle(&ctx, 1, "host.cleanup", args).await);
+    assert_eq!(code, "busy");
+    assert_eq!(host.done(), Vec::<String>::new());
+}
+
+/// The runs of updates tell which system lost the hub.
+#[tokio::test]
+async fn cleanups_take_no_place_from_the_runs_of_updates() {
+    let host = CleanHost::new("clean-prune", 0);
+    let ctx = host.host.ctx();
+    for n in 0..runner::MAX_KEPT_RUNS {
+        host.host.running_run(&format!("r{n}"), false);
+    }
+    for id in ["c1", "c2"] {
+        let args = json!({ "run_id": id, "generations": [] });
+        unwrap_ok(link::handle(&ctx, 2, "host.cleanup", args).await);
+        wait_for_finish(&ctx, id).await;
+    }
+    let dir = host.host.updates_dir();
+    assert!(!dir.join("c1.json").exists() && !dir.join("c1.log").exists());
+    assert!(dir.join("c2.json").exists());
+    for n in 0..runner::MAX_KEPT_RUNS {
+        assert!(dir.join(format!("r{n}.json")).exists(), "r{n}");
+    }
+}
+
+#[tokio::test]
+async fn a_host_cleans_itself_once_a_week() {
+    let host = CleanHost::new("clean-weekly", 0);
+    let ctx = host.host.ctx();
+    let cfg = ctx.update.as_ref().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let week = agent::updates::cleanup::INTERVAL_SECS;
+    let clean_at = |at| ctx.updates.clean_if_due(&ctx.state_dir, &ctx.root, cfg, at);
+
+    // The first week starts now.
+    clean_at(now - week).await;
+    assert!(!host.host.updates_dir().join("active").exists());
+    clean_at(now).await;
+    let id = format!("cleanup-{now}");
+    let run = wait_for_finish(&ctx, &id).await.run.unwrap();
+    assert!(run.automatic);
+    assert_eq!(run.deleted, [3, 1]);
+    clean_at(now + 60).await;
+    assert_eq!(host.done().len(), 3);
 }

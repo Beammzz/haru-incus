@@ -3,7 +3,7 @@ id: reference-feature-gaps
 type: reference
 status: active
 tags: [frontend, backend, incus-api, overview]
-updated: 2026-12-31
+updated: 2027-01-02
 summary: Prioritized feature gaps against incus-ui-canonical and Incus; update whenever a feature lands.
 ---
 
@@ -32,7 +32,7 @@ summary: Prioritized feature gaps against incus-ui-canonical and Incus; update w
 - **Storage — bucket keys**: edit an existing S3 bucket key (currently create and delete only).
 - **Images — remotes & auto-update**: manage custom Simplestreams/OCI remotes on a host, toggle per-image `auto_update`, and trigger manual image refresh.
 - **Backups / exports — options**: optimized storage export, compression algorithm selection, and scheduled backups (export already has a `With snapshots` toggle).
-- **Hosts — hardware & resources inspector**: full `/1.0/resources` view (CPU topology/NUMA, PCI/GPU/USB/NIC/storage device inventory per host; GPU PCI cards are already read for device forms).
+- **Hosts — hardware & resources inspector**: full `/1.0/resources` view (CPU topology/NUMA, PCI/GPU/USB/NIC/storage device inventory per host; GPUs, built-in ones too, are already read for device forms).
 
 ## Can wait
 - **Networks — advanced types & SDN**: non-bridge network types (OVN, macvlan, SR-IOV, physical), network ACLs, load balancers, peering, network zones (DNS/AXFR), and external network integrations.
@@ -52,6 +52,7 @@ summary: Prioritized feature gaps against incus-ui-canonical and Incus; update w
 - Automatic host firewall sync (`nftables` / `iptables`) for running instances' non-loopback `proxy` devices.
 - Host battery telemetry & Dashboard battery graphs, plus remote host power controls (reboot/shut down) and VM `agent:config` drive toggle.
 - Self-contained NixOS flake updates with dry-build and rollback.
+- Cleanup of old NixOS generations and the Nix store, from the app and once a week.
 - Scoped API keys (per-host, per-area read/write).
 
 ## Left out on purpose

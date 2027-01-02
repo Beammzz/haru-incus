@@ -12,6 +12,7 @@ import '../../hosts/data/host_view.dart';
 import '../../instances/widgets/detail/out_of_date.dart';
 import '../providers/generations_provider.dart';
 import '../providers/updates_provider.dart';
+import 'host_cleanup.dart';
 import 'host_update_card.dart';
 import 'rollback_dialog.dart';
 
@@ -58,6 +59,12 @@ class HostUpdatesTab extends ConsumerWidget {
             update: summary,
             rollout: overview?.activeRollout != null,
           ),
+          if (summary != null && summary.configured && host.isOnline)
+            HostCleanupSection(
+              host: summary,
+              blocked:
+                  overview?.activeRollout != null || summary.activeRun != null,
+            ),
         ],
       ),
     );

@@ -205,6 +205,56 @@ void main() {
     ));
   });
 
+  for (final (name, gpus, label, note) in [
+    (
+      'a built-in GPU',
+      [
+        {'driver': 'msm_dpu', 'renders': true},
+      ],
+      'Built-in GPU (msm_dpu)',
+      null,
+    ),
+    (
+      'only a display',
+      [
+        {'driver': 'simple-framebuffer', 'renders': false},
+      ],
+      null,
+      'No usable GPU on this host',
+    ),
+    ('no GPU at all', <Object>[], null, 'No usable GPU on this host'),
+  ]) {
+    testWidgets('the GPU dialog on a host with $name', (tester) async {
+      final hub = createHub()
+        ..reply(
+          'GET',
+          '/api/v1/hosts/h-a/options',
+          FakeReply(200, {
+            'pools': ['default'],
+            'volumes': <Object>[],
+            'vms': true,
+            'profiles': ['default'],
+            'networks': ['incusbr0'],
+            'built_in_gpus': gpus,
+          }),
+        );
+      await openCreate(tester, hub);
+      await step(tester, 'storage');
+      await tap(tester, 'extra-device-add');
+      await tap(tester, 'add-extra-gpu');
+      expect(find.text('PCI address (optional)'), findsNothing);
+      if (label != null) {
+        expect(find.text(label), findsOneWidget);
+      } else {
+        expect(field('device-gpu'), findsNothing);
+      }
+      if (note != null) expect(find.textContaining(note), findsOneWidget);
+      await tap(tester, 'device-save');
+      // Added, or refused with the dialog still there.
+      expect(field('device-save'), note == null ? findsNothing : findsOne);
+    });
+  }
+
   testWidgets('wizard_navigates_and_sends_new_options', (tester) async {
     final hub = createHub()
       ..reply(

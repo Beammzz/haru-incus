@@ -195,6 +195,7 @@ cp "{new_lock}" "$out"
         allow_reboot: true,
         reboot_note: Some("note".into()),
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx = update_ctx(root.clone(), Some(cfg), fake_nix);
     let data = unwrap_ok(link::handle(&ctx, 1, "host.update.check", json!({})).await);
@@ -257,6 +258,7 @@ async fn checked_with(root: &Path, script: &str) -> AgentMsg {
         allow_reboot: true,
         reboot_note: None,
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx = update_ctx(root.to_owned(), Some(cfg), fake_nix);
     let reply = link::handle(&ctx, 1, "host.update.check", json!({})).await;
@@ -354,6 +356,7 @@ async fn a_check_may_take_five_minutes() {
         allow_reboot: false,
         reboot_note: None,
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx = update_ctx(root.clone(), Some(cfg), nix);
 
@@ -489,6 +492,7 @@ exit 1
         allow_reboot: false,
         reboot_note: None,
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx = update_ctx(root.clone(), Some(cfg), fake_nix);
     let data =
@@ -601,6 +605,7 @@ exit 1
         allow_reboot: false,
         reboot_note: None,
         link_wait: agent::updates::runner::LINK_WAIT,
+        cleanup: Default::default(),
     };
     let ctx_fail = update_ctx(root.clone(), Some(cfg.clone()), fail_nix);
     let code = unwrap_err_code(
