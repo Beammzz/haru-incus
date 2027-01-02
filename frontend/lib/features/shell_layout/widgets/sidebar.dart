@@ -405,7 +405,7 @@ class _Pin extends StatelessWidget {
               children: [
                 StatusMark(
                   live ? instance.statusTone : StatusTone.offline,
-                  label: live ? instance.status : 'Host offline',
+                  label: live ? instance.statusName : 'Host offline',
                 ),
                 Expanded(child: _OneLine(instance.name, mono: true)),
                 ProjectLabel(instance.project),

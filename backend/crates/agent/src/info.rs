@@ -278,8 +278,7 @@ mod tests {
 
     #[test]
     fn net_bytes_are_those_of_the_hardware() {
-        let dir = std::env::temp_dir().join(format!("incus-ui-agent-net-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::temp::temp_dir("net");
         assert_eq!(NetBytes::default().read(&dir), None);
         let add = |name: &str, hardware: bool, rx: &str, tx: &str| {
             let one = dir.join("sys/class/net").join(name);
@@ -304,12 +303,11 @@ mod tests {
         add("enp2s0", true, "900000\n", "0\n");
         assert_eq!(net.read(&dir), None);
         assert_eq!(net.read(&dir), Some((905_007, 301)));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn os_release_prefers_pretty_name() {
-        let dir = std::env::temp_dir().join(format!("incus-ui-agent-os-{}", std::process::id()));
+        let dir = crate::temp::temp_dir("os");
         std::fs::create_dir_all(dir.join("etc")).unwrap();
         std::fs::write(
             dir.join("etc/os-release"),
@@ -331,9 +329,7 @@ mod tests {
 
     #[test]
     fn kernel_target_prefers_kernel_and_falls_back_to_kernel_modules() {
-        let dir =
-            std::env::temp_dir().join(format!("incus-ui-agent-kernel-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::temp::temp_dir("kernel");
         let sys = dir.join("run/current-system");
         std::fs::create_dir_all(&sys).unwrap();
 
@@ -353,14 +349,11 @@ mod tests {
             kernel_target(&dir, "run/current-system").as_deref(),
             Some("/nix/store/kern-1")
         );
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn battery_reads_first_present_system_battery() {
-        let dir = std::env::temp_dir().join(format!("incus-ui-agent-bat-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::temp::temp_dir("bat");
         assert_eq!(battery(&dir), None);
 
         let add = |name: &str, files: &[(&str, &str)]| {
@@ -408,6 +401,5 @@ mod tests {
                 status: None,
             })
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

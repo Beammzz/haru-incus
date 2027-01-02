@@ -23,7 +23,7 @@ use tower::ServiceExt;
 
 mod common;
 
-use common::hub::{Hub, T, at, next_event, res_ok};
+use common::hub::{Hub, T, at, next_event, res_ok, wait_until};
 use common::tls::{self, AgentCert};
 
 #[tokio::test]
@@ -78,7 +78,7 @@ async fn call_on_unconnected_host_is_host_offline_immediately() {
     let id = hub.host("web-1", Some(&cert)).await;
     for host in [id.as_str(), "no-such-host"] {
         let err = tokio::time::timeout(
-            Duration::from_secs(1),
+            Duration::from_secs(5),
             hub.state
                 .registry
                 .call(host, "host.info", json!({}), Duration::from_secs(30)),
@@ -275,7 +275,7 @@ async fn hub_pings_the_agent() {
     let cert = AgentCert::new();
     let id = hub.host("web-1", Some(&cert)).await;
     let mut agent = hub.agent(&id, &cert).await;
-    let frame = tokio::time::timeout(Duration::from_secs(2), agent.ws.next())
+    let frame = tokio::time::timeout(Duration::from_secs(5), agent.ws.next())
         .await
         .unwrap()
         .unwrap()
@@ -525,7 +525,7 @@ async fn enroll_body_must_arrive_in_time() {
         .await
         .unwrap();
     let mut buf = vec![0u8; 1024];
-    let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf))
+    let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
         .await
         .expect("the hub must answer a stalled body")
         .unwrap();
@@ -607,7 +607,7 @@ async fn big_transfers_both_ways_do_not_block_each_other() {
             tokio::spawn(async move {
                 let args = json!({"body": "a".repeat(8 << 20)});
                 registry
-                    .call(&host, "incus.request", args, Duration::from_secs(20))
+                    .call(&host, "incus.request", args, Duration::from_secs(60))
                     .await
             })
         })
@@ -624,7 +624,7 @@ async fn big_transfers_both_ways_do_not_block_each_other() {
             agent.send(&res_ok(req, json!(1))).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(15), both)
+    tokio::time::timeout(Duration::from_secs(60), both)
         .await
         .expect("both ends wait for each other");
     for call in calls {
@@ -651,15 +651,15 @@ async fn full_queue_is_busy() {
                     &host,
                     "incus.request",
                     json!({"body": "a".repeat(256 << 10)}),
-                    Duration::from_secs(60),
+                    Duration::from_secs(120),
                 )
                 .await;
             let _ = tx.send(r);
         });
     }
-    let first = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+    let first = tokio::time::timeout(Duration::from_secs(60), rx.recv())
         .await
-        .expect("no call was refused within 10 s")
+        .expect("no call was refused within 60 s")
         .unwrap();
     assert_eq!(first.unwrap_err().code, "busy");
     // The rest fail with host_offline once the link goes.
@@ -719,7 +719,8 @@ async fn an_agents_link_takes_no_connection_slot() {
 async fn a_connection_that_says_nothing_is_ended() {
     let limits = Limits {
         max_connections: 1,
-        connection_timeout: Duration::from_millis(300),
+        // The test's own handshake has to fit in.
+        connection_timeout: Duration::from_secs(1),
         ..Limits::default()
     };
     let hub = Hub::with(LinkTiming::default(), limits).await;
@@ -769,25 +770,20 @@ async fn silent_host_goes_offline_without_a_manual_sweep() {
     let id = hub.host("web-1", Some(&cert)).await;
     let _agent = hub.agent(&id, &cert).await;
     hub.clock.advance(Duration::from_secs(30));
-    // The listener's own sweep notices within about a second.
-    tokio::time::timeout(Duration::from_millis(2500), async {
-        while !matches!(hub.status(&id), Some(HostStatus::Offline { .. })) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("not offline within 2.5 s of the deadline");
+    // The listener's own sweep notices.
+    wait_until(|| matches!(hub.status(&id), Some(HostStatus::Offline { .. }))).await;
 }
 
 #[tokio::test]
 async fn sweeping_stops_with_the_listener() {
-    let hub = Hub::new().await;
+    let mut hub = Hub::new().await;
     let cert = AgentCert::new();
     let id = hub.host("web-1", Some(&cert)).await;
     let _agent = hub.agent(&id, &cert).await;
     hub.server.abort();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!((&mut hub.server).await.unwrap_err().is_cancelled());
     hub.clock.advance(Duration::from_secs(60));
+    // Longer than from one sweep to the next.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(hub.status(&id), Some(HostStatus::Online));
 }

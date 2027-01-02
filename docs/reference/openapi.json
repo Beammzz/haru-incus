@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.7.0"
+    "version": "1.8.0"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -2643,7 +2643,7 @@
         "tags": [
           "instances"
         ],
-        "summary": "Start, stop or restart an instance",
+        "summary": "Start, stop, restart, pause or resume an instance",
         "operationId": "instanceAction",
         "parameters": [
           {
@@ -4859,7 +4859,7 @@
         "tags": [
           "instances"
         ],
-        "summary": "Go back to the version the last update of an OCI container kept",
+        "summary": "Go back to the version that the last update or rebuild of an instance kept",
         "operationId": "rollbackInstance",
         "parameters": [
           {
@@ -5863,6 +5863,135 @@
           },
           {
             "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/hosts/{host}/instances/{name}/rebuild": {
+      "post": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Give an instance a fresh system from an image",
+        "description": "Settings, devices, attached volumes and addresses stay. The old system, with its files and snapshots, stays as the stopped `<name>-old`; the rollback goes back to it. An older `<name>-old` is deleted.",
+        "operationId": "rebuildInstance",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "Host id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Instance name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The Incus project; `default` if it isn't given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RebuildInstance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad instance name or body, or no such image for this host and type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API key (`key_forbidden`), or a cookie request without the CSRF header or the right Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such host or instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The host is not online (`host_offline`), the instance can't be rebuilt as it is, or something else is running on it or one of its versions (`conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "No good answer from the image server (`registry_error`) or Incus (`incus_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
           }
         ]
       }
@@ -14833,7 +14962,9 @@
         "enum": [
           "start",
           "stop",
-          "restart"
+          "restart",
+          "freeze",
+          "unfreeze"
         ]
       },
       "ActionRequest": {
@@ -18210,7 +18341,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "`start`, `stop` or `restart`, for `instance.action`."
+            "description": "`start`, `stop`, `restart`, `freeze` or `unfreeze`, for `instance.action`."
           },
           "by_key": {
             "type": "boolean",
@@ -19350,6 +19481,23 @@
           }
         }
       },
+      "RebuildInstance": {
+        "type": "object",
+        "description": "The image for the new system.",
+        "required": [
+          "alias"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string",
+            "description": "An `alias` or `cloud_alias` from `GET /api/v1/hosts/{host}/images`. With\n`local`, the fingerprint (12 to 64 hex digits) of an image of the\nproject, from `GET /api/v1/hosts/{host}/local-images`."
+          },
+          "local": {
+            "type": "boolean",
+            "description": "The image is one that the host keeps, not an app image."
+          }
+        }
+      },
       "Registry": {
         "type": "object",
         "description": "A registry images can come from.",
@@ -19862,7 +20010,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "`start`, `stop` or `restart` for `instance.action`; the scope for\n`host.update`."
+            "description": "`start`, `stop`, `restart`, `freeze` or `unfreeze` for `instance.action`; the scope for\n`host.update`."
           },
           "finished_at": {
             "type": "integer",

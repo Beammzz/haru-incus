@@ -138,7 +138,7 @@ impl ApiError {
     pub const BAD_ACTION: Self = Self::new(
         StatusCode::BAD_REQUEST,
         "bad_request",
-        "expected {\"action\": \"start\"|\"stop\"|\"restart\", \"force\": bool}",
+        "expected {\"action\": \"start\"|\"stop\"|\"restart\"|\"freeze\"|\"unfreeze\", \"force\": bool}",
     );
     pub const HOST_OFFLINE: Self = Self::new(
         StatusCode::CONFLICT,

@@ -84,7 +84,11 @@ class InstanceTarget implements EditorTarget {
     AppEventJobUpdated(:final job) =>
       job.hostId == hostId &&
           job.state != JobState.running &&
-          const {'instance.update', 'instance.rollback'}.contains(job.kind),
+          const {
+            'instance.update',
+            'instance.rollback',
+            'instance.rebuild',
+          }.contains(job.kind),
     _ => false,
   };
 

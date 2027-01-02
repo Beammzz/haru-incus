@@ -4,7 +4,7 @@ import 'task_state.dart';
 
 class Task {
   const Task({
-    /// `start`, `stop` or `restart` for `instance.action`; the scope for
+    /// `start`, `stop`, `restart`, `freeze` or `unfreeze` for `instance.action`; the scope for
     /// `host.update`.
     this.action,
     this.finishedAt,
@@ -59,7 +59,7 @@ class Task {
     },
   );
 
-  /// `start`, `stop` or `restart` for `instance.action`; the scope for
+  /// `start`, `stop`, `restart`, `freeze` or `unfreeze` for `instance.action`; the scope for
   /// `host.update`.
   final String? action;
 

@@ -1,6 +1,6 @@
 //! The steps a job takes on a host's Incus, shared by create and update.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -14,9 +14,11 @@ use crate::images::create::host_openings;
 use crate::incus::{self, IncusError, NotDone};
 use crate::instances::edit::api::{merged, takes_a_host_card};
 use crate::instances::edit::draft::Draft;
+use crate::networks::is_true;
 use crate::oci::image::ImageRef;
 use crate::oci::parking;
 use crate::projects::{Project, project_path};
+use crate::storage::{pool_path, records};
 
 /// Config keys Incus copies from the image into a new instance.
 const IMAGE_KEYS: [&str; 4] = ["oci.entrypoint", "oci.cwd", "oci.uid", "oci.gid"];
@@ -53,11 +55,13 @@ const FIRST_PAUSE: Duration = Duration::from_millis(10);
 /// the marks that say it is a version of `of`.
 #[derive(Debug, Clone)]
 pub enum Change {
-    /// Config keys and their values; an empty one removes the key.
+    /// Config keys and their values; an empty one removes the key. Each of the
+    /// devices takes the place of the instance's own one of that name.
     Set {
         name: String,
         uuid: String,
         config: Map<String, Value>,
+        devices: Map<String, Value>,
     },
     Rename {
         from: String,
@@ -73,6 +77,14 @@ pub enum Change {
         of: String,
         force: bool,
     },
+    /// Stop one that isn't marked yet. It gets `seconds` and is never forced.
+    /// If it still runs then, Incus keeps it locked until it does stop: nothing
+    /// can be written to it, so nothing may be left to undo on it.
+    StopClean {
+        name: String,
+        uuid: String,
+        seconds: u32,
+    },
     /// Refused unless it is stopped and its config has `mark` = `of`.
     Delete {
         name: String,
@@ -85,8 +97,17 @@ impl Change {
     fn request(&self) -> (&'static str, String, Option<Value>) {
         let path = |name: &str| format!("/1.0/instances/{name}");
         match self {
-            Change::Set { name, config, .. } => {
-                ("PATCH", path(name), Some(json!({ "config": config })))
+            Change::Set {
+                name,
+                config,
+                devices,
+                ..
+            } => {
+                let mut body = json!({ "config": config });
+                if !devices.is_empty() {
+                    body["devices"] = devices.clone().into();
+                }
+                ("PATCH", path(name), Some(body))
             }
             Change::Rename { from, to, .. } => ("POST", path(from), Some(json!({ "name": to }))),
             Change::Start { name, .. } => {
@@ -95,6 +116,10 @@ impl Change {
             }
             Change::Stop { name, force, .. } => {
                 let body = json!({"action": "stop", "timeout": 30, "force": force});
+                ("PUT", path(name) + "/state", Some(body))
+            }
+            Change::StopClean { name, seconds, .. } => {
+                let body = json!({"action": "stop", "timeout": seconds, "force": false});
                 ("PUT", path(name) + "/state", Some(body))
             }
             Change::Delete { name, .. } => ("DELETE", path(name), None),
@@ -117,6 +142,7 @@ impl Change {
             Change::Set { name, .. }
             | Change::Start { name, .. }
             | Change::Stop { name, .. }
+            | Change::StopClean { name, .. }
             | Change::Delete { name, .. } => vec![name],
         }
     }
@@ -395,9 +421,52 @@ impl Target {
         }
     }
 
+    /// The own disks of this VM whose volume only one instance can have. A lost
+    /// link is waited out.
+    pub async fn unshared_blocks(&self, record: &Value) -> Result<Vec<String>, String> {
+        if record["type"] != "virtual-machine" {
+            // Incus gives a container none.
+            return Ok(Vec::new());
+        }
+        let own = record["devices"].as_object().into_iter().flatten();
+        let disks: Vec<(&String, &str, &str)> = own
+            .filter(|(_, device)| device["type"] == "disk")
+            .filter_map(|(name, device)| {
+                Some((name, device["pool"].as_str()?, device["source"].as_str()?))
+            })
+            .collect();
+        let pools: BTreeSet<&str> = disks.iter().map(|(_, pool, _)| *pool).collect();
+        let mut blocks = Vec::new();
+        for pool in pools {
+            let path = format!("{}/volumes/custom?recursion=1", pool_path(pool));
+            let mut patience = Patience::default();
+            let volumes = loop {
+                match self.call("GET", &path, None).await {
+                    Err(e) if is_lost(&e) => self.outlast(&e, &[], &mut patience).await?,
+                    result => break result.map_err(|e| e.to_string())?,
+                }
+            };
+            let is_unshared = |source: &str| {
+                records(&volumes).any(|(name, volume)| {
+                    name == source
+                        && volume["content_type"] == "block"
+                        && !is_true(volume["config"]["security.shared"].as_str())
+                })
+            };
+            let of_pool = disks.iter().filter(|(_, of, _)| *of == pool);
+            let unshared = of_pool.filter(|(.., source)| is_unshared(source));
+            blocks.extend(unshared.map(|(name, ..)| (*name).clone()));
+        }
+        Ok(blocks)
+    }
+
     /// Make `change`, unless Incus shows that it is made, and give whether it
     /// was asked to. A lost link and a busy instance are waited out: then Incus
     /// is asked again, and the change is made if it still isn't.
+    ///
+    /// A rename that failed may be made all the same: Incus can still fail after
+    /// its database has the new name. 7.0 does when something reads the instance
+    /// meanwhile, which makes the log directory again that it just deleted.
     ///
     /// A start that failed is given time first: if its stop hooks came before
     /// it had ended, they go on without a lock, and nothing shows it.
@@ -410,6 +479,12 @@ impl Target {
             };
             let again = if is_lost(&e) || is_busy_error(&e) {
                 self.outlast(&e, &change.names(), &mut patience).await
+            } else if asked
+                && matches!(change, Change::Rename { .. })
+                && self.is_made(change).await?
+            {
+                tracing::warn!("host {} reported for a rename that is done: {e}", self.host);
+                return Ok(asked);
             } else {
                 Err(e.to_string())
             };
@@ -513,10 +588,16 @@ impl Target {
     /// is made. An error if it is about someone else's instance.
     async fn pending(&self, change: &Change) -> Result<Option<Value>, IncusError> {
         let (record, made) = match change {
-            Change::Set { name, uuid, config } => {
+            Change::Set {
+                name,
+                uuid,
+                config,
+                devices,
+            } => {
                 let record = self.expect(name, |r| is_same(r, uuid)).await?;
-                let mut config = config.iter();
-                let made = config.all(|(key, value)| config_value(&record, key) == value);
+                let own = &record["devices"];
+                let made = (config.iter()).all(|(key, value)| config_value(&record, key) == value)
+                    && devices.iter().all(|(name, device)| own[name] == *device);
                 (record, made)
             }
             Change::Rename { from, to, of } => {
@@ -545,6 +626,11 @@ impl Target {
             }
             Change::Stop { name, of, .. } => {
                 let record = self.expect(name, |r| is_version(r, of)).await?;
+                let made = record["status"] == "Stopped";
+                (record, made)
+            }
+            Change::StopClean { name, uuid, .. } => {
+                let record = self.expect(name, |r| is_same(r, uuid)).await?;
                 let made = record["status"] == "Stopped";
                 (record, made)
             }

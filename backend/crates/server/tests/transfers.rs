@@ -14,7 +14,7 @@ mod common;
 
 use common::hub::wait_until;
 use common::incus::{MoveCut, temporary_name};
-use common::oci::{NEW, OLD, Test, setup, with_a_kept_one};
+use common::oci::{NEW, OLD, Test, setup, setup_without_cache, with_a_kept_one};
 
 const WRITING: &str = "something else is running on it; try again";
 const RENAMING: &str = "it is being renamed; try again when that is done";
@@ -80,7 +80,10 @@ fn all_names(t: &Test) -> Vec<String> {
 
 /// `web`, stopped, with its kept version.
 async fn with_kept() -> Test {
-    let t = setup().await;
+    keep_one(setup().await)
+}
+
+fn keep_one(t: Test) -> Test {
     with_a_kept_one(&t.incus);
     let web = config(&t, "web", "volatile.uuid");
     t.incus.edit("web-old", |old| {
@@ -2665,7 +2668,7 @@ async fn rdp_files(t: &Test, project: &str, name: &str) -> usize {
 /// may it follow the instance unseen.
 #[tokio::test]
 async fn a_rename_revokes_the_rdp_files_of_its_names() {
-    let mut t = with_kept().await;
+    let mut t = keep_one(setup_without_cache().await);
     let state = t.env.hub.state.clone();
     for name in ["web", "web-old", "app", "db"] {
         let host = &t.env.host;

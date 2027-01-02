@@ -404,7 +404,7 @@ summary: Rust backend (hub) design: auth, agent links, host status, typed REST A
   - A row without an end that the hub knows nothing of is `interrupted`: it was cut off by a restart, and how it ended is unknown. This is found when read; nothing is written for it.
   - What an API key starts is left out: it is in the key's activity ([spec-api-keys](spec-api-keys.md)). Its jobs, runs and rollouts say `by_key: true` in `job.updated`, `update.run` and `update.rollout`, so the app can leave them out too.
 - A job that fails is logged as one `WARN` line: kind, host id and its message, with line breaks escaped.
-- `POST /api/v1/hosts/{host}/instances/{name}/actions {action: start|stop|restart, force}` (signed in, normal CSRF rules) → `202 {job_id}`.
+- `POST /api/v1/hosts/{host}/instances/{name}/actions {action: start|stop|restart|freeze|unfreeze, force}` (signed in, normal CSRF rules) → `202 {job_id}`.
   It sends `PUT /1.0/instances/{name}/state {action, force, timeout: 60}`; `force` only applies to stop and restart.
   Unknown host `404 not_found`, host not `online` `409 host_offline` at once, bad name (letters, digits, `-`, up to 63) or body `400 bad_request`.
 - A start or restart reads the instance first. If it is marked as a version of another one that exists and has the same `user.incusui.image`, it is refused, as both would write to the same volumes:
@@ -624,7 +624,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
 | GET | `/instances?host=` | instances across all hosts (or one host) |
 | POST | `/hosts/{host}/instances` | create: `{kind: oci, ...}` (see OCI), `{kind: image, ...}`, a container or VM, or `{kind: iso, ...}`, a VM from an ISO, people only ([spec-create-linux](spec-create-linux.md)) |
 | GET, DELETE | `/hosts/{host}/instances/{name}` | detail with state / delete (UI asks to force-stop a running one first) |
-| POST | `/hosts/{host}/instances/{name}/actions` | `{action: start|stop|restart, force}` |
+| POST | `/hosts/{host}/instances/{name}/actions` | `{action: start|stop|restart|freeze|unfreeze, force}` |
 | GET, POST | `.../{name}/snapshots` | list / create `{name?, expires_at?}` |
 | PATCH, POST, DELETE | `.../{name}/snapshots/{snap}[/rename\|/restore]` | update expiry / rename / restore / delete |
 | POST | `.../{name}/snapshots:delete` | bulk delete snapshots `{names}` |
@@ -638,6 +638,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
 | DELETE | `.../{name}/rdp/tokens/{id}` | revoke a saved RD Gateway token and close its active tunnels. Not for API keys |
 | GET | `.../{name}/oci/update-check` | `{image, running_digest, latest_digest, update_available}` |
 | POST | `.../{name}/oci/update`, `.../{name}/oci/rollback` | swap to the newest image / back to the kept version (see OCI) |
+| POST | `.../{name}/rebuild` | swap to a fresh system from an image (see OCI). Not for API keys |
 | GET | `/registries` | configured OCI registries |
 | GET | `/updates`, `/updates/runs/{id}` | update status per host and the rollout / one run with its log ([spec-updates](spec-updates.md)) |
 | POST | `/updates/check`, `/updates/rollout` | check now / update all (fresh TOTP) |
@@ -825,7 +826,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
   4. Lock `<name>`, wait up to 2 min for the write jobs on it to end (else `<name>-new` is deleted: "something else is running on it; try again"), then up to 2 min for operations
      that still run on the three names. Then read `<name>` again, as the download may take minutes. It must pass 1 again and be the same instance (`volatile.uuid`), with that config, devices, profiles and description
      unchanged. Else `<name>-new` is deleted: "it was changed during the download; try again". Whether the new version is started goes by this read.
-  5. Swap: mark `<name>` as the kept version → stop it (30 s, then force) → move the MACs → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
+  5. Swap: mark `<name>` as the kept version → stop it (30 s, then force) → move the MACs and what else only one can have → delete the last `<name>-old` → rename `<name>` to `<name>-old` and
      `<name>-new` to `<name>` → start, if it was running → it must still run 5 s later ("the new version stopped right after it started") → unmark it, with its own
      `boot.autostart` back. After the unmark it is started again if a host reboot or a crash stopped it before, and must then run 5 s again; the undo starts the old version again too, without that check.
 - A failed swap is undone step by step, last one first: "…; the previous version is back", and `<name>-new` is deleted. A last `<name>-old` that was already deleted stays gone.
@@ -841,6 +842,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
     One that is `Running` with `STOPPED` has a stop hook at work: that is waited for up to 2 min.
   - After a start that failed, or whose answer was lost, the job waits 5 s before it goes on, repeats it or ends: if the hooks came before the start had ended, they clean up without a lock then, and nothing shows it.
   - An instance counts as running if it is `Running`, that key isn't `STOPPED`, and both still hold after an empty `PATCH`, which Incus takes only when no stop hook has the instance locked.
+  - A rename that Incus reports as failed is looked up first, and counts as done if the host shows the new name. 7.0 deletes the log directory of the old name and then renames it to itself, which fails with "file exists" if something read the instance in between; its database has the new name by then.
   - Incus's "Instance is busy running a …" is waited out like a lost link, up to 2 min; its locks aren't in `/1.0/operations`. The pauses between tries grow from 10 ms to 1 s. Each such wait is logged once.
 - Only the instance that was checked is touched: config and start go by its `volatile.uuid`, stop and rename by the marks. Someone else's that took a name meanwhile is "in the way".
 - The marks of the kept version, set in one `PATCH`: `user.incusui.previous_of = <name>`, `user.incusui.successor` (the `volatile.uuid` of the version that takes its place), `boot.autostart = false` (its own value in `user.incusui.autostart`; none there: it had none),
@@ -851,17 +853,31 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
   - An update creates `<name>-new` parked. A swap parks `<name>` in the `PATCH` that takes its MACs off, then gives the version coming in the limits that `<name>` had. An undo restores both.
   - A repair parks the others, then gives the version it brings back its own limits from the mark. A move into such a project parks `<name>-old` first.
   - Without a cap nothing is parked, and a version parked earlier gets its own limits back when it is swapped in.
-- `POST .../{name}/oci/rollback` → `202 {job_id}` (`rollbackInstance`). There may be no instance `<name>` when it is needed, so `404` is only for the host; the job says what is wrong with
+- What only one instance can have, even if the other is stopped (`oci/exclusive.rs`): on its own network cards a fixed address, MAC, `host_name` or route, as [Copy](#copy) takes off too, and for a VM its own disks with a block volume without `security.shared`.
+  A version that isn't in use goes without: the card loses those keys, the disk becomes `{type: none}`. Both as they were are in `user.incusui.exclusive`, a JSON object by device name. Devices of a profile aren't touched.
+  - An update creates `<name>-new` like that. A swap takes them off `<name>` in the `PATCH` that takes its MACs off, then gives the version coming in its own ones from the mark, in the `PATCH` with its MACs. The unmark clears it. An undo restores both.
+  - So each version has its own: an address changed after an update stays with the version that got it, and a rollback brings the earlier one back.
+  - A repair takes them off the others, then gives the version it brings back its own ones.
+- Rebuild (`oci/rebuild.rs`, [spec-instance-actions](spec-instance-actions.md)): `POST .../{name}/rebuild {alias, local}` → `202 {job_id}` (`rebuildInstance`, job `instance.rebuild`), for a Linux container or VM.
+  The same swap as an update, with its locks and refusals, and a new system from any image. People only. What differs:
+  - `alias` and `local` as in a create. `400` if there is no such image for the instance's type and the host's architecture. `409` for an OCI container ("it is an app container; use Update instead")
+    and for dependent volumes. Snapshots are no obstacle: they stay with `<name>-old`.
+  - A VM gets what its new image needs: `security.secureboot = false`, and the `agent:config` disk unless it has one.
+  - The old system gets 60 s to shut down and is never forced, as its disk is what a rollback goes back to. Else `<name>-new` is deleted, and the job says "it didn't stop within 60 s; force stop it first".
+    So it is stopped before it is marked: after such a timeout Incus 7.0 keeps the instance locked until it does stop ("Instance is busy running a "stop" operation"), and the marks couldn't be taken off.
+    If the hub dies between the stop and the marks, `<name>` is left stopped beside a leftover `<name>-new`, which the next rebuild deletes.
+  - There is no `user.incusui.image`, so only `successor` ties `<name>-old` to `<name>`. An unfinished `<name>-new` may not start while there is any `<name>`.
+- `POST .../{name}/oci/rollback` → `202 {job_id}` (`rollbackInstance`), after an update or a rebuild. There may be no instance `<name>` when it is needed, so `404` is only for the host; the job says what is wrong with
   the instances. The job (`instance.rollback`) first waits up to 2 min for operations a dead hub left running on
   `<name>`, `<name>-old` and `<name>-new`, then reads all three.
 - Rollback of an unmarked `<name>` whose `<name>-old` has `previous_of = <name>`: the same swap with `<name>-old`. What was `<name>` is the new `<name>-old`, so a second
   rollback goes forward again. It is started if `<name>` runs or the kept version's `user.incusui.running` is `true`: a new version that crashed is a main reason to roll back.
-  Both must have the same `user.incusui.image`, as an update copies it. Else `<name>` is someone else's, made after the container was deleted: "`<name>` is in the way; rename or delete it first".
+  Both must have the same `user.incusui.image`, as an update copies it, or `<name>` must be the `successor` of the kept one. Else `<name>` is someone else's, made after the container was deleted: "`<name>` is in the way; rename or delete it first".
   The mark on `<name>-old` alone doesn't prove that `<name>` is ours. State, name and delete protection are refused as in an update ("… turn it off to roll back"); so is a kept version that isn't stopped. A leftover `<name>-new` is deleted first, as in an update.
   A failed one is undone and deletes nothing.
 - Repair, when `<name>` is missing or carries a mark for itself (the hub restarted in a swap or its undo, or an undo failed). The version to bring back is the first of `<name>`, `<name>-old`,
   `<name>-new` with `previous_of = <name>`; the others are the rest that carry a mark for `<name>`:
-  1. Stop the others. Take the MACs in its `user.incusui.macs` off them and give them to it. (If someone started it by hand meanwhile, it is stopped for this and the renames.)
+  1. Stop the others. Take the MACs in its `user.incusui.macs`, and what only one can have, off them, and give it its own. (If someone started it by hand meanwhile, it is stopped for this and the renames.)
   2. Rename another that has the name to `<name>-new`, then the version to `<name>`.
   3. From a rollback cut short, another with `previous_of` at `<name>-new` becomes `<name>-old`.
   4. Start it if `user.incusui.running` says so (or it was running), unmark it, start it again if a host reboot stopped it before the unmark, delete an unfinished `<name>-new` (a failure is only logged).
@@ -871,7 +887,7 @@ Code: `transfers/migrate.rs`. Needs a fresh TOTP code and refuses API keys.
   - It has no undo. A failure before the unmark says "…; rolling back again continues it": every state in between is one it can start from.
   - It doesn't check that the version keeps running.
 - `<name>` with `new_for = <name>` and no kept version (someone deleted it): the update is finished. Start it if its `user.incusui.running` is `true`, unmark it, and fail with
-  "there is no kept version of `<name>`, so its update was finished instead" (", but it didn't start: …").
+  "there is no kept version of `<name>`, so its update (or rebuild) was finished instead" (", but it didn't start: …").
 - Else, with nothing to go back to: "there is no kept version of `<name>`".
 - Data in the root disk stays behind in `<name>-old`; only volumes move on. The create form says so.
 - Private images (if ever): needs a registry credential on each host (an agent op could set it). Out of v1 until Harumi needs it.

@@ -17,9 +17,9 @@ use crate::instances::target::{self, ActionResponse};
 use crate::instances::{detail, log, snapshots};
 use crate::jobs::NewJob;
 use crate::keys::extract::{Allow, ReadInstances, WriteInstances};
-use crate::oci::steps::{IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value};
+use crate::oci::steps::{IMAGE, NEW_FOR, PREVIOUS_OF, Target, config_value, is_kept_for};
 use crate::oci::update::hide_secrets;
-use crate::oci::{create, options, rollback, update};
+use crate::oci::{create, options, rebuild, rollback, update};
 use crate::projects::{AllProjects, InProject, ProjectQuery};
 
 /// How long Incus may take to stop or restart an instance cleanly.
@@ -87,6 +87,10 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/hosts/{host}/instances/{name}/oci/rollback",
             post(rollback::rollback),
         )
+        .route(
+            "/api/v1/hosts/{host}/instances/{name}/rebuild",
+            post(rebuild::rebuild),
+        )
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -133,6 +137,8 @@ enum Action {
     Start,
     Stop,
     Restart,
+    Freeze,
+    Unfreeze,
 }
 
 impl Action {
@@ -141,7 +147,14 @@ impl Action {
             Action::Start => "start",
             Action::Stop => "stop",
             Action::Restart => "restart",
+            Action::Freeze => "freeze",
+            Action::Unfreeze => "unfreeze",
         }
+    }
+
+    /// Whether the instance runs after this and may not have before.
+    fn starts(self) -> bool {
+        matches!(self, Action::Start | Action::Restart)
     }
 }
 
@@ -154,7 +167,7 @@ pub struct ActionRequest {
 }
 
 /// Why the instance of `record`, which is at `name`, must not start: it is a
-/// version of a container that exists, and both would write to its volumes.
+/// version of an instance that exists, and both would write to its volumes.
 async fn beside_its_container(
     target: &Target,
     name: &str,
@@ -175,11 +188,18 @@ async fn beside_its_container(
         if of == name || !target::valid_instance_name(of) {
             continue;
         }
-        let container = target.find(of).await.map_err(|e| e.to_string())?;
-        // With another image it is someone else's, made after the container
-        // was deleted.
+        let Some(instance) = target.find(of).await.map_err(|e| e.to_string())? else {
+            continue;
+        };
+        // With another image it is someone else's, made after the first one
+        // was deleted. A rebuild leaves no image mark: its kept version tells
+        // whose it is, and its unfinished one can't.
         let image = config_value(record, IMAGE);
-        if !image.is_empty() && container.is_some_and(|c| config_value(&c, IMAGE) == image) {
+        let is_its = match image {
+            "" => of == new_for || is_kept_for(record, &instance),
+            _ => config_value(&instance, IMAGE) == image,
+        };
+        if is_its {
             return Ok(Some(why));
         }
     }
@@ -194,7 +214,7 @@ async fn act(mut target: Target, name: String, action: Action, body: Value) -> R
         .await
         .map_err(|e| e.to_string())?;
     hide_secrets(&mut target, &record);
-    if action != Action::Stop
+    if action.starts()
         && let Some(why) = beside_its_container(&target, &name, &record).await?
     {
         return Err(why);
@@ -215,7 +235,7 @@ async fn act(mut target: Target, name: String, action: Action, body: Value) -> R
     post,
     path = "/api/v1/hosts/{host}/instances/{name}/actions",
     operation_id = "instanceAction",
-    summary = "Start, stop or restart an instance",
+    summary = "Start, stop, restart, pause or resume an instance",
     tag = "instances",
     security(("bearer" = []), ("cookie" = [])),
     params(
@@ -248,7 +268,7 @@ async fn action(
     // `force` only means something for stopping.
     let incus_body = json!({
         "action": req.action.name(),
-        "force": req.force && req.action != Action::Start,
+        "force": req.force && matches!(req.action, Action::Stop | Action::Restart),
         "timeout": STATE_TIMEOUT_SECS,
     });
     let target = Target::new(state.clone(), host.clone(), project.clone());

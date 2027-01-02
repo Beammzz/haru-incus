@@ -49,7 +49,7 @@ pub struct Task {
     /// The kind of the job, for example `instance.action`, or `host.update` or
     /// `host.rollback`.
     pub kind: String,
-    /// `start`, `stop` or `restart` for `instance.action`; the scope for
+    /// `start`, `stop`, `restart`, `freeze` or `unfreeze` for `instance.action`; the scope for
     /// `host.update`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]

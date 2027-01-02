@@ -1,9 +1,9 @@
 ---
 id: plan-audit-todos
 type: plan
-status: active
+status: done
 tags: [backend, frontend, agent, auth, nix, build, tests]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: Prioritized TODO list of security, bug, CI/Nix, and test findings from the v1.5.0 codebase audit.
 ---
 
@@ -54,10 +54,10 @@ Follow-up checklist from the full v1.5.0 audit of commit `19bde5a` across the Ru
 ## Test fixes & coverage gaps
 - [x] **Fix invalid test stubs (false positives)**: `transfers_test.dart`, `snapshots_tab_test.dart`, `linux_page_test.dart`, `rdp/gateway.rs` (acks), `keys_table.rs`, `enroll.rs`, `migrate.rs`.
 - [x] **Remaining stubs**: `an_upload_changes_no_file_but_its_own` no longer skips itself unseen, and CI runs it as root. The two fakes stay as they are: `fake_hub.dart` has to hold every request until the test lets go, and a stream that nobody listens to (`fake_shells.dart`) never finishes closing.
-- [ ] **Reduce flakiness & temp-dir leaks**:
+- [x] **Reduce flakiness & temp-dir leaks**:
   - [x] Add `addTearDown` for `SystemChannels.platform` mock handlers in `instance_detail_test.dart`, `log_config_tabs_test.dart`, `updates_page_test.dart`, and `metrics_settings_test.dart`.
-  - [ ] Remove hardcoded sleeps/tight timings in `shells.rs`, `registry.rs`, `updates_manager.rs`, `events.rs`, `android_files_test.dart`, `screen_test.dart`, and `nix/tests/shells.py`.
-  - [ ] Add `Drop` cleanup guards for temp dirs in `web.rs`, `events.rs`, `db.rs`, `enroll.rs`, `shells.rs`, `updates_manager.rs`, `agent/src/info.rs`, and `agent/src/iso.rs`.
+  - [x] Remove hardcoded sleeps/tight timings in `shells.rs`, `registry.rs`, `updates_manager.rs`, `events.rs`, `android_files_test.dart`, `screen_test.dart`, and `nix/tests/shells.py`. The sleeps that are left are the time in which nothing may happen, or wait for the next TOTP code.
+  - [x] Add `Drop` cleanup guards for temp dirs: `temp_dir` in `tests/common/temp.rs` of each crate removes them when the test's thread ends, also after a failure. The agent's own unit tests use it too.
   - [x] Fix `wait()` in `nix/tests/shells.py` (check `if done:` before `assert took < seconds`, and `start is not None`).
 - [x] **Add missing test coverage (v1.4.2–v1.5.0)**:
   - [x] Cross-host `migrate.rs` error paths and sibling `-old`/`-new` checks.

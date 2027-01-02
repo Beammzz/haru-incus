@@ -74,7 +74,7 @@ pub struct Job {
     /// What it does, for example `instance.action`.
     pub kind: String,
     pub host_id: String,
-    /// `start`, `stop` or `restart`, for `instance.action`; the project it goes
+    /// `start`, `stop`, `restart`, `freeze` or `unfreeze`, for `instance.action`; the project it goes
     /// to, for `instance.move`; the pool, for `instance.pool`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
@@ -201,7 +201,7 @@ struct JobSchema {
     /// Why it failed; only with `state: failure`.
     #[schema(required = false, nullable = false)]
     message: Option<String>,
-    /// `start`, `stop` or `restart`, for `instance.action`.
+    /// `start`, `stop`, `restart`, `freeze` or `unfreeze`, for `instance.action`.
     #[schema(required = false, nullable = false)]
     action: Option<String>,
     /// The instance it is about.

@@ -3,17 +3,16 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../api/incus_ui_api.dart' show InstanceDetail;
 import '../../../../core/api.dart';
-import '../../../../core/confirm.dart';
 import '../../../../core/section.dart';
 import '../../../../core/status_label.dart';
 import '../../../../core/tokens.dart';
 import '../../data/instance_op.dart';
 import '../../data/instance_view.dart';
 import '../../data/version_question.dart';
-import '../../providers/instance_actions.dart';
 import '../../providers/instances_provider.dart';
 import '../../providers/update_check_provider.dart';
-import '../instance_action_buttons.dart' show BusyMark, runOp;
+import '../instance_action_buttons.dart' show BusyMark;
+import 'swap.dart';
 
 /// The image of an OCI container made here, and what can be done about it:
 /// update and roll back, or restore if this is a kept version.
@@ -37,50 +36,13 @@ class ImageCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final previousOf = detail.summary.previousOf;
     final newFor = detail.summary.newFor;
-    // The container this is a version of, or is. A restore runs on it.
-    final container = (
-      hostId: instance.hostId,
-      project: instance.project,
-      name: previousOf ?? newFor ?? instance.name,
+    final (:kept, :swap, :busy, :blocked) = watchSwap(
+      ref,
+      detail.summary,
+      online: online,
+      current: current,
     );
-    final (:loaded, :kept, :stale) = ref.watch(
-      instancesProvider.select((list) {
-        final all = list.value;
-        return (
-          // Not while events may have been missed: a kept version could be
-          // missing from it.
-          loaded: all != null && !list.isLoading && !list.hasError,
-          kept:
-              all?.any(
-                (i) =>
-                    i.hostId == instance.hostId &&
-                    i.inProject == instance.project &&
-                    i.previousOf == instance.name,
-              ) ??
-              false,
-          stale: all?.any((i) => i.ref == instance && i.stale) ?? false,
-        );
-      }),
-    );
-    final (:swap, :busy) = ref.watch(
-      instanceActionsProvider.select((ops) {
-        final op = ops[container.key];
-        return (
-          swap: (op?.isSwap ?? false) ? op : null,
-          busy: op != null || ops.containsKey(instance.key),
-        );
-      }),
-    );
-    final blocked = !online
-        ? 'The host is not online.'
-        : !current || stale
-        ? 'Wait until the data is up to date.'
-        // Without it, what gets deleted is unknown.
-        : !loaded
-        ? "The instance list isn't loaded."
-        : null;
     // The card hides the check while a swap runs; keep it, to be read again.
     final check = updateCheckProvider(instance);
     if (ref.read(check.exists)) ref.listen(check, (_, _) {});
@@ -91,7 +53,7 @@ class ImageCard extends ConsumerWidget {
       children: [
         // The marks change under way, so they say nothing until the end.
         if (swap != null)
-          Text(swap == InstanceOp.update ? 'Updating…' : 'Rolling back…')
+          Text(swapText(swap))
         else ...[
           SelectableText(detail.ociImage!, style: codeStyle),
           // An unfinished new version of another has nothing to offer.
@@ -136,7 +98,7 @@ class ImageCard extends ConsumerWidget {
             OutlinedButton(
               key: const ValueKey('restore'),
               onPressed: enabled
-                  ? () => _ask(
+                  ? () => askToSwap(
                       context,
                       ref,
                       InstanceOp.rollback,
@@ -153,7 +115,7 @@ class ImageCard extends ConsumerWidget {
               FilledButton(
                 key: const ValueKey('update'),
                 onPressed: enabled
-                    ? () => _ask(
+                    ? () => askToSwap(
                         context,
                         ref,
                         InstanceOp.update,
@@ -166,12 +128,12 @@ class ImageCard extends ConsumerWidget {
               OutlinedButton(
                 key: const ValueKey('rollback'),
                 onPressed: enabled
-                    ? () => _ask(
+                    ? () => askToSwap(
                         context,
                         ref,
                         InstanceOp.rollback,
                         unfinished
-                            ? _finishQuestion()
+                            ? finishQuestion(instance, 'update')
                             : rollBackQuestion(instance),
                       )
                     : null,
@@ -195,39 +157,6 @@ class ImageCard extends ConsumerWidget {
           'and its snapshots, stay in $name-old.'
           '${kept ? ' This replaces the current $name-old and its snapshots.' : ''}',
       action: InstanceOp.update.label,
-    );
-  }
-
-  Question _finishQuestion() => (
-    target: instance,
-    title: 'Finish or undo the update of ${instance.name}?',
-    text:
-        'If the version before it is still there, it comes back and the new '
-        'one is deleted.',
-    action: InstanceOp.rollback.label,
-  );
-
-  /// Ask, then run [op] (update or rollback).
-  Future<void> _ask(
-    BuildContext context,
-    WidgetRef ref,
-    InstanceOp op,
-    Question question,
-  ) async {
-    final (:target, :title, :text, :action) = question;
-    final sure = await confirm(
-      context,
-      title: title,
-      text: text,
-      action: action,
-    );
-    if (!sure || !context.mounted) return;
-    final ops = ref.read(instanceActionsProvider.notifier);
-    await runOp(
-      context,
-      op,
-      target.name,
-      () => op == InstanceOp.update ? ops.update(target) : ops.rollback(target),
     );
   }
 }

@@ -85,6 +85,7 @@ export 'instances/models/move_to_pool.dart';
 export 'instances/models/network_role.dart';
 export 'instances/models/port_map.dart';
 export 'instances/models/port_protocol.dart';
+export 'instances/models/rebuild_instance.dart';
 export 'instances/models/rename_instance.dart';
 export 'instances/models/rename_snapshot_request.dart';
 export 'instances/models/run_state.dart';

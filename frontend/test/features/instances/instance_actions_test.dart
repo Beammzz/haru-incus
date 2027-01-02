@@ -133,4 +133,18 @@ void main() {
     expect(find.byKey(busy), findsNothing);
     expect(find.textContaining('result unknown'), findsOneWidget);
   });
+
+  testWidgets('a paused row resumes or stops', (tester) async {
+    final hub = signedInHub()
+      ..reply(
+        'GET',
+        '/api/v1/instances',
+        FakeReply(200, [instance('h-a', 'alpha', 'db1', status: 'Frozen')]),
+      );
+    await pumpApp(tester, hub: hub);
+    expect(find.byKey(const ValueKey('resume:h-a/db1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('stop:h-a/db1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('start:h-a/db1')), findsNothing);
+    expect(find.byKey(const ValueKey('restart:h-a/db1')), findsNothing);
+  });
 }

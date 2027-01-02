@@ -13,6 +13,8 @@ import '../../shell_layout/widgets/shell_layout.dart';
 import '../data/instance_view.dart';
 import '../../transfers/widgets/import_dialog.dart';
 import '../providers/instances_provider.dart';
+import '../providers/selection_provider.dart';
+import 'bulk_bar.dart';
 import 'instance_filters_bar.dart';
 import 'instance_row.dart';
 import 'instance_table.dart';
@@ -46,7 +48,8 @@ class InstancesPage extends ConsumerWidget {
             context: context,
             builder: (_) => ImportDialog(online),
           );
-    return CustomScrollView(
+    final selecting = ref.watch(selectionProvider).isNotEmpty;
+    final list = CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
           child: PageHeader(
@@ -89,6 +92,17 @@ class InstancesPage extends ConsumerWidget {
             ),
           ),
         ),
+        if (selecting && wide)
+          // Stays in sight while the list scrolls below it.
+          PinnedHeaderSliver(
+            child: ColoredBox(
+              color: Theme.of(context).colorScheme.surface,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(edge, 0, edge, Space.md),
+                child: const BulkBar(),
+              ),
+            ),
+          ),
         switch (instances) {
           AsyncValue(hasValue: true) when shown.isEmpty => _middle(
             Column(
@@ -121,6 +135,19 @@ class InstancesPage extends ConsumerWidget {
           _ => _middle(const CircularProgressIndicator()),
         },
       ],
+    );
+    return PopScope(
+      canPop: !selecting,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) ref.read(selectionProvider.notifier).clear();
+      },
+      // Below the list on a phone, so that the rows stay where they are.
+      child: Column(
+        children: [
+          Expanded(child: list),
+          if (selecting && !wide) const BulkBar(),
+        ],
+      ),
     );
   }
 

@@ -3,7 +3,7 @@ id: spec-copy-backup
 type: spec
 status: active
 tags: [backend, frontend, agent, incus-api, storage, oci]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: Rename, copy, move instances between pools or hosts, export to your device, and import again.
 ---
 
@@ -20,7 +20,7 @@ summary: Rename, copy, move instances between pools or hosts, export to your dev
 
 ## Non-goals
 - Backups kept on a host, and backup schedules.
-- Freeze, pause, rebuild, bulk actions. API keys: every new endpoint refuses them.
+- Pause, rebuild, bulk actions: see [spec-instance-actions](spec-instance-actions.md). API keys: every new endpoint refuses them.
 
 ## Anti-goals (fail even if it works)
 - Two instances write to the same volume without Harumi having chosen it.

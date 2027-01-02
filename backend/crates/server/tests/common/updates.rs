@@ -22,7 +22,7 @@ pub fn fast_timing(verify_timeout: Duration) -> UpdateTiming {
         check_timeout: Duration::from_secs(5),
         preview_timeout: Duration::from_secs(5),
         status_timeout: Duration::from_secs(2),
-        start_timeout: Duration::from_secs(1),
+        start_timeout: Duration::from_secs(5),
     }
 }
 

@@ -229,8 +229,12 @@ void main() {
       ..._piece(0, 0, 200, 100, file!),
       ..._frameEnd,
     ]);
-    for (var i = 0; i < 20 && shells.last.frames.isEmpty; i++) {
-      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    // The picture is decoded outside the test's own time.
+    final waited = Stopwatch()..start();
+    while (shells.last.frames.isEmpty && waited.elapsed.inSeconds < 10) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1)),
+      );
       await tester.pump(const Duration(milliseconds: 10));
     }
     expect(shells.last.frames, [shownMessage()]);

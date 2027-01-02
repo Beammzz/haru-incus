@@ -15,7 +15,6 @@ summary: Prioritized feature gaps against incus-ui-canonical and Incus; update w
 - **Maintenance rule**: whenever a new feature is added or a gap is closed, remove/update its line here and bump `updated:` in the same commit.
 
 ## Must have
-- **Instances — core actions**: **freeze / unfreeze** (pause), **rebuild** (re-install rootfs from an image while keeping config/devices), and **bulk actions** (multi-select start, stop, restart, freeze, delete).
 - **Server — Warnings & Incus operations**: Warnings page (`/1.0/warnings` with acknowledge/delete) and native Incus operations (`/1.0/operations` with live status and cancel — Tasks currently shows only `haru-incus`'s own jobs).
 - **Networks — bridge essentials**: DHCP leases & IPAM view, network forwards (port forwarding at network level), and bridge DNS/MTU settings.
 - **Instances — terminal options**: custom `exec` command, user, group, working directory, or environment (currently always opens `bash` or `sh`).
@@ -46,6 +45,7 @@ summary: Prioritized feature gaps against incus-ui-canonical and Incus; update w
 - Cross-host instance migration (copy or move between independent hosts streamed via the hub without Incus clustering).
 - Android app and mobile-first responsive UI, plus pop-out standalone terminal/console/screen windows on web.
 - OCI update checker, swap-update, and rollback.
+- Rebuild that keeps the old system to roll back to, also with snapshots (Incus's own rebuild deletes the disk first and refuses while there are any).
 - Two-way visual Cloud-init editor (Fields ↔ YAML with comment preservation, saved snippets, and live distro package check).
 - Built-in SFTP file explorer for both instances and hosts.
 - Native RDP Gateway (MS-TSGU over HTTPS with 5-minute quick-connect and saved revocable `.rdp` tokens).

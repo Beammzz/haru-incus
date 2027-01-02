@@ -16,7 +16,8 @@ mod common;
 
 use common::hub::{Hub, T, at, wait_until};
 use common::incus::{
-    Env, Fake, LIST, NEVER, TOO_LARGE, env, fixture, incus, operation, sync, wait_until_async,
+    Env, Fake, FakeIncus, LIST, NEVER, TOO_LARGE, env, fixture, incus, operation, sync,
+    wait_until_async,
 };
 use common::tls::AgentCert;
 
@@ -498,6 +499,46 @@ async fn stop_and_restart_send_their_action_and_force() {
     assert_eq!(status, StatusCode::ACCEPTED);
     wait_until(|| env.fake.count("PUT", &state_path("web")) == 4).await;
     assert_eq!(env.fake.calls().last().unwrap().body["force"], false);
+}
+
+#[tokio::test]
+async fn freeze_and_unfreeze_reach_incus() {
+    let fake = FakeIncus::default();
+    fake.add_oci("web", "sha256:aaaaaaaaaaaa");
+    let env = env(fake.handler()).await;
+    for (action, status) in [("freeze", "Frozen"), ("unfreeze", "Running")] {
+        // `force` means nothing for these.
+        let (code, body) = env
+            .action("web", json!({"action": action, "force": true}))
+            .await;
+        assert_eq!(code, StatusCode::ACCEPTED, "{body}");
+        let job = env.finished(body["job_id"].as_str().unwrap()).await;
+        assert_eq!(job["state"], "success", "{job}");
+        assert_eq!(fake.instance("web")["status"], status);
+        let calls = env.fake.calls();
+        let put = calls.iter().rfind(|c| c.method == "PUT").unwrap();
+        assert_eq!(put.path, state_path("web"));
+        let sent = json!({"action": action, "force": false, "timeout": 60});
+        assert_eq!(put.body, sent);
+        // What the list of tasks calls it by.
+        let (_, tasks) = env.hub.get("/api/v1/tasks").await;
+        assert!(
+            tasks.to_string().contains(&format!("\"{action}\"")),
+            "{tasks}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pausing_a_stopped_one_fails_with_the_text_of_incus() {
+    let fake = FakeIncus::default();
+    fake.add_oci("web", "sha256:aaaaaaaaaaaa");
+    fake.edit("web", |web| web["status"] = "Stopped".into());
+    let env = env(fake.handler()).await;
+    let (_, body) = env.action("web", json!({"action": "freeze"})).await;
+    let job = env.finished(body["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["state"], "failure");
+    assert_eq!(job["message"], "The instance isn't running");
 }
 
 #[tokio::test]

@@ -65,13 +65,23 @@ extension InstanceView on InstanceSummary {
 
   String get key => ref.key;
 
+  /// Whether it is the version of [other] from before its last swap.
+  bool isKeptFor(InstanceRef other) =>
+      previousOf == other.name &&
+      hostId == other.hostId &&
+      inProject == other.project;
+
   bool get isRunning => status == 'Running';
+
+  bool get isPaused => status == 'Frozen';
+
+  String get statusName => statusNameOf(status);
 
   /// Anything else can be stuck, so it can be force-stopped.
   bool get isStopped => status == 'Stopped';
 
   /// Incus deletes neither a running nor a paused instance.
-  bool get mustStopToDelete => isRunning || status == 'Frozen';
+  bool get mustStopToDelete => isRunning || isPaused;
 
   /// Its IPv4 addresses, the main one first, without those that nothing outside
   /// of it can reach. An older hub doesn't say which is which.
@@ -124,6 +134,9 @@ extension InstanceView on InstanceSummary {
   };
 }
 
+/// What the app calls a status of Incus.
+String statusNameOf(String status) => status == 'Frozen' ? 'Paused' : status;
+
 final _ipPart = RegExp(r'^[\d.]+$');
 
 String kindLabel(Kind kind) => switch (kind) {
@@ -146,7 +159,7 @@ List<InstanceSummary> sortInstances(
     InstanceSort.name => text(a.name, b.name),
     InstanceSort.host => text(a.hostName, b.hostName),
     InstanceSort.type => text(kindLabel(a.kind), kindLabel(b.kind)),
-    InstanceSort.status => text(a.status, b.status),
+    InstanceSort.status => text(a.statusName, b.statusName),
     InstanceSort.ipv4 => _ipNumber(a).compareTo(_ipNumber(b)),
     InstanceSort.image => text(a.image ?? '', b.image ?? ''),
   };

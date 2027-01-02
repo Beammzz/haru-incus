@@ -9,8 +9,10 @@ import '../../hosts/providers/hosts_provider.dart';
 import '../data/instance_availability.dart';
 import '../data/instance_view.dart';
 import '../providers/instance_actions.dart';
+import '../providers/selection_provider.dart';
 import 'instance_action_buttons.dart';
 import 'instance_status.dart';
+import 'instance_table.dart' show SelectBox;
 import 'project_label.dart';
 import 'version_note.dart';
 
@@ -43,7 +45,8 @@ class InstanceRows extends StatelessWidget {
 }
 
 /// It has no buttons: those are on the instance's page, so that none is
-/// pressed by mistake while scrolling.
+/// pressed by mistake while scrolling. A long press starts selecting; then a
+/// press selects.
 class InstanceRow extends ConsumerWidget {
   const InstanceRow({super.key, required this.instance, this.query = ''});
 
@@ -57,12 +60,27 @@ class InstanceRow extends ConsumerWidget {
       instanceActionsProvider.select((ops) => ops.containsKey(instance.key)),
     );
     final address = instance.addressFor(query);
+    final selection = ref.watch(selectionProvider);
+    final selecting = selection.isNotEmpty;
+    final selectable = ref.watch(
+      selectableProvider.select((all) => all.any((i) => i.ref == instance.ref)),
+    );
+    void toggle() {
+      if (selectable) ref.read(selectionProvider.notifier).toggle(instance.ref);
+    }
+
     return Material(
-      type: MaterialType.transparency,
+      color: selection.contains(instance.ref)
+          ? Theme.of(context).colorScheme.surfaceContainerHighest
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(Corner.md),
       child: InkWell(
         key: ValueKey('open:${instance.key}'),
         borderRadius: BorderRadius.circular(Corner.md),
-        onTap: () => context.go(instancePath(instance.ref)),
+        onTap: selecting
+            ? toggle
+            : () => context.go(instancePath(instance.ref)),
+        onLongPress: toggle,
         child: Opacity(
           opacity: availability.online ? 1 : offlineOpacity,
           child: Padding(
@@ -70,61 +88,74 @@ class InstanceRow extends ConsumerWidget {
               horizontal: Space.lg,
               vertical: Space.md,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: Space.xs,
+            child: Row(
+              spacing: Space.sm,
               children: [
-                Row(
-                  spacing: Space.md,
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: NameWithProject(
-                          name: Text(
-                            instance.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: codeStyle.copyWith(
-                              fontSize: FontSizes.body,
-                              fontWeight: Weights.strong,
+                if (selecting)
+                  SelectBox(
+                    instance,
+                    selected: selection.contains(instance.ref),
+                    enabled: selectable,
+                  ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: Space.xs,
+                    children: [
+                      Row(
+                        spacing: Space.md,
+                        children: [
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: NameWithProject(
+                                name: Text(
+                                  instance.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: codeStyle.copyWith(
+                                    fontSize: FontSizes.body,
+                                    fontWeight: Weights.strong,
+                                  ),
+                                ),
+                                project: instance.project,
+                              ),
                             ),
                           ),
-                          project: instance.project,
+                          if (busy)
+                            BusyMark(instance.key)
+                          else
+                            EndOfRow(
+                              InstanceStatus(
+                                instance: instance,
+                                availability: availability,
+                              ),
+                            ),
+                        ],
+                      ),
+                      VersionNote(instance),
+                      DefaultTextStyle.merge(
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                        child: Wrap(
+                          spacing: Space.md,
+                          children: [
+                            Text(instance.hostName),
+                            Text(kindLabel(instance.kind)),
+                            if (address != null)
+                              Text(
+                                [
+                                  address.network.address,
+                                  if (address.found) address.network.nic,
+                                  if (address.more.isNotEmpty)
+                                    '+${address.more.length}',
+                                ].join(' '),
+                                style: codeStyle,
+                              ),
+                          ],
                         ),
                       ),
-                    ),
-                    if (busy)
-                      BusyMark(instance.key)
-                    else
-                      EndOfRow(
-                        InstanceStatus(
-                          instance: instance,
-                          availability: availability,
-                        ),
-                      ),
-                  ],
-                ),
-                VersionNote(instance),
-                DefaultTextStyle.merge(
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                  child: Wrap(
-                    spacing: Space.md,
-                    children: [
-                      Text(instance.hostName),
-                      Text(kindLabel(instance.kind)),
-                      if (address != null)
-                        Text(
-                          [
-                            address.network.address,
-                            if (address.found) address.network.nic,
-                            if (address.more.isNotEmpty)
-                              '+${address.more.length}',
-                          ].join(' '),
-                          style: codeStyle,
-                        ),
                     ],
                   ),
                 ),

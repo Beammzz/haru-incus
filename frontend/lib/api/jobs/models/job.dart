@@ -7,7 +7,7 @@ import 'progress.dart';
 /// it failed.
 class Job {
   const Job({
-    /// `start`, `stop` or `restart`, for `instance.action`.
+    /// `start`, `stop`, `restart`, `freeze` or `unfreeze`, for `instance.action`.
     this.action,
 
     /// `true` when an API key started it, and so no person.
@@ -64,7 +64,7 @@ class Job {
     },
   );
 
-  /// `start`, `stop` or `restart`, for `instance.action`.
+  /// `start`, `stop`, `restart`, `freeze` or `unfreeze`, for `instance.action`.
   final String? action;
 
   /// `true` when an API key started it, and so no person.
