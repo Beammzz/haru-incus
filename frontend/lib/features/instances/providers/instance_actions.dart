@@ -24,19 +24,23 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
 
   InstancesClient get _api => ref.read(apiProvider).instances;
 
-  /// [op] is start, stop, force stop or restart.
+  /// [op] is start, stop, force stop, restart, pause or resume.
   Future<bool> run(InstanceRef instance, InstanceOp op) =>
       _busy(instance, op, () => _action(instance, op));
 
   /// A running instance is force-stopped first. An ephemeral one is then gone
-  /// already: Incus deletes it when it stops.
+  /// already: Incus deletes it when it stops. Without [ephemeral] the hub is
+  /// asked.
   Future<bool> delete(
     InstanceRef instance, {
     required bool running,
-    required bool ephemeral,
+    bool? ephemeral,
   }) => _busy(instance, InstanceOp.delete, () async {
-    if (running) await _action(instance, InstanceOp.forceStop);
-    if (running && ephemeral) return;
+    if (running) {
+      final goes = ephemeral ?? await _isEphemeral(instance);
+      await _action(instance, InstanceOp.forceStop);
+      if (goes) return;
+    }
     await _follow(
       _api.deleteInstance(
         host: instance.hostId,
@@ -69,6 +73,25 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
         host: instance.hostId,
         project: instance.queryProject,
         name: instance.name,
+      ),
+    ),
+  );
+
+  /// Swap in a fresh system made from an image: one of the image server, or with
+  /// [local] the fingerprint of one that the host keeps.
+  Future<bool> rebuild(
+    InstanceRef instance, {
+    required String alias,
+    required bool local,
+  }) => _busy(
+    instance,
+    InstanceOp.rebuild,
+    () => _follow(
+      _api.rebuildInstance(
+        host: instance.hostId,
+        project: instance.queryProject,
+        name: instance.name,
+        body: RebuildInstance(alias: alias, local: local),
       ),
     ),
   );
@@ -167,6 +190,15 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
         ),
       );
 
+  Future<bool> _isEphemeral(InstanceRef instance) async {
+    final detail = await _api.getInstance(
+      host: instance.hostId,
+      project: instance.queryProject,
+      name: instance.name,
+    );
+    return detail.ephemeral;
+  }
+
   Future<void> _action(InstanceRef instance, InstanceOp op) => _follow(
     _api.instanceAction(
       host: instance.hostId,
@@ -177,6 +209,8 @@ class InstanceActionsController extends Notifier<Map<String, InstanceOp>> {
           InstanceOp.start => Action.start,
           InstanceOp.stop || InstanceOp.forceStop => Action.stop,
           InstanceOp.restart => Action.restart,
+          InstanceOp.pause => Action.freeze,
+          InstanceOp.resume => Action.unfreeze,
           _ => throw ArgumentError.value(op, 'op', 'not a state change'),
         },
         force: op == InstanceOp.forceStop,

@@ -92,7 +92,10 @@ class _InstanceFiltersBarState extends ConsumerState<InstanceFiltersBar> {
       Choice<String?>(
         key: const ValueKey('filter-status'),
         value: filter.status,
-        items: {null: 'All statuses', for (final s in statuses) s: s},
+        items: {
+          null: 'All statuses',
+          for (final s in statuses) s: statusNameOf(s),
+        },
         onChanged: (status) => _set(status: status),
       ),
       Choice<Kind?>(

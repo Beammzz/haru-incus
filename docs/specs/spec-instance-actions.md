@@ -1,7 +1,7 @@
 ---
 id: spec-instance-actions
 type: spec
-status: draft
+status: active
 tags: [backend, frontend, incus-api, storage, oci]
 updated: 2027-01-02
 summary: Pause and resume an instance, rebuild it from an image with the old one kept, and act on several at once.

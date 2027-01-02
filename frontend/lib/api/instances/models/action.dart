@@ -3,7 +3,9 @@
 enum Action {
   start("start"),
   stop("stop"),
-  restart("restart");
+  restart("restart"),
+  freeze("freeze"),
+  unfreeze("unfreeze");
 
   const Action(this.value);
 

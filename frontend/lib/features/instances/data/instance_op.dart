@@ -4,8 +4,11 @@ enum InstanceOp {
   stop('Stop'),
   forceStop('Force stop'),
   restart('Restart'),
+  pause('Pause'),
+  resume('Resume'),
   update('Update'),
   rollback('Roll back'),
+  rebuild('Rebuild'),
   delete('Delete'),
   createSnapshot('Create snapshot'),
   updateSnapshot('Edit snapshot'),
@@ -18,6 +21,6 @@ enum InstanceOp {
 
   final String label;
 
-  /// Whether it swaps versions of an OCI container, which changes their marks.
-  bool get isSwap => this == update || this == rollback;
+  /// Whether it swaps versions of an instance, which changes their marks.
+  bool get isSwap => this == update || this == rollback || this == rebuild;
 }

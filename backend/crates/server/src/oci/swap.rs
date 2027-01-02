@@ -1,10 +1,11 @@
 //! Swapping two versions of a container: one takes the other's name, MACs and
-//! place, and the other is kept beside it. Everything can be undone.
+//! place, and gets back the devices that only one can have, and the other is kept beside it. Everything can be undone.
 
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::oci::exclusive::{EXCLUSIVE, put_aside, saved};
 use crate::oci::parking::{is_parked, own_limits, parked, with_limits};
 use crate::oci::steps::{
     AUTOSTART, Change, NEW_FOR, PREVIOUS_OF, SUCCESSOR, Target, config_value, in_the_way,
@@ -19,6 +20,16 @@ pub const SETTLE: Duration = Duration::from_secs(5);
 /// JSON object of `volatile.<nic>.hwaddr` keys, and `true` if it is to run.
 pub(super) const MACS: &str = "user.incusui.macs";
 pub(super) const RUNNING: &str = "user.incusui.running";
+
+/// What becomes of a version that doesn't shut down when it is asked to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StopBy {
+    /// It is cut off after 30 s.
+    OrForce,
+    /// It gets this many seconds, and if it still runs then, the swap ends with
+    /// nothing changed.
+    CleanWithin(u32),
+}
 
 struct Step {
     change: Change,
@@ -40,22 +51,42 @@ impl Step {
 
 /// Set config keys on the instance of `record`, which is at `name`.
 pub(crate) fn set_config(name: &str, record: &Value, config: Map<String, Value>) -> Change {
+    set_both(name, record, config, Map::new())
+}
+
+/// [`set_config`], and put these devices in the place of its own ones.
+pub(super) fn set_both(
+    name: &str,
+    record: &Value,
+    config: Map<String, Value>,
+    devices: Map<String, Value>,
+) -> Change {
     Change::Set {
         name: name.to_owned(),
         uuid: uuid(record).to_owned(),
         config,
+        devices,
     }
 }
 
-/// [`set_config`]; undone, the keys are as in `record`.
-fn set(name: &str, record: &Value, config: Map<String, Value>) -> Step {
-    let old = config
-        .keys()
+/// [`set_both`]; undone, the keys and devices are as in `record`.
+fn set(
+    name: &str,
+    record: &Value,
+    config: Map<String, Value>,
+    devices: Map<String, Value>,
+) -> Step {
+    let keys = config.keys();
+    let old = keys
         .map(|key| (key.clone(), config_value(record, key).into()))
         .collect();
+    let names = devices.keys();
+    let before = names
+        .map(|name| (name.clone(), record["devices"][name].clone()))
+        .collect();
     Step::new(
-        set_config(name, record, config),
-        vec![set_config(name, record, old)],
+        set_both(name, record, config, devices),
+        vec![set_both(name, record, old, before)],
     )
 }
 
@@ -112,6 +143,7 @@ pub(super) fn unmarked(record: &Value) -> Map<String, Value> {
         (SUCCESSOR, ""),
         (MACS, ""),
         (RUNNING, ""),
+        (EXCLUSIVE, ""),
     ])
 }
 
@@ -123,10 +155,11 @@ pub(super) fn unmarked(record: &Value) -> Map<String, Value> {
 ///
 /// The hub may die at any point, so all that a repair needs is on the host: the
 /// marks on `name` are the first thing made and the last undone, `incoming`
-/// gets the same with the MACs, and is unmarked last.
+/// gets the same with the MACs, and is unmarked last. Only a clean stop comes
+/// before: see [`Change::StopClean`].
 pub async fn swap(target: &Target, name: &str, incoming: &str, start: bool) -> Result<(), String> {
     let current = target.read(name).await?.ok_or_else(|| missing(name))?;
-    swap_from(target, name, &current, incoming, start).await
+    swap_from(target, name, &current, incoming, start, StopBy::OrForce).await
 }
 
 /// [`swap`] for a caller that has checked the record `current` of `name`: an
@@ -137,19 +170,57 @@ pub async fn swap_from(
     current: &Value,
     incoming: &str,
     start: bool,
+    stop_by: StopBy,
 ) -> Result<(), String> {
     let steps = plan(target, name, current, incoming, start).await?;
+    if let StopBy::CleanWithin(seconds) = stop_by {
+        stop_clean(target, name, current, seconds).await?;
+    }
     for (i, step) in steps.iter().enumerate() {
-        let result = match make(target, &step.change).await {
+        let made = match stop_by {
+            StopBy::OrForce => make(target, &step.change).await,
+            // Someone may have started it again.
+            StopBy::CleanWithin(_) => target.ensure(&step.change).await,
+        };
+        let result = match made {
             Ok(true) if step.settle => keeps_running(target, &step.change).await,
             result => result.map(drop),
         };
         if let Err(why) = result {
             // The failed one too: it may have come halfway.
-            return Err(undo(target, name, &steps[..=i], &why).await);
+            let end = undo(target, name, &steps[..=i]).await;
+            let end = end.unwrap_or_else(|| "the previous version is back".to_owned());
+            return Err(format!("{why}; {end}"));
         }
     }
     Ok(())
+}
+
+/// Stop the instance of `current`, which isn't marked yet, without ever cutting
+/// it off. If the hub dies now, it is stopped beside a leftover new version,
+/// which the next swap deletes.
+async fn stop_clean(
+    target: &Target,
+    name: &str,
+    current: &Value,
+    seconds: u32,
+) -> Result<(), String> {
+    let stop = Change::StopClean {
+        name: name.to_owned(),
+        uuid: uuid(current).to_owned(),
+        seconds,
+    };
+    let Err(why) = target.ensure(&stop).await else {
+        return Ok(());
+    };
+    match target.is_made(&stop).await {
+        // At the last moment.
+        Ok(true) => Ok(()),
+        Ok(false) if why.contains("deadline exceeded") => Err(format!(
+            "it didn't stop within {seconds} s; force stop it first"
+        )),
+        _ => Err(why),
+    }
 }
 
 async fn plan(
@@ -194,7 +265,7 @@ async fn plan(
         ("boot.autostart", "false"),
     ]);
     marks.extend(for_a_repair.clone());
-    let mut mark = set(name, current, marks);
+    let mut mark = set(name, current, marks, Map::new());
     if was_running {
         // Once more: until it was unmarked, a reboot left it stopped.
         mark.undo.push(start_it(current));
@@ -215,8 +286,12 @@ async fn plan(
         // Parked while there was a cap.
         is_parked(&next).then(|| own_limits(&next))
     };
+    // Nor can both have the same fixed address or block volume.
+    let blocks = target.unshared_blocks(current).await?;
+    let (aside, bare) = put_aside(current, &blocks);
+    given_up.extend(aside);
     if !given_up.is_empty() {
-        steps.push(set(name, current, given_up));
+        steps.push(set(name, current, given_up, bare));
     }
     // A kept version's own marks are from its last update.
     let mut arrival = for_a_repair;
@@ -227,7 +302,7 @@ async fn plan(
     for (key, value) in &arrival {
         arrived["config"][key] = value.clone();
     }
-    steps.push(set(incoming, &next, arrival));
+    steps.push(set(incoming, &next, arrival, saved(&next)));
 
     let mut incoming = incoming;
     if incoming == old {
@@ -252,7 +327,7 @@ async fn plan(
         step.settle = true;
         steps.push(step);
     }
-    steps.push(set(name, &arrived, unmarked(&next)));
+    steps.push(set(name, &arrived, unmarked(&next), Map::new()));
     if start {
         // Once more: until it was unmarked, a reboot left it stopped. If it
         // crashed since the check, it does so again.
@@ -292,8 +367,9 @@ async fn keeps_running(target: &Target, start: &Change) -> Result<(), String> {
     Ok(())
 }
 
-/// Undo `steps`, last one first, and give the message for the job.
-async fn undo(target: &Target, name: &str, steps: &[Step], why: &str) -> String {
+/// Undo `steps`, last one first. If that fails, give why and where the old
+/// version is, for the job's message.
+async fn undo(target: &Target, name: &str, steps: &[Step]) -> Option<String> {
     for (i, step) in steps.iter().enumerate().rev() {
         for undo in &step.undo {
             let Err(text) = target.ensure(undo).await else {
@@ -303,8 +379,10 @@ async fn undo(target: &Target, name: &str, steps: &[Step], why: &str) -> String 
                 .iter()
                 .any(|s| matches!(&s.change, Change::Rename { from, .. } if from == name));
             let suffix = if renamed { "-old" } else { "" };
-            return format!("{why}; going back failed: {text}. The old version is {name}{suffix}");
+            return Some(format!(
+                "going back failed: {text}. The old version is {name}{suffix}"
+            ));
         }
     }
-    format!("{why}; the previous version is back")
+    None
 }

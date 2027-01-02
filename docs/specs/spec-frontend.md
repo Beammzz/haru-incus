@@ -76,11 +76,16 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   An unknown host, or one removed while its page is open, shows "This host no longer exists.", which closes its shell. A host's instances are links to their pages.
 - Instances table: a press on a column's name sorts by it, a second one turns it round. Names, addresses and images are in the monospace font. The main IPv4 address shows (without one, the first that isn't internal), the rest as "+n" with a tooltip; internal ones aren't counted. A search for another address shows that one, with its interface.
   Phone rows have no buttons, so none is pressed while scrolling. When nothing matches, "Clear filters" resets the search and all filters.
+- Several instances at once: checkboxes in the table, with one for all rows shown. On a phone a long press starts selecting, then a tap selects; Back ends it.
+  A bar over the table (on a phone below the list, so that no row moves) has Start, Stop, Restart, Pause, Resume and Delete, each with the number of selected ones it fits; it is off at 0. Start leaves out kept and unfinished versions.
+  One that a filter hides, whose host goes offline or that something runs on is no longer selected. What was asked about is looked at again before it is sent, so one that left the list meanwhile isn't touched.
+  Stop and Restart ask once with the names. Delete also says which run and are force-stopped, and asks to type how many. Each instance is its own job through the same endpoints as by itself, all sent at once; one message at the end, "Stopped 2 of 3. db1: Instance is busy".
+- The app says "Paused" for Incus's status `Frozen`.
 - Overview: usage and image on the left, network and details on the right; one column on a phone. Network lists each address with its interface, the tag Main, NIC or VPN, and a button to copy it, the main one first.
   Internal addresses (`docker0`, `br-*` and `veth*`, see [spec-backend](spec-backend.md)) are folded as "n internal bridges": nothing outside the instance can reach them.
 - Projects ([spec-projects](spec-projects.md)): an instance is its host, project and name (`InstanceRef`); `default` is never written, neither in the URL nor in a request or a pin.
   One of another project has that name as a label wherever it is listed. The filter, and the project of the create form, are there once an instance is in a second one.
-- Buttons in the header: start, or stop, restart and RDP (for running instances; opens the Remote Desktop dialog from [spec-rdp-gateway](spec-rdp-gateway.md); a phone has restart in the menu). The "…" menu has the rest: pin to the sidebar (wide only), force stop, [publish as image](#images), rename, copy, move to pool, migrate to host, export, delete.
+- Buttons in the header: start; or resume and stop when paused; or stop, restart and RDP (for running instances; opens the Remote Desktop dialog from [spec-rdp-gateway](spec-rdp-gateway.md); a phone has restart in the menu). The "…" menu has the rest: pin to the sidebar (wide only), pause, force stop, [publish as image](#images), [rebuild](#rebuild), rename, copy, move to pool, migrate to host, export, delete.
   An OCI container made here also has the Image card (see [OCI update and roll back](#oci-update-and-roll-back)).
 - Instance page: opened from the name in the table or the whole row. The header (name, status, host, type, buttons) comes from the instance list, so it is there for an
   offline host too; the body then shows the last detail under "Out of date", or asks for the host to be online. A deleted instance shows "This instance no longer exists."
@@ -344,6 +349,14 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
 - Host shell shows "On until HH:MM" and switches itself back to Off when that hour ends.
 - New secret and Delete ask first; New secret asks for a fresh code and shows the new token once; Delete returns to `/settings/keys`.
 - Activity lists recent writes, shells and refusals (newest first) with time, method, path, "refused" for 401/403/404 and `×N` for consecutive identical entries.
+
+## Rebuild
+- "Rebuild" in the "…" menu of a Linux container or VM ([spec-instance-actions](spec-instance-actions.md)). Not there for an OCI container, which has Update, or a kept or unfinished version; off with "Resume it first" while paused.
+- The dialog has the image picker of the create form, with the image server's and the host's own images. The one with the instance's `image.os`, `image.release` and `image.variant` is picked already; without it one has to be picked.
+  Of an image server's image it takes the cloud-init version if there is one and the instance has cloud-init settings or was made from such a version. If the picked image has none but the settings are there, it says that they won't run.
+- It says what stays, that the old system becomes `<name>-old`, and that an older `<name>-old` is deleted. The name has to be typed.
+- "Previous system" on Overview (`previous_card.dart`) is the way back, as the Image card is for an OCI container, with the same questions: "Roll back" while there is a kept version, "Restore as <x>" on that version,
+  and "A rebuild is running, or was cut short." with Roll back when `new_for` is its own name. Without any of these it isn't there.
 
 ## OCI update and roll back
 - Image card, on Overview when the detail has `oci_image`: the reference, "Digest" with the first 12 characters of the running one, "Up to date", "Update available"

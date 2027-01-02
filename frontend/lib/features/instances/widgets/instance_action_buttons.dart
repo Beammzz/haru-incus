@@ -1,7 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../api/incus_ui_api.dart' show InstanceSummary;
+import '../../../api/incus_ui_api.dart' show Kind, InstanceSummary;
 import '../../../core/api.dart';
 import '../../../core/confirm.dart';
 import '../../../core/jobs.dart';
@@ -13,6 +13,7 @@ import '../data/instance_op.dart';
 import '../data/instance_view.dart';
 import '../providers/instance_actions.dart';
 import '../providers/pins_provider.dart';
+import 'rebuild_dialog.dart';
 
 /// While something runs on the instance [instanceKey].
 class BusyMark extends StatelessWidget {
@@ -34,12 +35,17 @@ class BusyMark extends StatelessWidget {
 /// Those that are a single press.
 List<InstanceOp> _mainOps(InstanceSummary instance) => instance.isRunning
     ? const [InstanceOp.stop, InstanceOp.restart]
+    : instance.isPaused
+    ? const [InstanceOp.resume, InstanceOp.stop]
     : const [InstanceOp.start];
 
-IconData _icon(InstanceOp op) => switch (op) {
-  InstanceOp.start => Icons.play_arrow,
+IconData opIcon(InstanceOp op) => switch (op) {
+  InstanceOp.start || InstanceOp.resume => Icons.play_arrow,
+  InstanceOp.pause => Icons.pause,
   InstanceOp.restart => Icons.restart_alt,
   InstanceOp.forceStop => Icons.bolt,
+  InstanceOp.delete => Icons.delete_outline,
+  InstanceOp.rebuild => Icons.cached,
   _ => Icons.stop,
 };
 
@@ -62,7 +68,27 @@ Future<void> _run(
   await runOp(context, op, instance.name, () => ops.run(instance.ref, op));
 }
 
-/// In a table: stop and restart when running, else start. While an action
+Future<void> _rebuild(
+  BuildContext context,
+  WidgetRef ref,
+  InstanceSummary instance,
+) async {
+  final from = await showDialog<RebuildFrom>(
+    context: context,
+    builder: (_) => RebuildDialog(instance),
+  );
+  if (from == null || !context.mounted) return;
+  final ops = ref.read(instanceActionsProvider.notifier);
+  await runOp(
+    context,
+    InstanceOp.rebuild,
+    instance.name,
+    () => ops.rebuild(instance.ref, alias: from.alias, local: from.local),
+  );
+}
+
+/// In a table: stop and restart when running, resume and stop when paused, else
+/// start. While an action
 /// runs, a spinner takes their place until its job ends.
 class InstanceActionButtons extends ConsumerWidget {
   const InstanceActionButtons({
@@ -95,7 +121,7 @@ class InstanceActionButtons extends ConsumerWidget {
           IconButton(
             key: ValueKey('${op.name}:$key'),
             tooltip: op.label,
-            icon: Icon(_icon(op)),
+            icon: Icon(opIcon(op)),
             onPressed: enabled ? () => _run(context, ref, instance, op) : null,
           ),
       ],
@@ -164,6 +190,11 @@ class InstancePageActions extends ConsumerWidget {
     );
     VoidCallback? start(InstanceOp op) =>
         enabled && !busy ? () => _run(context, ref, instance, op) : null;
+    // An OCI container has Update.
+    final rebuildable =
+        instance.kind != Kind.oci &&
+        instance.previousOf == null &&
+        instance.newFor == null;
     // Here, not in the menu's builder: it watches what the entries need.
     final transfers = transferEntries(
       context,
@@ -184,20 +215,20 @@ class InstancePageActions extends ConsumerWidget {
               IconButton.outlined(
                 key: ValueKey('${op.name}:$key'),
                 tooltip: op.label,
-                icon: Icon(_icon(op)),
+                icon: Icon(opIcon(op)),
                 onPressed: start(op),
               )
-            else if (op == InstanceOp.start)
+            else if (op == InstanceOp.start || op == InstanceOp.resume)
               FilledButton.icon(
                 key: ValueKey('${op.name}:$key'),
-                icon: Icon(_icon(op)),
+                icon: Icon(opIcon(op)),
                 label: Text(op.label),
                 onPressed: start(op),
               )
             else
               OutlinedButton.icon(
                 key: ValueKey('${op.name}:$key'),
-                icon: Icon(_icon(op)),
+                icon: Icon(opIcon(op)),
                 label: Text(op.label),
                 onPressed: start(op),
               ),
@@ -235,11 +266,18 @@ class InstancePageActions extends ConsumerWidget {
                 () => ref.read(pinsProvider.notifier).toggle(instance.ref),
               ),
             for (final op in main.skip(buttons.length))
-              item(op.name, _icon(op), op.label, start(op)),
+              item(op.name, opIcon(op), op.label, start(op)),
+            if (instance.isRunning)
+              item(
+                InstanceOp.pause.name,
+                opIcon(InstanceOp.pause),
+                InstanceOp.pause.label,
+                start(InstanceOp.pause),
+              ),
             if (!instance.isStopped)
               item(
                 InstanceOp.forceStop.name,
-                _icon(InstanceOp.forceStop),
+                opIcon(InstanceOp.forceStop),
                 InstanceOp.forceStop.label,
                 start(InstanceOp.forceStop),
               ),
@@ -249,6 +287,16 @@ class InstancePageActions extends ConsumerWidget {
               'Publish as image',
               enabled && !busy ? onPublish : null,
             ),
+            if (rebuildable)
+              item(
+                InstanceOp.rebuild.name,
+                opIcon(InstanceOp.rebuild),
+                InstanceOp.rebuild.label,
+                enabled && !busy && !instance.isPaused
+                    ? () => _rebuild(context, ref, instance)
+                    : null,
+                instance.isPaused ? 'Resume it first' : null,
+              ),
             for (final entry in transfers)
               item(entry.name, entry.icon, entry.label, entry.run, entry.why),
             item(
@@ -273,16 +321,21 @@ Future<bool> runOp(
   Future<bool> Function() body,
 ) async {
   final messenger = ScaffoldMessenger.of(context);
-  String why;
+  final why = await whyNot(body);
+  if (why == null) return true;
+  messenger.showSnackBar(SnackBar(content: Text('${op.label} $name: $why')));
+  return false;
+}
+
+/// Runs [body]; null if it was done, else the reason.
+Future<String?> whyNot(Future<bool> Function() body) async {
   try {
-    if (await body()) return true;
-    why = 'something else is running on it; try again';
+    if (await body()) return null;
+    return 'something else is running on it; try again';
   } on Object catch (error) {
-    why = switch (error) {
+    return switch (error) {
       ActionFailed() || ActionOutcomeUnknown() => error.toString(),
       _ => errorMessage(error),
     };
   }
-  messenger.showSnackBar(SnackBar(content: Text('${op.label} $name: $why')));
-  return false;
 }

@@ -54,6 +54,8 @@ const RULES: &[(&str, Rule)] = &[
     ("metricsSettings", Rule::Never),
     ("updateMetricsSettings", Rule::Never),
     ("newMetricsToken", Rule::Never),
+    // Never: a new system for an instance
+    ("rebuildInstance", Rule::Never),
     // Never: storage and networks
     ("getStorage", Rule::Never),
     ("createVolume", Rule::Never),

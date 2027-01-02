@@ -8,6 +8,7 @@ import '../../hosts/providers/hosts_provider.dart';
 import '../data/instance_availability.dart';
 import '../data/instance_view.dart';
 import '../providers/instances_provider.dart';
+import '../providers/selection_provider.dart';
 import 'instance_action_buttons.dart';
 import 'instance_status.dart';
 import 'project_label.dart';
@@ -34,6 +35,11 @@ class InstanceTable extends ConsumerWidget {
         if (column != InstanceSort.image || all) column,
     ];
     final sorted = columns.indexOf(order.by);
+    final selection = ref.watch(selectionProvider);
+    final select = ref.read(selectionProvider.notifier);
+    final selectable = {for (final i in ref.watch(selectableProvider)) i.ref};
+    final every =
+        selectable.isNotEmpty && selection.length == selectable.length;
     return Card(
       clipBehavior: Clip.antiAlias,
       child: LayoutBuilder(
@@ -45,9 +51,27 @@ class InstanceTable extends ConsumerWidget {
               // Closer together, so that the buttons are in sight.
               columnSpacing: all ? null : Space.sm,
               horizontalMargin: all ? null : Space.sm,
-              sortColumnIndex: sorted < 0 ? null : sorted,
+              // After the one with the boxes.
+              sortColumnIndex: sorted < 0 ? null : sorted + 1,
               sortAscending: !order.descending,
               columns: [
+                DataColumn(
+                  label: Checkbox(
+                    key: const ValueKey('select-all'),
+                    semanticLabel: 'Select all',
+                    tristate: true,
+                    value: every
+                        ? true
+                        : selection.isEmpty
+                        ? false
+                        : null,
+                    onChanged: selectable.isEmpty
+                        ? null
+                        : (_) => every
+                              ? select.clear()
+                              : select.setAll(selectable),
+                  ),
+                ),
                 for (final column in columns)
                   DataColumn(
                     label: Text(_title(column)),
@@ -64,6 +88,12 @@ class InstanceTable extends ConsumerWidget {
                     availabilityOf(instance, hosts),
                     columns,
                     () => context.go(instancePath(instance.ref)),
+                    SelectBox(
+                      instance,
+                      selected: selection.contains(instance.ref),
+                      enabled: selectable.contains(instance.ref),
+                    ),
+                    Theme.of(context).colorScheme.surfaceContainerHighest,
                   ),
               ],
             ),
@@ -87,6 +117,8 @@ class InstanceTable extends ConsumerWidget {
     Availability availability,
     List<InstanceSort> columns,
     VoidCallback open,
+    SelectBox box,
+    Color selectedColor,
   ) {
     Widget dim(Widget child) => Opacity(
       opacity: availability.online ? 1 : offlineOpacity,
@@ -98,7 +130,13 @@ class InstanceTable extends ConsumerWidget {
     );
     return DataRow(
       key: ValueKey(instance.key),
+      selected: box.selected,
+      color: WidgetStateProperty.resolveWith(
+        (states) =>
+            states.contains(WidgetState.selected) ? selectedColor : null,
+      ),
       cells: [
+        DataCell(box),
         for (final column in columns)
           DataCell(
             dim(switch (column) {
@@ -143,6 +181,30 @@ class InstanceTable extends ConsumerWidget {
       ],
     );
   }
+}
+
+/// Ticks an instance, for what is done to several at once.
+class SelectBox extends ConsumerWidget {
+  const SelectBox(
+    this.instance, {
+    super.key,
+    required this.selected,
+    required this.enabled,
+  });
+
+  final InstanceSummary instance;
+  final bool selected;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => Checkbox(
+    key: ValueKey('select:${instance.key}'),
+    semanticLabel: 'Select ${instance.name}',
+    value: selected,
+    onChanged: enabled
+        ? (_) => ref.read(selectionProvider.notifier).toggle(instance.ref)
+        : null,
+  );
 }
 
 /// On one line and not too wide; the whole text as a tooltip if it was cut.
