@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.6.0+32
+version: 1.6.1+33
 
 environment:
   sdk: ^3.14.3
@@ -30,21 +30,21 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  material_ui: ^1.1.0
+  material_ui: 1.14.0
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
-  flutter_riverpod: ^3.5.0
-  go_router: ^18.2.1
-  dio: ^5.11.1
-  web_socket_channel: ^3.0.3
-  flutter_secure_storage: ^11.2.0
-  xterm_plus: 4.1.0
-  wakelock_plus: ^1.8.0
-  yaml: ^3.1.4
-  collection: ^1.19.1
+  flutter_riverpod: 3.5.0
+  go_router: 18.2.1
+  dio: 5.11.1
+  web_socket_channel: 3.0.3
+  flutter_secure_storage: 11.2.0
+  xterm_plus: 4.2.0
+  wakelock_plus: 1.8.0
+  yaml: 3.1.4
+  collection: 1.19.1
   # For the browser's own upload and download.
-  web: ^1.1.1
+  web: 1.1.2
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -54,8 +54,8 @@ dev_dependencies:
   # activated in the `analysis_options.yaml` file located at the root of your
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
-  flutter_lints: ^6.0.0
-  swagger_parser: ^2.5.0
+  flutter_lints: 6.0.0
+  swagger_parser: 2.5.0
 flutter:
 
   # The following line ensures that the Material Icons font is

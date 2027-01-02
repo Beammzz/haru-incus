@@ -20,7 +20,7 @@ summary: Flutter app design for web and Android: screens, layout, live updates, 
   `xterm_plus` (terminal, phase 4), `wakelock_plus` (screen stays on), `flutter_secure_storage` (Android token), `yaml` (reads cloud-init text), `swagger_parser` (Dart client from `docs/reference/openapi.json`).
 - Flutter comes from the repo's Nix dev shell. An APK can't be built on an ARM Linux machine: Flutter ships no Android build tools for it ([guide-dev-setup](../guides/guide-dev-setup.md)).
 - Android package id: `dev.harumi.haruincus`.
-- `xterm_plus`, pinned to exactly `4.1.0`, and not `xterm` 4.0.0: that one is from early 2024, imports the old `flutter/material.dart`, sends upper case for Alt + letter and pastes escape codes unfiltered.
+- `xterm_plus` (a fork with few users, so read its diff before each update), and not `xterm` 4.0.0: that one is from early 2024, imports the old `flutter/material.dart`, sends upper case for Alt + letter and pastes escape codes unfiltered.
   Checked in a web build under the hub's CSP (2026-12-22): it draws colours and box lines and takes typing, Enter, Tab, Esc, arrows, Ctrl and Alt.
 - `wakelock_plus` on the web adds one script to the page, on the first connected shell: its own asset `no_sleep.js`, from the hub. It uses `navigator.wakeLock`, which needs HTTPS or localhost;
   without that it tries to play a `data:` video, which the CSP blocks: the screen then just goes off as usual.
@@ -433,7 +433,7 @@ What they are for and what comes next: [spec-storage-networks](spec-storage-netw
   - The arrow goes to the page's first tab and the shell stays open. Android's Back does the same there; from the other tabs it leaves the page, which asks.
   - Rotating, or any other change between this and the normal layout, keeps the shell and its output. Landscape is allowed.
 - Extra keys, a row right above the keyboard: Esc, Tab, Ctrl, Alt, ←, ↑, ↓, →, `|`, `~`, `/`, `-`. It scrolls sideways when it doesn't fit. Arrows repeat while a finger holds them. Tapping them leaves the keyboard open. Like typing, a key scrolls to the end of the output.
-  - Ctrl and Alt count for the next key, a double tap locks them, one more tap frees them. A paste or a whole word isn't a key. A new shell starts without them.
+  - Ctrl and Alt count for the next key, a double tap locks them, one more tap frees them. A paste or a whole word isn't a key. Nor is scrolling in a full-screen program (`vim`, `less`), though it is sent as arrows. A new shell starts without them.
   - The row is always there with the whole screen and on Android. Elsewhere a keyboard button in the bar shows it, since a browser keeps keys such as Ctrl-W for itself.
 - Two fingers change the font size from 8 to 24, in whole steps, for all terminals until the app closes. They do nothing else: `xterm_plus`'s own pinch (7 to 17) and its two-finger scrolling are off.
 - The screen stays on while a connected shell is on screen, and no longer (`lib/features/terminal/providers/screen_awake.dart`). A browser forgets that when its page is hidden, so it is asked again after.

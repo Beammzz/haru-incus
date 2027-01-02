@@ -20,35 +20,35 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 url.workspace = true
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs", "io-util", "process"] }
-clap = { version = "4.6.10", features = ["derive"] }
-rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
-rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
-time = "0.3.55"
-hyper = { version = "1.13.1", features = ["client", "http1"] }
-hyper-util = { version = "0.1.22", features = ["tokio", "client-legacy", "http1"] }
-http-body-util = "0.1.5"
-hyperlocal = { version = "0.9", default-features = false, features = ["client"] }
-tokio-tungstenite = "0.30.0"
-futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
-libc = "0.2.192"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs", "io-util", "process"] }
+clap = { version = "=4.6.10", features = ["derive"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
+time = "=0.3.55"
+hyper = { version = "=1.13.1", features = ["client", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio", "client-legacy", "http1"] }
+http-body-util = "=0.1.5"
+hyperlocal = { version = "=0.9.1", default-features = false, features = ["client"] }
+tokio-tungstenite = "=0.30.0"
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+libc = "=0.2.192"
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
 sha2.workspace = true
-num-bigint = "0.4"
-sha1 = "0.10"
-png = "0.18.1"
-jpeg-encoder = "0.7.1"
+num-bigint = "=0.4.8"
+sha1 = "=0.10.7"
+png = "=0.18.1"
+jpeg-encoder = "=0.7.1"
 # Compresses an export of an instance.
-flate2 = "1.1"
+flate2 = "=1.1.11"
 # Incus answers an export of a split image with both files in one reply.
-multer = { version = "3.1.0", default-features = false }
-tracing = "0.1.45"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+multer = { version = "=3.1.0", default-features = false }
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
 
 [dev-dependencies]
-totp-rs = { version = "6.0.0", features = ["otpauth", "gen_secret"] }
+totp-rs = { version = "=6.0.0", features = ["otpauth", "gen_secret"] }
 server = { path = "../server" }
-axum = { version = "0.8.9", features = ["ws"] }
-tower = { version = "0.5.3", features = ["util"] }
-tokio = { version = "1.54.2", features = ["test-util"] }
+axum = { version = "=0.8.9", features = ["ws"] }
+tower = { version = "=0.5.3", features = ["util"] }
+tokio = { version = "=1.54.2", features = ["test-util"] }

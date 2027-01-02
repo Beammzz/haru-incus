@@ -3,7 +3,7 @@ id: spec-updates
 type: spec
 status: active
 tags: [updates, nix, agent, backend, frontend, rollout]
-updated: 2027-01-01
+updated: 2027-01-02
 summary: Self-contained NixOS updates from the UI: each host checks, builds and switches its own local flake, with rollback.
 ---
 
@@ -105,13 +105,13 @@ summary: Self-contained NixOS updates from the UI: each host checks, builds and 
 - **A host that loses the hub** (`runner.rs`, `loses_the_hub` and `undo`; since 2027-01-01): a release that breaks the agent, the network or, on its own host, the hub, leaves a host that the app can't mend.
   1. The module passes the agent `--link-file=/run/incus-ui-agent.linked`. After a switch, of an update or a rollback, the updater looks for that flag in the unit of the *new* system. A system without it (an older release, or `undoIfLost = false`) isn't waited for.
   2. It deletes the file and waits until the new agent has made it again, which it does when it hears from the hub.
-  3. If it doesn't in time: `flake.lock` gets its content from before back (unless someone has changed it since), the profile and the running system go back, and the run is `failed` with the reason.
+  3. If it doesn't in time: `flake.lock` gets its content from before back (unless someone has changed it since), the profile and the running system go back, and the run is `failed` with the reason and `lost_hub` in its `<run_id>.json`.
   - Limits: the old agent does the updating, so the first update *to* a release with this isn't covered yet. A kernel that doesn't boot isn't either, as a reboot comes later. If the hub is down for another reason for that long, a good update is undone too: start it again.
 - **RPC ops (`HubMsg::Req`):**
   - `host.update.check {}` → `{configured, flake?, target?, incus_ui_input?, current_system?, booted_kernel?, current_kernel?, reboot_needed, allow_reboot, reboot_note?, inputs: [{name, current_rev, current_date?, latest_rev, latest_date?, update_available}], incus_ui_update, any_update, checked_at}`. Runs `nix flake update --flake <flake> --output-lock-file <tmp>` (5 min timeout, as a phone needs minutes; single-flight per host) and diffs root inputs against `<flake>/flake.lock` without mutating it. An input with the same `narHash` has no update: locking a pinned tarball anew can lose its `rev` and date, but not its content (since 1.0.4; the preview does the same).
   - `host.update.preview {scope: "incus_ui" | "all"}` → `{scope, inputs: [FlakeInputStatus], to_build: [String], to_fetch: [String], download_size?, unpacked_size?, raw_output}`. On-demand only (never on background polls; 10 min timeout, as evaluating its system took a phone 3). Runs `nix flake update [input] --output-lock-file <tmp>` then `nix build ... --reference-lock-file <tmp> --no-write-lock-file --dry-run`, parses derivations to build locally, paths to download, and download/unpacked sizes, and deletes `<tmp>`. Refuses `not_configured`, `busy`.
   - `host.update.start {run_id, scope: "incus_ui" | "all"}` → `{run_id}`. Refuses `not_configured`, `busy`.
-  - `host.rollback {run_id, generation?: u32}` → `{run_id, target_generation, target_system}`. When `generation` is omitted, picks the one before the current one, or the newest if the current one is the oldest. Refuses `not_configured`, `not_found`, `busy`.
+  - `host.rollback {run_id, generation?: u32}` → `{run_id, target_generation, target_system}`. When `generation` is omitted, picks the one before the current one, or the newest if the current one is the oldest. It skips the system that runs now, and one that was undone for losing the hub and hasn't worked since. Refuses `not_configured`, `not_found`, `busy`.
   - `host.update.status {run_id?, log_offset?, max_bytes?}` → `{run?: RunStatus, log_chunk, next_offset, truncated, current_system?, booted_kernel?, current_kernel?}`. Always returns live system/kernel symlinks so the hub detects completed switches even when the agent did not restart.
   - `host.generations {}` → `[{number, system, created_at, current, booted, kernel?, nixos_version?}]`, newest first, read-only from `/nix/var/nix/profiles/system-*-link` (works on any NixOS host even if `update.enable` is `false`; returns `[]` on non-NixOS).
   - `host.reboot {}` → `{}`. Refuses `not_configured` if `!update_enabled`, `reboot_disabled` if `!allow_reboot`, `busy` if an update/rollback is running. Schedules `systemctl reboot` after a 1 s delay so the RPC reply returns cleanly.
