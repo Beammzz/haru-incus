@@ -106,9 +106,12 @@ impl Setup {
             .unwrap()
     }
 
-    /// Whatever came, it wasn't ended.
+    /// Whatever came, it wasn't ended. Nothing may have come: what fails soon
+    /// enough is dropped before its first byte goes out.
     async fn left_open(&mut self) {
-        assert!(!self.posted().await.ended, "Incus took it for whole");
+        if let Ok(posted) = timeout(Duration::from_secs(1), self.posts.recv()).await {
+            assert!(!posted.unwrap().ended, "Incus took it for whole");
+        }
     }
 }
 

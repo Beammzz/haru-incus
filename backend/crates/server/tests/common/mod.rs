@@ -13,6 +13,7 @@ pub mod hub;
 pub mod incus;
 pub mod oci;
 pub mod registry;
+pub mod temp;
 pub mod tls;
 pub mod updates;
 pub mod web;

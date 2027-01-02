@@ -27,3 +27,8 @@ pub mod tar_end;
 pub mod tcp_forward;
 pub mod tls;
 pub mod updates;
+
+/// Shared with the integration tests.
+#[cfg(test)]
+#[path = "../tests/common/temp.rs"]
+mod temp;

@@ -345,9 +345,7 @@ mod tests {
             }
         });
 
-        let dir = std::env::temp_dir().join(format!("incus-ui-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::temp::temp_dir(name);
         let socket = dir.join("unix.socket");
         let listener = UnixListener::bind(&socket).unwrap();
         tokio::spawn(async move {
@@ -367,7 +365,6 @@ mod tests {
             StreamEnd::default()
         });
         let end = timeout(Duration::from_secs(5), ended_with).await;
-        let _ = std::fs::remove_dir_all(&dir);
         let mut lines = 0;
         while let Ok(message) = rx.try_recv() {
             lines += usize::from(matches!(message, Message::Binary(_)));

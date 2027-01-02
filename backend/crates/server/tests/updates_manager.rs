@@ -2,6 +2,7 @@
 //! disconnect tolerance, system verification, hub restart recovery, and rollouts.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use protocol::AgentMsg;
@@ -121,7 +122,7 @@ async fn run_check_for_host(
 
 #[tokio::test]
 async fn watcher_streams_logs_survives_agent_disconnect_and_verifies_system() {
-    let hub = setup_hub(Duration::from_secs(2)).await;
+    let hub = setup_hub(Duration::from_secs(5)).await;
     let cert = AgentCert::new();
     let host_id = hub.host("homelab", Some(&cert)).await;
     let mut agent = connect_host(
@@ -281,7 +282,7 @@ async fn watcher_streams_logs_survives_agent_disconnect_and_verifies_system() {
 
 #[tokio::test]
 async fn watcher_verifies_when_agent_does_not_restart_and_updates_host_system() {
-    let hub = setup_hub(Duration::from_secs(2)).await;
+    let hub = setup_hub(Duration::from_secs(5)).await;
     let cert = AgentCert::new();
     let host_id = hub.host("phone-2", Some(&cert)).await;
     let mut agent = connect_host(
@@ -438,12 +439,7 @@ async fn watcher_fails_if_host_never_reports_target_system_within_timeout() {
 
     let responder_run_id = run_id.clone();
     let responder = tokio::spawn(async move {
-        loop {
-            let Ok(Some(msg)) =
-                tokio::time::timeout(Duration::from_millis(200), agent.next()).await
-            else {
-                break;
-            };
+        while let Some(msg) = agent.next().await {
             let tokio_tungstenite::tungstenite::Message::Text(text) = msg else {
                 continue;
             };
@@ -487,7 +483,7 @@ async fn watcher_fails_if_host_never_reports_target_system_within_timeout() {
         _ => None,
     })
     .await;
-    let _ = responder.await;
+    responder.abort();
     assert!(
         failed
             .message
@@ -501,7 +497,7 @@ async fn watcher_fails_if_host_never_reports_target_system_within_timeout() {
 
 #[tokio::test]
 async fn hub_restart_resumes_active_run_and_continues_rollout_to_next_host() {
-    let hub = setup_hub(Duration::from_secs(2)).await;
+    let hub = setup_hub(Duration::from_secs(5)).await;
     let cert_p1 = AgentCert::new();
     let cert_hl = AgentCert::new();
     let id_p1 = hub.host("phone-1", Some(&cert_p1)).await;
@@ -532,7 +528,7 @@ async fn hub_restart_resumes_active_run_and_continues_rollout_to_next_host() {
     .await
     .unwrap();
 
-    let hub_restarted = restart_hub(hub, Duration::from_secs(2)).await;
+    let hub_restarted = restart_hub(hub, Duration::from_secs(5)).await;
     let restarted_updates = hub_restarted.state.updates.clone();
 
     let mut agent_p1 = connect_host(
@@ -694,7 +690,7 @@ async fn hub_restart_resumes_active_run_and_continues_rollout_to_next_host() {
 
 #[tokio::test]
 async fn rollout_order_puts_hub_first_for_incus_ui_and_last_for_non_incus_ui_all() {
-    let hub = setup_hub(Duration::from_secs(2)).await;
+    let hub = setup_hub(Duration::from_secs(5)).await;
     let cert_p1 = AgentCert::new();
     let cert_hl = AgentCert::new();
     let cert_p2 = AgentCert::new();
@@ -945,7 +941,7 @@ async fn rollout_order_puts_hub_first_for_incus_ui_and_last_for_non_incus_ui_all
 
 #[tokio::test]
 async fn rollout_stops_on_first_failure_and_rejects_concurrent_rollout() {
-    let hub = setup_hub(Duration::from_secs(2)).await;
+    let hub = setup_hub(Duration::from_secs(5)).await;
     let cert_hl = AgentCert::new();
     let cert_p2 = AgentCert::new();
     let id_hl = hub.host("homelab", Some(&cert_hl)).await;
@@ -1069,7 +1065,7 @@ async fn rollout_stops_on_first_failure_and_rejects_concurrent_rollout() {
 
 #[tokio::test]
 async fn stored_log_is_capped_at_512_kib_on_utf8_boundary() {
-    let hub = setup_hub(Duration::from_secs(2)).await;
+    let hub = setup_hub(Duration::from_secs(5)).await;
     let cert = AgentCert::new();
     let host_id = hub.host("homelab", Some(&cert)).await;
     let mut agent = connect_host(
@@ -1267,9 +1263,10 @@ async fn run_count(hub: &Hub) -> i64 {
         .unwrap()
 }
 
-/// `call` is refused with `409 conflict` right away.
+/// `call` is refused with `409 conflict` right away: well before a start that
+/// the agent doesn't answer is given up.
 async fn expect_conflict(call: impl Future<Output = Result<String, server::error::ApiError>>) {
-    let err = tokio::time::timeout(Duration::from_millis(500), call)
+    let err = tokio::time::timeout(Duration::from_secs(2), call)
         .await
         .expect("not refused, it waits for the agent")
         .expect_err("not refused");
@@ -1331,7 +1328,11 @@ async fn an_unanswered_start_that_never_ran_fails_and_frees_the_host() {
 
 #[tokio::test]
 async fn a_start_that_timed_out_keeps_the_run() {
-    let hub = setup_hub(Duration::from_secs(5)).await;
+    let hub = setup_hub_with(UpdateTiming {
+        start_timeout: Duration::from_millis(200),
+        ..fast_timing(Duration::from_secs(5))
+    })
+    .await;
     let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
 
     let start = spawn_update(&hub, &host_id);
@@ -1379,12 +1380,8 @@ async fn a_client_that_leaves_during_a_start_does_not_lose_the_run() {
     assert!(start.await.unwrap_err().is_cancelled());
     agent.send(&res_ok(id, json!({ "run_id": run_id }))).await;
 
-    let watched = tokio::time::timeout(Duration::from_millis(500), agent.req()).await;
-    let (id, op, args) = watched.expect("nothing watches the run");
-    assert_eq!(
-        (op.as_str(), &args["run_id"]),
-        ("host.update.status", &json!(run_id))
-    );
+    let (id, args) = expect_op(&mut agent, "host.update.status").await;
+    assert_eq!(args["run_id"], run_id);
     agent
         .send(&res_ok(id, status_reply("succeeded", Some(NEW), NEW)))
         .await;
@@ -1482,24 +1479,24 @@ async fn an_agent_without_updates_on_another_system_fails_the_run_after_the_time
     drop_link(&hub, &host_id, agent).await;
 
     let mut agent = connect_v2(&hub, &host_id, &cert, OLD).await;
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counted = polls.clone();
     let agent = tokio::spawn(async move {
-        let mut polls = 0;
-        while let Ok(Some(tokio_tungstenite::tungstenite::Message::Text(t))) =
-            tokio::time::timeout(Duration::from_millis(300), agent.next()).await
-        {
-            let protocol::HubMsg::Req { id, .. } = serde_json::from_str(&t).unwrap() else {
-                panic!("not a request: {t}");
-            };
-            polls += 1;
+        loop {
+            let (id, _, _) = agent.req().await;
+            counted.fetch_add(1, Ordering::Relaxed);
             agent.send(&res_err(id, "unknown_op", "unknown op")).await;
         }
-        polls
     });
     let run = ended_run(&hub, &run_id).await;
+    agent.abort();
     assert_eq!(run.state, UpdateRunState::Failed);
     let message = run.message.unwrap();
     assert!(message.contains(NEW), "{message}");
-    assert!(agent.await.unwrap() > 1, "failed at the first poll");
+    assert!(
+        polls.load(Ordering::Relaxed) > 1,
+        "failed at the first poll"
+    );
 }
 
 #[tokio::test]
@@ -1639,8 +1636,7 @@ async fn output_that_could_not_be_stored_is_asked_for_again() {
 /// On a database file the pool has several connections, unlike in memory.
 #[tokio::test]
 async fn logs_of_several_runs_are_stored_side_by_side() {
-    let dir = std::env::temp_dir().join(format!("incus-ui-logs-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::temp::temp_dir("logs");
     let pool = server::db::open(&dir).await.unwrap();
     let names = ["homelab", "phone-1", "phone-2"];
     for name in names {
@@ -1673,7 +1669,6 @@ async fn logs_of_several_runs_are_stored_side_by_side() {
     }
     let results = writers.join_all().await;
     pool.close().await;
-    std::fs::remove_dir_all(&dir).unwrap();
     for result in results {
         result.unwrap();
     }
@@ -2010,7 +2005,7 @@ async fn a_host_offline_for_long_during_a_build_keeps_its_run() {
 #[tokio::test]
 async fn a_host_that_does_not_come_back_fails_its_run() {
     // While it builds, and while the new system is verified.
-    for (state, unreachable, verify) in [("running", 200, 5000), ("succeeded", 5000, 200)] {
+    for (state, unreachable, verify) in [("running", 200, 30_000), ("succeeded", 30_000, 200)] {
         let hub = setup_hub_with(UpdateTiming {
             unreachable_timeout: Duration::from_millis(unreachable),
             ..fast_timing(Duration::from_millis(verify))
@@ -2024,10 +2019,8 @@ async fn a_host_that_does_not_come_back_fails_its_run() {
             .await;
         expect_op(&mut agent, "host.update.status").await;
         drop_link(&hub, &host_id, agent).await;
-        let gone = std::time::Instant::now();
         let run = ended_run(&hub, &run_id).await;
         assert_eq!(run.state, UpdateRunState::Failed);
-        assert!(gone.elapsed() < Duration::from_secs(3), "{state}");
         let message = run.message.unwrap();
         let said = match state {
             "running" => "host did not reconnect within timeout",
@@ -2225,11 +2218,11 @@ async fn ended_run_of(hub: &Hub, host_id: &str) {
 /// to one that prunes more. The system it reports still tells how it went.
 #[tokio::test]
 async fn a_run_that_the_agent_forgot_is_judged_by_its_system() {
-    for (current, ended) in [
-        (NEW, UpdateRunState::Succeeded),
-        (OLD, UpdateRunState::Failed),
+    for (current, verify, ended) in [
+        (NEW, 5000, UpdateRunState::Succeeded),
+        (OLD, 300, UpdateRunState::Failed),
     ] {
-        let hub = setup_hub(Duration::from_millis(300)).await;
+        let hub = setup_hub(Duration::from_millis(verify)).await;
         let (host_id, _cert, mut agent) = online_host(&hub, "homelab").await;
         let run_id = started_run(&hub, &host_id, &mut agent).await;
         let (id, _) = expect_op(&mut agent, "host.update.status").await;

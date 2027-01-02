@@ -108,18 +108,12 @@ pub(super) fn is_due(updates_dir: &Path, now: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temp::temp_dir;
     use std::os::unix::fs::symlink;
-
-    fn temp(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("iua-clean-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     /// A host with the generations 1 to `newest`, `/nix/store/<n>` each.
     fn host(tag: &str, newest: u32, current: u32, live: u32, booted: u32) -> PathBuf {
-        let root = temp(tag);
+        let root = temp_dir(tag);
         let profiles = root.join("nix/var/nix/profiles");
         std::fs::create_dir_all(&profiles).unwrap();
         std::fs::create_dir_all(root.join("run")).unwrap();
@@ -153,7 +147,6 @@ mod tests {
         ] {
             let root = host(tag, newest, current, live, booted);
             assert_eq!(removable(&root, keep).unwrap(), gone, "{tag}");
-            std::fs::remove_dir_all(&root).unwrap();
         }
     }
 
@@ -162,7 +155,6 @@ mod tests {
         let root = host("unknown", 8, 8, 8, 8);
         std::fs::remove_file(root.join("nix/var/nix/profiles/system")).unwrap();
         assert_eq!(removable(&root, 5).unwrap(), Vec::<u32>::new());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -182,7 +174,7 @@ mod tests {
 
     #[test]
     fn a_cleanup_is_due_a_week_after_the_last() {
-        let dir = temp("due");
+        let dir = temp_dir("due");
         let now = 1_800_000_000;
         assert!(!is_due(&dir, 1000), "the clock isn't set");
         assert!(!stamp_path(&dir).exists());
@@ -194,6 +186,5 @@ mod tests {
         // The last one was at a time that hasn't come yet.
         assert!(!is_due(&dir, now));
         assert!(is_due(&dir, now + INTERVAL_SECS));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

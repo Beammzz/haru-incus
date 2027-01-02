@@ -122,24 +122,12 @@ fn read_nixos_version(sys_path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temp::temp_dir;
     use std::os::unix::fs::symlink;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn temp_root(tag: &str) -> std::path::PathBuf {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "iua-gen-{tag}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     #[test]
     fn lists_generations_newest_first_with_current_and_booted() {
-        let root = temp_root("list");
+        let root = temp_dir("list");
         let profiles = root.join("nix/var/nix/profiles");
         std::fs::create_dir_all(&profiles).unwrap();
         std::fs::create_dir_all(root.join("run")).unwrap();
@@ -202,14 +190,11 @@ mod tests {
         assert_eq!(gens[2].kernel.as_deref(), Some("/nix/store/k1-linux"));
         assert_eq!(gens[2].nixos_version.as_deref(), Some("26.05pre1"));
         assert!(gens[2].created_at > 0);
-
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn missing_profiles_dir_returns_empty() {
-        let root = temp_root("missing");
+        let root = temp_dir("missing");
         assert_eq!(list(&root).unwrap(), vec![]);
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }

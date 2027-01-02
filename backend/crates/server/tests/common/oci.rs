@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use server::oci::steps::Target;
 use server::projects::Project;
 
-use super::incus::{Env, FakeIncus, HookTiming, env};
+use super::incus::{Env, FakeIncus, HookTiming, env, env_without_cache};
 use super::registry::FakeRegistry;
 
 pub const OLD: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -27,7 +27,19 @@ pub struct Test {
 pub async fn setup() -> Test {
     let incus = FakeIncus::default();
     incus.add_oci("web", OLD);
-    let mut env = env(incus.handler()).await;
+    let env = env(incus.handler()).await;
+    with_registry(env, incus).await
+}
+
+/// [`setup`] with [`env_without_cache`].
+pub async fn setup_without_cache() -> Test {
+    let incus = FakeIncus::default();
+    incus.add_oci("web", OLD);
+    let env = env_without_cache(incus.handler()).await;
+    with_registry(env, incus).await
+}
+
+async fn with_registry(mut env: Env, incus: FakeIncus) -> Test {
     env.hub.state.swap_settle = Duration::from_millis(10);
     env.hub.state.hook_wait = Duration::from_millis(300);
     let registry = FakeRegistry::new().await;

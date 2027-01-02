@@ -5,7 +5,7 @@
 //! The data here is what releases wrote and sent. It is frozen: add to it, never
 //! change it to make a test pass.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -119,13 +119,6 @@ const IN_USE: &[(i64, &str)] = &[
 
 const PASSWORD: &str = "correct horse battery";
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("incus-ui-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 /// A database as the release with the migrations up to `version` left it, with
 /// a session of its user.
 async fn left_by(version: i64, dir: &Path) -> String {
@@ -168,7 +161,7 @@ async fn get_from(state: &AppState, path: &str, token: &str) -> (StatusCode, Val
 #[tokio::test]
 async fn the_database_of_every_release_opens_and_shows_its_updates() {
     for (version, _) in RELEASED {
-        let dir = temp_dir(&format!("upgrade-{version}"));
+        let dir = common::temp::temp_dir(&format!("upgrade-{version}"));
         let token = left_by(*version, &dir).await;
         let db = db::open(&dir)
             .await
@@ -207,7 +200,6 @@ async fn the_database_of_every_release_opens_and_shows_its_updates() {
                 .unwrap();
         assert_eq!(pinned, "f00d", "from {version}");
         db.close().await;
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

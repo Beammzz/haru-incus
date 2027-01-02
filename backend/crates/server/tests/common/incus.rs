@@ -189,6 +189,17 @@ pub struct Env {
 pub async fn env(handler: impl FnMut(&Call) -> (u16, Value) + Send + 'static) -> Env {
     let hub = Hub::new().await;
     cache::spawn_every(hub.state.clone(), NEVER);
+    connected(hub, handler).await
+}
+
+/// [`env`] without the cache worker, for a test that saves `.rdp` files of
+/// instances that don't exist: the worker ends those, and has their names
+/// locked while it asks the host about them.
+pub async fn env_without_cache(handler: impl FnMut(&Call) -> (u16, Value) + Send + 'static) -> Env {
+    connected(Hub::new().await, handler).await
+}
+
+async fn connected(hub: Hub, handler: impl FnMut(&Call) -> (u16, Value) + Send + 'static) -> Env {
     let cert = AgentCert::new();
     let host = hub.host("web-1", Some(&cert)).await;
     let agent = hub.agent(&host, &cert).await;

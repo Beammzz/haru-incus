@@ -152,10 +152,9 @@ mod tests {
     /// Taken for "not enrolled", the agent would end as if all were well.
     #[test]
     fn a_state_that_cant_be_read_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("incus-ui-state-{}", std::process::id()));
+        let dir = crate::temp::temp_dir("state");
         std::fs::create_dir_all(dir.join(HUB_FILE)).unwrap();
         let loaded = load(&dir);
-        std::fs::remove_dir_all(&dir).unwrap();
         let error = loaded.unwrap_err().to_string();
         assert!(error.contains(HUB_FILE), "{error}");
     }

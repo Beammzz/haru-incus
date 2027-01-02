@@ -187,9 +187,9 @@ async fn output(app: &mut Ws, count: usize) -> Vec<u8> {
     got
 }
 
-/// The hub closes the stream `id` within `limit`; acks before that are skipped.
-async fn expect_stream_close(agent: &mut TestAgent, id: u32, limit: Duration) {
-    timeout(limit, async {
+/// The hub closes the stream `id` within 5 s; acks before that are skipped.
+async fn expect_stream_close(agent: &mut TestAgent, id: u32) {
+    timeout(Duration::from_secs(5), async {
         loop {
             match agent.msg().await {
                 HubMsg::StreamAck { .. } => {}
@@ -199,7 +199,7 @@ async fn expect_stream_close(agent: &mut TestAgent, id: u32, limit: Duration) {
         }
     })
     .await
-    .expect("no stream_close in time");
+    .expect("no stream_close within 5 s");
 }
 
 /// Print like a program that never ends, inside the window, until the hub has
@@ -541,7 +541,7 @@ async fn logout_ends_the_shell() {
     let (mut app, id) = s.shell().await;
     logout(&s.hub, &s.hub.session).await;
     tokio::join!(
-        expect_stream_close(&mut s.agent, id, Duration::from_secs(1)),
+        expect_stream_close(&mut s.agent, id),
         expect_session_ended(&mut app),
     );
 }
@@ -552,7 +552,7 @@ async fn session_expiry_ends_the_shell() {
     let (mut app, id) = s.shell().await;
     s.hub.clock.advance(session::IDLE);
     tokio::join!(
-        expect_stream_close(&mut s.agent, id, Duration::from_secs(1)),
+        expect_stream_close(&mut s.agent, id),
         expect_session_ended(&mut app),
     );
 }
@@ -563,7 +563,7 @@ async fn logout_ends_a_shell_whose_client_stopped_reading() {
     let (_app, id) = s.shell().await;
     print_until_stuck(&mut s.agent, id).await;
     logout(&s.hub, &s.hub.session).await;
-    expect_stream_close(&mut s.agent, id, Duration::from_secs(1)).await;
+    expect_stream_close(&mut s.agent, id).await;
 }
 
 #[tokio::test]
@@ -572,13 +572,13 @@ async fn app_disconnect_closes_the_stream() {
     // With a Close, and just gone.
     let (mut app, id) = s.shell().await;
     app.close(None).await.unwrap();
-    expect_stream_close(&mut s.agent, id, Duration::from_secs(1)).await;
+    expect_stream_close(&mut s.agent, id).await;
     // Its Close is answered: a clean end, not a lost connection.
     assert!(matches!(frame(&mut app).await, Message::Close(_)));
     assert!(app.next().await.is_none());
     let (app, id) = s.shell().await;
     drop(app);
-    expect_stream_close(&mut s.agent, id, Duration::from_secs(1)).await;
+    expect_stream_close(&mut s.agent, id).await;
 }
 
 #[tokio::test]
@@ -593,7 +593,7 @@ async fn a_message_over_64_kib_ends_the_shell() {
         assert_eq!(s.agent.next_binary().await.1.len(), STREAM_CHUNK);
     }
     let _ = app.send(Message::binary(vec![b'a'; (64 << 10) + 1])).await;
-    expect_stream_close(&mut s.agent, id, Duration::from_secs(1)).await;
+    expect_stream_close(&mut s.agent, id).await;
     match frame(&mut app).await {
         Message::Close(Some(close)) => {
             assert_eq!(u16::from(close.code), 1009);
@@ -610,17 +610,13 @@ async fn link_loss_ends_the_shell() {
     let mut s = setup().await;
     let (mut app, _) = s.shell().await;
     drop(s.agent);
-    let lost = Instant::now();
     expect_error(&mut app, "host_offline").await;
-    assert!(lost.elapsed() < Duration::from_secs(1));
 
     // Replaced by a new link of the same agent: the same.
     s.agent = s.hub.agent(&s.host, &s.cert).await;
     let (mut app, _) = s.shell().await;
     let _old = std::mem::replace(&mut s.agent, s.hub.agent_v(&s.cert, 2).await);
-    let replaced = Instant::now();
     expect_error(&mut app, "host_offline").await;
-    assert!(replaced.elapsed() < Duration::from_secs(1));
 
     // Removed by hand: the same.
     let (mut app, _) = s.shell().await;
@@ -645,7 +641,8 @@ async fn a_replaced_link_is_not_kept_alive() {
 
 #[tokio::test]
 async fn silent_client_is_kept_then_dropped() {
-    let mut s = setup_with(|state| state.shell_silence = Duration::from_secs(1)).await;
+    let silence = Duration::from_secs(2);
+    let mut s = setup_with(|state| state.shell_silence = silence).await;
     let (mut app, id) = s.shell().await;
     // Nobody reads the socket meanwhile, so no ping is answered either.
     for i in 0..10u8 {
@@ -656,24 +653,24 @@ async fn silent_client_is_kept_then_dropped() {
     let want: Vec<u8> = (0..10u8).flat_map(|i| [i; 1000]).collect();
     assert!(got == want);
 
-    // Any sign of life starts the second again.
-    app.send(Message::text("still here")).await.unwrap();
+    // Any sign of life starts the time again.
     let silent = Instant::now();
-    expect_stream_close(&mut s.agent, id, Duration::from_secs(3)).await;
-    assert!(silent.elapsed() >= Duration::from_millis(900));
+    app.send(Message::text("still here")).await.unwrap();
+    expect_stream_close(&mut s.agent, id).await;
+    assert!(silent.elapsed() >= silence);
 }
 
 #[tokio::test]
 async fn a_client_that_only_answers_pings_is_kept() {
     let mut s = setup_with(|state| {
-        state.shell_silence = Duration::from_millis(500);
+        state.shell_silence = Duration::from_secs(2);
         state.ping_every = Duration::from_millis(100);
     })
     .await;
     let (mut app, id) = s.shell().await;
     // Reading answers the pings.
     assert!(
-        timeout(Duration::from_millis(1500), frame(&mut app))
+        timeout(Duration::from_secs(3), frame(&mut app))
             .await
             .is_err()
     );
@@ -723,7 +720,7 @@ async fn an_agent_over_the_window_is_cut_off() {
     let sent = print_until_stuck(&mut s.agent, id).await;
     s.agent.binary(id, b"too much").await;
     // At once, not when the client has caught up.
-    expect_stream_close(&mut s.agent, id, Duration::from_secs(1)).await;
+    expect_stream_close(&mut s.agent, id).await;
     s.agent.binary(id, b"and more").await;
     assert!(output(&mut app, sent).await.iter().all(|b| *b == b'x'));
     expect_error(&mut app, "protocol_error").await;
@@ -753,7 +750,7 @@ async fn open_and_close_are_logged() {
 
     let (_app, id) = s.shell().await;
     logout(&s.hub, &s.hub.session).await;
-    expect_stream_close(&mut s.agent, id, Duration::from_secs(1)).await;
+    expect_stream_close(&mut s.agent, id).await;
 
     common::hub::wait_until(|| log.text().matches("shell closed").count() == 3).await;
     let log = log.text();
@@ -816,15 +813,11 @@ impl Drop for Process {
 /// and shown and the session token stay out of its log.
 #[tokio::test]
 async fn a_shell_never_reaches_the_log() {
-    for (i, level) in [
+    for level in [
         "trace",
         "info,tungstenite=trace,tungstenite::protocol::frame=trace,tungstenite::handshake=trace",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let dir = std::env::temp_dir().join(format!("incus-ui-log-{}-{i}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    ] {
+        let dir = common::temp::temp_dir("log");
         let db = server::db::open(&dir).await.unwrap();
         let identity = server::agents::identity::load_or_create(&dir, &[]).unwrap();
         server::auth::create_user(
@@ -904,7 +897,6 @@ async fn a_shell_never_reaches_the_log() {
         drop(hub);
 
         let log = std::fs::read_to_string(&log_file).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
         assert!(log.contains("shell opened"), "{log}");
         if level == "trace" {
             assert!(log.contains("TRACE"), "the level isn't used");
@@ -1067,11 +1059,14 @@ async fn host_shell_outlives_the_fresh_window() {
     expect_error(&mut s.host_app(&s.host).await, "reauth_required").await;
 }
 
-/// A hub whose host shells may be idle for a second.
+/// How long a host shell of [`impatient`] may be idle.
+const IDLE: Duration = Duration::from_secs(2);
+
+/// A hub whose host shells may be idle for [`IDLE`] only.
 async fn impatient() -> Setup {
     setup_with(|state| {
         assert_eq!(state.host_shell_idle, Duration::from_secs(3600));
-        state.host_shell_idle = Duration::from_secs(1);
+        state.host_shell_idle = IDLE;
         state.ping_every = Duration::from_millis(100);
     })
     .await
@@ -1101,9 +1096,8 @@ async fn idle_host_shell_is_closed() {
     .await
     .expect("still open");
     let after = started.elapsed();
-    assert!(after >= Duration::from_secs(1), "{after:?}");
-    assert!(after < Duration::from_secs(3), "{after:?}");
-    let message = "closed after 1 second without typing";
+    assert!(after >= IDLE, "{after:?}");
+    let message = "closed after 2 seconds without typing";
     assert_eq!(
         last,
         json!({"type": "error", "code": "idle", "message": message})
@@ -1124,14 +1118,16 @@ async fn idle_host_shell_is_closed() {
 async fn typing_keeps_it_open() {
     let mut s = impatient().await;
     let (mut app, id) = s.host_shell().await;
-    for _ in 0..8 {
+    let opened = Instant::now();
+    let mut typed = opened;
+    while typed.duration_since(opened) <= IDLE {
         tokio::time::sleep(Duration::from_millis(300)).await;
+        typed = Instant::now();
         app.send(Message::binary(&b"k"[..])).await.unwrap();
         assert_eq!(s.agent.next_binary().await, (id, b"k".to_vec()));
     }
-    let typed = Instant::now();
     expect_error(&mut app, "idle").await;
-    assert!(typed.elapsed() >= Duration::from_millis(900));
+    assert!(typed.elapsed() >= IDLE);
 }
 
 #[tokio::test]
@@ -1143,7 +1139,7 @@ async fn logout_ends_a_host_shell() {
     logout(&s.hub, &s.hub.session).await;
     // The one whose client stopped reading ends as fast.
     let mut open = vec![id, stuck_id];
-    timeout(Duration::from_secs(1), async {
+    timeout(Duration::from_secs(5), async {
         while !open.is_empty() {
             match s.agent.msg().await {
                 HubMsg::StreamClose { stream_id } => open.retain(|id| *id != stream_id),

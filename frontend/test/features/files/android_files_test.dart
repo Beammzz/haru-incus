@@ -174,7 +174,8 @@ void main() {
     final done = device.send(file, '/api/v1/iso')((_, _) {}, cancel);
     unawaited(done.then((_) {}, onError: (_) {}));
     await slow.gotOne.future;
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    // Time enough to read on, if it did.
+    await pumpEventQueue(times: 100);
 
     expect(slow.options.method, 'PUT');
     expect(slow.options.path, '/api/v1/iso');
