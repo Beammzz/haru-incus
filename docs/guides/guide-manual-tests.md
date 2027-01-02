@@ -3,7 +3,7 @@ id: guide-manual-tests
 type: guide
 status: active
 tags: [frontend, backend, agent, android, web, incus-api, storage, oci, network]
-updated: 2026-12-31
+updated: 2027-01-02
 summary: Checklist of manual tests to run on real Incus hosts, in a browser, and on Android.
 ---
 
@@ -22,6 +22,14 @@ Checks that cannot be verified by unit tests alone and should be run by hand on 
 - [ ] **Cross-host migration (copy & move):** migrate an instance to another online host (with and without `snapshots`, and with `delete_source: true` on a stopped instance), confirm autostart is off and MACs do not clash, and confirm the source is deleted only after destination creation succeeds.
 - [ ] **Running container export/copy on real Incus (btrfs):** confirm both produce a usable backup/copy.
 - [ ] **Imported instance startup:** confirm it starts cleanly without a MAC conflict (note that fixed `ipv4.address` / `ipv6.address` values stay as imported).
+
+## Pause, rebuild & bulk actions
+- [ ] **Pause and resume** a container and a VM: the app says Paused, and both go on where they were.
+- [ ] **Rebuild a container and a VM with a fixed IP address:** settings, volumes and the address stay, the files of the old system are in `<name>-old`. Then roll back, and forward again.
+- [ ] **Rebuild a VM that has a block volume:** the volume is on the new system, and back on the old one after a rollback.
+- [ ] **Rebuild a VM that ignores the shutdown:** after 60 s it says to force stop it first, and the VM still runs.
+- [ ] **Update an OCI container with a fixed IP address:** it keeps the address (before this, Incus refused the update).
+- [ ] **Bulk actions:** select several instances in a browser and on a phone (long press), stop, start and delete them; one that fails doesn't stop the others.
 
 ## Snapshot lifecycle
 - [ ] **Expiry, rename, bulk delete & copy from snapshot:** create a snapshot with an expiry, edit/clear its expiry, rename it, copy an instance from it, and bulk-delete multiple selected snapshots.
